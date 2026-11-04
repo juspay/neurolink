@@ -1603,3 +1603,15 @@ export {
   readAllLocalUsage,
   registerLocalUsageReader,
 } from "./localUsage/index.js";
+// Browser providers + opt-in browser tools (not part of directAgentTools)
+export {
+  createBrowserToolkit,
+  createBrowserTools,
+} from "./webBrowser/browserTools.js";
+export {
+  createBrowserProvider,
+  listBrowserProviders,
+  registerBrowserProvider,
+  unregisterBrowserProvider,
+} from "./webBrowser/browserProviderRegistry.js";
+export { closeAllBrowserSessions } from "./webBrowser/browserSessionPool.js";

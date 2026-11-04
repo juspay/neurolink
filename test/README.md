@@ -109,7 +109,8 @@ live     providers (incl. issue-03 fallback regression), mcp:http
 product  media (image+video), tts, ppt, proxy
 
 others   workflow, auth, client, rag, tasks, servers, middleware,
-         new-providers, matrix, docs-snippets, docs-methods — run individually or as needed.
+         new-providers, matrix, docs-snippets, docs-methods, browser-providers
+         (no API; browser cases skip without Chromium) — run individually or as needed.
          provider-matrix is the canonical capability sweep.
 ```
 
@@ -120,6 +121,7 @@ suites):
 continuous-test-suite.ts                     (root orchestrator)
 continuous-test-suite-auth.ts
 continuous-test-suite-autoresearch.ts        (e2e + live)
+continuous-test-suite-browser-providers.ts   (offline: local Chromium, loopback fixture site)
 continuous-test-suite-bugfixes.ts
 continuous-test-suite-client.ts
 continuous-test-suite-context.ts             (+ issue-02 + issue-06 absorbed)

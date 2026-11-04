@@ -217,6 +217,7 @@
     "test:rag-html-markup": "pnpm exec tsx test/continuous-test-suite-rag-html-markup.ts",
     "test:rag-bounds": "pnpm exec tsx test/continuous-test-suite-rag-bounds.ts",
     "test:skills": "pnpm exec tsx test/continuous-test-suite-skills.ts",
+    "test:browser-providers": "pnpm exec tsx test/continuous-test-suite-browser-providers.ts",
     "test:decide": "pnpm run test:decide-offline && pnpm run test:decide-live",
     "test:decide-offline": "pnpm exec tsx test/continuous-test-suite-decide.ts && pnpm run test:decide-error-redaction",
     "test:decide-error-redaction": "pnpm exec tsx test/continuous-test-suite-decide-error-redaction.ts",
@@ -601,11 +602,15 @@
   "peerDependencies": {
     "@juspay/hippocampus": ">=0.2.1",
     "@opentelemetry/api": "^1.9.0",
+    "playwright": ">=1.48.0",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0"
   },
   "peerDependenciesMeta": {
     "@juspay/hippocampus": {
+      "optional": true
+    },
+    "playwright": {
       "optional": true
     },
     "react": {
