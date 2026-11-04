@@ -28,6 +28,9 @@ const npmStubs = [
   // Optional peer of @anthropic-ai/sdk's beta webhooks module (server-only
   // webhook signature verification) — irrelevant in the browser bundle.
   'standardwebhooks',
+  // The web toolkit's HTML/XML parsers (createWebTools). The toolkit fetches
+  // through the Node-only SSRF-pinned downloader, so it has no browser path.
+  'linkedom','@mozilla/readability','turndown','fast-xml-parser',
 ];
 
 // OTel packages
