@@ -278,6 +278,7 @@ const sidebars: SidebarsConfig = {
             "features/mcp-tools-showcase",
             "features/skills",
             "features/web-toolkit",
+            "features/search-providers",
             "features/embeddings",
             "features/rag",
             "features/observability",

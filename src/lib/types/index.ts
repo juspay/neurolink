@@ -143,3 +143,5 @@ export * from "./ollamaDiagnostics.js";
 export * from "./providerRules.js";
 
 export * from "./webToolkit.js";
+// Opt-in web search providers (Serper, SerpApi, Exa, Brave, Tavily) and their tools
+export * from "./search.js";

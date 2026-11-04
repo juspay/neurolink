@@ -532,6 +532,10 @@ jobs:
         if: matrix.group == 'rest'
         run: pnpm run test:vertex-media
 
+      - name: Search providers and tools (loopback vendor stand-in, no API keys required)
+        if: matrix.group == 'rest'
+        run: pnpm run test:search-providers-offline
+
       - name: HITL timeout consent exclusions (public registry, no credentials)
         if: matrix.group == 'rest'
         run: pnpm run test:hitl:timeout-exclusions
