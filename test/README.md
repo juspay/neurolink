@@ -109,7 +109,7 @@ live     providers (incl. issue-03 fallback regression), mcp:http
 product  media (image+video), tts, ppt, proxy
 
 others   workflow, auth, client, rag, tasks, servers, middleware,
-         new-providers, matrix, docs-snippets, docs-methods — run individually or as needed.
+         new-providers, matrix, docs-snippets, docs-methods, web-toolkit — run individually or as needed.
          provider-matrix is the canonical capability sweep.
 ```
 
@@ -148,6 +148,8 @@ continuous-test-suite-tasks.ts
 continuous-test-suite-tool-reliability.ts
 continuous-test-suite-tts.ts
 continuous-test-suite-voice.ts
+continuous-test-suite-web-toolkit.ts         (createWebTools, offline: loopback site + vendor mocks)
+continuous-test-suite-web-toolkit-live.ts    (webExtract against a live model; skips without keys)
 continuous-test-suite-workflow.ts
 ```
 

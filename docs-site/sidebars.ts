@@ -277,6 +277,7 @@ const sidebars: SidebarsConfig = {
             "features/regional-streaming",
             "features/mcp-tools-showcase",
             "features/skills",
+            "features/web-toolkit",
             "features/embeddings",
             "features/rag",
             "features/observability",

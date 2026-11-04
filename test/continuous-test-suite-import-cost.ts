@@ -85,6 +85,11 @@ const LAZY_PACKAGES = [
   // stays listed so a reintroduced static import fails here.
   "zod-to-json-schema",
   "json-schema-to-zod",
+  // The web toolkit's HTML parsers (src/lib/web/htmlExtract.ts), imported
+  // only when a page is converted.
+  "linkedom",
+  "@mozilla/readability",
+  "turndown",
 ];
 
 /** Source text of the module-URL to package-name detector every probe below

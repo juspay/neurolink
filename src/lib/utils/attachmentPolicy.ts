@@ -44,6 +44,7 @@ import type {
 import { logger } from "./logger.js";
 import { redactUrlForError } from "./logSanitize.js";
 import { defaultRedirectHops, safeDownloadWithMeta } from "./safeFetch.js";
+import { isSsrfRefusal } from "./ssrfGuard.js";
 
 const POLICY_KIND = "neurolink-attachment-policy" as const;
 
@@ -419,11 +420,7 @@ export async function downloadAttachment(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (
-      /rejected:|blocked range|is permitted|internal host|single-label/.test(
-        message,
-      )
-    ) {
+    if (isSsrfRefusal(error)) {
       throw new AttachmentRefusedError(
         "ATTACHMENT_URL_REFUSED",
         `${options.label}: ${message}. ` +

@@ -170,6 +170,7 @@ pnpm run test:mcp:spans   # Issue#5 span attributes (mcp-spans.ts) — no API
 pnpm run test:mcp:full    # All mcp-* suites in dependency order
 pnpm run test:rag         # RAG suite
 pnpm run test:skills      # Native skills suite (mostly no-API; live test skips without keys)
+pnpm run test:web-toolkit # createWebTools: offline loopback cases, then live webExtract (skips without keys)
 pnpm run test:providers   # Provider-specific feature tests
 pnpm run test:matrix      # Capability sweep across every registered provider
 pnpm run test:media       # Media generation suite

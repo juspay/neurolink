@@ -998,6 +998,8 @@ const LINK_MAPPINGS: Record<string, string> = {
   "claude-subscription.md": "/features/claude-subscription",
   "claude-subscription-testing": "/features/claude-subscription-testing",
   "claude-subscription-testing.md": "/features/claude-subscription-testing",
+  "web-toolkit": "/features/web-toolkit",
+  "web-toolkit.md": "/features/web-toolkit",
   "mcp-enhancements": "/features/mcp-enhancements",
   "mcp-enhancements.md": "/features/mcp-enhancements",
   "mcp-enhancements-diagrams": "/features/mcp-enhancements-diagrams",

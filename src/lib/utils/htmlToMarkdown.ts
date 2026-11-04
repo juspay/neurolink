@@ -4,8 +4,8 @@
  * Scoped deliberately to the small, well-formed HTML subset that document
  * converters emit (mammoth for DOCX): headings, paragraphs, emphasis, links,
  * images, lists, block quotes, preformatted text and tables. It is not a
- * general-purpose web-page converter, which is why the repository gains no
- * dependency for it.
+ * general-purpose web-page converter and needs no parser dependency. Real
+ * web pages go through the web toolkit (`src/lib/web/htmlExtract.ts`).
  *
  * @module utils/htmlToMarkdown
  */

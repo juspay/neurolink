@@ -31,6 +31,29 @@ import type { PinnedAddress, SsrfGuardOptions } from "../types/index.js";
 import { redactUrlForError } from "./logSanitize.js";
 
 /**
+ * The guard refused a URL: a disallowed scheme, a blocked address (literal or
+ * resolved), an internal host name, or a host that does not resolve. Lets
+ * callers tell a refusal from a transport or HTTP failure.
+ */
+export class SsrfRefusedError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SsrfRefusedError";
+  }
+}
+
+/**
+ * Whether `error` is a refusal from this guard. Checks the name as well as the
+ * class so a refusal thrown by another loaded copy of the module still counts.
+ */
+export function isSsrfRefusal(error: unknown): error is SsrfRefusedError {
+  return (
+    error instanceof SsrfRefusedError ||
+    (error instanceof Error && error.name === "SsrfRefusedError")
+  );
+}
+
+/**
  * Parse `url` and enforce the scheme rule. HTTPS only unless the caller
  * explicitly allowed `http:`; nothing else is ever a download URL.
  */
@@ -47,7 +70,7 @@ function parseGuardedUrl(url: string, options?: SsrfGuardOptions): URL {
   if (parsed.protocol === "http:" && options?.allowInsecure === true) {
     return parsed;
   }
-  throw new Error(
+  throw new SsrfRefusedError(
     options?.allowInsecure === true
       ? `Only HTTP(S) URLs are permitted; got "${parsed.protocol}//" in "${url}"`
       : `Only HTTPS URLs are permitted; got "${parsed.protocol}//" in "${url}"`,
@@ -331,7 +354,7 @@ export async function assertSafeUrl(url: string): Promise<void> {
   }
 
   if (parsed.protocol !== "https:") {
-    throw new Error(
+    throw new SsrfRefusedError(
       `Only HTTPS URLs are permitted; got "${parsed.protocol}//" in "${url}"`,
     );
   }
@@ -344,7 +367,7 @@ export async function assertSafeUrl(url: string): Promise<void> {
     return; // routable IP literal — safe
   }
   if (literalCheck !== "not-an-ip") {
-    throw new Error(
+    throw new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: ${literalCheck}`,
     );
   }
@@ -414,7 +437,7 @@ async function resolveAndValidateHost(
         : aaaa.status === "rejected" && aaaa.reason instanceof Error
           ? aaaa.reason
           : undefined;
-    const unresolved = new Error(
+    const unresolved = new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: hostname ${host} could not be resolved (A: ${aErr}; AAAA: ${aaaaErr})`,
       resolverError ? { cause: resolverError } : undefined,
     );
@@ -431,7 +454,7 @@ async function resolveAndValidateHost(
   }
   for (const addr of v4Addresses) {
     if (isBlockedIPv4(addr)) {
-      throw new Error(
+      throw new SsrfRefusedError(
         `URL "${redactUrlForError(url)}" rejected: hostname ${host} resolves to ${addr} (IPv4 in blocked range)`,
       );
     }
@@ -441,7 +464,7 @@ async function resolveAndValidateHost(
     // addresses are caught.
     const reason = checkHostLiteral(addr.toLowerCase());
     if (reason && reason !== "not-an-ip") {
-      throw new Error(
+      throw new SsrfRefusedError(
         `URL "${redactUrlForError(url)}" rejected: hostname ${host} resolves to ${addr} (IPv6 ${reason})`,
       );
     }
@@ -465,6 +488,44 @@ const INTERNAL_HOST_SUFFIXES: readonly string[] = [
 ];
 
 /**
+ * Whether the URL's host is on the caller's `allowedPrivateHosts` list. An
+ * entry is `host` (any port) or `host:port`; the URL host must equal it.
+ */
+function isAllowedPrivateHost(
+  parsed: URL,
+  entries: readonly string[] | undefined,
+): boolean {
+  if (!entries?.length) {
+    return false;
+  }
+  const urlHost = stripBrackets(parsed.hostname).toLowerCase();
+  const urlPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  for (const raw of entries) {
+    const entry = raw.trim();
+    const match =
+      isIP(entry) === 6
+        ? [entry, `[${entry}]`, undefined]
+        : /^(\[[^\]]+\]|[^:[\]/@\s]+)(?::(\d{1,5}))?$/.exec(entry);
+    if (!match?.[1]) {
+      continue;
+    }
+    let host: string;
+    try {
+      host = stripBrackets(new URL(`http://${match[1]}`).hostname);
+    } catch {
+      continue;
+    }
+    if (
+      host.toLowerCase() === urlHost &&
+      (match[2] === undefined || String(Number(match[2])) === urlPort)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Validate `url` for a download that goes through an HTTP proxy.
  *
  * The proxy, not this process, resolves the host name and opens the
@@ -485,24 +546,27 @@ export function assertSafeUrlForProxy(
 ): void {
   const parsed = parseGuardedUrl(url, options);
   const host = stripBrackets(parsed.hostname).toLowerCase();
+  const allowPrivate =
+    options?.allowPrivateNetwork === true ||
+    isAllowedPrivateHost(parsed, options?.allowedPrivateHosts);
   const literalCheck = checkHostLiteral(host);
   if (literalCheck === null) {
     return; // routable IP literal
   }
   if (literalCheck !== "not-an-ip") {
-    if (options?.allowPrivateNetwork === true) {
+    if (allowPrivate) {
       return; // a blocked range the caller explicitly opened
     }
-    throw new Error(
+    throw new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: ${literalCheck}`,
     );
   }
-  if (options?.allowPrivateNetwork === true) {
+  if (allowPrivate) {
     return; // internal names are exactly what the caller asked to reach
   }
   const name = host.endsWith(".") ? host.slice(0, -1) : host;
   if (!name.includes(".")) {
-    throw new Error(
+    throw new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: "${name}" is a single-label host name`,
     );
   }
@@ -511,7 +575,7 @@ export function assertSafeUrlForProxy(
       (suffix) => name === suffix || name.endsWith(`.${suffix}`),
     )
   ) {
-    throw new Error(
+    throw new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: "${name}" is an internal host name`,
     );
   }
@@ -548,13 +612,15 @@ export async function validateAndResolveUrl(
   // Only an explicit opt-in relaxes the range check; the default stays the
   // server path's deny list. The resolve-and-pin step runs either way, so an
   // opened-up caller still gets rebinding protection.
-  const allowPrivate = options?.allowPrivateNetwork === true;
+  const allowPrivate =
+    options?.allowPrivateNetwork === true ||
+    isAllowedPrivateHost(parsed, options?.allowedPrivateHosts);
 
   // IP literal — normalise + check, return canonical form
   const v4 = normalizeIPv4(host);
   if (v4) {
     if (!allowPrivate && isBlockedIPv4(v4)) {
-      throw new Error(
+      throw new SsrfRefusedError(
         `URL "${redactUrlForError(url)}" rejected: IPv4 ${host} → ${v4} is in a blocked range`,
       );
     }
@@ -564,7 +630,7 @@ export async function validateAndResolveUrl(
     const v4FromMapped = extractIPv4FromMapped(host);
     if (v4FromMapped) {
       if (!allowPrivate && isBlockedIPv4(v4FromMapped)) {
-        throw new Error(
+        throw new SsrfRefusedError(
           `URL "${redactUrlForError(url)}" rejected: IPv4-mapped IPv6 ${host} → ${v4FromMapped} is in a blocked range`,
         );
       }
@@ -577,12 +643,12 @@ export async function validateAndResolveUrl(
     }
     const expanded = expandIPv6(host);
     if (!expanded) {
-      throw new Error(
+      throw new SsrfRefusedError(
         `URL "${redactUrlForError(url)}" rejected: IPv6 ${host} could not be parsed`,
       );
     }
     if (!allowPrivate && isBlockedIPv6(expanded)) {
-      throw new Error(
+      throw new SsrfRefusedError(
         `URL "${redactUrlForError(url)}" rejected: IPv6 ${host} is in a blocked range`,
       );
     }
@@ -606,7 +672,7 @@ export async function validateAndResolveUrl(
   if (!first) {
     // Both lookups "succeeded" but returned zero addresses — treat exactly
     // like a resolution failure rather than pinning nothing.
-    throw new Error(
+    throw new SsrfRefusedError(
       `URL "${redactUrlForError(url)}" rejected: hostname ${host} resolved to an empty address set`,
     );
   }

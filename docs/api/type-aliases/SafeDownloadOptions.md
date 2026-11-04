@@ -79,8 +79,49 @@ is still pinned to the resolved addresses. Default false.
 
 ---
 
+### allowedPrivateHosts?
+
+> `optional` **allowedPrivateHosts?**: readonly `string`[]
+
+Hosts exempt from that range check; see `SsrfGuardOptions`. Default none.
+
+---
+
+### onRedirect?
+
+> `optional` **onRedirect?**: (`target`, `from`) => `void` \| `Promise`\<`void`\>
+
+Called with each redirect target before it is requested (the guard still
+validates the hop afterwards). Throwing refuses the redirect.
+
+#### Parameters
+
+##### target
+
+`string`
+
+##### from
+
+`string`
+
+#### Returns
+
+`void` \| `Promise`\<`void`\>
+
+---
+
 ### method?
 
 > `optional` **method?**: `"GET"` \| `"HEAD"`
 
 `HEAD` returns the headers with an empty body. Default `GET`.
+
+---
+
+### acceptErrorStatus?
+
+> `optional` **acceptErrorStatus?**: `boolean`
+
+Return a non-2xx final response (its body still read under `maxBytes`)
+instead of throwing. The status is reported in `SafeDownloadResult.status`.
+Redirect and size rules are unchanged. Default false.
