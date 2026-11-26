@@ -4,7 +4,6 @@ import {
   OpenAIModels,
   AnthropicModels,
   VertexModels,
-  OllamaModels,
   LiteLLMModels,
   NvidiaNimModels,
   OpenRouterModels,
@@ -20,6 +19,7 @@ import {
   ReplicateModels,
 } from "../constants/enums.js";
 import { API_KEY_FORMATS } from "../utils/providerConfig.js";
+import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 import {
   getCatalogJsonEntries,
   getDecideCatalogEntries,
@@ -237,7 +237,7 @@ const HAND_DESCRIPTORS: readonly ProviderDescriptor[] = [
       model: "OLLAMA_MODEL",
       optional: true,
     },
-    defaultModel: OllamaModels.LLAMA3_2_LATEST,
+    defaultModel: getDefaultModel("ollama"),
     toolSupport: "model-dependent",
     localRuntime: true,
     healthCheck: "models-probe",
