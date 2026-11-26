@@ -16,7 +16,6 @@ import {
   OpenAIModels,
   AnthropicModels,
   VertexModels,
-  OllamaModels,
   LiteLLMModels,
   NvidiaNimModels,
   OpenRouterModels,
@@ -32,6 +31,7 @@ import {
   ReplicateModels,
 } from "../constants/enums.js";
 import { PROVIDER_DESCRIPTORS_BY_NAME } from "./providerDescriptors.js";
+import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 import { OPENAI_COMPAT_CATALOG } from "../providers/openaiCompatCatalog.js";
 import type { OpenAICompatCredentials } from "../types/index.js";
 import { providerChoicesFor } from "./mediaHandlerCatalog.js";
@@ -334,7 +334,7 @@ export class ProviderRegistry {
             await import("../providers/ollama/index.js");
           return new OllamaProvider(modelName, sdk, undefined, ollamaCreds);
         },
-        process.env.OLLAMA_MODEL || OllamaModels.LLAMA3_2_LATEST,
+        process.env.OLLAMA_MODEL || getDefaultModel("ollama"),
         ["ollama", "local"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OLLAMA),
       );
