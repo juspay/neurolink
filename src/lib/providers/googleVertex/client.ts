@@ -4170,6 +4170,37 @@ export class GoogleVertexProvider extends BaseProvider {
    * tool use — it forces the opposite — so it is not gated here, consistent
    * with oauthFetch.ts leaving `"none"` alone too.
    */
+  /**
+   * max_tokens, sampling and thinking for a forced finalization call, sized to
+   * its own token limit. Thinking is rebuilt for that limit, so the sampling
+   * the first request left out while thinking was on is sent again when
+   * thinking no longer fits.
+   */
+  private buildClaudeFinalizationParams(
+    options: { thinkingConfig?: { enabled?: boolean; budgetTokens?: number } },
+    maxTokens: number,
+    forcesToolChoice: boolean,
+    sampling: { temperature?: number; topP?: number },
+  ): Record<string, unknown> {
+    const thinking = this.buildClaudeThinkingParam(
+      options,
+      maxTokens,
+      forcesToolChoice,
+    );
+    return {
+      ...toWireParams(
+        "anthropic",
+        {
+          maxTokens,
+          temperature: sampling.temperature,
+          topP: sampling.topP,
+        },
+        { thinkingOn: thinking?.type === "enabled" },
+      ),
+      thinking,
+    };
+  }
+
   private buildClaudeThinkingParam(
     // Structural, not TextGenerationOptions: the streaming caller passes
     // StreamOptions, and only these two fields are read.
@@ -4528,12 +4559,16 @@ export class GoogleVertexProvider extends BaseProvider {
       // Sonnet 4.x) instead of the legacy 4096, which silently truncated large
       // structured responses mid-JSON. resolveClaudeMaxTokens also clamps
       // over-large caller values so the native Vertex path never 400s.
-      ...toWireParams("anthropic", {
-        maxTokens: streamMaxTokens,
-        temperature: streamSampling.temperature,
-        topP: streamSampling.topP,
-        stopSequences: options.stopSequences,
-      }),
+      ...toWireParams(
+        "anthropic",
+        {
+          maxTokens: streamMaxTokens,
+          temperature: streamSampling.temperature,
+          topP: streamSampling.topP,
+          stopSequences: options.stopSequences,
+        },
+        { thinkingOn: streamThinking?.type === "enabled" },
+      ),
     } as Parameters<typeof client.messages.stream>[0];
 
     // ── Real-time streaming via stream.on('text', ...) ────────────────────
@@ -5183,15 +5218,15 @@ export class GoogleVertexProvider extends BaseProvider {
                 async () => {
                   const finalizationStream = await client.messages.stream({
                     ...requestParams,
-                    ...toWireParams("anthropic", {
-                      maxTokens: terminalMaxTokens,
-                    }),
-                    // Resized, not inherited: terminalMaxTokens can sit below the
-                    // budget requestParams' thinking was sized for.
-                    thinking: this.buildClaudeThinkingParam(
+                    // Resized, not inherited: terminalMaxTokens can sit below the budget
+                    // requestParams' thinking was sized for, and the sampling the first
+                    // request left out while thinking was on returns when thinking no
+                    // longer fits at this size.
+                    ...this.buildClaudeFinalizationParams(
                       options,
                       terminalMaxTokens,
                       forceFinalResult,
+                      streamSampling,
                     ),
                     ...(forceFinalResult && {
                       tool_choice: {
@@ -5368,9 +5403,15 @@ export class GoogleVertexProvider extends BaseProvider {
                   async () => {
                     const backstopStream = await client.messages.stream({
                       ...requestParams,
-                      ...toWireParams("anthropic", {
-                        maxTokens: terminalMaxTokens,
-                      }),
+                      ...toWireParams(
+                        "anthropic",
+                        {
+                          maxTokens: terminalMaxTokens,
+                          temperature: streamSampling.temperature,
+                          topP: streamSampling.topP,
+                        },
+                        { thinkingOn: backstopThinking?.type === "enabled" },
+                      ),
                       // Assigned outright, never a conditional spread: spreading
                       // requestParams above may already carry a `thinking` sized
                       // for the original max_tokens, and only adding a key when
@@ -6052,12 +6093,16 @@ export class GoogleVertexProvider extends BaseProvider {
       ...(systemPromptWithSchema && { system: systemPromptWithSchema }),
       // max_tokens defaults to the model's real output ceiling (see the
       // stream path note).
-      ...toWireParams("anthropic", {
-        maxTokens: generateMaxTokens,
-        temperature: generateSampling.temperature,
-        topP: generateSampling.topP,
-        stopSequences: options.stopSequences,
-      }),
+      ...toWireParams(
+        "anthropic",
+        {
+          maxTokens: generateMaxTokens,
+          temperature: generateSampling.temperature,
+          topP: generateSampling.topP,
+          stopSequences: options.stopSequences,
+        },
+        { thinkingOn: generateThinking?.type === "enabled" },
+      ),
     } as Parameters<typeof client.messages.create>[0] & { stream?: false };
 
     // Handle tool calling loop with max steps
@@ -6556,15 +6601,15 @@ export class GoogleVertexProvider extends BaseProvider {
                 client.messages.create(
                   {
                     ...requestParams,
-                    ...toWireParams("anthropic", {
-                      maxTokens: terminalMaxTokens,
-                    }),
-                    // Resized, not inherited: terminalMaxTokens can sit below the
-                    // budget requestParams' thinking was sized for.
-                    thinking: this.buildClaudeThinkingParam(
+                    // Resized, not inherited: terminalMaxTokens can sit below the budget
+                    // requestParams' thinking was sized for, and the sampling the first
+                    // request left out while thinking was on returns when thinking no
+                    // longer fits at this size.
+                    ...this.buildClaudeFinalizationParams(
                       options,
                       terminalMaxTokens,
                       forceFinalResult,
+                      generateSampling,
                     ),
                     ...(forceFinalResult && {
                       tool_choice: {
@@ -6724,9 +6769,15 @@ export class GoogleVertexProvider extends BaseProvider {
                   client.messages.create(
                     {
                       ...requestParams,
-                      ...toWireParams("anthropic", {
-                        maxTokens: terminalMaxTokens,
-                      }),
+                      ...toWireParams(
+                        "anthropic",
+                        {
+                          maxTokens: terminalMaxTokens,
+                          temperature: generateSampling.temperature,
+                          topP: generateSampling.topP,
+                        },
+                        { thinkingOn: backstopThinking?.type === "enabled" },
+                      ),
                       // Assigned outright, never a conditional spread: spreading
                       // requestParams above may already carry a `thinking` sized
                       // for the original max_tokens, and only adding a key when

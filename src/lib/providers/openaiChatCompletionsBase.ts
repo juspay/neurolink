@@ -1359,6 +1359,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           ...(options.temperature !== undefined
             ? { temperature: options.temperature }
             : {}),
+          ...(options.topP !== undefined && options.topP !== null
+            ? { topP: options.topP }
+            : {}),
+          ...(options.stopSequences && options.stopSequences.length > 0
+            ? { stopSequences: options.stopSequences }
+            : {}),
           ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
           ...(options.toolTimeoutMs !== undefined
             ? { toolTimeoutMs: options.toolTimeoutMs }
@@ -2191,10 +2197,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // `transformParams` can rewrite the prompt before a byte is sent, and
     // `wrapStream` can observe, filter, or replace the stream outright.
     //
-    // Honoured on the way back in: `prompt`, `maxOutputTokens`, `temperature`
-    // and `topP`. `tools` is offered read-only — a middleware that rewrites it
-    // gets a WARN rather than a silent drop, because re-deriving the wire tool
-    // list here would diverge from `buildToolsForOpenAI`.
+    // Honoured on the way back in: `prompt`, `maxOutputTokens`, `temperature`,
+    // `topP` and `stopSequences`. `tools` is offered read-only — a
+    // middleware that rewrites it gets a WARN rather than a silent drop,
+    // because re-deriving the wire tool list here would diverge from
+    // `buildToolsForOpenAI`.
     const v3Tools = openAITools?.map((t) => ({
       type: "function" as const,
       name: t.function.name,
@@ -2211,6 +2218,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         ? { temperature: options.temperature }
         : {}),
       ...(options.topP !== undefined ? { topP: options.topP } : {}),
+      ...(options.stopSequences && options.stopSequences.length > 0
+        ? { stopSequences: options.stopSequences }
+        : {}),
     };
 
     let loopPromise: Promise<unknown> | undefined;
@@ -2265,6 +2275,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             ? { temperature: params.temperature }
             : {}),
           ...(typeof params?.topP === "number" ? { topP: params.topP } : {}),
+          // An empty list is kept, so a middleware can clear the caller's stop
+          // sequences as well as replace them.
+          ...(Array.isArray(params?.stopSequences)
+            ? { stopSequences: params.stopSequences }
+            : {}),
         };
         loopPromise = this.runStreamLoop({
           maxSteps,
