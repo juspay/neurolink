@@ -5,6 +5,69 @@
  * checks the plain types cannot express.
  */
 import { z } from "zod";
+import {
+  ambientKeyGuardSchema,
+  decideLimitsSchema,
+} from "../catalog/schema.js";
+
+const descriptorSchema = z.strictObject({
+  name: z.string().min(1),
+  aliases: z.array(z.string().min(1)),
+  inferenceKinds: z
+    .array(z.enum(["generate", "stream", "decide", "transcribe"]))
+    .optional(),
+  credentialsKey: z.string().min(1),
+  envVars: z.strictObject({
+    apiKey: z.string().min(1).optional(),
+    fallbacks: z.array(z.string().min(1)).optional(),
+    baseURL: z.string().min(1).optional(),
+    baseURLFallbacks: z.array(z.string().min(1)).optional(),
+    model: z.string().min(1).optional(),
+    modelFallbacks: z.array(z.string().min(1)).optional(),
+    extraRequired: z.array(z.string().min(1)).optional(),
+    extraRequiredFallbacks: z
+      .array(z.union([z.string().min(1), z.array(z.string().min(1))]))
+      .optional(),
+    extraRequiredCredentialFields: z
+      .record(z.string().min(1), z.string().min(1))
+      .optional(),
+    optional: z.boolean().optional(),
+  }),
+  defaultModel: z.string().optional(),
+  defaultModelFrom: z.string().min(1).optional(),
+  toolSupport: z.enum(["native", "prompt-only", "none", "model-dependent"]),
+  localRuntime: z.boolean(),
+  healthCheck: z.enum(["env-only", "models-probe", "live-generate"]),
+  defaultHealthSweepPriority: z.number().int().optional(),
+  excludeFromHealthSweep: z.literal(true).optional(),
+  autoSelectPreference: z.number().int().optional(),
+  setupUrl: z.string().url().optional(),
+  timeouts: z
+    .strictObject({
+      generateMs: z.number().int().positive().optional(),
+      streamMs: z.number().int().positive().optional(),
+      decideMs: z.number().int().positive().optional(),
+      decideMsPerKStateTokens: z.number().int().positive().optional(),
+    })
+    .optional(),
+  decisionLimits: decideLimitsSchema.optional(),
+  decideOrder: z.number().int().optional(),
+  ambientKeyGuard: ambientKeyGuardSchema.optional(),
+  autoSelectPriority: z.number().int().optional(),
+  apiKeyFormat: z.string().min(1).optional(),
+  credentialsResolvedExternally: z.boolean().optional(),
+  hooks: z.array(z.string().regex(/^[a-z0-9-]+\.[A-Za-z]+$/)).optional(),
+  availabilityProbe: z.literal("service").optional(),
+  liveStatusCheck: z.literal(false).optional(),
+  notes: z.record(z.string().min(1), z.string().min(1)).optional(),
+});
+
+const retryPolicySchema = z.strictObject({
+  maxAttempts: z.number().int().positive(),
+  baseDelay: z.number().int().nonnegative(),
+  maxDelay: z.number().int().positive(),
+  multiplier: z.number().positive(),
+});
 
 const errorClass = z.enum([
   "authentication",
@@ -309,6 +372,57 @@ export const providerRulesFileSchema = z.strictObject({
     .optional(),
   outputTokenLimitNotes: z
     .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  descriptors: z
+    .array(descriptorSchema)
+    .refine(
+      (list) =>
+        list.every(
+          (entry) =>
+            (entry.defaultModel === undefined) !==
+            (entry.defaultModelFrom === undefined),
+        ),
+      "each descriptor sets exactly one of defaultModel and defaultModelFrom",
+    )
+    .optional(),
+  descriptorNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
+  traitLists: z
+    .strictObject({
+      costEfficient: z.array(z.string().min(1)).optional(),
+      openWeights: z.array(z.string().min(1)).optional(),
+      noTextOutput: z.array(z.string().min(1)).optional(),
+    })
+    .optional(),
+  retryPolicies: z
+    .strictObject({
+      tables: z.record(z.string().regex(/^[A-Z][A-Z_]*$/), retryPolicySchema),
+      default: retryPolicySchema,
+      providerTables: z.record(z.string().regex(/^[a-z]+$/), z.string()),
+    })
+    .refine(
+      (policies) =>
+        Object.values(policies.providerTables).every(
+          (name) => name in policies.tables,
+        ),
+      "every providerTables entry must name a table",
+    )
+    .optional(),
+  retryPolicyNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
+  credentialChecks: z
+    .record(
+      z.string().min(1),
+      z.enum([
+        "aws",
+        "vertex",
+        "openai",
+        "anthropic",
+        "azure",
+        "google-ai",
+        "huggingface",
+        "mistral",
+        "none",
+      ]),
+    )
     .optional(),
   modelTokenLimits: z
     .record(

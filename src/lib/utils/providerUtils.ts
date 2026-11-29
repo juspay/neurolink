@@ -9,7 +9,6 @@ import type {
   EnvVarValidationResult,
 } from "../types/index.js";
 
-import { AIProviderName } from "../constants/enums.js";
 import { ProviderHealthChecker } from "./providerHealth.js";
 import {
   API_KEY_FORMATS,
@@ -17,7 +16,7 @@ import {
   PROJECT_ID_FORMAT,
   satisfiesFallbacks,
 } from "./providerConfig.js";
-import { DEFAULT_OLLAMA_MODEL } from "../providers/ollama/constants.js";
+import { getProviderRules } from "../providers/rules/registry.js";
 import { ProviderFactory } from "../factories/providerFactory.js";
 import { PROVIDER_DESCRIPTORS } from "../factories/providerDescriptors.js";
 
@@ -110,26 +109,19 @@ export async function getBestProvider(
  * @returns True if the provider is available and authenticated.
  */
 async function isProviderAvailable(providerName: string): Promise<boolean> {
-  if (!hasProviderEnvVars(providerName) && providerName !== "ollama") {
+  const descriptor = ProviderFactory.getDescriptor(providerName);
+  if (descriptor?.availabilityProbe === "service") {
+    const modelVar = descriptor.envVars.model;
+    const availability =
+      await ProviderHealthChecker.checkFallbackProviderAvailability(
+        descriptor.name,
+        (modelVar ? process.env[modelVar] : undefined) ||
+          descriptor.defaultModel,
+      );
+    return availability.available;
+  }
+  if (!hasProviderEnvVars(providerName)) {
     return false;
-  }
-
-  if (providerName === "litellm") {
-    const availability =
-      await ProviderHealthChecker.checkFallbackProviderAvailability(
-        AIProviderName.LITELLM,
-        process.env.LITELLM_MODEL || "openai/gpt-4o-mini",
-      );
-    return availability.available;
-  }
-
-  if (providerName === "ollama") {
-    const availability =
-      await ProviderHealthChecker.checkFallbackProviderAvailability(
-        AIProviderName.OLLAMA,
-        process.env.OLLAMA_MODEL || DEFAULT_OLLAMA_MODEL,
-      );
-    return availability.available;
   }
 
   try {
@@ -144,6 +136,10 @@ async function isProviderAvailable(providerName: string): Promise<boolean> {
     return false;
   }
 }
+
+/** Provider spelling to its credential check, from credentials.json. */
+const CREDENTIAL_CHECKS: Record<string, string> =
+  getProviderRules("credentials").credentialChecks ?? {};
 
 /**
  * Validate environment variable values for a provider
@@ -161,65 +157,18 @@ export function validateProviderEnvVars(
     warnings: [],
   };
 
-  switch (provider.toLowerCase()) {
-    case "bedrock":
-    case "amazon":
-    case "aws":
-      validateAwsCredentials(result);
-      break;
-
-    case "vertex":
-    case "googlevertex":
-    case "google":
-    case "gemini":
-      validateVertexCredentials(result);
-      break;
-
-    case "openai":
-    case "gpt":
-      validateOpenAICredentials(result);
-      break;
-
-    case "anthropic":
-    case "claude":
-      validateAnthropicCredentials(result);
-      break;
-
-    case "azure":
-    case "azureopenai":
-      validateAzureCredentials(result);
-      break;
-
-    case "google-ai":
-    case "google-studio":
-      validateGoogleAICredentials(result);
-      break;
-
-    case "huggingface":
-    case "hugging-face":
-    case "hf":
-      validateHuggingFaceCredentials(result);
-      break;
-
-    case "mistral":
-    case "mistral-ai":
-    case "mistralai":
-      validateMistralCredentials(result);
-      break;
-
-    case "ollama":
-    case "local":
-    case "local-ollama":
-      // Ollama doesn't require environment variables
-      break;
-
-    case "litellm":
-      // LiteLLM validation can be added if needed
-      break;
-
-    default:
-      result.isValid = false;
-      result.warnings.push(`Unknown provider: ${provider}`);
+  const spelling = provider.toLowerCase();
+  // Own keys only: a spelling such as "constructor" is not a provider.
+  const check = Object.hasOwn(CREDENTIAL_CHECKS, spelling)
+    ? CREDENTIAL_CHECKS[spelling]
+    : undefined;
+  if (check === undefined) {
+    result.isValid = false;
+    result.warnings.push(`Unknown provider: ${provider}`);
+  } else if (check !== "none") {
+    (Object.hasOwn(CREDENTIAL_VALIDATORS, check)
+      ? CREDENTIAL_VALIDATORS[check]
+      : undefined)?.(result);
   }
 
   result.isValid =
@@ -472,3 +421,18 @@ export function isValidProvider(provider: string): boolean {
 export function isProviderError(error: unknown): error is ProviderErrorLike {
   return error instanceof Error && "provider" in error;
 }
+
+/** The code behind each credentials.json `credentialChecks` name. */
+const CREDENTIAL_VALIDATORS: Record<
+  string,
+  (result: EnvVarValidationResult) => void
+> = {
+  aws: validateAwsCredentials,
+  vertex: validateVertexCredentials,
+  openai: validateOpenAICredentials,
+  anthropic: validateAnthropicCredentials,
+  azure: validateAzureCredentials,
+  "google-ai": validateGoogleAICredentials,
+  huggingface: validateHuggingFaceCredentials,
+  mistral: validateMistralCredentials,
+};

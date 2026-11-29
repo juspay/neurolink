@@ -247,6 +247,8 @@ import { AnthropicThreadStore } from "./providers/anthropic/threads.js";
 import { AIProviderFactory } from "./core/factory.js";
 import {
   describeDecisionProviderKeys,
+  descriptorHasHook,
+  findBuiltInDescriptor,
   PROVIDER_ALIAS_INDEX,
   PROVIDER_DESCRIPTORS_BY_NAME,
   resolveDefaultDecisionProvider,
@@ -4140,7 +4142,10 @@ Current user's request: ${currentInput}`;
       // Validate that the routed provider is available and configured
       const isProviderAvailable = await this.hasProviderEnvVars(route.provider);
 
-      if (!isProviderAvailable && route.provider !== "ollama") {
+      if (
+        !isProviderAvailable &&
+        !descriptorHasHook(route.provider, "ollama.serviceDiagnostic")
+      ) {
         logger.debug("Orchestration provider validation failed", {
           taskType: classification.type,
           routedProvider: route.provider,
@@ -4152,7 +4157,7 @@ Current user's request: ${currentInput}`;
       }
 
       // For Ollama, check if service is running and model is available
-      if (route.provider === "ollama") {
+      if (descriptorHasHook(route.provider, "ollama.serviceDiagnostic")) {
         let ollamaAttempt: OllamaDiagnosticPermit | undefined;
         let ollamaOutcome: OllamaDiagnosticOutcome = "not-run";
         try {
@@ -4310,7 +4315,10 @@ Current user's request: ${currentInput}`;
       // Validate that the routed provider is available and configured
       const isProviderAvailable = await this.hasProviderEnvVars(route.provider);
 
-      if (!isProviderAvailable && route.provider !== "ollama") {
+      if (
+        !isProviderAvailable &&
+        !descriptorHasHook(route.provider, "ollama.serviceDiagnostic")
+      ) {
         logger.debug("Stream orchestration provider validation failed", {
           taskType: classification.type,
           routedProvider: route.provider,
@@ -4322,7 +4330,7 @@ Current user's request: ${currentInput}`;
       }
 
       // For Ollama, check if service is running and model is available
-      if (route.provider === "ollama") {
+      if (descriptorHasHook(route.provider, "ollama.serviceDiagnostic")) {
         let ollamaAttempt: OllamaDiagnosticPermit | undefined;
         let ollamaOutcome: OllamaDiagnosticOutcome = "not-run";
         try {
@@ -12771,8 +12779,7 @@ Current user's request: ${currentInput}`;
     options: StreamOptions,
   ): Promise<void> {
     if (
-      (options.provider === "ollama" ||
-        options.provider?.toLowerCase().includes("ollama")) &&
+      descriptorHasHook(options.provider, "ollama.streamToolGate") &&
       !options.disableTools
     ) {
       const { ModelConfigurationManager } =
@@ -17436,7 +17443,10 @@ Current user's request: ${currentInput}`;
           // Check if provider has required environment variables
           const hasEnvVars = await this.hasProviderEnvVars(providerName);
 
-          if (!hasEnvVars && providerName !== "ollama") {
+          if (
+            !hasEnvVars &&
+            !descriptorHasHook(providerName, "ollama.serviceDiagnostic")
+          ) {
             return {
               provider: providerName,
               status: "not-configured" as const,
@@ -17450,7 +17460,7 @@ Current user's request: ${currentInput}`;
           // These probes are billable generate() calls signed with ambient AWS
           // credentials, against models the account may not be allowed to
           // call, so they are never made here.
-          if (providerName === "bedrock" || providerName === "sagemaker") {
+          if (findBuiltInDescriptor(providerName)?.liveStatusCheck === false) {
             return {
               provider: providerName,
               status: "not-configured" as const,
@@ -17462,7 +17472,7 @@ Current user's request: ${currentInput}`;
           }
 
           // Special handling for Ollama
-          if (providerName === "ollama") {
+          if (descriptorHasHook(providerName, "ollama.serviceDiagnostic")) {
             let ollamaAttempt: OllamaDiagnosticPermit | undefined;
             let ollamaOutcome: OllamaDiagnosticOutcome = "not-run";
             try {

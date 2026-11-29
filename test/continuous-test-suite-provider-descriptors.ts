@@ -469,6 +469,14 @@ async function runDescriptorTests(
       rejectShape: `pk-${alnum.repeat(4)}`,
     },
     {
+      provider: "openai",
+      // Project keys, the default since 2024: "sk-proj-" and a body that
+      // contains "-" and "_".
+      accept: `sk-proj-${mixedWithSeparators.repeat(8)}`,
+      // Real-world mix-up: an Anthropic key, which also starts with "sk-".
+      rejectShape: anthropicAccept,
+    },
+    {
       provider: "anthropic",
       accept: anthropicAccept,
       // Real-world mix-up: an OpenAI-shaped "sk-..." key missing the

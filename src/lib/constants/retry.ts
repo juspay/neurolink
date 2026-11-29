@@ -1,3 +1,5 @@
+import { getProviderRules } from "../providers/rules/registry.js";
+import type { ProviderRetryTables } from "../types/index.js";
 /**
  * Retry and Circuit Breaker Constants for NeuroLink
  *
@@ -109,55 +111,15 @@ export const CIRCUIT_BREAKER = {
  * Provider-specific retry configuration
  * Different providers may need different retry strategies
  */
-export const PROVIDER_RETRY = {
-  /** OpenAI retry configuration */
-  OPENAI: {
-    maxAttempts: RETRY_ATTEMPTS.DEFAULT,
-    baseDelay: RETRY_DELAYS.BASE_MS,
-    maxDelay: RETRY_DELAYS.MAX_MS,
-    multiplier: BACKOFF_CONFIG.MULTIPLIER,
-  },
+const RETRY_POLICIES = (() => {
+  const policies = getProviderRules("retry").retryPolicies;
+  if (policies === undefined) {
+    throw new Error('Provider rules file "retry.json" has no retryPolicies');
+  }
+  return policies;
+})();
 
-  /** Anthropic retry configuration */
-  ANTHROPIC: {
-    maxAttempts: RETRY_ATTEMPTS.DEFAULT,
-    baseDelay: RETRY_DELAYS.BASE_MS,
-    maxDelay: RETRY_DELAYS.MAX_MS,
-    multiplier: BACKOFF_CONFIG.CONSERVATIVE_MULTIPLIER, // More conservative
-  },
-
-  /** Google (Vertex/Google AI) retry configuration */
-  GOOGLE: {
-    maxAttempts: RETRY_ATTEMPTS.NETWORK,
-    baseDelay: RETRY_DELAYS.NETWORK_BASE_MS,
-    maxDelay: RETRY_DELAYS.MAX_MS,
-    multiplier: BACKOFF_CONFIG.MULTIPLIER,
-  },
-
-  /** AWS Bedrock retry configuration */
-  BEDROCK: {
-    maxAttempts: RETRY_ATTEMPTS.CRITICAL,
-    baseDelay: RETRY_DELAYS.BASE_MS,
-    maxDelay: RETRY_DELAYS.MAX_MS,
-    multiplier: BACKOFF_CONFIG.CONSERVATIVE_MULTIPLIER,
-  },
-
-  /** Azure OpenAI retry configuration */
-  AZURE: {
-    maxAttempts: RETRY_ATTEMPTS.DEFAULT,
-    baseDelay: RETRY_DELAYS.BASE_MS,
-    maxDelay: RETRY_DELAYS.MAX_MS,
-    multiplier: BACKOFF_CONFIG.MULTIPLIER,
-  },
-
-  /** Ollama retry configuration (local service) */
-  OLLAMA: {
-    maxAttempts: RETRY_ATTEMPTS.QUICK,
-    baseDelay: RETRY_DELAYS.QUICK_MS,
-    maxDelay: 5000, // 5s max for local service
-    multiplier: BACKOFF_CONFIG.CONSERVATIVE_MULTIPLIER,
-  },
-} as const;
+export const PROVIDER_RETRY = RETRY_POLICIES.tables as ProviderRetryTables;
 
 /**
  * Operation-specific retry configuration
@@ -294,28 +256,11 @@ export const RetryUtils = {
   getProviderRetryConfig: (provider: string) => {
     const normalizedProvider = provider.toLowerCase().replace(/[-_]/g, "");
 
-    switch (normalizedProvider) {
-      case "openai":
-        return PROVIDER_RETRY.OPENAI;
-      case "anthropic":
-        return PROVIDER_RETRY.ANTHROPIC;
-      case "googleai":
-      case "vertex":
-        return PROVIDER_RETRY.GOOGLE;
-      case "bedrock":
-        return PROVIDER_RETRY.BEDROCK;
-      case "azure":
-        return PROVIDER_RETRY.AZURE;
-      case "ollama":
-        return PROVIDER_RETRY.OLLAMA;
-      default:
-        return {
-          maxAttempts: RETRY_ATTEMPTS.DEFAULT,
-          baseDelay: RETRY_DELAYS.BASE_MS,
-          maxDelay: RETRY_DELAYS.MAX_MS,
-          multiplier: BACKOFF_CONFIG.MULTIPLIER,
-        };
-    }
+    const table = RETRY_POLICIES.providerTables[normalizedProvider];
+    return (
+      (table === undefined ? undefined : RETRY_POLICIES.tables[table]) ??
+      RETRY_POLICIES.default
+    );
   },
 } as const;
 

@@ -307,3 +307,27 @@ vars required at all; LiteLLM is a documented zero-config local proxy.
 for these providers and defers to `checkProviderSpecificConfig()`'s
 dedicated per-provider check instead of deriving a flat AND-list from
 `envVars`.
+
+---
+
+### hooks?
+
+> `optional` **hooks?**: readonly `string`[]
+
+Named code hooks this provider uses, as `<provider>.<hook>`.
+
+---
+
+### availabilityProbe?
+
+> `optional` **availabilityProbe?**: `"service"`
+
+"service": availability is asked of the running service, not read from environment variables.
+
+---
+
+### liveStatusCheck?
+
+> `optional` **liveStatusCheck?**: `false`
+
+false: never make a live status probe for this provider.

@@ -77,6 +77,14 @@ import {
 } from "../dist/constants/contextWindows.js";
 import { classifyWithProviderRules } from "../dist/providers/rules/errorRules.js";
 import { TimeoutError } from "../dist/utils/timeout.js";
+import {
+  descriptorHasHook,
+  findBuiltInDescriptor,
+  PROVIDER_DESCRIPTORS,
+} from "../dist/factories/providerDescriptors.js";
+import { PROVIDER_RETRY, RetryUtils } from "../dist/constants/retry.js";
+import { validateProviderEnvVars } from "../dist/utils/providerUtils.js";
+import { aiCoreServer } from "../dist/mcp/servers/aiProviders/aiCoreServer.js";
 import { getFamilyDefaultModel } from "../dist/providers/rules/fallbackModel.js";
 import {
   MODEL_TOKEN_LIMITS,
@@ -1781,6 +1789,195 @@ await test("a Vertex image count with no model is checked against vision.json's 
   assert(
     threw,
     "a Vertex call with no model and too many images passed validation",
+  );
+});
+
+await test("hand-written provider descriptors come from descriptors.json", async () => {
+  const entries = getProviderRules("descriptors").descriptors;
+  if (entries === undefined) {
+    throw new HardFail("descriptors.json has no descriptors");
+  }
+  const built = PROVIDER_DESCRIPTORS.slice(0, entries.length);
+  assert(
+    JSON.stringify(built.map((d) => d.name)) ===
+      JSON.stringify(entries.map((e) => e.name)),
+    "PROVIDER_DESCRIPTORS does not start with descriptors.json's entries in order",
+  );
+  const formats = getProviderRules("credentials").apiKeyFormats ?? {};
+  for (const [i, entry] of entries.entries()) {
+    const descriptor = built[i];
+    assert(
+      entry.apiKeyFormat === undefined ||
+        descriptor.apiKeyFormatPattern?.source === formats[entry.apiKeyFormat],
+      `${entry.name}: apiKeyFormat does not resolve to credentials.json's pattern`,
+    );
+    assert(
+      JSON.stringify(descriptor.envVars) === JSON.stringify(entry.envVars) &&
+        descriptor.localRuntime === entry.localRuntime,
+      `${entry.name}: the runtime descriptor differs from descriptors.json`,
+    );
+  }
+  assert(
+    descriptorHasHook("ollama", "ollama.serviceDiagnostic") &&
+      descriptorHasHook("local", "ollama.serviceDiagnostic") &&
+      !descriptorHasHook("lm-studio", "ollama.serviceDiagnostic"),
+    "hooks are not read from descriptors.json by name and alias",
+  );
+  assert(
+    findBuiltInDescriptor("bedrock")?.liveStatusCheck === false &&
+      findBuiltInDescriptor("openai")?.liveStatusCheck === undefined,
+    "liveStatusCheck is not read from descriptors.json",
+  );
+  // Every timeout the descriptor type declares is accepted by the rules schema.
+  const withPerKTimeout = {
+    ...getProviderRules("descriptors"),
+    descriptors: [
+      {
+        ...entries[0],
+        timeouts: { ...entries[0].timeouts, decideMsPerKStateTokens: 150 },
+      },
+    ],
+  };
+  assert(
+    providerRulesFileSchema.safeParse(withPerKTimeout).success,
+    "descriptors.json rejects timeouts.decideMsPerKStateTokens",
+  );
+  const shared = [
+    "src/lib/neurolink.ts",
+    "src/lib/utils/providerUtils.ts",
+    "src/lib/models/modelRegistry.ts",
+    "src/lib/action/actionInputs.ts",
+    "src/lib/constants/retry.ts",
+    "src/lib/mcp/servers/aiProviders/aiCoreServer.ts",
+    "src/lib/factories/providerDescriptors.ts",
+  ];
+  const nameCheck =
+    /(===|!==)\s*"(ollama|bedrock|sagemaker|litellm|lm-studio|llamacpp|openai|anthropic|vertex|google-ai|googleai|azure|mistral|huggingface)"|case "(ollama|bedrock|openai|anthropic|vertex|googleai|azure|gemini|google-ai|huggingface|mistral|litellm)":/;
+  const offenders = shared.filter((file) => nameCheck.test(codeOf(file)));
+  assert(
+    offenders.length === 0,
+    `provider traits belong in descriptors.json; a provider-name check is back in: ${offenders.join(", ")}`,
+  );
+  const both = {
+    ...getProviderRules("descriptors"),
+    descriptors: [
+      { ...entries[0], defaultModel: "x", defaultModelFrom: "ollama" },
+    ],
+  };
+  assert(
+    !providerRulesFileSchema.safeParse(both).success,
+    "a descriptor with both defaultModel and defaultModelFrom passed the schema",
+  );
+});
+
+await test("retry policies come from retry.json", async () => {
+  const policies = getProviderRules("retry").retryPolicies;
+  if (policies === undefined) {
+    throw new HardFail("retry.json has no retryPolicies");
+  }
+  assert(
+    JSON.stringify(PROVIDER_RETRY) === JSON.stringify(policies.tables),
+    "PROVIDER_RETRY differs from retry.json",
+  );
+  for (const [provider, table] of Object.entries(policies.providerTables)) {
+    assert(
+      JSON.stringify(RetryUtils.getProviderRetryConfig(provider)) ===
+        JSON.stringify(policies.tables[table]),
+      `${provider}: the retry policy is not retry.json's ${table}`,
+    );
+  }
+  assert(
+    JSON.stringify(RetryUtils.getProviderRetryConfig("no-such-provider")) ===
+      JSON.stringify(policies.default),
+    "an unknown provider does not get retry.json's default",
+  );
+});
+
+await test("credential checks come from credentials.json", async () => {
+  const checks = getProviderRules("credentials").credentialChecks;
+  if (checks === undefined) {
+    throw new HardFail("credentials.json has no credentialChecks");
+  }
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (/API_KEY|AWS_|AZURE|GOOGLE|VERTEX|HF_TOKEN/.test(key)) {
+      delete process.env[key];
+    }
+  }
+  try {
+    for (const [spelling, check] of Object.entries(checks)) {
+      const result = validateProviderEnvVars(spelling);
+      if (check === "none") {
+        assert(
+          result.isValid && result.missingVars.length === 0,
+          `${spelling}: a "none" check still reported missing variables`,
+        );
+      } else {
+        assert(
+          !result.isValid && result.missingVars.length > 0,
+          `${spelling}: the ${check} check did not run`,
+        );
+      }
+    }
+    assert(
+      validateProviderEnvVars("no-such-provider").warnings.some((w) =>
+        w.startsWith("Unknown provider"),
+      ),
+      "a spelling missing from credentialChecks is not reported as unknown",
+    );
+    for (const inherited of ["constructor", "toString", "__proto__"]) {
+      const result = validateProviderEnvVars(inherited);
+      assert(
+        result.warnings.some((w) => w.startsWith("Unknown provider")),
+        `"${inherited}" was treated as a provider spelling`,
+      );
+    }
+  } finally {
+    Object.assign(process.env, saved);
+  }
+});
+
+await test("the MCP provider report derives capabilities from provider data", async () => {
+  const tool = aiCoreServer.tools["check-provider-status"];
+  const report = async (provider: string) => {
+    const result = (await tool.execute(
+      { provider, includeCapabilities: true },
+      {},
+    )) as {
+      data?: { providers?: Array<{ capabilities?: Record<string, unknown> }> };
+    };
+    return result.data?.providers?.[0]?.capabilities ?? {};
+  };
+  const ollama = await report("ollama");
+  const anthropic = await report("anthropic");
+  assert(
+    ollama.localExecution === true &&
+      ollama.openSource === true &&
+      ollama.streaming === true,
+    "the ollama report does not follow its descriptor and descriptors.json labels",
+  );
+  assert(
+    anthropic.multimodal === true &&
+      anthropic.maxTokens === TokenUtils.getProviderTokenLimit("anthropic"),
+    "the anthropic report does not follow vision.json and limits.json",
+  );
+  const alias = await report("local");
+  assert(
+    JSON.stringify(alias) === JSON.stringify(ollama),
+    "an alias does not report the same capabilities as its provider",
+  );
+  for (const provider of ["voyage", "jina", "stability"]) {
+    assert(
+      (await report(provider)).streaming === false,
+      `${provider} returns no text, but is reported as streaming`,
+    );
+  }
+  const unknown = await report("no-such-provider");
+  assert(
+    unknown.streaming === false &&
+      unknown.multimodal === false &&
+      unknown.localExecution === false,
+    "an unknown provider is reported with capabilities",
   );
 });
 

@@ -8,6 +8,7 @@ import azureRules from "./azure.json" with { type: "json" };
 import bedrockRules from "./bedrock.json" with { type: "json" };
 import cohereRules from "./cohere.json" with { type: "json" };
 import credentialsRules from "./credentials.json" with { type: "json" };
+import descriptorsRules from "./descriptors.json" with { type: "json" };
 import geminiRules from "./gemini.json" with { type: "json" };
 import googleAiRules from "./google-ai.json" with { type: "json" };
 import limitsRules from "./limits.json" with { type: "json" };
@@ -22,6 +23,7 @@ import openaiChatRules from "./openai-chat.json" with { type: "json" };
 import openaiCompatibleRules from "./openai-compatible.json" with { type: "json" };
 import openrouterRules from "./openrouter.json" with { type: "json" };
 import proxyRules from "./proxy.json" with { type: "json" };
+import retryRules from "./retry.json" with { type: "json" };
 import sagemakerRules from "./sagemaker.json" with { type: "json" };
 import structuredOutputRules from "./structured-output.json" with { type: "json" };
 import usageRules from "./usage.json" with { type: "json" };
@@ -38,6 +40,7 @@ const RULES_FILES = [
   bedrockRules,
   cohereRules,
   credentialsRules,
+  descriptorsRules,
   geminiRules,
   googleAiRules,
   limitsRules,
@@ -52,6 +55,7 @@ const RULES_FILES = [
   openaiCompatibleRules,
   openrouterRules,
   proxyRules,
+  retryRules,
   sagemakerRules,
   structuredOutputRules,
   usageRules,

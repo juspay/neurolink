@@ -16,6 +16,7 @@ import type {
 import { AIProviderName } from "../constants/enums.js";
 import { ErrorFactory } from "../utils/errorHandling.js";
 import { DEFAULT_NEUROLINK_CLI_VERSION } from "./cliVersion.js";
+import { findBuiltInDescriptor } from "../factories/providerDescriptors.js";
 
 const PROVIDER_KEY_MAP: ProviderKeyMap = {
   [AIProviderName.OPENAI]: ["openaiApiKey"],
@@ -109,8 +110,11 @@ export function validateProviderKey(
   awsConfig?: Partial<ActionAWSConfig>,
   googleConfig?: Partial<ActionGoogleCloudConfig>,
 ): boolean {
-  // These providers don't require API keys
-  if (provider === "auto" || provider === "ollama") {
+  // Auto mode and local runtimes need no API keys
+  if (
+    provider === "auto" ||
+    findBuiltInDescriptor(provider)?.localRuntime === true
+  ) {
     return true;
   }
 
