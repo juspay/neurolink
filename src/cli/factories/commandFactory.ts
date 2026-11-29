@@ -6198,7 +6198,7 @@ export class CLICommandFactory {
         "                    return 0\n" +
         "                    ;;\n" +
         "                --model|-m)\n" +
-        '                    COMPREPLY=( $(compgen -W "gemini-2.5-pro gemini-2.5-flash gpt-4o gpt-4o-mini claude-3-5-sonnet" -- ${cur}) )\n' +
+        '                    COMPREPLY=( $(compgen -W "gemini-2.5-pro gemini-2.5-flash gpt-4o gpt-4o-mini claude-sonnet-5-5" -- ${cur}) )\n' +
         "                    return 0\n" +
         "                    ;;\n" +
         "                *)\n" +

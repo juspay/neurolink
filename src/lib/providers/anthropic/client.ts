@@ -17,7 +17,6 @@ import {
 } from "../../auth/anthropicOAuth.js";
 import {
   type AIProviderName,
-  AnthropicModels,
   TOKEN_EXPIRY_BUFFER_MS,
 } from "../../constants/enums.js";
 import { BaseProvider } from "../../core/baseProvider.js";
@@ -149,6 +148,8 @@ import {
   fileToAnthropicBlock,
 } from "../anthropicImageBlocks.js";
 import {
+  claudeThinkingIsOn,
+  fitClaudeThinkingToModel,
   modelSupportsForcedToolChoice,
   resolveSamplingParams,
 } from "../../models/modelRegistry.js";
@@ -170,6 +171,7 @@ import {
 import { FINAL_RESULT_TOOL_NAME } from "../rules/finalResultTool.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
+import { getDefaultModel } from "../rules/fallbackModel.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
 import { toolDeclaration, toWireParams } from "../rules/requestFields.js";
 import { asAnthropicTool } from "./wireTool.js";
@@ -192,7 +194,7 @@ const getAnthropicApiKey = (): string => {
 };
 
 const getDefaultAnthropicModel = (): string => {
-  return getProviderModel("ANTHROPIC_MODEL", AnthropicModels.CLAUDE_SONNET_4_6);
+  return getProviderModel("ANTHROPIC_MODEL", getDefaultModel("anthropic"));
 };
 
 /**
@@ -1814,18 +1816,23 @@ export class AnthropicProvider extends BaseProvider {
           modelId,
           options.maxOutputTokens,
         );
-        const thinking = fitThinkingToRequest(
-          options.providerOptions?.anthropic?.thinking as
-            | AnthropicThinkingParam
-            | undefined,
-          toolChoice,
-          maxTokens,
-          messages,
+        // Fitted to the request first (budget, forced tool_choice, tool
+        // turns), then to the model: Claude 5 takes only adaptive thinking.
+        const thinking = fitClaudeThinkingToModel(
+          modelId,
+          fitThinkingToRequest(
+            options.providerOptions?.anthropic?.thinking as
+              | AnthropicThinkingParam
+              | undefined,
+            toolChoice,
+            maxTokens,
+            messages,
+          ),
         );
         // `disabled` is sent so a model that thinks by default (claude-sonnet-5
         // does, unasked) is told not to, but it fixes nothing about sampling: only a
         // block that turns thinking ON makes Anthropic reject temperature.
-        const thinkingOn = thinking?.type === "enabled";
+        const thinkingOn = claudeThinkingIsOn(thinking);
 
         // Close the stable prefix with a breakpoint on the last tool. The
         // stream path does the same, just before its own marker count.
@@ -2906,14 +2913,17 @@ export class AnthropicProvider extends BaseProvider {
           "anthropic.executeStream",
         );
         const maxTokens = resolveClaudeMaxTokens(modelId, options.maxTokens);
-        const thinking = fitThinkingToRequest(
-          requestedThinking,
-          anthropicToolChoice,
-          maxTokens,
-          conversation,
+        const thinking = fitClaudeThinkingToModel(
+          modelId,
+          fitThinkingToRequest(
+            requestedThinking,
+            anthropicToolChoice,
+            maxTokens,
+            conversation,
+          ),
         );
         // See the generate path: `disabled` is sent, but only ON constrains sampling.
-        const thinkingOn = thinking?.type === "enabled";
+        const thinkingOn = claudeThinkingIsOn(thinking);
         if (thinkingOn && streamSamplingParams.temperature !== undefined) {
           logger.debug(
             "[anthropic] extended thinking is enabled, so temperature is omitted on the stream path — Anthropic rejects any temperature but 1 while thinking is set",

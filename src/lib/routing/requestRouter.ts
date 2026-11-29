@@ -28,6 +28,7 @@ import type {
   RequestRouterDecision,
   RouterInputContext,
 } from "../types/index.js";
+import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 
 /** Token threshold above which we treat a request as "large". */
 const DEFAULT_LARGE_TOKEN_THRESHOLD = 32_000;
@@ -44,7 +45,7 @@ const DEFAULT_VISION_TIER: ModelTierEntry = {
 
 const DEFAULT_LARGE_TIER: ModelTierEntry = {
   provider: "anthropic",
-  model: "claude-sonnet-4-5",
+  model: getDefaultModel("anthropic"),
 };
 
 const DEFAULT_SMALL_TIER: ModelTierEntry = {

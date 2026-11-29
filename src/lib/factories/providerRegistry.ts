@@ -14,7 +14,6 @@ import {
   AIProviderName,
   GoogleAIModels,
   OpenAIModels,
-  AnthropicModels,
   VertexModels,
   LiteLLMModels,
   NvidiaNimModels,
@@ -203,7 +202,7 @@ export class ProviderRegistry {
             anthropicCreds,
           );
         },
-        AnthropicModels.CLAUDE_SONNET_4_6,
+        getDefaultModel("anthropic"),
         ["claude", "anthropic"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.ANTHROPIC),
       );

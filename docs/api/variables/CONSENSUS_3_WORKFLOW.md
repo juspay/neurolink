@@ -13,7 +13,7 @@ Consensus-3 Workflow Configuration
 Uses 3 high-quality models in parallel:
 
 - GPT-4o (OpenAI) - Strong reasoning
-- Claude Sonnet 4.6 (Anthropic) - Thoughtful analysis
+- Claude Sonnet (Anthropic) - Thoughtful analysis
 - Gemini 3.8 Flash (Google) - Fast and capable
 
 Judge: GPT-4o evaluates on accuracy, clarity, and completeness

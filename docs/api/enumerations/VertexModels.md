@@ -10,6 +10,12 @@ Supported Models for Google Vertex AI
 
 ## Enumeration Members
 
+### CLAUDE_SONNET_5_5
+
+> **CLAUDE_SONNET_5_5**: `"claude-sonnet-5-5"`
+
+---
+
 ### CLAUDE_4_6_OPUS
 
 > **CLAUDE_4_6_OPUS**: `"claude-opus-4-6"`

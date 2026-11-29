@@ -2242,7 +2242,7 @@ await runSuite(async () => {
       // it is built from, not a live roster check.
       const known = new Set([
         "google/gemini-2.5-flash",
-        "anthropic/claude-sonnet-4.6",
+        "anthropic/claude-sonnet-5.5",
         "openai/gpt-4o",
         "meta-llama/llama-3.1-70b-instruct",
       ]);

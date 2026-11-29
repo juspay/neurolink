@@ -79,21 +79,21 @@ NeuroLink supports many AI providers. Configure each by providing the required c
 
 ### Provider Quick Reference
 
-| Provider          | Required Inputs                                                    | Example Models                             |
-| ----------------- | ------------------------------------------------------------------ | ------------------------------------------ |
-| OpenAI            | `openai_api_key`                                                   | gpt-4o, gpt-4o-mini, o1                    |
-| Anthropic         | `anthropic_api_key`                                                | claude-sonnet-4-20250514, claude-3-5-haiku |
-| Google AI Studio  | `google_ai_api_key`                                                | gemini-2.5-pro, gemini-2.5-flash           |
-| Vertex AI         | `google_vertex_project`, `google_application_credentials`          | gemini-\*, claude-\*                       |
-| Amazon Bedrock    | `aws_access_key_id`, `aws_secret_access_key`                       | claude-\*, titan-\*, nova-\*               |
-| Azure OpenAI      | `azure_openai_api_key`, `azure_openai_endpoint`                    | gpt-4o, gpt-4-turbo                        |
-| Mistral           | `mistral_api_key`                                                  | mistral-large, mistral-small               |
-| Hugging Face      | `huggingface_api_key`                                              | Various open models                        |
-| OpenRouter        | `openrouter_api_key`                                               | 300+ models                                |
-| LiteLLM           | `litellm_api_key`, `litellm_base_url`                              | Proxy to 100+ models                       |
-| Ollama            | -                                                                  | Local models                               |
-| SageMaker         | `aws_access_key_id`, `aws_secret_access_key`, `sagemaker_endpoint` | Custom endpoints                           |
-| OpenAI-Compatible | `openai_compatible_api_key`, `openai_compatible_base_url`          | vLLM, custom APIs                          |
+| Provider          | Required Inputs                                                    | Example Models                      |
+| ----------------- | ------------------------------------------------------------------ | ----------------------------------- |
+| OpenAI            | `openai_api_key`                                                   | gpt-4o, gpt-4o-mini, o1             |
+| Anthropic         | `anthropic_api_key`                                                | claude-sonnet-5-5, claude-haiku-5-5 |
+| Google AI Studio  | `google_ai_api_key`                                                | gemini-2.5-pro, gemini-2.5-flash    |
+| Vertex AI         | `google_vertex_project`, `google_application_credentials`          | gemini-\*, claude-\*                |
+| Amazon Bedrock    | `aws_access_key_id`, `aws_secret_access_key`                       | claude-\*, titan-\*, nova-\*        |
+| Azure OpenAI      | `azure_openai_api_key`, `azure_openai_endpoint`                    | gpt-4o, gpt-4-turbo                 |
+| Mistral           | `mistral_api_key`                                                  | mistral-large, mistral-small        |
+| Hugging Face      | `huggingface_api_key`                                              | Various open models                 |
+| OpenRouter        | `openrouter_api_key`                                               | 300+ models                         |
+| LiteLLM           | `litellm_api_key`, `litellm_base_url`                              | Proxy to 100+ models                |
+| Ollama            | -                                                                  | Local models                        |
+| SageMaker         | `aws_access_key_id`, `aws_secret_access_key`, `sagemaker_endpoint` | Custom endpoints                    |
+| OpenAI-Compatible | `openai_compatible_api_key`, `openai_compatible_base_url`          | vLLM, custom APIs                   |
 
 ---
 
@@ -128,7 +128,7 @@ NeuroLink supports many AI providers. Configure each by providing the required c
   with:
     anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
     provider: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-5-5
     prompt: "Your prompt here"
 ```
 
@@ -138,9 +138,9 @@ NeuroLink supports many AI providers. Configure each by providing the required c
 
 **Available Models:**
 
-- `claude-sonnet-4-20250514` - Best overall performance
-- `claude-3-5-haiku` - Fast and efficient
-- `claude-opus-4-20250514` - Maximum capability
+- `claude-sonnet-5-5` - Best overall performance (the default)
+- `claude-haiku-5-5` - Fast and efficient
+- `claude-opus-5-5` - Maximum capability
 
 **Extended Thinking Support:** Anthropic models support extended thinking for deep reasoning tasks.
 
@@ -329,7 +329,7 @@ jobs:
   with:
     openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
     provider: openrouter
-    model: anthropic/claude-3-5-sonnet
+    model: anthropic/claude-sonnet-5.5
     prompt: "Your prompt here"
 ```
 
@@ -542,7 +542,7 @@ The action provides the following outputs for use in subsequent steps:
 | `response`          | AI response text content                     | `"Here is the review..."`            |
 | `response_json`     | Full JSON response including metadata        | `{"content": "...", "model": "..."}` |
 | `provider`          | Provider that was used                       | `anthropic`                          |
-| `model`             | Model that was used                          | `claude-sonnet-4-20250514`           |
+| `model`             | Model that was used                          | `claude-sonnet-5-5`                  |
 | `tokens_used`       | Total tokens consumed                        | `1523`                               |
 | `prompt_tokens`     | Input/prompt tokens                          | `423`                                |
 | `completion_tokens` | Output/completion tokens                     | `1100`                               |
@@ -589,7 +589,7 @@ Process images, PDFs, CSVs, and videos along with text prompts.
     prompt: "Describe what you see in these screenshots"
     image_paths: "screenshots/screen1.png,screenshots/screen2.png"
     provider: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-5-5
 ```
 
 #### PDF Processing
@@ -642,11 +642,13 @@ Enable deep reasoning for complex tasks. Supported by Anthropic and Google AI/Ve
       security vulnerabilities, performance bottlenecks, and
       suggest improvements.
     provider: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-4-6
     thinking_enabled: true
     thinking_level: high
     thinking_budget: "20000"
 ```
+
+A thinking budget needs a model that takes budgeted thinking, such as `claude-sonnet-4-6`. Claude 5 models (`claude-sonnet-5-5` and later) take only adaptive thinking, without a budget; a NeuroLink release that includes adaptive-thinking support sends them that automatically, but the action version pinned above does not.
 
 **Thinking Levels:**
 
@@ -897,7 +899,7 @@ jobs:
             2. Code quality improvements
             3. Security concerns
           provider: anthropic
-          model: claude-sonnet-4-20250514
+          model: claude-sonnet-5-5
           post_comment: true
           enable_analytics: true
 ````

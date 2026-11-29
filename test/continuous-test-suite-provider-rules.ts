@@ -1346,6 +1346,127 @@ await test("a Claude-on-Vertex request with thinking on carries no temperature o
   );
 });
 
+await test("Claude 5 gets adaptive thinking and older Claude keeps a budget, on the direct and Vertex paths", async () => {
+  current = "401-invalid-key";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    const thinkingSent = async (
+      provider: "anthropic" | "vertex",
+      model: string,
+    ) => {
+      requestBodies.length = 0;
+      await nl
+        .generate({
+          provider,
+          model,
+          ...(provider === "vertex"
+            ? { credentials: { vertex: { apiKey: "k", baseURL: base } } }
+            : {}),
+          input: { text: "hi" },
+          maxTokens: 4096,
+          thinkingConfig: { enabled: true, budgetTokens: 2048 },
+          disableTools: true,
+          disableInternalFallback: true,
+        })
+        .catch(() => undefined);
+      return firstRequestBody().thinking;
+    };
+    for (const provider of ["anthropic", "vertex"] as const) {
+      const modern = await thinkingSent(provider, "claude-sonnet-5-5");
+      assert(
+        JSON.stringify(modern) === JSON.stringify({ type: "adaptive" }),
+        `${provider} claude-sonnet-5-5 did not get thinking {type: "adaptive"}`,
+      );
+      const older = await thinkingSent(provider, "claude-sonnet-4-6");
+      assert(
+        JSON.stringify(older) ===
+          JSON.stringify({ type: "enabled", budget_tokens: 2048 }),
+        `${provider} claude-sonnet-4-6 did not keep thinking enabled with its budget`,
+      );
+    }
+  } finally {
+    await nl.shutdown?.();
+  }
+});
+
+await test("thinking disabled reaches Sonnet 5.5 as between_tools and older Claude as disabled, on the direct and Vertex paths", async () => {
+  current = "401-invalid-key";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    const thinkingSent = async (
+      provider: "anthropic" | "vertex",
+      model: string,
+    ) => {
+      requestBodies.length = 0;
+      await nl
+        .generate({
+          provider,
+          model,
+          ...(provider === "vertex"
+            ? { credentials: { vertex: { apiKey: "k", baseURL: base } } }
+            : {}),
+          input: { text: "hi" },
+          maxTokens: 256,
+          thinkingConfig: { type: "disabled" },
+          disableTools: true,
+          disableInternalFallback: true,
+        })
+        .catch(() => undefined);
+      const sent = firstRequestBody();
+      assert(
+        "messages" in sent,
+        `${provider} ${model}: the request never reached the mock, so this measured nothing`,
+      );
+      return sent.thinking;
+    };
+    for (const provider of ["anthropic", "vertex"] as const) {
+      const modern = await thinkingSent(provider, "claude-sonnet-5-5");
+      assert(
+        JSON.stringify(modern) === JSON.stringify({ type: "between_tools" }),
+        `${provider} claude-sonnet-5-5 did not get thinking {type: "between_tools"}`,
+      );
+      const older = await thinkingSent(provider, "claude-sonnet-4-6");
+      assert(
+        JSON.stringify(older) === JSON.stringify({ type: "disabled" }),
+        `${provider} claude-sonnet-4-6 did not get thinking {type: "disabled"}`,
+      );
+    }
+  } finally {
+    await nl.shutdown?.();
+  }
+});
+
+await test("claude-haiku-5-5 gets no temperature or top_p", async () => {
+  current = "401-invalid-key";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    requestBodies.length = 0;
+    await nl
+      .generate({
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        input: { text: "hi" },
+        maxTokens: 64,
+        temperature: 0.3,
+        topP: 0.9,
+        disableTools: true,
+        disableInternalFallback: true,
+      })
+      .catch(() => undefined);
+    const sent = firstRequestBody();
+    assert(
+      sent.model === "claude-haiku-5-5",
+      "the request never reached the mock, so this measured nothing",
+    );
+    assert(
+      !("temperature" in sent) && !("top_p" in sent),
+      "claude-haiku-5-5 rejects sampling parameters but was sent them",
+    );
+  } finally {
+    await nl.shutdown?.();
+  }
+});
+
 await test("a middleware's stopSequences reach the OpenAI stream() wire, including an empty list", async () => {
   const sendWith = async (replacement: string[]) => {
     current = "401-invalid-key";

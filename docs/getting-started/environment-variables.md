@@ -456,7 +456,7 @@ ANTHROPIC_API_KEY="sk-ant-api03-your-anthropic-key"
 ##### Optional Variables
 
 ```bash
-ANTHROPIC_MODEL="claude-3-5-sonnet-20241022"  # Default model
+ANTHROPIC_MODEL="claude-sonnet-5-5"  # Default model
 ```
 
 ##### How to Get Anthropic API Key
@@ -495,7 +495,7 @@ Where `expiresAt` is the token expiry time in Unix milliseconds.
 ##### Optional Variables
 
 ```bash
-ANTHROPIC_MODEL="claude-3-5-sonnet-20241022"            # Default model
+ANTHROPIC_MODEL="claude-sonnet-5-5"                     # Default model
 ANTHROPIC_SUBSCRIPTION_TIER="pro"                        # Subscription tier override
 ```
 
@@ -519,7 +519,7 @@ If `ANTHROPIC_SUBSCRIPTION_TIER` is not set, the tier is auto-detected: `pro` wh
 | `ANTHROPIC_API_KEY`              | \*       | -                                  | Anthropic API key (required if not using OAuth)                            |
 | `ANTHROPIC_OAUTH_TOKEN`          | \*       | -                                  | OAuth access token, plain string or JSON (required if not using API key)   |
 | `CLAUDE_OAUTH_TOKEN`             | \*       | -                                  | Alternative OAuth token env var (same format as `ANTHROPIC_OAUTH_TOKEN`)   |
-| `ANTHROPIC_MODEL`                | No       | `claude-3-5-sonnet-20241022`       | Default model to use                                                       |
+| `ANTHROPIC_MODEL`                | No       | `claude-sonnet-5-5`                | Default model to use                                                       |
 | `ANTHROPIC_SUBSCRIPTION_TIER`    | No       | Auto-detected (`pro` or `api`)     | Subscription tier override: `free`, `pro`, `max`, `max_5`, `max_20`, `api` |
 | `ANTHROPIC_ENABLE_BETA_FEATURES` | No       | `true` (OAuth) / `false` (API key) | Enable Anthropic beta headers (OAuth beta, extended thinking)              |
 | `ANTHROPIC_OAUTH_REFRESH_TOKEN`  | No       | -                                  | OAuth refresh token (used for automatic token renewal)                     |
@@ -529,7 +529,7 @@ If `ANTHROPIC_SUBSCRIPTION_TIER` is not set, the tier is auto-detected: `pro` wh
 
 #### Supported Models
 
-- `claude-3-5-sonnet-20241022` (default) - Latest Claude
+- `claude-sonnet-5-5` (default) - Latest Sonnet
 - `claude-3-haiku-20240307` - Fast, cost-effective
 - `claude-3-opus-20240229` - Most capable (if available)
 

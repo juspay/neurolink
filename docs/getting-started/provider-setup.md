@@ -1270,7 +1270,7 @@ neurolink auth login anthropic
 ### Optional Configuration
 
 ```bash
-export ANTHROPIC_MODEL="claude-3-5-sonnet-20241022"  # Default model
+export ANTHROPIC_MODEL="claude-sonnet-5-5"  # Default model
 ```
 
 ### Supported Models

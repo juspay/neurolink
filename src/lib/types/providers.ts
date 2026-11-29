@@ -703,11 +703,15 @@ export type IndividualProviderConfig = {
 
 /**
  * The `thinking` block of an Anthropic Messages request, as the direct
- * Anthropic provider builds it from `thinkingConfig`.
+ * Anthropic and Vertex Claude paths build it from `thinkingConfig`.
+ * `adaptive` and `between_tools` are what `fitClaudeThinkingToModel` sends to
+ * models that reject `enabled` or `disabled`.
  */
 export type AnthropicThinkingParam =
   | { type: "enabled"; budget_tokens: number }
-  | { type: "disabled" };
+  | { type: "disabled" }
+  | { type: "adaptive" }
+  | { type: "between_tools" };
 
 /**
  * Anthropic-specific provider configuration

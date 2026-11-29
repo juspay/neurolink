@@ -409,7 +409,7 @@ Comparison of NeuroLink's text and multimodal AI providers, including capabiliti
 ### 2. Anthropic
 
 **Provider ID:** `anthropic`
-**Default Model:** `claude-sonnet-4-6`
+**Default Model:** `claude-sonnet-5-5`
 **Auth Methods:** API Key, OAuth 2.0 (unique among providers)
 
 **Strengths:**

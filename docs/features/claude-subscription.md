@@ -346,13 +346,13 @@ pnpm run cli -- auth refresh anthropic
 
 ### Environment Variables
 
-| Variable                      | Description                        | Default                      | Required |
-| ----------------------------- | ---------------------------------- | ---------------------------- | -------- |
-| `ANTHROPIC_API_KEY`           | API key for authentication         | --                           | Yes\*    |
-| `ANTHROPIC_MODEL`             | Default model to use               | `claude-3-5-sonnet-20241022` | No       |
-| `ANTHROPIC_OAUTH_TOKEN`       | OAuth token (JSON or plain string) | --                           | No       |
-| `CLAUDE_OAUTH_TOKEN`          | OAuth token (fallback env var)     | --                           | No       |
-| `ANTHROPIC_SUBSCRIPTION_TIER` | Explicit subscription tier         | Auto-detected                | No       |
+| Variable                      | Description                        | Default             | Required |
+| ----------------------------- | ---------------------------------- | ------------------- | -------- |
+| `ANTHROPIC_API_KEY`           | API key for authentication         | --                  | Yes\*    |
+| `ANTHROPIC_MODEL`             | Default model to use               | `claude-sonnet-5-5` | No       |
+| `ANTHROPIC_OAUTH_TOKEN`       | OAuth token (JSON or plain string) | --                  | No       |
+| `CLAUDE_OAUTH_TOKEN`          | OAuth token (fallback env var)     | --                  | No       |
+| `ANTHROPIC_SUBSCRIPTION_TIER` | Explicit subscription tier         | Auto-detected       | No       |
 
 \*Required for API key authentication. Not required when using OAuth.
 

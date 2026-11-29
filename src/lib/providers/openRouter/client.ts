@@ -261,9 +261,7 @@ export class OpenRouterProvider extends OpenAIChatCompletionsProvider {
       );
     }
 
-    // Fallback to hardcoded list if API fetch fails. Aligned with
-    // `getDefaultOpenRouterModel()` — `anthropic/claude-sonnet-4.5` is the
-    // current default and avoids the retired model.
+    // Fallback to hardcoded list if API fetch fails.
     const fallbackModels = [
       // Anthropic Claude models
       "anthropic/claude-3.7-sonnet",

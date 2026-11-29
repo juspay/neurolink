@@ -6,9 +6,9 @@
 import {
   OpenAIModels,
   GoogleAIModels,
-  AnthropicModels,
   APIVersions,
 } from "../constants/enums.js";
+import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Generate enhanced error message with setup instructions
@@ -32,7 +32,7 @@ export function getProviderSetupMessage(
       envVars: [
         'ANTHROPIC_API_KEY="sk-ant-api03-your-anthropic-key"',
         "# Optional:",
-        `ANTHROPIC_MODEL="${AnthropicModels.CLAUDE_SONNET_4_6}"`,
+        `ANTHROPIC_MODEL="${getDefaultModel("anthropic")}"`,
       ],
     },
     "google-ai": {

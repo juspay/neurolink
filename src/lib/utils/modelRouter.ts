@@ -12,6 +12,7 @@ import type {
   ModelRoutingOptions,
 } from "../types/index.js";
 import { redactForRouting } from "./promptRedaction.js";
+import { getFamilyDefaultModel } from "../providers/rules/fallbackModel.js";
 /**
  * Routing configuration constants
  */
@@ -46,7 +47,7 @@ const MODEL_CONFIGS = {
   reasoning: {
     primary: {
       provider: "vertex",
-      model: "claude-sonnet-4-5@20250929",
+      model: getFamilyDefaultModel("vertex", "claude"),
       capabilities: [
         "reasoning",
         "analysis",

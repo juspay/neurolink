@@ -16,7 +16,7 @@ import { ModelPool, classifyProviderError } from "@juspay/neurolink";
 
 const pool = new ModelPool({
   members: [
-    { provider: "anthropic", model: "claude-sonnet-4-5" },
+    { provider: "anthropic", model: "claude-sonnet-5-5" },
     { provider: "vertex", model: "gemini-2.5-flash" },
   ],
   strategy: "priority",

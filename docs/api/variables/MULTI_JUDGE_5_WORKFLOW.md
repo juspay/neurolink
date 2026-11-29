@@ -14,14 +14,14 @@ Uses 5 models across different providers:
 
 - GPT-4o (OpenAI)
 - GPT-4o-mini (OpenAI)
-- Claude Sonnet 4.6 (Anthropic)
+- Claude Sonnet (Anthropic)
 - Claude Haiku 4.5 (Anthropic)
 - Gemini 3.8 Flash (Google)
 
 3 independent judges vote:
 
 - GPT-4o evaluates accuracy & clarity
-- Claude Sonnet 4.6 evaluates reasoning & depth
+- Claude Sonnet evaluates reasoning & depth
 - Gemini 3.8 Flash evaluates completeness & coherence
 
 Scores are averaged across all judges for final selection

@@ -76,7 +76,7 @@
         "baseURL": "OPENROUTER_BASE_URL",
         "model": "OPENROUTER_MODEL"
       },
-      "defaultModel": "anthropic/claude-sonnet-4.5",
+      "defaultModelFrom": "openrouter",
       "toolSupport": "model-dependent",
       "localRuntime": false,
       "healthCheck": "env-only",
@@ -134,7 +134,7 @@
         ],
         "baseURL": "ANTHROPIC_BASE_URL"
       },
-      "defaultModel": "claude-sonnet-4-6",
+      "defaultModelFrom": "anthropic",
       "toolSupport": "native",
       "localRuntime": false,
       "healthCheck": "env-only",

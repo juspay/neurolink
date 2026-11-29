@@ -41,6 +41,9 @@ export enum AnthropicModel {
   // Claude Sonnet 4 (Latest Sonnet)
   CLAUDE_SONNET_4 = "claude-sonnet-4-20250514",
 
+  // Claude Sonnet 5.5 (Latest Sonnet)
+  CLAUDE_SONNET_5_5 = "claude-sonnet-5-5",
+
   // Claude Sonnet 4.6
   CLAUDE_SONNET_4_6 = "claude-sonnet-4-6",
 
@@ -90,6 +93,7 @@ export const MODEL_TIER_ACCESS: Record<ClaudeSubscriptionTier, string[]> = {
     AnthropicModel.CLAUDE_3_5_SONNET_V2,
     AnthropicModel.CLAUDE_SONNET_4,
     AnthropicModel.CLAUDE_SONNET_4_6,
+    AnthropicModel.CLAUDE_SONNET_5_5,
   ],
 
   // Max tier: All models including Opus
@@ -122,6 +126,7 @@ const FAMILY_BY_MODEL: Record<string, AnthropicModelMetadata["family"]> = {
   [AnthropicModel.CLAUDE_3_5_SONNET]: "sonnet",
   [AnthropicModel.CLAUDE_3_5_SONNET_V2]: "sonnet",
   [AnthropicModel.CLAUDE_SONNET_4]: "sonnet",
+  [AnthropicModel.CLAUDE_SONNET_5_5]: "sonnet",
   [AnthropicModel.CLAUDE_SONNET_4_6]: "sonnet",
   [AnthropicModel.CLAUDE_3_OPUS]: "opus",
   [AnthropicModel.CLAUDE_OPUS_4]: "opus",
@@ -143,6 +148,8 @@ const DESCRIPTION_BY_MODEL: Record<string, string> = {
   [AnthropicModel.CLAUDE_3_OPUS]: "Legacy flagship model for complex tasks",
   [AnthropicModel.CLAUDE_OPUS_4]:
     "Latest flagship model with advanced reasoning",
+  [AnthropicModel.CLAUDE_SONNET_5_5]:
+    "Claude Sonnet 5.5, the latest Sonnet, with 1M context window",
   [AnthropicModel.CLAUDE_SONNET_4_6]:
     "Claude 4.6 Sonnet with 1M context window",
   [AnthropicModel.CLAUDE_OPUS_4_6]:
@@ -225,11 +232,11 @@ export const MODEL_METADATA: Record<string, AnthropicModelMetadata> =
  */
 export const DEFAULT_MODELS_BY_TIER: Record<ClaudeSubscriptionTier, string> = {
   free: AnthropicModel.CLAUDE_3_5_HAIKU,
-  pro: AnthropicModel.CLAUDE_SONNET_4,
+  pro: AnthropicModel.CLAUDE_SONNET_5_5,
   max: AnthropicModel.CLAUDE_OPUS_4,
   max_5: AnthropicModel.CLAUDE_OPUS_4,
   max_20: AnthropicModel.CLAUDE_OPUS_4,
-  api: AnthropicModel.CLAUDE_SONNET_4, // Sonnet is often best balance for API usage
+  api: AnthropicModel.CLAUDE_SONNET_5_5, // Sonnet is often best balance for API usage
 };
 
 // ============================================================================
@@ -510,6 +517,7 @@ export function getLatestModelsByFamily(): Record<
       AnthropicModel.CLAUDE_3_HAIKU,
     ],
     sonnet: [
+      AnthropicModel.CLAUDE_SONNET_5_5,
       AnthropicModel.CLAUDE_SONNET_4_6,
       AnthropicModel.CLAUDE_SONNET_4_5,
       AnthropicModel.CLAUDE_SONNET_4,

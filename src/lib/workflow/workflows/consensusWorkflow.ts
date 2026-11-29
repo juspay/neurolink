@@ -14,6 +14,7 @@
 
 import { AIProviderName } from "../../constants/enums.js";
 import { WORKFLOW_CREATION_DATE } from "../config.js";
+import { getDefaultModel } from "../../providers/rules/fallbackModel.js";
 import type { WorkflowConfig } from "../../types/index.js";
 
 /**
@@ -21,7 +22,7 @@ import type { WorkflowConfig } from "../../types/index.js";
  *
  * Uses 3 high-quality models in parallel:
  * - GPT-4o (OpenAI) - Strong reasoning
- * - Claude Sonnet 4.6 (Anthropic) - Thoughtful analysis
+ * - Claude Sonnet (Anthropic) - Thoughtful analysis
  * - Gemini 3.8 Flash (Google) - Fast and capable
  *
  * Judge: GPT-4o evaluates on accuracy, clarity, and completeness
@@ -59,8 +60,8 @@ export const CONSENSUS_3_WORKFLOW: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
-      label: "Claude Sonnet 4.6",
+      model: getDefaultModel("anthropic"),
+      label: "Claude Sonnet",
       weight: 1.0,
       temperature: 0.7,
     },

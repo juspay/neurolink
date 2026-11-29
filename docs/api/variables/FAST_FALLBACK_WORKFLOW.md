@@ -14,7 +14,7 @@ Uses layer-based execution with sequential groups:
 
 1. Fast tier: GPT-4o-mini (try first)
 2. Mid tier: Gemini 3.8 Flash (if fast fails)
-3. Premium tier: GPT-4o or Claude Sonnet 4.6 (last resort)
+3. Premium tier: GPT-4o or Claude Sonnet (last resort)
 
 Each group runs sequentially - only proceeds if previous fails
 
