@@ -371,7 +371,7 @@ type CompactionConfig = {
   pruneMinimumSavings?: number; // Minimum tokens saved to declare pruning success (default: 20,000)
   pruneProtectedTools?: string[]; // Tool names that are never pruned (default: ["skill"])
   summarizationProvider?: string; // Provider for summarization LLM (default: "vertex")
-  summarizationModel?: string; // Model for summarization LLM (default: "gemini-2.5-flash")
+  summarizationModel?: string; // Model for summarization LLM (default: "gemini-3.8-flash")
   keepRecentRatio?: number; // Fraction of messages to keep unsummarized (default: 0.3)
   truncationFraction?: number; // Fraction of oldest messages to remove in Stage 4 (default: 0.5)
   provider?: string; // Provider name for token estimation multipliers (default: "")

@@ -83,7 +83,7 @@ The `conversationMemory` configuration object accepts the following properties r
 
 - `summarizationModel: string`
   - **Description**: The specific AI model to use for the summarization task. It's recommended to use a fast and cost-effective model.
-  - **Default**: `"gemini-2.5-flash"`
+  - **Default**: `"gemini-3.8-flash"`
 
 - `summarizationProvider: string`
   - **Description**: The AI provider to use for the summarization task.

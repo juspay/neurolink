@@ -118,11 +118,11 @@ NEUROLINK_GRACEFUL_DEGRADATION=true        # Enable graceful degradation (defaul
 NEUROLINK_EVALUATION_MODEL="gemini-2.5-flash"
 ```
 
-**Description**: Configures the AI model used for response quality evaluation when `--enable-evaluation` flag is used. Uses Google AI's fast Gemini 2.5 Flash model for quick quality assessment.
+**Description**: Configures the AI model used for response quality evaluation when `--enable-evaluation` flag is used. Uses the default Gemini Flash model (`gemini-3.8-flash`) for quick quality assessment.
 
 **Supported Models**:
 
-- `gemini-2.5-flash` (default) - Fast evaluation processing
+- `gemini-3.8-flash` (default) - Fast evaluation processing
 - `gemini-2.5-pro` - More detailed evaluation (slower)
 
 **Usage**:

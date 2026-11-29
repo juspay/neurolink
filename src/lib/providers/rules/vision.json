@@ -74,6 +74,20 @@
       "gpt-4-vision-preview"
     ],
     "google-ai": [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-robotics-er-2-preview",
+      "gemini-flash-latest",
+      "gemini-flash-lite-latest",
+      "gemini-pro-latest",
       "gemini-3.1-pro-preview",
       "gemini-3.1-flash-lite-preview",
       "gemini-3.1-flash-image-preview",
@@ -145,6 +159,17 @@
       "gpt-4"
     ],
     "vertex": [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-argon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-robotics-er-2-preview",
       "gemini-3.1-pro-preview",
       "gemini-3.1-flash-lite-preview",
       "gemini-3.1-flash-image-preview",
@@ -398,6 +423,10 @@
       "gpt-4o": "Existing GPT-4 models"
     },
     "google-ai": {
+      "gemini-4-hydrogen": "Gemini 4 Series (each named the color of a test image, 2026-11-30)",
+      "gemini-3.8-flash": "Gemini 3.5 to 3.8 Flash and 3.1 Flash-Lite, GA (image test passed, 2026-11-30)",
+      "gemini-robotics-er-2-preview": "Gemini Robotics-ER 2 (image test passed, 2026-11-30)",
+      "gemini-flash-latest": "Moving aliases, Google AI Studio only (image test passed, 2026-11-30)",
       "gemini-3.1-pro-preview": "Gemini 3.1 Series (all require -preview suffix)",
       "gemini-3-flash-preview": "Gemini 3 Series",
       "gemini-2.5-pro": "Gemini 2.5 Series",
@@ -423,6 +452,9 @@
       "gpt-4o": "Existing GPT-4"
     },
     "vertex": {
+      "gemini-4-hydrogen": "Gemini 4 Series on Vertex AI (the same models passed an image test on Google AI Studio, 2026-11-30)",
+      "gemini-3.8-flash": "Gemini 3.5 to 3.8 Flash and 3.1 Flash-Lite on Vertex AI, GA",
+      "gemini-robotics-er-2-preview": "Gemini Robotics-ER 2 on Vertex AI",
       "gemini-3.1-pro-preview": "Gemini 3.1 models on Vertex AI (all require -preview suffix)",
       "gemini-3-flash-preview": "Gemini 3 Series on Vertex AI",
       "gemini-2.5-pro": "Gemini 2.5 models on Vertex AI",

@@ -13,6 +13,7 @@ import type {
 import { createStrategyNotFoundError } from "./errors/EvaluationError.js";
 import { withTimeout, ErrorFactory } from "../utils/errorHandling.js";
 import type { LanguageModelV3CallOptions } from "../types/index.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Registry for evaluation strategies.
@@ -113,7 +114,7 @@ export class EvaluatorRegistry extends BaseRegistry<
         description:
           "RAGAS-style LLM-as-judge evaluation with relevance, accuracy, and completeness metrics",
         requiresLLM: true,
-        defaultModel: "gemini-2.5-flash",
+        defaultModel: getDefaultGeminiModel(),
         defaultProvider: "vertex",
         version: "1.0.0",
         features: [

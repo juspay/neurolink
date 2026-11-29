@@ -575,8 +575,26 @@ export enum VertexModels {
   /** @deprecated Retired from Anthropic API. Use CLAUDE_4_6_SONNET instead. */
   CLAUDE_3_HAIKU = "claude-3-haiku-20240307",
 
-  // Gemini 3.1 Series (Released March 2026 — all require -preview suffix)
+  // Gemini 4 Series (probed live on Google AI Studio and Vertex, 2026-11-30)
+  GEMINI_4_HYDROGEN = "gemini-4-hydrogen",
+  GEMINI_4_NEON = "gemini-4-neon",
+  GEMINI_4_ARGON = "gemini-4-argon",
+  GEMINI_4_CARBON = "gemini-4-carbon",
+
+  // Gemini 3.5 to 3.8 Flash (GA; gemini-3.8-flash is the default, gemini.json defaultModel)
+  GEMINI_3_8_FLASH = "gemini-3.8-flash",
+  GEMINI_3_7_FLASH = "gemini-3.7-flash",
+  GEMINI_3_6_FLASH = "gemini-3.6-flash",
+  GEMINI_3_5_FLASH = "gemini-3.5-flash",
+  GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite",
+  GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite",
+
+  // Gemini Robotics
+  GEMINI_ROBOTICS_ER_2_PREVIEW = "gemini-robotics-er-2-preview",
+
+  // Gemini 3.1 Series (Preview)
   GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview",
+  /** @deprecated Not served on Vertex (404, checked 2026-11-30). Use GEMINI_3_1_FLASH_LITE. */
   GEMINI_3_1_FLASH_LITE_PREVIEW = "gemini-3.1-flash-lite-preview",
   GEMINI_3_1_FLASH_IMAGE_PREVIEW = "gemini-3.1-flash-image-preview",
   GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools",
@@ -593,15 +611,18 @@ export enum VertexModels {
   GEMINI_2_5_FLASH_LITE = "gemini-2.5-flash-lite",
   GEMINI_2_5_FLASH_IMAGE = "gemini-2.5-flash-image",
 
-  // Gemini 2.0 Series (Deprecated - retiring Jun 2026)
+  // Gemini 2.0 Series (Retired - returns 404)
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH = "gemini-2.0-flash",
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH_001 = "gemini-2.0-flash-001",
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH_LITE = "gemini-2.0-flash-lite",
 
   // Gemini 1.5 Series (Retired - returns 404)
-  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer. */
+  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH. */
   GEMINI_1_5_PRO = "gemini-1.5-pro-002",
-  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer. */
+  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH. */
   GEMINI_1_5_FLASH = "gemini-1.5-flash-002",
 }
 
@@ -609,8 +630,31 @@ export enum VertexModels {
  * Supported Models for Google AI Studio
  */
 export enum GoogleAIModels {
-  // Gemini 3.1 Series (Released March 2026 — all require -preview suffix)
+  // Gemini 4 Series (probed live on Google AI Studio and Vertex, 2026-11-30)
+  GEMINI_4_HYDROGEN = "gemini-4-hydrogen",
+  GEMINI_4_NEON = "gemini-4-neon",
+  GEMINI_4_ARGON = "gemini-4-argon",
+  GEMINI_4_CARBON = "gemini-4-carbon",
+
+  // Gemini 3.5 to 3.8 Flash (GA; gemini-3.8-flash is the default, gemini.json defaultModel)
+  GEMINI_3_8_FLASH = "gemini-3.8-flash",
+  GEMINI_3_7_FLASH = "gemini-3.7-flash",
+  GEMINI_3_6_FLASH = "gemini-3.6-flash",
+  GEMINI_3_5_FLASH = "gemini-3.5-flash",
+  GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite",
+  GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite",
+
+  // Gemini Robotics
+  GEMINI_ROBOTICS_ER_2_PREVIEW = "gemini-robotics-er-2-preview",
+
+  // Moving aliases (Google AI Studio only; Vertex answers 404)
+  GEMINI_FLASH_LATEST = "gemini-flash-latest",
+  GEMINI_FLASH_LITE_LATEST = "gemini-flash-lite-latest",
+  GEMINI_PRO_LATEST = "gemini-pro-latest",
+
+  // Gemini 3.1 Series (Preview)
   GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview",
+  /** @deprecated Superseded by the GA GEMINI_3_1_FLASH_LITE. */
   GEMINI_3_1_FLASH_LITE_PREVIEW = "gemini-3.1-flash-lite-preview",
   GEMINI_3_1_FLASH_IMAGE_PREVIEW = "gemini-3.1-flash-image-preview",
   GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools",
@@ -629,17 +673,20 @@ export enum GoogleAIModels {
   GEMINI_2_5_FLASH_PREVIEW_TTS = "gemini-2.5-flash-preview-tts",
   GEMINI_2_5_PRO_PREVIEW_TTS = "gemini-2.5-pro-preview-tts",
 
-  // Gemini 2.0 Series (Deprecated - retiring Jun 2026)
-  /** @deprecated Retiring June 1, 2026. Use GEMINI_2_5_FLASH instead. */
+  // Gemini 2.0 Series (Retired - returns 404)
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH = "gemini-2.0-flash",
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH_001 = "gemini-2.0-flash-001",
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH_LITE = "gemini-2.0-flash-lite",
+  /** @deprecated SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH. */
   GEMINI_2_0_FLASH_IMAGE = "gemini-2.0-flash-preview-image-generation",
 
   // Gemini 1.5 Series (Retired - returns 404)
-  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer. */
+  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH. */
   GEMINI_1_5_PRO = "gemini-1.5-pro",
-  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer. */
+  /** @deprecated SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH. */
   GEMINI_1_5_FLASH = "gemini-1.5-flash",
 
   // Embedding Models

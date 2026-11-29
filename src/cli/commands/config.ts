@@ -7,7 +7,10 @@
  */
 
 import inquirer from "inquirer";
-import { getDefaultModel } from "../../lib/providers/rules/fallbackModel.js";
+import {
+  getDefaultGeminiModel,
+  getDefaultModel,
+} from "../../lib/providers/rules/fallbackModel.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -69,7 +72,7 @@ const ConfigSchema: z.ZodType<CliNeuroLinkConfig> = z.object({
           serviceAccountKey: z.string().optional(),
           clientEmail: z.string().optional(),
           privateKey: z.string().optional(),
-          model: z.string().default("gemini-2.5-pro"),
+          model: z.string().default(getDefaultGeminiModel()),
         })
         .optional(),
       anthropic: z
@@ -89,7 +92,7 @@ const ConfigSchema: z.ZodType<CliNeuroLinkConfig> = z.object({
       "google-ai": z
         .object({
           apiKey: z.string().optional(),
-          model: z.string().default("gemini-2.5-pro"),
+          model: z.string().default(getDefaultGeminiModel()),
         })
         .optional(),
       huggingface: z

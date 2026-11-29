@@ -456,7 +456,7 @@ _Subscription Pricing (via OAuth):_
 ### 3. Google AI Studio
 
 **Provider ID:** `google-ai` / `googleAiStudio`
-**Default Model:** `gemini-2.5-flash`
+**Default Model:** `gemini-3.8-flash`
 
 **Strengths:**
 

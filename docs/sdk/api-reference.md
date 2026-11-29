@@ -1206,7 +1206,7 @@ type BedrockModel =
 
 ```typescript
 type VertexModel =
-  | "gemini-2.5-flash" // Default - Fast, efficient
+  | "gemini-3.8-flash" // Default - Fast, efficient
   | "claude-sonnet-4@20250514"; // High-quality reasoning
 ```
 

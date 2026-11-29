@@ -12,6 +12,7 @@ import type {
   EnhancedEvaluationResult as EvaluationResult,
   EvaluationContext,
 } from "../types/index.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 // Zod schema for validation
 const EvaluationSchema = z.object({
@@ -229,7 +230,7 @@ export async function generateEvaluation(
     const evaluationModel =
       process.env.NEUROLINK_EVALUATION_MODEL ||
       modelConfig.getModelForTier(evaluationProvider, "fast") ||
-      "gemini-2.5-flash"; // Ultimate fallback
+      getDefaultGeminiModel(); // Ultimate fallback
 
     logger.debug(
       `[${functionTag}] Using provider: ${evaluationProvider}, model: ${evaluationModel}`,

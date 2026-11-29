@@ -5,6 +5,7 @@ import ora from "ora";
 import type { Argv, CommandModule } from "yargs";
 import { STEP_LIMITS } from "../../lib/core/constants.js";
 import { ModelResolver } from "../../lib/models/modelResolver.js";
+import { getDefaultGeminiModel } from "../../lib/providers/rules/fallbackModel.js";
 import { providerChoicesFor } from "../../lib/factories/mediaHandlerCatalog.js";
 import type {
   ChunkingStrategy,
@@ -307,7 +308,7 @@ export class CLICommandFactory {
     model: {
       type: "string" as const,
       description:
-        "Specific model to use (e.g. gemini-2.5-pro, gemini-2.5-flash)",
+        "Specific model to use (e.g. gemini-3.8-flash, gemini-2.5-pro)",
       alias: "m",
     },
     temperature: {
@@ -1631,10 +1632,10 @@ export class CLICommandFactory {
 
     // Auto-set model if not explicitly specified
     if (!enhancedOptions.model) {
-      // Use gemini-2.5-flash for fast, high-quality content planning
-      const modelAlias = "gemini-2.5-flash";
+      // The default Gemini Flash model, for fast, high-quality content planning
+      const modelAlias = getDefaultGeminiModel();
       const resolvedModel = ModelResolver.resolveModel(modelAlias);
-      const fullModelId = resolvedModel?.id || "gemini-2.5-flash-001";
+      const fullModelId = resolvedModel?.id || modelAlias;
       enhancedOptions.model = fullModelId;
       if (options.debug) {
         logger.debug(
@@ -6198,7 +6199,7 @@ export class CLICommandFactory {
         "                    return 0\n" +
         "                    ;;\n" +
         "                --model|-m)\n" +
-        '                    COMPREPLY=( $(compgen -W "gemini-2.5-pro gemini-2.5-flash gpt-4o gpt-4o-mini claude-sonnet-5-5" -- ${cur}) )\n' +
+        '                    COMPREPLY=( $(compgen -W "gemini-3.8-flash gemini-2.5-pro gpt-4o gpt-4o-mini claude-sonnet-5-5" -- ${cur}) )\n' +
         "                    return 0\n" +
         "                    ;;\n" +
         "                *)\n" +

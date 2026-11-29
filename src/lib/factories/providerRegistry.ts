@@ -12,7 +12,6 @@ import { logger } from "../utils/logger.js";
 import type { NeuroLink } from "../neurolink.js";
 import {
   AIProviderName,
-  GoogleAIModels,
   OpenAIModels,
   VertexModels,
   LiteLLMModels,
@@ -30,7 +29,10 @@ import {
   ReplicateModels,
 } from "../constants/enums.js";
 import { PROVIDER_DESCRIPTORS_BY_NAME } from "./providerDescriptors.js";
-import { getDefaultModel } from "../providers/rules/fallbackModel.js";
+import {
+  getDefaultGeminiModel,
+  getDefaultModel,
+} from "../providers/rules/fallbackModel.js";
 import { OPENAI_COMPAT_CATALOG } from "../providers/openaiCompatCatalog.js";
 import type { OpenAICompatCredentials } from "../types/index.js";
 import { providerChoicesFor } from "./mediaHandlerCatalog.js";
@@ -156,7 +158,7 @@ export class ProviderRegistry {
             await import("../providers/googleAiStudio/index.js");
           return new GoogleAIStudioProvider(modelName, sdk, googleAiCreds);
         },
-        GoogleAIModels.GEMINI_2_5_FLASH,
+        getDefaultGeminiModel(),
         ["googleAiStudio", "google", "gemini", "google-ai", "google-ai-studio"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.GOOGLE_AI),
       );

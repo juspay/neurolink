@@ -1522,17 +1522,17 @@ export class ProviderHealthChecker {
         ];
       case AIProviderName.GOOGLE_AI:
         return [
+          GoogleAIModels.GEMINI_3_8_FLASH,
           GoogleAIModels.GEMINI_2_5_PRO,
           GoogleAIModels.GEMINI_2_5_FLASH,
-          GoogleAIModels.GEMINI_2_0_FLASH_001,
         ];
       case AIProviderName.VERTEX:
         return [
           // Google models (via vertex provider)
+          GoogleAIModels.GEMINI_3_8_FLASH,
           GoogleAIModels.GEMINI_2_5_PRO,
           GoogleAIModels.GEMINI_2_5_FLASH,
           GoogleAIModels.GEMINI_2_5_FLASH_LITE,
-          GoogleAIModels.GEMINI_2_0_FLASH_001,
           // Anthropic models (via vertexAnthropic provider)
           "claude-sonnet-4@20250514",
           "claude-opus-4@20250514",

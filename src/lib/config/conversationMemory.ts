@@ -4,6 +4,7 @@
  */
 
 import type { ConversationMemoryConfig } from "../types/index.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Default maximum number of turns per session
@@ -93,7 +94,7 @@ export function getConversationMemoryDefaults(): ConversationMemoryConfig {
     summarizationProvider:
       process.env.NEUROLINK_SUMMARIZATION_PROVIDER || "vertex",
     summarizationModel:
-      process.env.NEUROLINK_SUMMARIZATION_MODEL || "gemini-2.5-flash",
+      process.env.NEUROLINK_SUMMARIZATION_MODEL || getDefaultGeminiModel(),
 
     // @deprecated — Turn-based fields are superseded by tokenThreshold-based memory.
     // Kept for backward compatibility; will be removed in a future major version.

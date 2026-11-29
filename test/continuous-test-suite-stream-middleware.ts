@@ -1849,9 +1849,10 @@ await test("AI Studio: generate keeps the sampling-param strip in effect for a m
     };
     // An ungated field (never subject to the sampling-param strip) proves
     // this body was parsed and inspected correctly, not merely empty.
-    assert.equal(
-      strippedBody.generationConfig?.maxOutputTokens,
-      50,
+    // At least maxTokens: a model that thinks unasked gets thinking headroom
+    // on top (gemini.json unrequestedThinkingHeadroomTokens).
+    assert.ok(
+      (strippedBody.generationConfig?.maxOutputTokens ?? 0) >= 50,
       "precondition: rejecting-family generate body missing an ungated field",
     );
     assert.equal(
@@ -2000,9 +2001,10 @@ await test("AI Studio: stream keeps the sampling-param strip in effect for a mod
     };
     // An ungated field (never subject to the sampling-param strip) proves
     // this body was parsed and inspected correctly, not merely empty.
-    assert.equal(
-      strippedBody.generationConfig?.maxOutputTokens,
-      50,
+    // At least maxTokens: a model that thinks unasked gets thinking headroom
+    // on top (gemini.json unrequestedThinkingHeadroomTokens).
+    assert.ok(
+      (strippedBody.generationConfig?.maxOutputTokens ?? 0) >= 50,
       "precondition: rejecting-family stream body missing an ungated field",
     );
     assert.equal(

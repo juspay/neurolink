@@ -77,6 +77,7 @@ import {
   scanKeys,
   serializeConversation,
 } from "../utils/redis.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 const redisTracer = tracers.redis;
 const REDIS_TIMEOUT_MS = 5000;
@@ -1680,7 +1681,7 @@ User message: "${userMessage}"`;
       const result = await titleGenerator.generate({
         input: { text: titlePrompt },
         provider: this.config.summarizationProvider || "vertex",
-        model: this.config.summarizationModel || "gemini-2.5-flash",
+        model: this.config.summarizationModel || getDefaultGeminiModel(),
         disableTools: true, // Title generation doesn't need tools — saves ~600 tokens of tool descriptions
       });
 

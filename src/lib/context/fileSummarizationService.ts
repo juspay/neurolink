@@ -24,6 +24,7 @@ import type {
   RawFileInput,
   SummarizedFile,
 } from "../types/index.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 // ---------------------------------------------------------------------------
 // MIME → human label mapping
@@ -74,7 +75,7 @@ export class FileSummarizationService {
 
   constructor(options?: FileSummarizationServiceOptions) {
     this.provider = options?.provider ?? "vertex";
-    this.model = options?.model ?? "gemini-2.5-flash";
+    this.model = options?.model ?? getDefaultGeminiModel();
   }
 
   // -------------------------------------------------------------------------

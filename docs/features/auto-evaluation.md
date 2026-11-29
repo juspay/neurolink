@@ -36,7 +36,7 @@ console.log(result.evaluation);
 ```
 
 :::warning[LLM Costs]
-Evaluation uses additional AI calls to the judge model (default: `gemini-2.5-flash`). Each evaluated response incurs extra API costs. For high-volume production workloads, consider sampling (e.g., evaluate 10% of requests) or disabling evaluation after quality stabilizes.
+Evaluation uses additional AI calls to the judge model (default: `gemini-3.8-flash`). Each evaluated response incurs extra API costs. For high-volume production workloads, consider sampling (e.g., evaluate 10% of requests) or disabling evaluation after quality stabilizes.
 :::
 
 ## Usage Examples
@@ -129,7 +129,7 @@ console.log(final?.overallScore); // (4)!
 | `enableEvaluation`                    | CLI flag / request option        | Turns the middleware on for this call.                             |
 | `evaluationDomain`                    | CLI flag / request option        | Provides context to the judge model (e.g., `"Healthcare"`).        |
 | `NEUROLINK_EVALUATION_THRESHOLD`      | Env variable / loop session var  | Minimum passing score; failures trigger retries or errors.         |
-| `NEUROLINK_EVALUATION_MODEL`          | Env variable / middleware config | Override the default judge model (defaults to `gemini-2.5-flash`). |
+| `NEUROLINK_EVALUATION_MODEL`          | Env variable / middleware config | Override the default judge model (defaults to `gemini-3.8-flash`). |
 | `NEUROLINK_EVALUATION_PROVIDER`       | Env variable                     | Force the judge provider (`google-ai` by default).                 |
 | `NEUROLINK_EVALUATION_RETRY_ATTEMPTS` | Env variable                     | Number of re-evaluation attempts before surfacing failure.         |
 | `NEUROLINK_EVALUATION_TIMEOUT`        | Env variable                     | Millisecond timeout for judge requests.                            |

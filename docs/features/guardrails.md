@@ -329,7 +329,7 @@ After the main model replies, the text is sent to the filter model with the prom
 
 ### Pre-Call Evaluation
 
-With `precallEvaluation.enabled: true`, the user's input is sent to an evaluator model (`google-ai` with `gemini-2.5-flash` unless you set `provider` and `evaluationModel`). An input it judges unsafe is blocked by default; if the evaluator errors, the request is allowed. This needs credentials for the evaluator's provider.
+With `precallEvaluation.enabled: true`, the user's input is sent to an evaluator model (`google-ai` with `gemini-3.8-flash` unless you set `provider` and `evaluationModel`). An input it judges unsafe is blocked by default; if the evaluator errors, the request is allowed. This needs credentials for the evaluator's provider.
 
 ## Advanced Usage
 

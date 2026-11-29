@@ -185,7 +185,7 @@
         "fallbacks": ["GOOGLE_GENERATIVE_AI_API_KEY"],
         "baseURL": "GOOGLE_AI_BASE_URL"
       },
-      "defaultModel": "gemini-2.5-flash",
+      "defaultModelFrom": "gemini",
       "toolSupport": "native",
       "localRuntime": false,
       "healthCheck": "env-only",

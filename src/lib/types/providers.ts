@@ -1605,13 +1605,13 @@ export const DEFAULT_MODEL_ALIASES = {
   LATEST_ANTHROPIC: AnthropicModels.CLAUDE_3_5_SONNET,
   FASTEST_ANTHROPIC: AnthropicModels.CLAUDE_3_5_HAIKU,
   LATEST_GOOGLE: GoogleAIModels.GEMINI_2_5_PRO,
-  FASTEST_GOOGLE: GoogleAIModels.GEMINI_2_5_FLASH,
+  FASTEST_GOOGLE: GoogleAIModels.GEMINI_3_8_FLASH,
 
   // Best models by use case
   BEST_CODING: AnthropicModels.CLAUDE_3_5_SONNET,
   BEST_ANALYSIS: GoogleAIModels.GEMINI_2_5_PRO,
   BEST_CREATIVE: AnthropicModels.CLAUDE_3_5_SONNET,
-  BEST_VALUE: GoogleAIModels.GEMINI_2_5_FLASH,
+  BEST_VALUE: GoogleAIModels.GEMINI_3_8_FLASH,
 } as const;
 
 /**
@@ -1629,7 +1629,7 @@ export const DEFAULT_PROVIDER_CONFIGS: AIModelProviderConfig[] = [
   },
   {
     provider: AIProviderName.VERTEX,
-    models: [VertexModels.CLAUDE_4_0_SONNET, VertexModels.GEMINI_2_5_FLASH],
+    models: [VertexModels.CLAUDE_4_0_SONNET, VertexModels.GEMINI_3_8_FLASH],
   },
   {
     provider: AIProviderName.OPENAI,

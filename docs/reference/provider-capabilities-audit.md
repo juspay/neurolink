@@ -210,7 +210,7 @@ ANTHROPIC_VERSION=2023-06-01
 
 **File:** `src/lib/providers/googleAiStudio.ts`
 **Provider Name:** `google-ai` / `googleAiStudio`
-**Default Model:** `gemini-2.5-flash`
+**Default Model:** `gemini-3.8-flash`
 
 ### Capabilities
 
@@ -296,7 +296,7 @@ GOOGLE_AI_MODEL=gemini-2.5-flash
 
 **File:** `src/lib/providers/googleVertex.ts`
 **Provider Name:** `vertex`
-**Default Model:** `gemini-2.5-flash`
+**Default Model:** `gemini-3.8-flash`
 
 ### Capabilities
 

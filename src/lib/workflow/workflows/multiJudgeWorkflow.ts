@@ -295,8 +295,10 @@ export function createMultiJudgeWorkflow(
     },
     {
       provider: AIProviderName.GOOGLE_AI,
-      model: "gemini-2.5-flash",
-      label: "Gemini 2.5 Flash",
+      // A different Gemini model from the base slot's gemini-3.8-flash, so a
+      // 7-model ensemble does not vote twice with one model.
+      model: "gemini-3.5-flash",
+      label: "Gemini 3.5 Flash",
       weight: 0.8,
       temperature: 0.7,
     },

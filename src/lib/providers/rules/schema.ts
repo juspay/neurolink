@@ -323,6 +323,8 @@ const reasoningSchema = z.strictObject({
     fallback: budgetRange,
   }),
   restrictedOutputTokenLimit: positiveInt,
+  unrequestedThinkingHeadroomTokens: positiveInt.optional(),
+  unrequestedThinkingHeadroomBelowMaxTokens: positiveInt.optional(),
 });
 
 export const providerRulesFileSchema = z.strictObject({

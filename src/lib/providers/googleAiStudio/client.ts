@@ -3,7 +3,6 @@ import {
   type AIProviderName,
   ErrorCategory,
   ErrorSeverity,
-  GoogleAIModels,
 } from "../../constants/enums.js";
 import { BaseProvider } from "../../core/baseProvider.js";
 import {
@@ -108,6 +107,7 @@ import type {
   Schema,
 } from "../../types/index.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
+import { getDefaultGeminiModel } from "../rules/fallbackModel.js";
 import { getProviderErrorRules } from "../rules/registry.js";
 import {
   getWireUsage,
@@ -293,7 +293,7 @@ async function createGoogleGenAIClient(
  * @example
  * ```typescript
  * // ✅ Correct usage with schemas
- * const provider = new GoogleAIStudioProvider("gemini-2.5-flash");
+ * const provider = new GoogleAIStudioProvider("gemini-3.8-flash");
  * const result = await provider.generate({
  *   input: { text: "Analyze data" },
  *   schema: MySchema,
@@ -417,7 +417,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
   }
 
   public getDefaultModel(): string {
-    return process.env.GOOGLE_AI_MODEL || GoogleAIModels.GEMINI_2_5_FLASH;
+    return process.env.GOOGLE_AI_MODEL || getDefaultGeminiModel();
   }
 
   /**
@@ -2552,6 +2552,9 @@ export class GoogleAIStudioProvider extends BaseProvider {
               enhancedWithTools: false,
             }),
             content: finalContent,
+            // The generate result carried no finishReason, so a reply cut
+            // short by maxTokens looked the same as a finished one.
+            finishReason: v3Result.finishReason.unified,
             usage: {
               ...nativeUsage,
               input: finalInputTokens,

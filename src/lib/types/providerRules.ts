@@ -402,6 +402,14 @@ export type ProviderReasoningRules = {
     fallback: { min: number; max: number };
   };
   restrictedOutputTokenLimit: number;
+  /**
+   * Tokens added to maxOutputTokens when the caller sets maxTokens, asks for
+   * no thinking, and the model thinks anyway (model-families.json
+   * `thinksByDefault`), so the thoughts do not use up the answer's room.
+   */
+  unrequestedThinkingHeadroomTokens?: number;
+  /** The headroom applies only when maxTokens is below this. */
+  unrequestedThinkingHeadroomBelowMaxTokens?: number;
 };
 
 /** A JSON value as stored in a rules file. */
