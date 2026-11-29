@@ -71,9 +71,12 @@ import {
 } from "../dist/providers/rules/toolRules.js";
 import { ProviderImageAdapter } from "../dist/adapters/providerImageAdapter.js";
 import {
+  getAvailableInputTokens,
   getContextWindowSize,
   MODEL_CONTEXT_WINDOWS,
 } from "../dist/constants/contextWindows.js";
+import { classifyWithProviderRules } from "../dist/providers/rules/errorRules.js";
+import { TimeoutError } from "../dist/utils/timeout.js";
 import { assert, defineSuite, HardFail } from "./helpers/harness.js";
 
 const { test, runSuite } = defineSuite("Provider rules as JSON", {
@@ -797,7 +800,7 @@ for (const choice of [
     );
     assert(
       JSON.stringify(sent.tool_choice) === JSON.stringify(expected),
-      `tool_choice: expected ${JSON.stringify(expected)} from openai-chat.json, got ${JSON.stringify(sent.tool_choice)}`,
+      "tool_choice on the wire differs from openai-chat.json",
     );
   });
 }
@@ -950,7 +953,7 @@ await test("Ollama's default and fallback models come from ollama.json", async (
   });
   assert(
     sentModels.includes(defaultModel),
-    `a generate() naming no Ollama model sent ${JSON.stringify(sentModels)}, not ollama.json's defaultModel`,
+    "a generate() naming no Ollama model did not send ollama.json's defaultModel",
   );
   // The model-not-found message names the fallback, so a live error shows
   // which value is in use.
@@ -1367,12 +1370,114 @@ await test("a middleware's stopSequences reach the OpenAI stream() wire, includi
   const replaced = await sendWith(["HALT"]);
   assert(
     JSON.stringify(replaced.stop) === JSON.stringify(["HALT"]),
-    `a middleware's replacement stop list was not sent (got ${JSON.stringify(replaced.stop)})`,
+    "a middleware's replacement stop list was not sent",
   );
   const cleared = await sendWith([]);
   assert(
     !("stop" in cleared),
-    `a middleware that clears the stop list still sent ${JSON.stringify(cleared.stop)}`,
+    "a middleware that clears the stop list still sent one",
+  );
+});
+
+await test("Azure gpt-5.1 input is capped at Azure's input limit, not the window less the output", async () => {
+  // Microsoft's model table: gpt-5.1 400,000 window with 272,000 input;
+  // gpt-5.1-chat 128,000 with 111,616 input.
+  for (const [model, cap] of [
+    ["gpt-5.1", 272000],
+    ["gpt-5.1-codex", 272000],
+    ["gpt-5.1-chat", 111616],
+  ] as const) {
+    const available = getAvailableInputTokens("azure", model, 1000);
+    assert(
+      available === cap,
+      `azure ${model}: ${available} input tokens available, expected ${cap}`,
+    );
+  }
+  // A model without an input cap is unchanged: window less the output.
+  assert(
+    getAvailableInputTokens("azure", "gpt-4o", 1000) ===
+      getContextWindowSize("azure", "gpt-4o") - 1000,
+    "azure gpt-4o's available input changed although it has no input cap",
+  );
+});
+
+await test("rule edge cases: a Vertex 429 keeps its rate-limit class, Cohere digits match whole, a timeout keeps a literal $&", async () => {
+  const errorsOf = (id: string) => {
+    const errors = getProviderRules(id).errors;
+    if (errors === undefined) {
+      throw new HardFail(`${id}.json has no errors block`);
+    }
+    return errors;
+  };
+  const withStatus = (status: number, message: string) =>
+    Object.assign(new Error(message), { status });
+  // The provider clients supply the message hooks their rules name; these
+  // checks look at the class and the timeout text, so a stub stands in.
+  const stubHooks = (id: string) =>
+    Object.fromEntries(
+      errorsOf(id)
+        .rules.filter((rule) => rule.messageHook !== undefined)
+        .map((rule) => [rule.messageHook as string, () => "stub message"]),
+    );
+  const vertex429 = classifyWithProviderRules(
+    withStatus(429, "Request timed out."),
+    errorsOf("vertex"),
+    "vertex",
+    "gemini-2.5-flash",
+    { hooks: stubHooks("vertex") },
+  );
+  assert(
+    vertex429.constructor.name === "RateLimitError",
+    `a Vertex 429 reading "Request timed out." became ${vertex429.constructor.name}, not RateLimitError`,
+  );
+  const vertexBare = classifyWithProviderRules(
+    new Error("Request timed out."),
+    errorsOf("vertex"),
+    "vertex",
+    "claude-sonnet-4-5",
+    { hooks: stubHooks("vertex") },
+  );
+  assert(
+    vertexBare.constructor.name === "NetworkError",
+    `a status-less "Request timed out." became ${vertexBare.constructor.name}, not NetworkError`,
+  );
+  const cohere = classifyWithProviderRules(
+    withStatus(500, "Internal server error; request identifier 1401"),
+    errorsOf("cohere"),
+    "cohere",
+    undefined,
+    { hooks: stubHooks("cohere") },
+  );
+  assert(
+    cohere.constructor.name !== "AuthenticationError",
+    "a Cohere 500 naming request identifier 1401 was classified as an authentication error",
+  );
+  const timeout = classifyWithProviderRules(
+    new TimeoutError("Waiting for $& after 30000ms", 30000),
+    errorsOf("google-ai"),
+    "google-ai",
+    "gemini-2.5-flash",
+    { hooks: stubHooks("google-ai") },
+  );
+  assert(
+    timeout.message.includes("Waiting for $& after"),
+    "the timeout message did not preserve a literal $&",
+  );
+});
+
+await test("the thinking-limits schema rejects a zero answer reserve", async () => {
+  const anthropic = getProviderRules("anthropic");
+  const zeroReserve = {
+    ...anthropic,
+    thinkingLimits: { minBudgetTokens: 1024, answerReserveTokens: 0 },
+  };
+  assert(
+    !providerRulesFileSchema.safeParse(zeroReserve).success,
+    "anthropic.json with answerReserveTokens 0 passed the schema",
+  );
+  assert(
+    providerRulesFileSchema.safeParse(anthropic).success,
+    "the checked-in anthropic.json no longer passes the schema",
   );
 });
 

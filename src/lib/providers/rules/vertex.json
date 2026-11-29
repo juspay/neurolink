@@ -9,7 +9,8 @@
         "errorName": "TimeoutError",
         "pattern": "^Request timed out\\.?$",
         "class": "network",
-        "message": "Google Vertex AI request timed out. Consider increasing timeout or using a lighter model."
+        "message": "Google Vertex AI request timed out. Consider increasing timeout or using a lighter model.",
+        "patternWhenNoStatus": true
       },
       {
         "status": [401, 403],

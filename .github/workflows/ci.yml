@@ -456,6 +456,10 @@ jobs:
         if: matrix.group == 'rest'
         run: pnpm run test:provider-structure
 
+      - name: Provider rules as JSON (schema, wire and no hand-written rules; local stand-ins)
+        if: matrix.group == 'rest'
+        run: pnpm run test:provider-rules
+
       - name: Ollama native diagnostic contracts (owned HTTP, no credentials)
         if: matrix.group == 'rest'
         run: pnpm run test:ollama-diagnostics

@@ -335,7 +335,7 @@ export const providerRulesFileSchema = z.strictObject({
   thinkingLimits: z
     .strictObject({
       minBudgetTokens: positiveInt,
-      answerReserveTokens: z.number().int().nonnegative(),
+      answerReserveTokens: positiveInt,
     })
     .optional(),
   thinkingLimitNotes: z.record(z.string().min(1), z.string().min(1)).optional(),

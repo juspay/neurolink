@@ -8,6 +8,8 @@ export const azureManifest: ProviderModelManifest = {
       displayName: "GPT-5.1 (Azure)",
       contextWindow: 400000,
       maxOutputTokens: 128000,
+      // learn.microsoft.com, Foundry models sold by Azure: input 272,000.
+      maxInputTokens: 272000,
       pricingPerMTok: { input: 0.625, output: 5 },
       vision: true,
       functionCalling: true,
@@ -19,6 +21,8 @@ export const azureManifest: ProviderModelManifest = {
       displayName: "GPT-5.1 Chat (Azure)",
       contextWindow: 128000,
       maxOutputTokens: 16384,
+      // learn.microsoft.com, Foundry models sold by Azure: input 111,616.
+      maxInputTokens: 111616,
       pricingPerMTok: { input: 0.625, output: 5 },
       vision: true,
       functionCalling: true,
@@ -30,6 +34,8 @@ export const azureManifest: ProviderModelManifest = {
       displayName: "GPT-5.1 Codex (Azure)",
       contextWindow: 400000,
       maxOutputTokens: 128000,
+      // learn.microsoft.com, Foundry models sold by Azure: input 272,000.
+      maxInputTokens: 272000,
       pricingPerMTok: { input: 1.25, output: 10 },
       vision: true,
       functionCalling: true,
@@ -41,6 +47,8 @@ export const azureManifest: ProviderModelManifest = {
       displayName: "GPT-5.1 Codex Mini (Azure)",
       contextWindow: 400000,
       maxOutputTokens: 128000,
+      // learn.microsoft.com, Foundry models sold by Azure: input 272,000.
+      maxInputTokens: 272000,
       pricingPerMTok: { input: 1.25, output: 10 },
       vision: true,
       functionCalling: true,
@@ -56,6 +64,8 @@ export const azureManifest: ProviderModelManifest = {
       displayName: "GPT-5.1 Codex Max (Azure)",
       contextWindow: 400000,
       maxOutputTokens: 128000,
+      // learn.microsoft.com, Foundry models sold by Azure: input 272,000.
+      maxInputTokens: 272000,
       pricingPerMTok: { input: 1.25, output: 10 },
       vision: true,
       functionCalling: true,

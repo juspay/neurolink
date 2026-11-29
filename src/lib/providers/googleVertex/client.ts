@@ -3661,11 +3661,13 @@ export class GoogleVertexProvider extends BaseProvider {
           throw this.handleProviderError(error);
         }
       }
-      // On the abort path the catch above already drained the pump. Awaiting
-      // it again would rethrow the AbortError that branch chose to absorb, so
-      // a turn-time-limit exit reached the caller as a bare "This operation
-      // was aborted" instead of the turn's terminal result.
-      if (!wasAborted) {
+      // When the signal fired (the caller's abort or the turn deadline) the
+      // catch above already drained the pump. Awaiting it again would rethrow
+      // the AbortError that branch chose to absorb, so a turn-time-limit exit
+      // reached the caller as a bare "This operation was aborted" instead of
+      // the turn's terminal result. An abort-shaped error with no signal
+      // behind it is an upstream failure, so it still surfaces here.
+      if (!effectiveSignal.aborted) {
         await pump;
       }
 

@@ -250,7 +250,7 @@ export function classifyWithProviderRules(
     const ErrorClass = ERROR_CLASS_MAP[errors.timeout.class];
     const message = errors.timeout.message.replace(
       /\{message\}/g,
-      error.message,
+      () => error.message,
     );
     return new ErrorClass(message, provider);
   }

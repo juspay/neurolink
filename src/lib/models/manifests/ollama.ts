@@ -4,6 +4,9 @@ export const ollamaManifest: ProviderModelManifest = {
   defaultContextWindow: 128000,
   models: {
     "gemma4:e2b": {
+      // These serve manifest lookups (context window, capabilities). An
+      // entry without pricing does not reach MODEL_ALIASES, so a request for
+      // "gemma4" is not rewritten to this id; Ollama resolves it itself.
       aliases: ["gemma4", "gemma4-local"],
       displayName: "Gemma 4 E2B",
       // ollama.com/library/gemma4: 128K context; tools, vision and thinking.

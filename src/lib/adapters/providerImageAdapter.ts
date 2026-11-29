@@ -35,7 +35,18 @@ const VISION_RULES = getProviderRules("vision");
  * too many images are sent. Vertex has one limit per model family.
  */
 const IMAGE_LIMITS = VISION_RULES.imageLimits ?? {};
-const VERTEX_IMAGE_LIMITS = IMAGE_LIMITS.vertex as Record<string, number>;
+// `vertex` is per model family ({ claude, gemini, default }), or one number for
+// every family. A missing entry leaves each family lookup undefined, so it falls
+// through to the default below rather than throwing.
+const VERTEX_IMAGE_LIMIT_RULE = IMAGE_LIMITS.vertex;
+const VERTEX_IMAGE_LIMITS: Record<string, number> =
+  typeof VERTEX_IMAGE_LIMIT_RULE === "number"
+    ? {
+        claude: VERTEX_IMAGE_LIMIT_RULE,
+        gemini: VERTEX_IMAGE_LIMIT_RULE,
+        default: VERTEX_IMAGE_LIMIT_RULE,
+      }
+    : (VERTEX_IMAGE_LIMIT_RULE ?? {});
 const DEFAULT_IMAGE_LIMIT = VISION_RULES.imageLimitDefault ?? 10;
 
 /**
@@ -156,11 +167,17 @@ export class ProviderImageAdapter {
     if (normalizedProvider === "vertex" && model) {
       // Vertex has model-specific limits
       if (model.includes("claude")) {
-        limit = VERTEX_IMAGE_LIMITS.claude;
+        limit =
+          VERTEX_IMAGE_LIMITS.claude ??
+          VERTEX_IMAGE_LIMITS.default ??
+          DEFAULT_IMAGE_LIMIT;
       } else if (model.includes("gemini")) {
-        limit = VERTEX_IMAGE_LIMITS.gemini;
+        limit =
+          VERTEX_IMAGE_LIMITS.gemini ??
+          VERTEX_IMAGE_LIMITS.default ??
+          DEFAULT_IMAGE_LIMIT;
       } else {
-        limit = VERTEX_IMAGE_LIMITS.default;
+        limit = VERTEX_IMAGE_LIMITS.default ?? DEFAULT_IMAGE_LIMIT;
       }
     } else {
       // Use provider-specific limit
