@@ -184,7 +184,7 @@ class EnvironmentValidator {
     // API Key patterns validation
     const apiKeyPatterns: Record<string, PatternDef> = {
       OPENAI_API_KEY: {
-        pattern: /^sk-[a-zA-Z0-9]{48,}$/,
+        pattern: /^sk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{48,}$/,
         example: "sk-your-openai-api-key-here",
       },
       GOOGLE_AI_API_KEY: {

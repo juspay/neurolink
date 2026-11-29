@@ -43,10 +43,14 @@ export function toModelConstant(modelId: string): string {
 // order. Only a bare number followed by a comma matches: a row written any
 // other way (`5 as const,`, a variable) is invisible to the collision check,
 // which is why a test compares this list with the descriptors themselves.
+/** The decideOrder of every hand-written descriptor in descriptors.json's text. */
 export function handWrittenDecideOrders(source: string): number[] {
-  return [...source.matchAll(/^\s*decideOrder:\s*(\d+),/gm)].map((m) =>
-    Number(m[1]),
-  );
+  const parsed = JSON.parse(source) as {
+    descriptors?: Array<{ decideOrder?: number }>;
+  };
+  return (parsed.descriptors ?? [])
+    .map((entry) => entry.decideOrder)
+    .filter((order): order is number => Number.isInteger(order));
 }
 
 export function splitCatalogEntries(entries: readonly CatalogEntry[]): {

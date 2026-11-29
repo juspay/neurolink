@@ -98,6 +98,54 @@ Input and output token limits for models that state both.
 
 ---
 
+### descriptors?
+
+> `optional` **descriptors?**: [`ProviderDescriptorJson`](ProviderDescriptorJson.md)[]
+
+Hand-written provider descriptors (catalog providers come from the catalog).
+
+---
+
+### descriptorNotes?
+
+> `optional` **descriptorNotes?**: `Record`\<`string`, `string`\>
+
+Why the descriptor fields read as they do.
+
+---
+
+### traitLists?
+
+> `optional` **traitLists?**: [`ProviderTraitLists`](ProviderTraitLists.md)
+
+Provider labels kept as lists, so they can name catalog providers too.
+
+---
+
+### retryPolicies?
+
+> `optional` **retryPolicies?**: [`ProviderRetryPolicies`](ProviderRetryPolicies.md)
+
+Retry attempts and backoff per provider.
+
+---
+
+### retryPolicyNotes?
+
+> `optional` **retryPolicyNotes?**: `Record`\<`string`, `string`\>
+
+Why the retry policies read as they do.
+
+---
+
+### credentialChecks?
+
+> `optional` **credentialChecks?**: `Record`\<`string`, `string`\>
+
+Credential validator per provider spelling; "none" skips validation.
+
+---
+
 ### usageDialects?
 
 > `optional` **usageDialects?**: `Record`\<`string`, [`ProviderUsageCountDialect`](ProviderUsageCountDialect.md)\>

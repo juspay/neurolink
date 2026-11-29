@@ -16,6 +16,46 @@ import {
   getAvailableProviders,
 } from "../../../utils/providerUtils.js";
 import { logger } from "../../../utils/logger.js";
+import {
+  findBuiltInDescriptor,
+  inProviderTraitList,
+} from "../../../factories/providerDescriptors.js";
+import { ProviderImageAdapter } from "../../../adapters/providerImageAdapter.js";
+import { TokenUtils } from "../../../constants/tokens.js";
+
+/**
+ * What the MCP provider report says a provider can do, from the provider's
+ * own data: vision models in vision.json, the inference kinds it serves, its
+ * safe output limit in limits.json, and the labels in descriptors.json.
+ */
+function describeProviderCapabilities(provider: string) {
+  const descriptor = findBuiltInDescriptor(provider);
+  if (descriptor === undefined) {
+    // An unknown provider has no data behind any capability.
+    return {
+      multimodal: false,
+      streaming: false,
+      maxTokens: TokenUtils.getProviderTokenLimit(provider),
+      costEfficient: false,
+      localExecution: false,
+      openSource: false,
+    };
+  }
+  // Every lookup uses the canonical name, so an alias reads the same data.
+  const name = descriptor.name;
+  return {
+    multimodal: ProviderImageAdapter.getSupportedModels(name).length > 0,
+    // An embedding or image provider streams no text, whatever kinds it
+    // inherits for the fallback chain and the health sweep.
+    streaming:
+      !inProviderTraitList(name, "noTextOutput") &&
+      (descriptor.inferenceKinds ?? ["generate", "stream"]).includes("stream"),
+    maxTokens: TokenUtils.getProviderTokenLimit(name),
+    costEfficient: inProviderTraitList(name, "costEfficient"),
+    localExecution: descriptor.localRuntime === true,
+    openSource: inProviderTraitList(name, "openWeights"),
+  };
+}
 
 /**
  * AI Core Server - Central hub for AI provider management
@@ -83,32 +123,8 @@ aiCoreServer.registerTool({
       const selectedProvider = await getBestProvider(typedParams.preferred);
 
       // Get provider capabilities
-      const getProviderCapabilities = (provider: string) => ({
-        multimodal:
-          provider === "openai" ||
-          provider === "vertex" ||
-          provider === "google-ai",
-        streaming:
-          provider === "openai" ||
-          provider === "anthropic" ||
-          provider === "azure" ||
-          provider === "mistral",
-        maxTokens:
-          provider === "anthropic"
-            ? 100000
-            : provider === "huggingface"
-              ? 2048
-              : 4000,
-        costEfficient:
-          provider === "google-ai" ||
-          provider === "vertex" ||
-          provider === "huggingface" ||
-          provider === "ollama",
-        localExecution: provider === "ollama",
-        openSource: provider === "huggingface" || provider === "ollama",
-      });
 
-      const capabilities = getProviderCapabilities(selectedProvider);
+      const capabilities = describeProviderCapabilities(selectedProvider);
 
       const executionTime = Date.now() - startTime;
 
@@ -206,24 +222,7 @@ aiCoreServer.registerTool({
             capabilities: typedParams.includeCapabilities
               ? {
                   textGeneration: true,
-                  multimodal:
-                    provider === "openai" ||
-                    provider === "vertex" ||
-                    provider === "google-ai",
-                  streaming:
-                    provider === "openai" ||
-                    provider === "anthropic" ||
-                    provider === "azure" ||
-                    provider === "mistral",
-                  maxTokens:
-                    provider === "anthropic"
-                      ? 100000
-                      : provider === "huggingface"
-                        ? 2048
-                        : 4000,
-                  localExecution: provider === "ollama",
-                  openSource:
-                    provider === "huggingface" || provider === "ollama",
+                  ...describeProviderCapabilities(provider),
                 }
               : undefined,
             lastChecked: new Date().toISOString(),

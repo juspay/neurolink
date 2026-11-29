@@ -206,23 +206,21 @@ export function create${pascal}Config(): ProviderConfigOptions {
 
 function descriptorSnippet(input: ScaffoldInput): string {
   const constant = toConstantCase(input.name);
-  const camelKey = toCamelCase(input.name);
-  const aliasesLiteral = input.aliases.map(tsString).join(", ");
-  return `  {
-    name: AIProviderName.${constant},
-    aliases: [${aliasesLiteral}] as const,
-    credentialsKey: "${camelKey}",
+  const entry = {
+    name: input.name,
+    aliases: input.aliases,
+    credentialsKey: toCamelCase(input.name),
     envVars: {
-      apiKey: ${tsString(input.envVar)},
-      baseURL: "${constant}_BASE_URL",
-      model: "${constant}_MODEL",
+      apiKey: input.envVar,
+      baseURL: `${constant}_BASE_URL`,
+      model: `${constant}_MODEL`,
     },
-    defaultModel: ${tsString(input.defaultModel)}, // convention: swap for the ${toPascalCase(input.name)}Models enum member
+    defaultModel: input.defaultModel,
     toolSupport: "native",
     localRuntime: false,
     healthCheck: "env-only",
-  },
-`;
+  };
+  return `${JSON.stringify(entry, null, 2)}\n`;
 }
 
 // Field names below MUST match type OpenAICompatCatalogEntry in
@@ -533,7 +531,7 @@ code — review every TODO before copy-pasting into src/.
       models-enum.ts.snippet as a <Name>Models enum (src/lib/constants/enums.ts)
 ${registrationLine}
 - [ ] Splice provider-config.ts.snippet into src/lib/utils/providerConfig.ts
-- [ ] Splice descriptor-entry.ts.snippet into PROVIDER_DESCRIPTORS (src/lib/factories/providerDescriptors.ts)
+- [ ] Add descriptor-entry.json.snippet to the descriptors array in src/lib/providers/rules/descriptors.json
 - [ ] Add a NeurolinkCredentials["${camelKey}"] slice in src/lib/types/providers.ts
 - [ ] Add src/lib/models/manifests/${input.name}.ts (copy groq.ts's minimal
       _default pattern) and wire it in src/lib/models/manifestRegistry.ts
@@ -912,7 +910,7 @@ function main(): void {
       modelsEnumSnippet(input),
     );
     writeFileSync(
-      join(input.out, "descriptor-entry.ts.snippet"),
+      join(input.out, "descriptor-entry.json.snippet"),
       descriptorSnippet(input),
     );
     writeFileSync(

@@ -431,7 +431,7 @@ async function replaceRegionWith(
   console.log(`updated region "${tag}" in ${path}`);
 }
 
-const DESCRIPTORS_PATH = "src/lib/factories/providerDescriptors.ts";
+const DESCRIPTORS_PATH = "src/lib/providers/rules/descriptors.json";
 
 // decide.order is the precedence of resolveDefaultDecisionProvider(), so two
 // providers sharing one would make the winner depend on file order. The

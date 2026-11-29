@@ -439,11 +439,16 @@ await runSuite(async () => {
   });
 
   await test("a decide order already used by a hand-written descriptor row is refused", async () => {
-    const source = readFileSync(
-      join(REPO, "src/lib/factories/providerDescriptors.ts"),
-      "utf8",
+    const source = JSON.parse(
+      readFileSync(
+        join(REPO, "src/lib/providers/rules/descriptors.json"),
+        "utf8",
+      ),
+    ) as { descriptors: Array<{ decideOrder?: number }> };
+    const handOrder = Number(
+      source.descriptors.find((entry) => entry.decideOrder !== undefined)
+        ?.decideOrder,
     );
-    const handOrder = Number(/^\s*decideOrder:\s*(\d+),/m.exec(source)?.[1]);
     assert(
       Number.isInteger(handOrder),
       "positive control: the descriptors file must hold a hand-written decideOrder",
@@ -451,7 +456,7 @@ await runSuite(async () => {
     failure(
       await validate(catalogDir(decideFile("alpha-decider", handOrder))),
       "decide order collision",
-      "providerDescriptors.ts",
+      "descriptors.json",
     );
   });
 
@@ -1042,12 +1047,13 @@ await runSuite(async () => {
   await test("the orders the codegen reads from the descriptors file are the hand-written decide descriptors' own", async () => {
     const { PROVIDER_DESCRIPTORS } = await loadDescriptors();
     const { DECIDE_CATALOG_PROVIDER_IDS } = await loadGenerated();
-    // The builder line `decideOrder: entry.decide.order,` and a row written as
-    // `decideOrder: 5 as const,` are not lines the codegen reads; the second
-    // would make a collision with a catalog file go unnoticed.
+    // Only integer decideOrder values count: a string or a missing one is not
+    // an order, and would make a collision with a catalog file go unnoticed.
     deepStrictEqual(
       handWrittenDecideOrders(
-        "  decideOrder: 7,\n    decideOrder: 8 as const,\n    decideOrder: entry.decide.order,\n// decideOrder: 9,\n",
+        JSON.stringify({
+          descriptors: [{ decideOrder: 7 }, { decideOrder: "8" }, {}],
+        }),
       ),
       [7],
     );
@@ -1061,7 +1067,7 @@ await runSuite(async () => {
       "positive control: a hand-written decide descriptor exists",
     );
     const source = readFileSync(
-      join(REPO, "src/lib/factories/providerDescriptors.ts"),
+      join(REPO, "src/lib/providers/rules/descriptors.json"),
       "utf8",
     );
     deepStrictEqual(

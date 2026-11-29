@@ -707,7 +707,7 @@ const ambientGuardCredentialKeySchema = z
     "a credentials key must be letters and digits, and start with a letter",
   );
 
-const ambientKeyGuardSchema = z.strictObject({
+export const ambientKeyGuardSchema = z.strictObject({
   baseURLEnvVars: z.array(ambientGuardEnvNameSchema).min(1).max(GUARD_LIST_MAX),
   trustedOrigins: z.array(ambientGuardOriginSchema).min(1).max(GUARD_LIST_MAX),
   credentialBaseURLs: z
@@ -794,7 +794,7 @@ const decideModelsSchema = z
 // `media` is the allowance the base class prepares and gates a request's images
 // and video against; `decide.media` names the body keys they go out under, and
 // the entry refinement below requires the two together.
-const decideLimitsSchema = z.strictObject({
+export const decideLimitsSchema = z.strictObject({
   maxStateTokens: decidePositiveInt,
   maxQuestions: decidePositiveInt.optional(),
   questionTypes: z

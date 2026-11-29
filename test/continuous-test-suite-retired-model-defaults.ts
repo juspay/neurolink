@@ -275,14 +275,18 @@ await test("NVIDIA NIM default and model picker do not offer the models NVIDIA r
   const mentionsRetired = (text: string): boolean =>
     retired.some((id) => text.includes(id));
 
-  const descriptors = read("factories/providerDescriptors.ts");
-  const nimDefault =
-    /name: AIProviderName\.NVIDIA_NIM,[\s\S]*?defaultModel: ([^,]+),/.exec(
-      descriptors,
-    )?.[1];
+  const enums = read("constants/enums.ts");
+  const nimEnum = enums.slice(enums.indexOf("export enum NvidiaNimModels"));
+  const gptOss20b = /^\s*GPT_OSS_20B = "([^"]+)"/m.exec(nimEnum)?.[1];
+  const descriptors = JSON.parse(read("providers/rules/descriptors.json")) as {
+    descriptors: Array<{ name: string; defaultModel?: string }>;
+  };
+  const nimDefault = descriptors.descriptors.find(
+    (entry) => entry.name === "nvidia-nim",
+  )?.defaultModel;
   assert(
-    nimDefault === "NvidiaNimModels.GPT_OSS_20B",
-    "providerDescriptors.ts NVIDIA_NIM defaultModel must be NvidiaNimModels.GPT_OSS_20B",
+    gptOss20b !== undefined && nimDefault === gptOss20b,
+    "descriptors.json nvidia-nim defaultModel must be NvidiaNimModels.GPT_OSS_20B's id",
   );
 
   const registry = read("factories/providerRegistry.ts");

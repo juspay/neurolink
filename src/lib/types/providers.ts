@@ -2627,6 +2627,12 @@ export type ProviderDescriptor = {
    * `envVars`.
    */
   credentialsResolvedExternally?: boolean;
+  /** Named code hooks this provider uses, as `<provider>.<hook>`. */
+  hooks?: readonly string[];
+  /** "service": availability is asked of the running service, not read from environment variables. */
+  availabilityProbe?: "service";
+  /** false: never make a live status probe for this provider. */
+  liveStatusCheck?: false;
 };
 
 // =============================================================================

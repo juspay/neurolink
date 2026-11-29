@@ -29,6 +29,7 @@ import {
   getManifestForProvider,
 } from "./manifestRegistry.js";
 import { getModelFamilyPatterns } from "../providers/rules/modelFamilies.js";
+import { findBuiltInDescriptor } from "../factories/providerDescriptors.js";
 
 /**
  * Comprehensive model registry — hand-authored base. Every id defined here
@@ -2705,10 +2706,7 @@ function buildManifestDerivedEntries(): Record<string, ModelInfo> {
         ...(legacyRow?.releaseDate !== undefined
           ? { releaseDate: legacyRow.releaseDate }
           : {}),
-        isLocal:
-          provider === "ollama" ||
-          provider === "lm-studio" ||
-          provider === "llamacpp",
+        isLocal: findBuiltInDescriptor(provider)?.localRuntime === true,
         category:
           entry.curated?.category ??
           (entry.reasoning ? "reasoning" : "general"),

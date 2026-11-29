@@ -8,6 +8,7 @@
  * so catalog entries and rules files compile through the same engine.
  */
 
+import type { ProviderDescriptor } from "./providers.js";
 import type { ProviderErrorContext } from "./errors.js";
 import type { CatalogErrorRuleClass } from "./providerCatalog.js";
 
@@ -103,6 +104,18 @@ export type ProviderRulesFile = {
   outputTokenLimitNotes?: Record<string, string>;
   /** Input and output token limits for models that state both. */
   modelTokenLimits?: Record<string, ProviderModelTokenLimit>;
+  /** Hand-written provider descriptors (catalog providers come from the catalog). */
+  descriptors?: ProviderDescriptorJson[];
+  /** Why the descriptor fields read as they do. */
+  descriptorNotes?: Record<string, string>;
+  /** Provider labels kept as lists, so they can name catalog providers too. */
+  traitLists?: ProviderTraitLists;
+  /** Retry attempts and backoff per provider. */
+  retryPolicies?: ProviderRetryPolicies;
+  /** Why the retry policies read as they do. */
+  retryPolicyNotes?: Record<string, string>;
+  /** Credential validator per provider spelling; "none" skips validation. */
+  credentialChecks?: Record<string, string>;
   /** Named prompt/completion/total layouts, for wires with several (SageMaker). */
   usageDialects?: Record<string, ProviderUsageCountDialect>;
   /** Where each token count lives in a raw usage object, in priority order. */
@@ -220,6 +233,59 @@ export type ProviderToolDeclarationParts = {
 export type ProviderRequestFieldRules = {
   /** Neutral names left out while extended thinking is on. */
   omitWhileThinking?: Array<keyof ProviderWireParamValues>;
+};
+
+/**
+ * A provider descriptor as written in descriptors.json: the runtime
+ * descriptor's fields, with the API key pattern named by its key in
+ * credentials.json and the default model optionally taken from another rules
+ * file.
+ */
+export type ProviderDescriptorJson = Omit<
+  ProviderDescriptor,
+  "name" | "defaultModel" | "apiKeyFormatPattern"
+> & {
+  name: string;
+  defaultModel?: string;
+  /** Take the default model from this rules file's `defaultModel`. */
+  defaultModelFrom?: string;
+  /** A key into credentials.json `apiKeyFormats`. */
+  apiKeyFormat?: string;
+  /** Why a field has its value, by field path. */
+  notes?: Record<string, string>;
+};
+
+/** Provider labels the MCP provider report shows. */
+export type ProviderTraitLists = {
+  costEfficient?: string[];
+  openWeights?: string[];
+  /** Providers that return embeddings or images, never text. */
+  noTextOutput?: string[];
+};
+
+/** One retry policy: attempts and exponential backoff. */
+export type ProviderRetryPolicy = {
+  maxAttempts: number;
+  baseDelay: number;
+  maxDelay: number;
+  multiplier: number;
+};
+
+/** Retry policies by table, read by `RetryUtils.getProviderRetryConfig`. */
+export type ProviderRetryPolicies = {
+  tables: Record<string, ProviderRetryPolicy>;
+  default: ProviderRetryPolicy;
+  providerTables: Record<string, string>;
+};
+
+/** The exported `PROVIDER_RETRY` shape. */
+export type ProviderRetryTables = {
+  OPENAI: ProviderRetryPolicy;
+  ANTHROPIC: ProviderRetryPolicy;
+  GOOGLE: ProviderRetryPolicy;
+  BEDROCK: ProviderRetryPolicy;
+  AZURE: ProviderRetryPolicy;
+  OLLAMA: ProviderRetryPolicy;
 };
 
 /** One table of safe output token limits: model id to limit, plus `default`. */
