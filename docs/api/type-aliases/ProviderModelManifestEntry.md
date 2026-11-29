@@ -50,6 +50,15 @@ Human-readable name. Falls back to a mechanical id-derived name when absent.
 
 ---
 
+### maxInputTokens?
+
+> `optional` **maxInputTokens?**: `number`
+
+The most input the model accepts when that is below the context window
+less the output (Azure gpt-5.1: 272,000 of a 400,000 window).
+
+---
+
 ### pricingPerMTok?
 
 > `optional` **pricingPerMTok?**: `object`

@@ -299,6 +299,11 @@ export type ProviderModelManifestEntry = {
   displayName?: string;
   contextWindow: number;
   maxOutputTokens: number;
+  /**
+   * The most input the model accepts when that is below the context window
+   * less the output (Azure gpt-5.1: 272,000 of a 400,000 window).
+   */
+  maxInputTokens?: number;
   pricingPerMTok?: {
     input: number;
     output: number;

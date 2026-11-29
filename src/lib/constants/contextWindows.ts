@@ -422,5 +422,14 @@ export function getAvailableInputTokens(
 ): number {
   const contextWindow = getContextWindowSize(provider, model);
   const outputReserve = getOutputReserve(contextWindow, maxTokens);
-  return contextWindow - outputReserve;
+  const available = contextWindow - outputReserve;
+  if (model) {
+    const entry =
+      resolveManifestEntryStrict(normalizeProviderForLookup(provider), model) ??
+      resolveManifestEntryStrict(provider, model);
+    if (entry?.maxInputTokens !== undefined) {
+      return Math.min(available, entry.maxInputTokens);
+    }
+  }
+  return available;
 }
