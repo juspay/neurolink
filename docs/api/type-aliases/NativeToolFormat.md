@@ -6,7 +6,7 @@
 
 # Type Alias: NativeToolFormat
 
-> **NativeToolFormat** = `"input_schema"` \| `"functionDeclarations"`
+> **NativeToolFormat** = `"anthropic"` \| `"functionDeclarations"`
 
 Wire formats accepted by `toNativeToolDeclarations` (src/lib/core/nativeToolFormat.ts).
 `"input_schema"` is Anthropic's native Messages-API tool shape;

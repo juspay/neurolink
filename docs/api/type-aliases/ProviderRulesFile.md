@@ -74,6 +74,30 @@ Normalized provider spelling to the canonical `contextWindows` key.
 
 ---
 
+### outputTokenLimits?
+
+> `optional` **outputTokenLimits?**: [`ProviderOutputTokenLimits`](ProviderOutputTokenLimits.md)
+
+Safe output token limits by table and model.
+
+---
+
+### outputTokenLimitNotes?
+
+> `optional` **outputTokenLimitNotes?**: `Record`\<`string`, `string`\>
+
+Why an output token limit has its value, by `TABLE.model`.
+
+---
+
+### modelTokenLimits?
+
+> `optional` **modelTokenLimits?**: `Record`\<`string`, [`ProviderModelTokenLimit`](ProviderModelTokenLimit.md)\>
+
+Input and output token limits for models that state both.
+
+---
+
 ### usageDialects?
 
 > `optional` **usageDialects?**: `Record`\<`string`, [`ProviderUsageCountDialect`](ProviderUsageCountDialect.md)\>
@@ -311,6 +335,22 @@ The model a provider falls back to when none is configured.
 > `optional` **fallbackModelNote?**: `string`
 
 Why the fallback model is the one it is.
+
+---
+
+### familyDefaultModels?
+
+> `optional` **familyDefaultModels?**: `Record`\<`string`, `string`\>
+
+Default model per model family the provider serves, such as `claude`.
+
+---
+
+### familyDefaultModelNotes?
+
+> `optional` **familyDefaultModelNotes?**: `Record`\<`string`, `string`\>
+
+Why each family default is the model it is.
 
 ---
 

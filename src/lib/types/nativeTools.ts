@@ -4,7 +4,7 @@
  * `"functionDeclarations"` is the @google/genai SDK shape shared by the
  * Gemini-family native providers (Google AI Studio, Vertex+Gemini).
  */
-export type NativeToolFormat = "input_schema" | "functionDeclarations";
+export type NativeToolFormat = "anthropic" | "functionDeclarations";
 
 /** A single tool declaration in Anthropic's native `input_schema` wire format. */
 export type NativeAnthropicToolDeclaration = {

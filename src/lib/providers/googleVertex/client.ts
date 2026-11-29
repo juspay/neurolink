@@ -193,7 +193,12 @@ import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
 import { getThinkingLimits } from "../rules/thinkingLimits.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
-import { toWireParams } from "../rules/requestFields.js";
+import {
+  toolDeclaration,
+  toolSchemaOf,
+  toWireParams,
+} from "../rules/requestFields.js";
+import { getFamilyDefaultModel } from "../rules/fallbackModel.js";
 import {
   getFinishReasonMap,
   translateFinishReason,
@@ -1667,13 +1672,7 @@ export class GoogleVertexProvider extends BaseProvider {
     name: string,
     tool: Tool,
   ): VertexAnthropicTool {
-    const anthropicTool: VertexAnthropicTool = {
-      name,
-      description: tool.description || `Tool: ${name}`,
-      input_schema: {
-        type: "object",
-      },
-    };
+    let schema: Record<string, unknown> = { type: "object" };
 
     // Access legacy `parameters` (AI SDK v3/v4) or current `inputSchema` (v6)
     const legacyTool = tool as ToolWithLegacyParams;
@@ -1683,13 +1682,17 @@ export class GoogleVertexProvider extends BaseProvider {
         toolParams as ZodUnknownSchema,
       ) as Record<string, unknown>;
       const inlined = inlineJsonSchema(jsonSchema);
-      anthropicTool.input_schema = {
+      schema = {
         type: "object",
         properties: (inlined.properties as Record<string, unknown>) || {},
         required: (inlined.required as string[]) || [],
       };
     }
-    return anthropicTool;
+    return toolDeclaration("anthropic", {
+      name,
+      description: tool.description || `Tool: ${name}`,
+      schema,
+    }) as VertexAnthropicTool;
   }
 
   /**
@@ -1769,16 +1772,16 @@ export class GoogleVertexProvider extends BaseProvider {
       delete inlinedSchema.$schema;
     }
     const typedSchema = ensureNestedSchemaTypes(inlinedSchema);
-    return {
+    return toolDeclaration("anthropic", {
       name: FINAL_RESULT_TOOL_NAME,
       description: FINAL_RESULT_TOOL_DESCRIPTION,
-      input_schema: {
+      schema: {
         type: "object",
         properties:
           (typedSchema.properties as Record<string, unknown>) || typedSchema,
         required: (typedSchema.required as string[]) || [],
       },
-    };
+    }) as VertexAnthropicTool;
   }
 
   /**
@@ -4245,7 +4248,9 @@ export class GoogleVertexProvider extends BaseProvider {
     options: StreamOptions,
   ): Promise<StreamResult> {
     const modelName = toVertexAnthropicModelId(
-      options.model || this.modelName || "claude-sonnet-4-5@20250929",
+      options.model ||
+        this.modelName ||
+        getFamilyDefaultModel("vertex", "claude"),
     );
     const startTime = Date.now();
     const streamTimeoutMs = parseTimeout(options.timeout) ?? 300_000;
@@ -4504,7 +4509,9 @@ export class GoogleVertexProvider extends BaseProvider {
         "[GoogleVertex] Added final_result tool for Anthropic structured output (stream)",
         {
           schemaKeys: Object.keys(
-            finalResultTool.input_schema.properties ?? {},
+            (toolSchemaOf("anthropic", finalResultTool)?.properties as
+              | Record<string, unknown>
+              | undefined) ?? {},
           ),
           totalTools: tools.length,
         },
@@ -5769,7 +5776,9 @@ export class GoogleVertexProvider extends BaseProvider {
     options: TextGenerationOptions,
   ): Promise<EnhancedGenerateResult> {
     const modelName = toVertexAnthropicModelId(
-      options.model || this.modelName || "claude-sonnet-4-5@20250929",
+      options.model ||
+        this.modelName ||
+        getFamilyDefaultModel("vertex", "claude"),
     );
     const startTime = Date.now();
     const generateTimeoutMs = parseTimeout(options.timeout) ?? 300_000;
@@ -6042,7 +6051,9 @@ export class GoogleVertexProvider extends BaseProvider {
         "[GoogleVertex] Added final_result tool for Anthropic structured output (generate)",
         {
           schemaKeys: Object.keys(
-            finalResultTool.input_schema.properties ?? {},
+            (toolSchemaOf("anthropic", finalResultTool)?.properties as
+              | Record<string, unknown>
+              | undefined) ?? {},
           ),
           totalTools: tools.length,
         },
@@ -9250,6 +9261,7 @@ export class GoogleVertexProvider extends BaseProvider {
         "gemini-2.0-flash-lite",
       ],
       claude: [
+        "claude-sonnet-4-6",
         "claude-sonnet-4-5@20250929",
         "claude-sonnet-4@20250514",
         "claude-opus-4@20250514",

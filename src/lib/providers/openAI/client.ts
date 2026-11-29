@@ -5,6 +5,7 @@ import type {
   EmbedInput,
   EnhancedGenerateResult,
   NeurolinkCredentials,
+  OpenAICompatChatRequest,
   TextGenerationOptions,
 } from "../../types/index.js";
 import { ProviderError } from "../../types/index.js";
@@ -18,10 +19,14 @@ import {
 import { safeDownload } from "../../utils/safeFetch.js";
 import { MAX_IMAGE_BYTES } from "../../utils/sizeGuard.js";
 import { createTimeoutController } from "../../utils/timeout.js";
-import { stripTrailingSlash } from "../openaiChatCompletionsClient.js";
+import {
+  requiresMaxCompletionTokens,
+  stripTrailingSlash,
+} from "../openaiChatCompletionsClient.js";
 import { OpenAIChatCompletionsProvider } from "../openaiChatCompletionsBase.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
+import { moveToCompletionBudgetField } from "../rules/requestFields.js";
 
 const OPENAI_ERROR_RULES = getProviderErrorRules("openai");
 
@@ -102,6 +107,21 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
       providerName: this.providerName,
       baseURL: redactUrlCredentials(this.config.baseURL),
     });
+  }
+
+  /**
+   * Reasoning-class models (o-series, gpt-5+, the maxCompletionTokens family in
+   * model-families.json) reject the ordinary output budget field, so the
+   * budget moves to the one they take.
+   */
+  protected override adjustRequestBody(
+    body: OpenAICompatChatRequest,
+    modelId: string,
+  ): OpenAICompatChatRequest {
+    const adjusted = super.adjustRequestBody(body, modelId);
+    return requiresMaxCompletionTokens(modelId)
+      ? moveToCompletionBudgetField("openai-chat", adjusted)
+      : adjusted;
   }
 
   // ===========================================================================

@@ -53,6 +53,7 @@ import {
   TOKENS_PER_MESSAGE,
 } from "../utils/tokenEstimation.js";
 import { inModelFamily } from "./rules/modelFamilies.js";
+import { toWireParams } from "./rules/requestFields.js";
 
 export const stripTrailingSlash = (s: string): string => s.replace(/\/+$/, "");
 
@@ -785,9 +786,6 @@ export const buildBody = (
     ...(streaming ? { stream: true as const } : {}),
     ...(streaming ? { stream_options: { include_usage: true } } : {}),
   };
-  if (options.maxTokens !== undefined && options.maxTokens !== null) {
-    body.max_tokens = options.maxTokens;
-  }
   // Registry-driven strip: models that reject sampling params (Sonnet 5 /
   // Opus 4.7+ / Fable 5 families — e.g. Claude served through litellm)
   // must not receive temperature/top_p. Applied in buildBody so the 400
@@ -805,30 +803,18 @@ export const buildBody = (
     },
     "openaiCompatible.buildBody",
   );
-  if (samplingParams.temperature !== undefined) {
-    body.temperature = samplingParams.temperature;
-  }
-  if (samplingParams.topP !== undefined) {
-    body.top_p = samplingParams.topP;
-  }
-  if (
-    options.presencePenalty !== undefined &&
-    options.presencePenalty !== null
-  ) {
-    body.presence_penalty = options.presencePenalty;
-  }
-  if (
-    options.frequencyPenalty !== undefined &&
-    options.frequencyPenalty !== null
-  ) {
-    body.frequency_penalty = options.frequencyPenalty;
-  }
-  if (options.seed !== undefined && options.seed !== null) {
-    body.seed = options.seed;
-  }
-  if (options.stopSequences && options.stopSequences.length > 0) {
-    body.stop = options.stopSequences;
-  }
+  Object.assign(
+    body,
+    toWireParams("openai-chat", {
+      maxTokens: options.maxTokens ?? undefined,
+      temperature: samplingParams.temperature,
+      topP: samplingParams.topP,
+      presencePenalty: options.presencePenalty ?? undefined,
+      frequencyPenalty: options.frequencyPenalty ?? undefined,
+      seed: options.seed ?? undefined,
+      stopSequences: options.stopSequences,
+    }),
+  );
   if (tools) {
     body.tools = tools;
   }

@@ -1,6 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { logger } from "../../utils/logger.js";
 import { inlineJsonSchema } from "../../utils/schemaConversion.js";
+import { toolDeclaration } from "../rules/requestFields.js";
+import { asAnthropicTool } from "./wireTool.js";
 import {
   FINAL_RESULT_TOOL_DESCRIPTION,
   FINAL_RESULT_TOOL_NAME,
@@ -49,17 +51,17 @@ export function buildFinalResultTool(
   delete inlined.$schema;
 
   const properties = inlined.properties as Record<string, unknown> | undefined;
-  const input_schema = {
-    type: "object",
-    properties: properties ?? inlined,
-    required: Array.isArray(inlined.required) ? inlined.required : [],
-  } as Anthropic.Messages.Tool.InputSchema;
-
-  return {
-    name: FINAL_RESULT_TOOL_NAME,
-    description: FINAL_RESULT_TOOL_DESCRIPTION,
-    input_schema,
-  };
+  return asAnthropicTool(
+    toolDeclaration("anthropic", {
+      name: FINAL_RESULT_TOOL_NAME,
+      description: FINAL_RESULT_TOOL_DESCRIPTION,
+      schema: {
+        type: "object",
+        properties: properties ?? inlined,
+        required: Array.isArray(inlined.required) ? inlined.required : [],
+      },
+    }),
+  );
 }
 
 /**

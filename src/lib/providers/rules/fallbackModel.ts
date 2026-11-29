@@ -13,6 +13,20 @@ export function getFallbackModel(id: string): string {
   return model;
 }
 
+/**
+ * The provider's default model for one model family it serves, such as
+ * `claude` on Vertex; throws when its rules file has none.
+ */
+export function getFamilyDefaultModel(id: string, family: string): string {
+  const model = getProviderRules(id).familyDefaultModels?.[family];
+  if (!model) {
+    throw new Error(
+      `Provider rules file "${id}.json" has no familyDefaultModels.${family}`,
+    );
+  }
+  return model;
+}
+
 /** The provider's default model; throws when its rules file has none. */
 export function getDefaultModel(id: string): string {
   const model = getProviderRules(id).defaultModel;

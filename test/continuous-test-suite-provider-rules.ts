@@ -77,6 +77,12 @@ import {
 } from "../dist/constants/contextWindows.js";
 import { classifyWithProviderRules } from "../dist/providers/rules/errorRules.js";
 import { TimeoutError } from "../dist/utils/timeout.js";
+import { getFamilyDefaultModel } from "../dist/providers/rules/fallbackModel.js";
+import {
+  MODEL_TOKEN_LIMITS,
+  PROVIDER_TOKEN_LIMITS,
+  TokenUtils,
+} from "../dist/constants/tokens.js";
 import { assert, defineSuite, HardFail } from "./helpers/harness.js";
 
 const { test, runSuite } = defineSuite("Provider rules as JSON", {
@@ -1478,6 +1484,303 @@ await test("the thinking-limits schema rejects a zero answer reserve", async () 
   assert(
     providerRulesFileSchema.safeParse(anthropic).success,
     "the checked-in anthropic.json no longer passes the schema",
+  );
+});
+
+/** Source text with comments and template literals blanked out. */
+function codeOf(file: string): string {
+  return fs
+    .readFileSync(path.join(root, file), "utf8")
+    .replace(/^\s*(\/\/|\*).*$/gm, "")
+    .replace(/`[^`]*`/g, "``");
+}
+
+/** Every recorded request body that has `messages`, parsed. */
+function requestsWithMessages(): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const raw of requestBodies) {
+    try {
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      if ("messages" in body) {
+        out.push(body);
+      }
+    } catch {
+      // not JSON
+    }
+  }
+  return out;
+}
+
+await test("OpenAI Chat Completions request fields come from openai-chat.json", async () => {
+  const fields = getProviderRules("openai-chat").requestFields;
+  if (fields?.maxCompletionTokens === undefined) {
+    throw new HardFail(
+      "openai-chat.json has no requestFields.maxCompletionTokens",
+    );
+  }
+  const files = [
+    "src/lib/providers/openaiChatCompletionsClient.ts",
+    "src/lib/providers/openaiChatCompletionsBase.ts",
+    "src/lib/providers/azureOpenai.ts",
+    "src/lib/providers/configuredOpenAICompat.ts",
+  ];
+  const handCoded =
+    /\b(?:max_tokens|max_completion_tokens|top_p|presence_penalty|frequency_penalty)\s*:|\.(?:max_tokens|max_completion_tokens|top_p|presence_penalty|frequency_penalty|seed|stop)\b\s*=|"max_completion_tokens"|"max_tokens"/;
+  const offenders = files.filter((file) => handCoded.test(codeOf(file)));
+  assert(
+    offenders.length === 0,
+    `OpenAI Chat Completions field names belong in openai-chat.json; found in: ${offenders.join(", ")}`,
+  );
+  current = "finish:stop";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  requestBodies.length = 0;
+  // The penalties and seed are not GenerateOptions fields; stream() passes
+  // its options through whole, so it is the call that carries them.
+  await nl
+    .stream({
+      provider: "openai-compatible",
+      model: "m",
+      input: { text: "hi" },
+      maxTokens: 64,
+      temperature: 0.2,
+      topP: 0.9,
+      presencePenalty: 0.5,
+      frequencyPenalty: 0.25,
+      seed: 7,
+      stopSequences: ["END"],
+      disableTools: true,
+      disableInternalFallback: true,
+    } as Parameters<typeof nl.stream>[0])
+    .then(async (r) => {
+      for await (const _ of r.stream) {
+        // drain
+      }
+    })
+    .catch(() => undefined);
+  const [sent] = requestsWithMessages();
+  if (sent === undefined) {
+    throw new HardFail("the stand-in recorded no OpenAI-compatible request");
+  }
+  assert(
+    sent[fields.maxTokens] === 64 &&
+      sent[fields.temperature] === 0.2 &&
+      sent[fields.topP] === 0.9 &&
+      fields.presencePenalty !== undefined &&
+      sent[fields.presencePenalty] === 0.5 &&
+      fields.frequencyPenalty !== undefined &&
+      sent[fields.frequencyPenalty] === 0.25 &&
+      fields.seed !== undefined &&
+      sent[fields.seed] === 7 &&
+      JSON.stringify(sent[fields.stopSequences]) === JSON.stringify(["END"]),
+    "the OpenAI-compatible request does not carry openai-chat.json's field names",
+  );
+  // OpenAI and Azure move a reasoning model's budget to the other field;
+  // a classic model keeps the ordinary one.
+  for (const [provider, model, moved] of [
+    ["openai", "gpt-5-mini", true],
+    ["azure", "gpt-5", true],
+    ["openai", "gpt-4o-mini", false],
+  ] as const) {
+    requestBodies.length = 0;
+    await nl
+      .generate({
+        provider,
+        model,
+        input: { text: "hi" },
+        maxTokens: 64,
+        disableTools: true,
+        disableInternalFallback: true,
+      })
+      .catch(() => undefined);
+    const [sent] = requestsWithMessages();
+    if (sent === undefined) {
+      throw new HardFail(`the stand-in recorded no ${provider} request`);
+    }
+    const [kept, dropped] = moved
+      ? [fields.maxCompletionTokens, fields.maxTokens]
+      : [fields.maxTokens, fields.maxCompletionTokens];
+    assert(
+      sent[kept] === 64 && !(dropped in sent),
+      `${provider} ${model} sent its output budget under the wrong openai-chat.json field`,
+    );
+  }
+});
+
+await test("Anthropic tool declarations take their schema field from anthropic.json", async () => {
+  const fields = getProviderRules("anthropic").requestFields;
+  if (fields?.toolSchema === undefined) {
+    throw new HardFail("anthropic.json has no requestFields.toolSchema");
+  }
+  const files = [
+    "src/lib/core/nativeToolFormat.ts",
+    "src/lib/providers/anthropic/client.ts",
+    "src/lib/providers/anthropic/structuredOutput.ts",
+    "src/lib/providers/googleVertex/client.ts",
+  ];
+  const offenders = files.filter((file) =>
+    /\binput_schema\b|"input_schema"/.test(codeOf(file)),
+  );
+  assert(
+    offenders.length === 0,
+    `the tool schema field belongs in anthropic.json; found in: ${offenders.join(", ")}`,
+  );
+  current = "401-invalid-key";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  const lookup = tool({
+    description: "Look up a fact.",
+    inputSchema: z.object({ q: z.string() }),
+    execute: async () => "Paris",
+  });
+  for (const extra of [
+    { tools: { lookup } },
+    {
+      schema: z.object({ city: z.string() }),
+      output: { format: "json" as const },
+      disableTools: true,
+    },
+  ]) {
+    requestBodies.length = 0;
+    await nl
+      .generate({
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        input: { text: "hi" },
+        disableInternalFallback: true,
+        ...extra,
+      } as Parameters<typeof nl.generate>[0])
+      .catch(() => undefined);
+    const [sent] = requestsWithMessages();
+    const tools = (sent?.tools ?? []) as Array<Record<string, unknown>>;
+    assert(
+      tools.length > 0 &&
+        tools.every((t) => typeof t[fields.toolSchema as string] === "object"),
+      "an Anthropic tool declaration lacks anthropic.json's schema field",
+    );
+  }
+});
+
+await test("a caller's topK reaches the wire on generate() (Gemini on Vertex)", async () => {
+  current = "401-invalid-key";
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  requestBodies.length = 0;
+  await nl
+    .generate({
+      provider: "vertex",
+      model: "gemini-2.5-flash",
+      credentials: { vertex: { apiKey: "k", baseURL: base } },
+      input: { text: "hi" },
+      topK: 5,
+      disableTools: true,
+      disableInternalFallback: true,
+    })
+    .catch(() => undefined);
+  const sent = requestBodies
+    .map((raw) => {
+      try {
+        return JSON.parse(raw) as { generationConfig?: { topK?: number } };
+      } catch {
+        return undefined;
+      }
+    })
+    .find((body) => body?.generationConfig !== undefined);
+  if (sent === undefined) {
+    throw new HardFail("the stand-in recorded no Gemini request");
+  }
+  assert(
+    sent.generationConfig?.topK === 5,
+    "generate() dropped the caller's topK",
+  );
+});
+
+await test("output token limits come from limits.json", async () => {
+  const limits = getProviderRules("limits").outputTokenLimits;
+  if (
+    limits === undefined ||
+    getProviderRules("limits").modelTokenLimits === undefined
+  ) {
+    throw new HardFail(
+      "limits.json has no outputTokenLimits or modelTokenLimits",
+    );
+  }
+  assert(
+    JSON.stringify(PROVIDER_TOKEN_LIMITS) ===
+      JSON.stringify({ ...limits.tables, DEFAULT: limits.default }),
+    "PROVIDER_TOKEN_LIMITS differs from limits.json",
+  );
+  assert(
+    JSON.stringify(MODEL_TOKEN_LIMITS) ===
+      JSON.stringify(getProviderRules("limits").modelTokenLimits),
+    "MODEL_TOKEN_LIMITS differs from limits.json",
+  );
+  for (const [provider, table] of Object.entries(limits.providerTables)) {
+    const rows = limits.tables[table];
+    assert(
+      TokenUtils.getProviderTokenLimit(provider) === rows.default,
+      `${provider}: the limit is not limits.json's ${table} default`,
+    );
+    for (const [model, limit] of Object.entries(rows)) {
+      assert(
+        TokenUtils.getProviderTokenLimit(provider, model) === limit,
+        `${provider}: ${model} is not limits.json's ${table} entry`,
+      );
+    }
+  }
+  assert(
+    TokenUtils.getProviderTokenLimit("no-such-provider") === limits.default,
+    "an unknown provider does not get limits.json's default",
+  );
+  assert(
+    !/case "|"claude-|"gpt-|"gemini-/.test(
+      codeOf("src/lib/constants/tokens.ts"),
+    ),
+    "tokens.ts still hand-codes a provider table or model id",
+  );
+  const broken = {
+    ...getProviderRules("limits"),
+    outputTokenLimits: {
+      ...limits,
+      providerTables: { openai: "NO_SUCH_TABLE" },
+    },
+  };
+  assert(
+    !providerRulesFileSchema.safeParse(broken).success,
+    "a providerTables entry naming a missing table passed the schema",
+  );
+});
+
+await test("the Vertex Claude default model comes from vertex.json", async () => {
+  const model = getFamilyDefaultModel("vertex", "claude");
+  assert(
+    model === getProviderRules("vertex").familyDefaultModels?.claude,
+    "getFamilyDefaultModel does not read vertex.json",
+  );
+  assert(
+    !/"claude-sonnet-4-5@20250929",\n\s*\);/.test(
+      fs.readFileSync(
+        path.join(root, "src/lib/providers/googleVertex/client.ts"),
+        "utf8",
+      ),
+    ),
+    "the Vertex Claude paths still fall back to a hard-coded model",
+  );
+});
+
+await test("a Vertex image count with no model is checked against vision.json's default", async () => {
+  const vertex = getProviderRules("vision").imageLimits?.vertex;
+  const limit = typeof vertex === "number" ? vertex : vertex?.default;
+  if (limit === undefined) {
+    throw new HardFail("vision.json has no vertex image limit");
+  }
+  let threw = false;
+  try {
+    ProviderImageAdapter.validateImageCount(limit + 1, "vertex");
+  } catch {
+    threw = true;
+  }
+  ProviderImageAdapter.validateImageCount(limit, "vertex");
+  assert(
+    threw,
+    "a Vertex call with no model and too many images passed validation",
   );
 });
 

@@ -164,14 +164,14 @@ export class ProviderImageAdapter {
     let limit: number;
 
     // Determine the limit based on provider
-    if (normalizedProvider === "vertex" && model) {
-      // Vertex has model-specific limits
-      if (model.includes("claude")) {
+    if (normalizedProvider === "vertex") {
+      // Vertex has model-specific limits; with no model, its default applies
+      if (model?.includes("claude")) {
         limit =
           VERTEX_IMAGE_LIMITS.claude ??
           VERTEX_IMAGE_LIMITS.default ??
           DEFAULT_IMAGE_LIMIT;
-      } else if (model.includes("gemini")) {
+      } else if (model?.includes("gemini")) {
         limit =
           VERTEX_IMAGE_LIMITS.gemini ??
           VERTEX_IMAGE_LIMITS.default ??
@@ -193,9 +193,11 @@ export class ProviderImageAdapter {
         logger.warn(
           `Image count limit not defined for provider ${provider}. Using conservative default of ${DEFAULT_IMAGE_LIMIT} images.`,
         );
+      } else if (typeof providerLimit === "number") {
+        limit = providerLimit;
       } else {
-        // providerLimit is always a number when defined (except vertex which is handled separately)
-        limit = providerLimit as number;
+        // A per-family table: with no family to pick, use its default.
+        limit = providerLimit.default ?? DEFAULT_IMAGE_LIMIT;
       }
     }
 

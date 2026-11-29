@@ -171,7 +171,8 @@ import { FINAL_RESULT_TOOL_NAME } from "../rules/finalResultTool.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
-import { toWireParams } from "../rules/requestFields.js";
+import { toolDeclaration, toWireParams } from "../rules/requestFields.js";
+import { asAnthropicTool } from "./wireTool.js";
 import { getThinkingLimits } from "../rules/thinkingLimits.js";
 import {
   getFinishReasonMap,
@@ -1726,15 +1727,17 @@ export class AnthropicProvider extends BaseProvider {
             // Honor a cache breakpoint the caller set on this tool. When no
             // tool carries one, the last tool is marked further below.
             const cc = cacheControlOf(t);
-            return {
-              name: t.name,
-              ...(t.description ? { description: t.description } : {}),
-              input_schema: (t.inputSchema ?? {
-                type: "object",
-                properties: {},
-              }) as Anthropic.Messages.Tool.InputSchema,
-              ...(cc ? { cache_control: cc } : {}),
-            };
+            return asAnthropicTool(
+              toolDeclaration("anthropic", {
+                name: t.name,
+                ...(t.description ? { description: t.description } : {}),
+                schema: (t.inputSchema ?? {
+                  type: "object",
+                  properties: {},
+                }) as Record<string, unknown>,
+                ...(cc ? { extra: { cache_control: cc } } : {}),
+              }),
+            );
           });
         if (tools && tools.length === 0) {
           tools = undefined;
@@ -1765,15 +1768,17 @@ export class AnthropicProvider extends BaseProvider {
           jsonTool = options.responseFormat.name ?? "json";
           const schema = (options.responseFormat.schema ?? {
             type: "object",
-          }) as Anthropic.Messages.Tool.InputSchema;
+          }) as Record<string, unknown>;
           tools = [
-            {
-              name: jsonTool,
-              description:
-                options.responseFormat.description ??
-                "Respond by calling this tool with the answer as its input.",
-              input_schema: schema,
-            },
+            asAnthropicTool(
+              toolDeclaration("anthropic", {
+                name: jsonTool,
+                description:
+                  options.responseFormat.description ??
+                  "Respond by calling this tool with the answer as its input.",
+                schema,
+              }),
+            ),
           ];
           if (modelSupportsForcedToolChoice(modelId)) {
             toolChoice = { type: "tool", name: jsonTool };
@@ -2560,7 +2565,7 @@ export class AnthropicProvider extends BaseProvider {
         ? (options.tools as Record<string, Tool>) || (await this.getAllTools())
         : {};
       anthropicTools = shouldUseTools
-        ? (toNativeToolDeclarations(toolsRecord, "input_schema") as
+        ? (toNativeToolDeclarations(toolsRecord, "anthropic") as
             | Anthropic.Messages.Tool[]
             | undefined)
         : undefined;
@@ -2859,7 +2864,7 @@ export class AnthropicProvider extends BaseProvider {
             Object.entries(toolsRecord).filter(([name]) => !declared.has(name)),
           );
           if (Object.keys(hydrated).length > 0) {
-            const extra = toNativeToolDeclarations(hydrated, "input_schema") as
+            const extra = toNativeToolDeclarations(hydrated, "anthropic") as
               | Anthropic.Messages.Tool[]
               | undefined;
             if (extra && extra.length > 0) {

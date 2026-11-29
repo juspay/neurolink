@@ -30,6 +30,24 @@ Neutral request parameter values for `toWireParams`.
 
 ---
 
+### presencePenalty?
+
+> `optional` **presencePenalty?**: `number`
+
+---
+
+### frequencyPenalty?
+
+> `optional` **frequencyPenalty?**: `number`
+
+---
+
+### seed?
+
+> `optional` **seed?**: `number`
+
+---
+
 ### stopSequences?
 
 > `optional` **stopSequences?**: `string`[]
