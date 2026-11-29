@@ -89,11 +89,13 @@
     "maxTokens": "max_tokens",
     "temperature": "temperature",
     "topP": "top_p",
-    "stopSequences": "stop_sequences"
+    "stopSequences": "stop_sequences",
+    "toolSchema": "input_schema"
   },
   "requestFieldNotes": {
     "scope": "The Anthropic Messages wire, used by direct Anthropic and by Claude on Vertex. toWireParams() writes a request from neutral names; unset values and empty lists are left out.",
-    "omitWhileThinking": "Extended thinking fixes sampling: Anthropic rejects any temperature but 1 while thinking is on, and does not honour top_p there, so both are left out of a thinking request."
+    "omitWhileThinking": "Extended thinking fixes sampling: Anthropic rejects any temperature but 1 while thinking is on, and does not honour top_p there, so both are left out of a thinking request.",
+    "toolSchema": "The field of a tool declaration that holds the tool's JSON Schema. toolDeclaration() writes it and toolSchemaOf() reads it back."
   },
   "toolResults": {
     "errorTemplate": "Error executing tool {name}: {error}",

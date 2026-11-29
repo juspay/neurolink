@@ -62,5 +62,11 @@
   "requestDefaultNotes": {
     "finalizationMinTokens": "The forced finalization call after a Claude-on-Vertex loop stops always gets at least this many output tokens.",
     "finalizationHeadroomTokens": "Room kept free of the context window when sizing that call, beyond the projected prompt."
+  },
+  "familyDefaultModels": {
+    "claude": "claude-sonnet-4-6"
+  },
+  "familyDefaultModelNotes": {
+    "claude": "Used on the Claude path when neither the call nor the provider names a model. claude-sonnet-4-6 replaced claude-sonnet-4-5, which reaches end-of-life on November 30, 2026; it keeps the same sampling rules as 4.5 (temperature or top_p, not both), whereas Sonnet 5 rejects sampling parameters outright. Probed live on Vertex 2026-11-29."
   }
 }

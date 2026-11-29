@@ -16,6 +16,10 @@ import {
 import { classifyProviderError } from "../utils/errorClassifier.js";
 import { TimeoutError } from "../utils/timeout.js";
 import { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.js";
+import {
+  getOutputBudgetFields,
+  moveToCompletionBudgetField,
+} from "./rules/requestFields.js";
 
 const PERPLEXITY_API_HOST = "api.perplexity.ai";
 const PERPLEXITY_INTEGRATION = "neurolink";
@@ -208,14 +212,11 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelId: string,
   ): OpenAICompatChatRequest {
     let adjusted = super.adjustRequestBody(body, modelId);
-    if (this.entry.maxTokensField === "max_completion_tokens") {
-      const { max_tokens, ...withoutLegacyBudget } = adjusted;
-      adjusted = {
-        ...withoutLegacyBudget,
-        ...(max_tokens === undefined
-          ? {}
-          : { max_completion_tokens: max_tokens }),
-      };
+    if (
+      this.entry.maxTokensField ===
+      getOutputBudgetFields("openai-chat").maxCompletionTokens
+    ) {
+      adjusted = moveToCompletionBudgetField("openai-chat", adjusted);
     }
     if (this.entry.omitStreamOptions === true) {
       const { stream_options: _streamOptions, ...withoutStreamOptions } =

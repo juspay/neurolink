@@ -62,5 +62,19 @@
     "firstChars": "a-zA-Z_",
     "allowedChars": "a-zA-Z0-9_-",
     "maxLength": 64
+  },
+  "requestFields": {
+    "maxTokens": "max_tokens",
+    "temperature": "temperature",
+    "topP": "top_p",
+    "presencePenalty": "presence_penalty",
+    "frequencyPenalty": "frequency_penalty",
+    "seed": "seed",
+    "stopSequences": "stop",
+    "maxCompletionTokens": "max_completion_tokens"
+  },
+  "requestFieldNotes": {
+    "scope": "The OpenAI Chat Completions wire, used by OpenAI, Azure OpenAI, OpenAI-compatible endpoints and every catalog provider. toWireParams() writes a request from neutral names; unset values and empty lists are left out.",
+    "maxCompletionTokens": "Reasoning-class OpenAI models (o-series, gpt-5+) reject max_tokens and take the budget as max_completion_tokens. Azure moves it for models in the maxCompletionTokens family of model-families.json, and a catalog entry moves it when its maxTokensField says so."
   }
 }

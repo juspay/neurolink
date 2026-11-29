@@ -148,6 +148,7 @@ import {
   getFinishReasonMap,
   translateFinishReason,
 } from "./rules/finishReasons.js";
+import { getOutputBudgetFields } from "./rules/requestFields.js";
 import {
   getWireUsage,
   readWireUsage,
@@ -584,15 +585,18 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       body.model,
       details.budgetTokens,
     );
+    const budgetFields = getOutputBudgetFields("openai-chat");
+    const fields: Record<string, unknown> = body;
     const budgetField =
-      typeof body.max_completion_tokens === "number"
-        ? "max_completion_tokens"
-        : "max_tokens";
+      typeof fields[budgetFields.maxCompletionTokens] === "number"
+        ? budgetFields.maxCompletionTokens
+        : budgetFields.maxTokens;
     // A parsed output count is only a fallback for server-defaulted output;
     // it must not override an explicit cap in either supported dialect.
+    const currentBudget = fields[budgetField];
     const previousMaxTokens =
-      typeof body[budgetField] === "number"
-        ? body[budgetField]
+      typeof currentBudget === "number"
+        ? currentBudget
         : details.requestedOutputTokens;
     if (previousMaxTokens === undefined || details.actualTokens <= 0) {
       return undefined;
@@ -612,12 +616,15 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       },
     );
     const {
-      max_tokens: _legacyBudget,
-      max_completion_tokens: _completionBudget,
+      [budgetFields.maxTokens]: _legacyBudget,
+      [budgetFields.maxCompletionTokens]: _completionBudget,
       ...withoutOutputBudget
-    } = body;
+    } = fields;
     return this.adjustRequestBody(
-      { ...withoutOutputBudget, [budgetField]: refit },
+      {
+        ...withoutOutputBudget,
+        [budgetField]: refit,
+      } as OpenAICompatChatRequest,
       body.model,
     );
   }

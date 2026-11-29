@@ -334,5 +334,170 @@
     "nim": "nvidia-nim",
     "nvidia": "nvidia-nim",
     "deepseek": "deepseek"
+  },
+  "outputTokenLimits": {
+    "tables": {
+      "ANTHROPIC": {
+        "claude-sonnet-4-5-20250929": 8192,
+        "claude-opus-4-5-20251101": 8192,
+        "claude-haiku-4-5-20251001": 8192,
+        "claude-3-5-sonnet-20241022": 4096,
+        "claude-3-5-haiku-20241022": 4096,
+        "claude-3-haiku-20240307": 4096,
+        "claude-3-opus-20240229": 4096,
+        "claude-3-sonnet-20240229": 4096,
+        "default": 4096
+      },
+      "OPENAI": {
+        "gpt-6-astra": 128000,
+        "gpt-6-sol": 128000,
+        "gpt-6-luna": 128000,
+        "gpt-5.4": 128000,
+        "gpt-5.4-mini": 128000,
+        "gpt-5.4-nano": 128000,
+        "gpt-5.4-pro": 128000,
+        "gpt-4o": 16384,
+        "gpt-4o-mini": 16384,
+        "gpt-3.5-turbo": 4096,
+        "gpt-4": 8192,
+        "gpt-4-turbo": 4096,
+        "o1-preview": 8192,
+        "o1-mini": 8192,
+        "default": 8192
+      },
+      "GOOGLE_AI": {
+        "gemini-3.1-pro-preview": 8192,
+        "gemini-3.1-flash-lite-preview": 65536,
+        "gemini-3.1-flash-image-preview": 8192,
+        "gemini-3.1-pro-preview-customtools": 8192,
+        "gemini-3-flash-preview": 65536,
+        "gemini-3-pro-image-preview": 8192,
+        "gemini-3-pro-preview": 8192,
+        "gemini-2.5-pro": 65536,
+        "gemini-2.5-flash": 65536,
+        "gemini-2.5-flash-lite": 65536,
+        "gemini-2.0-flash-001": 8192,
+        "gemini-2.0-flash-lite": 8192,
+        "gemini-1.5-pro": 8192,
+        "gemini-1.5-flash": 8192,
+        "gemini-1.5-flash-lite": 8192,
+        "default": 4096
+      },
+      "VERTEX": {
+        "gemini-3.1-pro-preview": 8192,
+        "gemini-3.1-flash-lite-preview": 65536,
+        "gemini-3.1-flash-image-preview": 8192,
+        "gemini-3.1-pro-preview-customtools": 8192,
+        "gemini-3-flash-preview": 65536,
+        "gemini-3-pro-image-preview": 8192,
+        "gemini-3-pro-preview": 8192,
+        "gemini-2.5-pro": 65536,
+        "gemini-2.5-flash": 65536,
+        "gemini-2.5-flash-lite": 65536,
+        "gemini-2.0-flash-001": 8192,
+        "gemini-2.0-flash-lite": 8192,
+        "gemini-1.5-pro": 8192,
+        "gemini-1.5-flash": 8192,
+        "claude-sonnet-4-5@20250929": 8192,
+        "claude-opus-4-5@20251101": 8192,
+        "claude-haiku-4-5@20251001": 8192,
+        "claude-sonnet-4@20250514": 4096,
+        "claude-opus-4@20250514": 4096,
+        "claude-3-5-sonnet-20241022": 4096,
+        "claude-3-5-haiku-20241022": 4096,
+        "claude-3-sonnet-20240229": 4096,
+        "claude-3-haiku-20240307": 4096,
+        "claude-3-opus-20240229": 4096,
+        "default": 4096
+      },
+      "BEDROCK": {
+        "anthropic.claude-sonnet-4-5-20250929-v1:0": 8192,
+        "anthropic.claude-opus-4-5-20251101-v1:0": 8192,
+        "anthropic.claude-haiku-4-5-20251001-v1:0": 8192,
+        "us.anthropic.claude-3-7-sonnet-20250219-v1:0": 4096,
+        "anthropic.claude-3-5-sonnet-20241022-v1:0": 4096,
+        "anthropic.claude-3-5-haiku-20241022-v1:0": 4096,
+        "anthropic.claude-3-sonnet-20240229-v1:0": 4096,
+        "anthropic.claude-3-haiku-20240307-v1:0": 4096,
+        "anthropic.claude-3-opus-20240229-v1:0": 4096,
+        "default": 4096
+      },
+      "AZURE": {
+        "gpt-4o": 16384,
+        "gpt-4o-mini": 16384,
+        "gpt-4": 8192,
+        "gpt-35-turbo": 4096,
+        "default": 8192
+      },
+      "OLLAMA": {
+        "llama3.2:latest": 8192,
+        "llama2": 4096,
+        "codellama": 8192,
+        "mistral": 4096,
+        "default": 8192
+      },
+      "HUGGINGFACE": {
+        "default": 2048
+      },
+      "MISTRAL": {
+        "mistral-small-latest": 4096,
+        "mistral-medium-latest": 4096,
+        "mistral-large-latest": 8192,
+        "default": 4096
+      },
+      "LITELLM": {
+        "default": 4096
+      }
+    },
+    "default": 4096,
+    "providerTables": {
+      "anthropic": "ANTHROPIC",
+      "openai": "OPENAI",
+      "googleai": "GOOGLE_AI",
+      "vertex": "VERTEX",
+      "aws": "BEDROCK",
+      "bedrock": "BEDROCK",
+      "azure": "AZURE",
+      "ollama": "OLLAMA",
+      "huggingface": "HUGGINGFACE",
+      "mistral": "MISTRAL",
+      "litellm": "LITELLM"
+    },
+    "inferenceProfileTables": ["BEDROCK"]
+  },
+  "outputTokenLimitNotes": {
+    "scope": "Safe output token limits, by table and model, read by TokenUtils.getProviderTokenLimit() and exported as PROVIDER_TOKEN_LIMITS (each table, plus DEFAULT). A model missing from its table gets the table's default, and a provider with no table gets the top-level default.",
+    "providerTables": "Provider name, lowercased with '-' and '_' removed, to its table.",
+    "inferenceProfileTables": "Tables whose callers may pass a Bedrock inference-profile ARN or alias; the id is resolved to its foundation model and looked up again.",
+    "ANTHROPIC.default": "Conservative default for Anthropic.",
+    "OPENAI.default": "OpenAI generally supports higher limits.",
+    "GOOGLE_AI.default": "Conservative default: Google AI answered 500 at high limits.",
+    "GOOGLE_AI.gemini-3-pro-preview": "Deprecated: shut down March 9, 2026. Migrate to gemini-3.1-pro-preview.",
+    "VERTEX.gemini-3-pro-preview": "Deprecated: shut down March 9, 2026. Migrate to gemini-3.1-pro-preview.",
+    "OLLAMA.default": "Ollama typically supports higher limits.",
+    "HUGGINGFACE.default": "Conservative default for Hugging Face.",
+    "LITELLM.default": "Conservative default."
+  },
+  "modelTokenLimits": {
+    "gemini-3.1-pro-preview": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.1-flash-lite-preview": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.1-flash-image-preview": {
+      "input": 1048576,
+      "output": 8192
+    },
+    "gemini-3.1-pro-preview-customtools": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3-flash-preview": {
+      "input": 1000000,
+      "output": 65536
+    }
   }
 }

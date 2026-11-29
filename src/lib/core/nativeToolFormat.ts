@@ -1,6 +1,7 @@
 import { buildNativeToolDeclarations } from "../providers/googleNativeGemini3/utils.js";
 import { cacheControlOf } from "../providers/anthropic/cacheControl.js";
 import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
+import { toolDeclaration } from "../providers/rules/requestFields.js";
 import type {
   NativeAnthropicToolDeclaration,
   NativeToolDeclarationsResult,
@@ -40,7 +41,7 @@ import type {
  */
 export function toNativeToolDeclarations(
   tools: Record<string, Tool>,
-  format: "input_schema",
+  format: "anthropic",
 ): NativeAnthropicToolDeclaration[] | undefined;
 // eslint-disable-next-line no-redeclare -- TS overload signature, not a redeclaration
 export function toNativeToolDeclarations(
@@ -66,7 +67,7 @@ export function toNativeToolDeclarations(
       parameters?: unknown;
     };
     const rawSchema = t.inputSchema ?? t.parameters;
-    const input_schema = (
+    const schema = (
       rawSchema
         ? convertZodToJsonSchema(rawSchema as never)
         : { type: "object", properties: {} }
@@ -75,12 +76,11 @@ export function toNativeToolDeclarations(
     // stable prefix is a separate step: both Anthropic paths call
     // `withLastToolCacheBreakpoint` on the assembled array afterwards.
     const cc = cacheControlOf(tool);
-    const declaration: NativeAnthropicToolDeclaration = {
+    return toolDeclaration("anthropic", {
       name,
       ...(t.description ? { description: t.description } : {}),
-      input_schema,
-      ...(cc ? { cache_control: cc } : {}),
-    };
-    return declaration;
+      schema,
+      ...(cc ? { extra: { cache_control: cc } } : {}),
+    }) as NativeAnthropicToolDeclaration;
   });
 }

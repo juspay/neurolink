@@ -1,4 +1,16 @@
 import { bedrockModelIdForLookup } from "./bedrockIdentifiers.js";
+import { getProviderRules } from "../providers/rules/registry.js";
+import type {
+  ProviderModelTokenLimit,
+  ProviderTokenLimitTables,
+} from "../types/index.js";
+
+function requireLimitsSection<T>(key: string, value: T | undefined): T {
+  if (value === undefined) {
+    throw new Error(`Provider rules file "limits.json" has no ${key}`);
+  }
+  return value;
+}
 
 /**
  * Token Limit Constants for NeuroLink
@@ -73,166 +85,18 @@ export const USE_CASE_TOKENS = {
 
 /**
  * Provider-specific token limits
- * Safe token limits for each AI provider based on testing
+ * Safe output token limits for each AI provider, from the
+ * `outputTokenLimits` section of `src/lib/providers/rules/limits.json`.
  */
-export const PROVIDER_TOKEN_LIMITS = {
-  /** Anthropic model limits */
-  ANTHROPIC: {
-    // Claude 4.5 Series (September-November 2025)
-    "claude-sonnet-4-5-20250929": 8192,
-    "claude-opus-4-5-20251101": 8192,
-    "claude-haiku-4-5-20251001": 8192,
-    // Claude 3.5 Series
-    "claude-3-5-sonnet-20241022": 4096,
-    "claude-3-5-haiku-20241022": 4096,
-    // Claude 3 Series
-    "claude-3-haiku-20240307": 4096,
-    "claude-3-opus-20240229": 4096,
-    "claude-3-sonnet-20240229": 4096,
-    default: 4096, // Conservative default for Anthropic
-  },
+const OUTPUT_TOKEN_LIMITS = requireLimitsSection(
+  "outputTokenLimits",
+  getProviderRules("limits").outputTokenLimits,
+);
 
-  /** OpenAI model limits */
-  OPENAI: {
-    "gpt-6-astra": 128_000,
-    "gpt-6-sol": 128_000,
-    "gpt-6-luna": 128_000,
-    "gpt-5.4": 128_000,
-    "gpt-5.4-mini": 128_000,
-    "gpt-5.4-nano": 128_000,
-    "gpt-5.4-pro": 128_000,
-    "gpt-4o": 16384,
-    "gpt-4o-mini": 16384,
-    "gpt-3.5-turbo": 4096,
-    "gpt-4": 8192,
-    "gpt-4-turbo": 4096,
-    "o1-preview": 8192,
-    "o1-mini": 8192,
-    default: 8192, // OpenAI generally supports higher limits
-  },
-
-  /** Google AI model limits */
-  GOOGLE_AI: {
-    // Gemini 3.1 Series (all require -preview suffix)
-    "gemini-3.1-pro-preview": 8192,
-    "gemini-3.1-flash-lite-preview": 65536,
-    "gemini-3.1-flash-image-preview": 8192,
-    "gemini-3.1-pro-preview-customtools": 8192,
-    // Gemini 3 Series
-    "gemini-3-flash-preview": 65536,
-    "gemini-3-pro-image-preview": 8192,
-    /** @deprecated SHUT DOWN March 9, 2026. Migrate to gemini-3.1-pro-preview. */
-    "gemini-3-pro-preview": 8192,
-    // Gemini 2.5 Series
-    "gemini-2.5-pro": 65536,
-    "gemini-2.5-flash": 65536,
-    "gemini-2.5-flash-lite": 65536,
-    // Gemini 2.0 Series
-    "gemini-2.0-flash-001": 8192,
-    "gemini-2.0-flash-lite": 8192,
-    // Gemini 1.5 Series (Legacy)
-    "gemini-1.5-pro": 8192,
-    "gemini-1.5-flash": 8192,
-    "gemini-1.5-flash-lite": 8192,
-    default: 4096, // Conservative default due to 500 errors at high limits
-  },
-
-  /** Google Vertex AI model limits */
-  VERTEX: {
-    // Gemini 3.1 Series (all require -preview suffix)
-    "gemini-3.1-pro-preview": 8192,
-    "gemini-3.1-flash-lite-preview": 65536,
-    "gemini-3.1-flash-image-preview": 8192,
-    "gemini-3.1-pro-preview-customtools": 8192,
-    // Gemini 3 Series
-    "gemini-3-flash-preview": 65536,
-    "gemini-3-pro-image-preview": 8192,
-    /** @deprecated SHUT DOWN March 9, 2026. Migrate to gemini-3.1-pro-preview. */
-    "gemini-3-pro-preview": 8192,
-    // Gemini 2.5 Series
-    "gemini-2.5-pro": 65536,
-    "gemini-2.5-flash": 65536,
-    "gemini-2.5-flash-lite": 65536,
-    // Gemini 2.0 Series
-    "gemini-2.0-flash-001": 8192,
-    "gemini-2.0-flash-lite": 8192,
-    // Gemini 1.5 Series (Legacy)
-    "gemini-1.5-pro": 8192,
-    "gemini-1.5-flash": 8192,
-    // Claude 4.5 Series (September-November 2025)
-    "claude-sonnet-4-5@20250929": 8192,
-    "claude-opus-4-5@20251101": 8192,
-    "claude-haiku-4-5@20251001": 8192,
-    // Claude 4 Series (May 2025)
-    "claude-sonnet-4@20250514": 4096,
-    "claude-opus-4@20250514": 4096,
-    // Claude 3.5 Series
-    "claude-3-5-sonnet-20241022": 4096,
-    "claude-3-5-haiku-20241022": 4096,
-    // Claude 3 Series
-    "claude-3-sonnet-20240229": 4096,
-    "claude-3-haiku-20240307": 4096,
-    "claude-3-opus-20240229": 4096,
-    default: 4096,
-  },
-
-  /** AWS Bedrock model limits */
-  BEDROCK: {
-    // Claude 4.5 Series (September-November 2025)
-    "anthropic.claude-sonnet-4-5-20250929-v1:0": 8192,
-    "anthropic.claude-opus-4-5-20251101-v1:0": 8192,
-    "anthropic.claude-haiku-4-5-20251001-v1:0": 8192,
-    // Claude 3.7 Series
-    "us.anthropic.claude-3-7-sonnet-20250219-v1:0": 4096,
-    // Claude 3.5 Series
-    "anthropic.claude-3-5-sonnet-20241022-v1:0": 4096,
-    "anthropic.claude-3-5-haiku-20241022-v1:0": 4096,
-    // Claude 3 Series
-    "anthropic.claude-3-sonnet-20240229-v1:0": 4096,
-    "anthropic.claude-3-haiku-20240307-v1:0": 4096,
-    "anthropic.claude-3-opus-20240229-v1:0": 4096,
-    default: 4096,
-  },
-
-  /** Azure OpenAI model limits */
-  AZURE: {
-    "gpt-4o": 16384,
-    "gpt-4o-mini": 16384,
-    "gpt-4": 8192,
-    "gpt-35-turbo": 4096,
-    default: 8192,
-  },
-
-  /** Ollama model limits (local) */
-  OLLAMA: {
-    "llama3.2:latest": 8192,
-    llama2: 4096,
-    codellama: 8192,
-    mistral: 4096,
-    default: 8192, // Ollama typically supports higher limits
-  },
-
-  /** Hugging Face model limits */
-  HUGGINGFACE: {
-    default: 2048, // Conservative default for HuggingFace
-  },
-
-  /** Mistral model limits */
-  MISTRAL: {
-    "mistral-small-latest": 4096,
-    "mistral-medium-latest": 4096,
-    "mistral-large-latest": 8192,
-    default: 4096,
-  },
-
-  /** LiteLLM proxy limits */
-  LITELLM: {
-    default: 4096, // Conservative default
-  },
-
-  /** Safe default across all providers */
-  DEFAULT: 4096,
-} as const;
+export const PROVIDER_TOKEN_LIMITS: ProviderTokenLimitTables = {
+  ...(OUTPUT_TOKEN_LIMITS.tables as Omit<ProviderTokenLimitTables, "DEFAULT">),
+  DEFAULT: OUTPUT_TOKEN_LIMITS.default,
+};
 
 /**
  * Context window sizes for different models
@@ -257,17 +121,14 @@ export const CONTEXT_WINDOWS = {
 
 /**
  * Model-specific token limits with input/output breakdown
- * For models that require explicit input and output token limits
+ * For models that require explicit input and output token limits; from the
+ * `modelTokenLimits` section of `src/lib/providers/rules/limits.json`.
  */
-export const MODEL_TOKEN_LIMITS = {
-  /** Gemini 3.1 Series */
-  "gemini-3.1-pro-preview": { input: 1048576, output: 65536 },
-  "gemini-3.1-flash-lite-preview": { input: 1048576, output: 65536 },
-  "gemini-3.1-flash-image-preview": { input: 1048576, output: 8192 },
-  "gemini-3.1-pro-preview-customtools": { input: 1048576, output: 65536 },
-  /** Gemini 3 Flash Series */
-  "gemini-3-flash-preview": { input: 1000000, output: 65536 },
-} as const;
+export const MODEL_TOKEN_LIMITS: Record<string, ProviderModelTokenLimit> =
+  requireLimitsSection(
+    "modelTokenLimits",
+    getProviderRules("limits").modelTokenLimits,
+  );
 
 /**
  * Token estimation utilities
@@ -300,42 +161,13 @@ export const TokenUtils = {
   getProviderTokenLimit: (provider: string, model?: string): number => {
     const normalizedProvider = provider.toLowerCase().replace(/[-_]/g, "");
 
-    let providerLimits: Record<string, number>;
-
-    switch (normalizedProvider) {
-      case "anthropic":
-        providerLimits = PROVIDER_TOKEN_LIMITS.ANTHROPIC;
-        break;
-      case "openai":
-        providerLimits = PROVIDER_TOKEN_LIMITS.OPENAI;
-        break;
-      case "googleai":
-        providerLimits = PROVIDER_TOKEN_LIMITS.GOOGLE_AI;
-        break;
-      case "vertex":
-        providerLimits = PROVIDER_TOKEN_LIMITS.VERTEX;
-        break;
-      case "aws":
-      case "bedrock":
-        providerLimits = PROVIDER_TOKEN_LIMITS.BEDROCK;
-        break;
-      case "azure":
-        providerLimits = PROVIDER_TOKEN_LIMITS.AZURE;
-        break;
-      case "ollama":
-        providerLimits = PROVIDER_TOKEN_LIMITS.OLLAMA;
-        break;
-      case "huggingface":
-        providerLimits = PROVIDER_TOKEN_LIMITS.HUGGINGFACE;
-        break;
-      case "mistral":
-        providerLimits = PROVIDER_TOKEN_LIMITS.MISTRAL;
-        break;
-      case "litellm":
-        providerLimits = PROVIDER_TOKEN_LIMITS.LITELLM;
-        break;
-      default:
-        return PROVIDER_TOKEN_LIMITS.DEFAULT;
+    const tableName = OUTPUT_TOKEN_LIMITS.providerTables[normalizedProvider];
+    const providerLimits: Record<string, number> | undefined =
+      tableName === undefined
+        ? undefined
+        : OUTPUT_TOKEN_LIMITS.tables[tableName];
+    if (providerLimits === undefined) {
+      return PROVIDER_TOKEN_LIMITS.DEFAULT;
     }
 
     if (model && providerLimits[model]) {
@@ -344,11 +176,11 @@ export const TokenUtils = {
 
     if (
       model &&
-      (normalizedProvider === "bedrock" || normalizedProvider === "aws")
+      OUTPUT_TOKEN_LIMITS.inferenceProfileTables?.includes(tableName as string)
     ) {
       const lookupModel = bedrockModelIdForLookup(model);
       if (lookupModel !== undefined) {
-        return TokenUtils.getProviderTokenLimit("bedrock", lookupModel);
+        return TokenUtils.getProviderTokenLimit(provider, lookupModel);
       }
     }
 

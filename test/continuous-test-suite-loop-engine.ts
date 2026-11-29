@@ -173,7 +173,7 @@ await test("toNativeToolDeclarations: input_schema and functionDeclarations agre
     }),
   };
 
-  const anthropicDecls = toNativeToolDeclarations(tools, "input_schema");
+  const anthropicDecls = toNativeToolDeclarations(tools, "anthropic");
   const geminiResult = toNativeToolDeclarations(tools, "functionDeclarations");
 
   assert(!!anthropicDecls, "input_schema branch returns declarations");
@@ -201,7 +201,7 @@ await test("toNativeToolDeclarations: input_schema converts the JSON-schema shap
       "city",
     ]),
   };
-  const decls = toNativeToolDeclarations(tools, "input_schema");
+  const decls = toNativeToolDeclarations(tools, "anthropic");
   const decl = (decls ?? [])[0];
   assert(!!decl, "declaration produced");
   assertEqual(decl.name, "get_weather", "name preserved");
@@ -224,7 +224,7 @@ await test("toNativeToolDeclarations: input_schema honors an ephemeral cache_con
       { cacheControl: true },
     ),
   };
-  const decls = toNativeToolDeclarations(tools, "input_schema");
+  const decls = toNativeToolDeclarations(tools, "anthropic");
   const decl = (decls ?? [])[0];
   assert(!!decl, "declaration produced");
   assertEqual(
@@ -235,7 +235,7 @@ await test("toNativeToolDeclarations: input_schema honors an ephemeral cache_con
 });
 
 await test("toNativeToolDeclarations: input_schema returns undefined for an empty tool record", async () => {
-  const decls = toNativeToolDeclarations({}, "input_schema");
+  const decls = toNativeToolDeclarations({}, "anthropic");
   assertEqual(decls, undefined, "no declarations for an empty record");
 });
 

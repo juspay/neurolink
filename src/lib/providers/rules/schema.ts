@@ -286,6 +286,39 @@ export const providerRulesFileSchema = z.strictObject({
   providerAliases: z
     .record(z.string().regex(/^[a-z]+$/), z.string().min(1))
     .optional(),
+  outputTokenLimits: z
+    .strictObject({
+      tables: z.record(
+        z.string().regex(/^[A-Z][A-Z_]*$/),
+        z
+          .record(z.string().min(1), z.number().int().positive())
+          .refine((table) => "default" in table, "a table needs a default"),
+      ),
+      default: z.number().int().positive(),
+      providerTables: z.record(z.string().regex(/^[a-z]+$/), z.string().min(1)),
+      inferenceProfileTables: z.array(z.string().min(1)).optional(),
+    })
+    .refine(
+      (limits) =>
+        [
+          ...Object.values(limits.providerTables),
+          ...(limits.inferenceProfileTables ?? []),
+        ].every((name) => name in limits.tables),
+      "every providerTables and inferenceProfileTables entry must name a table",
+    )
+    .optional(),
+  outputTokenLimitNotes: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  modelTokenLimits: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        input: z.number().int().positive(),
+        output: z.number().int().positive(),
+      }),
+    )
+    .optional(),
   usageRebase: usageRebaseSchema.optional(),
   toolChoices: z.record(z.string().min(1), toolChoiceMapSchema).optional(),
   toolNames: toolNameRulesSchema.optional(),
@@ -343,6 +376,12 @@ export const providerRulesFileSchema = z.strictObject({
   defaultModelNote: z.string().min(1).optional(),
   fallbackModel: z.string().min(1).optional(),
   fallbackModelNote: z.string().min(1).optional(),
+  familyDefaultModels: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  familyDefaultModelNotes: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
   errorSignals: z.record(z.string().min(1), z.array(regex).min(1)).optional(),
   errorSignalNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   requestDefaults: z
@@ -364,12 +403,27 @@ export const providerRulesFileSchema = z.strictObject({
       temperature: z.string().min(1),
       topP: z.string().min(1),
       stopSequences: z.string().min(1),
+      presencePenalty: z.string().min(1).optional(),
+      frequencyPenalty: z.string().min(1).optional(),
+      seed: z.string().min(1).optional(),
+      maxCompletionTokens: z.string().min(1).optional(),
+      toolSchema: z.string().min(1).optional(),
     })
     .optional(),
   requestFieldRules: z
     .strictObject({
       omitWhileThinking: z
-        .array(z.enum(["maxTokens", "temperature", "topP", "stopSequences"]))
+        .array(
+          z.enum([
+            "maxTokens",
+            "temperature",
+            "topP",
+            "presencePenalty",
+            "frequencyPenalty",
+            "seed",
+            "stopSequences",
+          ]),
+        )
         .optional(),
     })
     .optional(),

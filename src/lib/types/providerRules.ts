@@ -97,6 +97,12 @@ export type ProviderRulesFile = {
   contextWindowNotes?: Record<string, Record<string, string>>;
   /** Normalized provider spelling to the canonical `contextWindows` key. */
   providerAliases?: Record<string, string>;
+  /** Safe output token limits by table and model. */
+  outputTokenLimits?: ProviderOutputTokenLimits;
+  /** Why an output token limit has its value, by `TABLE.model`. */
+  outputTokenLimitNotes?: Record<string, string>;
+  /** Input and output token limits for models that state both. */
+  modelTokenLimits?: Record<string, ProviderModelTokenLimit>;
   /** Named prompt/completion/total layouts, for wires with several (SageMaker). */
   usageDialects?: Record<string, ProviderUsageCountDialect>;
   /** Where each token count lives in a raw usage object, in priority order. */
@@ -158,6 +164,10 @@ export type ProviderRulesFile = {
   fallbackModel?: string;
   /** Why the fallback model is the one it is. */
   fallbackModelNote?: string;
+  /** Default model per model family the provider serves, such as `claude`. */
+  familyDefaultModels?: Record<string, string>;
+  /** Why each family default is the model it is. */
+  familyDefaultModelNotes?: Record<string, string>;
   /** Named error-text signals: case-insensitive regex sources, any match counts. */
   errorSignals?: Record<string, string[]>;
   /** Why each error signal holds the patterns it does. */
@@ -188,6 +198,22 @@ export type ProviderRequestFields = {
   temperature: string;
   topP: string;
   stopSequences: string;
+  presencePenalty?: string;
+  frequencyPenalty?: string;
+  seed?: string;
+  /** The output budget field a model takes in place of `maxTokens`. */
+  maxCompletionTokens?: string;
+  /** The tool declaration field that holds the tool's JSON Schema. */
+  toolSchema?: string;
+};
+
+/** A tool declaration in neutral terms, for `toolDeclaration`. */
+export type ProviderToolDeclarationParts = {
+  name: string;
+  description?: string;
+  schema: Record<string, unknown>;
+  /** Wire fields written after the schema, such as a cache breakpoint. */
+  extra?: Record<string, unknown>;
 };
 
 /** Conditions under which a request parameter is left out. */
@@ -196,11 +222,48 @@ export type ProviderRequestFieldRules = {
   omitWhileThinking?: Array<keyof ProviderWireParamValues>;
 };
 
+/** One table of safe output token limits: model id to limit, plus `default`. */
+export type ProviderOutputTokenLimitTable = Record<string, number> & {
+  default: number;
+};
+
+/** Safe output token limits, read by `TokenUtils.getProviderTokenLimit`. */
+export type ProviderOutputTokenLimits = {
+  tables: Record<string, ProviderOutputTokenLimitTable>;
+  /** The limit for a provider with no table. */
+  default: number;
+  /** Normalized provider name to its table. */
+  providerTables: Record<string, string>;
+  /** Tables whose model ids may be Bedrock inference-profile ARNs or aliases. */
+  inferenceProfileTables?: string[];
+};
+
+/** A model's stated input and output token limits. */
+export type ProviderModelTokenLimit = { input: number; output: number };
+
+/** The exported `PROVIDER_TOKEN_LIMITS` shape: every table plus `DEFAULT`. */
+export type ProviderTokenLimitTables = {
+  ANTHROPIC: ProviderOutputTokenLimitTable;
+  OPENAI: ProviderOutputTokenLimitTable;
+  GOOGLE_AI: ProviderOutputTokenLimitTable;
+  VERTEX: ProviderOutputTokenLimitTable;
+  BEDROCK: ProviderOutputTokenLimitTable;
+  AZURE: ProviderOutputTokenLimitTable;
+  OLLAMA: ProviderOutputTokenLimitTable;
+  HUGGINGFACE: ProviderOutputTokenLimitTable;
+  MISTRAL: ProviderOutputTokenLimitTable;
+  LITELLM: ProviderOutputTokenLimitTable;
+  DEFAULT: number;
+};
+
 /** Neutral request parameter values for `toWireParams`. */
 export type ProviderWireParamValues = {
   maxTokens?: number;
   temperature?: number;
   topP?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
+  seed?: number;
   stopSequences?: string[];
 };
 

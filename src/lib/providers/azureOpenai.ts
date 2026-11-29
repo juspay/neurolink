@@ -13,6 +13,10 @@ import { transformParamsForLogging } from "../utils/transformationUtils.js";
 import { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.js";
 import { requiresMaxCompletionTokens } from "./openaiChatCompletionsClient.js";
 import { classifyWithProviderRules } from "./rules/errorRules.js";
+import {
+  getOutputBudgetFields,
+  moveToCompletionBudgetField,
+} from "./rules/requestFields.js";
 import { getProviderErrorRules } from "./rules/registry.js";
 
 const AZURE_ERROR_RULES = getProviderErrorRules("azure");
@@ -263,12 +267,10 @@ export class AzureOpenAIProvider extends OpenAIChatCompletionsProvider {
     const needsMaxCompletion =
       this.useMaxCompletionTokensOverride ??
       requiresMaxCompletionTokens(modelId);
-    if (body.max_tokens !== undefined && needsMaxCompletion) {
-      return {
-        ...body,
-        max_completion_tokens: body.max_tokens,
-        max_tokens: undefined,
-      };
+    const { maxTokens } = getOutputBudgetFields("openai-chat");
+    const fields: Record<string, unknown> = body;
+    if (fields[maxTokens] !== undefined && needsMaxCompletion) {
+      return moveToCompletionBudgetField("openai-chat", body);
     }
     return body;
   }
