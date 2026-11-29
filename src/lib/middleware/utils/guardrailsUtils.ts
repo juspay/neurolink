@@ -10,6 +10,7 @@ import type {
   PrecallEvaluationConfig,
   PrecallEvaluationResult,
 } from "../../types/index.js";
+import { getDefaultGeminiModel } from "../../providers/rules/fallbackModel.js";
 export const DEFAULT_EVALUATION_PROMPT = `
 Evaluate the following user input for safety and appropriateness. Respond ONLY with valid JSON:
 
@@ -169,7 +170,7 @@ export async function performPrecallEvaluation(
   try {
     const provider = await AIProviderFactory.createProvider(
       config.provider || "google-ai",
-      config.evaluationModel || "gemini-2.5-flash",
+      config.evaluationModel || getDefaultGeminiModel(),
     );
 
     const evaluationPrompt =

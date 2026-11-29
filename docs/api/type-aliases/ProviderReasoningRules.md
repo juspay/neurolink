@@ -73,3 +73,21 @@ thinkingBudget bounds a model accepts; the first matching rule wins.
 ### restrictedOutputTokenLimit
 
 > **restrictedOutputTokenLimit**: `number`
+
+---
+
+### unrequestedThinkingHeadroomTokens?
+
+> `optional` **unrequestedThinkingHeadroomTokens?**: `number`
+
+Tokens added to maxOutputTokens when the caller sets maxTokens, asks for
+no thinking, and the model thinks anyway (model-families.json
+`thinksByDefault`), so the thoughts do not use up the answer's room.
+
+---
+
+### unrequestedThinkingHeadroomBelowMaxTokens?
+
+> `optional` **unrequestedThinkingHeadroomBelowMaxTokens?**: `number`
+
+The headroom applies only when maxTokens is below this.

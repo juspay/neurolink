@@ -38,6 +38,7 @@ import {
   selectIrrelevantMessages,
   summaryPreservesContext,
 } from "./contextDecision.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 const DEFAULT_CONFIG: Required<CompactionConfig> = {
   enablePrune: true,
@@ -48,7 +49,7 @@ const DEFAULT_CONFIG: Required<CompactionConfig> = {
   pruneMinimumSavings: 500,
   pruneProtectedTools: ["skill", "use_skill", "read_skill_resource"],
   summarizationProvider: "vertex",
-  summarizationModel: "gemini-2.5-flash",
+  summarizationModel: getDefaultGeminiModel(),
   keepRecentRatio: 0.3,
   truncationFraction: 0.5,
   provider: "",

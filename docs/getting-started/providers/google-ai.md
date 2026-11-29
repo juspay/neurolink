@@ -125,26 +125,37 @@ You should consider upgrading to **Vertex AI** when:
 
 ### Available Gemini Models
 
-| Model                 | Model ID                        | Context Window | Max Output | Multimodal                      |
-| --------------------- | ------------------------------- | -------------- | ---------- | ------------------------------- |
-| Gemini 3.1 Pro        | `gemini-3.1-pro-preview`        | 1,048,576      | 65,536     | Text, images, audio, video, PDF |
-| Gemini 3 Flash        | `gemini-3-flash-preview`        | 1,048,576      | 65,536     | Text, images, audio, video, PDF |
-| Gemini 3.1 Flash Lite | `gemini-3.1-flash-lite-preview` | 1,048,576      | 65,536     | Text, images, audio, video      |
-| Gemini 2.5 Pro        | `gemini-2.5-pro`                | 1,048,576      | 65,536     | Text, images, audio, video, PDF |
-| **Gemini 2.5 Flash**  | `gemini-2.5-flash`              | 1,048,576      | 65,536     | Text, images, audio, video      |
-| Gemini 2.5 Flash Lite | `gemini-2.5-flash-lite`         | 1,048,576      | 65,536     | Text, images, audio, video      |
+The default is `gemini-3.8-flash`, for Google AI Studio and Vertex alike. It is set once, in `src/lib/providers/rules/gemini.json` (`defaultModel`); `GOOGLE_AI_MODEL` overrides it.
 
-:::note[Gemini 3 Models are in Preview]
-Gemini 3.1 Pro, Gemini 3 Flash, and Gemini 3.1 Flash Lite carry the `-preview` suffix and may change behavior before reaching general availability. Pin to a specific model ID in production and monitor the [Gemini API changelog](https://ai.google.dev/gemini-api/docs/changelog) for graduation announcements and deprecation timelines.
-:::
+| Model                    | Model ID                       | Context Window | Max Output |
+| ------------------------ | ------------------------------ | -------------- | ---------- |
+| **Gemini 3.8 Flash**     | `gemini-3.8-flash`             | 1,048,576      | 65,536     |
+| Gemini 3.7 Flash         | `gemini-3.7-flash`             | 1,048,576      | 65,536     |
+| Gemini 3.6 Flash         | `gemini-3.6-flash`             | 1,048,576      | 65,536     |
+| Gemini 3.5 Flash         | `gemini-3.5-flash`             | 1,048,576      | 65,536     |
+| Gemini 3.5 Flash-Lite    | `gemini-3.5-flash-lite`        | 1,048,576      | 65,536     |
+| Gemini 3.1 Flash-Lite    | `gemini-3.1-flash-lite`        | 1,048,576      | 65,536     |
+| Gemini 4 Hydrogen        | `gemini-4-hydrogen`            | 1,048,576      | 65,536     |
+| Gemini 4 Neon            | `gemini-4-neon`                | 1,048,576      | 65,536     |
+| Gemini 4 Argon           | `gemini-4-argon`               | 1,048,576      | 32,768     |
+| Gemini 4 Carbon          | `gemini-4-carbon`              | 1,048,576      | 32,768     |
+| Gemini Robotics-ER 2     | `gemini-robotics-er-2-preview` | 131,072        | 65,536     |
+| Gemini 3.1 Pro (preview) | `gemini-3.1-pro-preview`       | 1,048,576      | 65,536     |
+| Gemini 3 Flash (preview) | `gemini-3-flash-preview`       | 1,048,576      | 65,536     |
+| Gemini 2.5 Pro           | `gemini-2.5-pro`               | 1,048,576      | 65,536     |
+| Gemini 2.5 Flash         | `gemini-2.5-flash`             | 1,048,576      | 65,536     |
+
+All of them take text and images. Google AI Studio also serves three moving aliases, `gemini-flash-latest`, `gemini-flash-lite-latest` and `gemini-pro-latest`; Vertex does not.
 
 ### Deprecated / Retiring Models
 
-| Model            | Model ID           | Status                | Notes                               |
-| ---------------- | ------------------ | --------------------- | ----------------------------------- |
-| Gemini 2.0 Flash | `gemini-2.0-flash` | Retiring June 1, 2026 | Migrate to `gemini-2.5-flash`       |
-| Gemini 1.5 Pro   | `gemini-1.5-pro`   | **SHUT DOWN**         | Returns 404. Use `gemini-2.5-pro`   |
-| Gemini 1.5 Flash | `gemini-1.5-flash` | **SHUT DOWN**         | Returns 404. Use `gemini-2.5-flash` |
+| Model                 | Model ID                        | Status        | Notes                                             |
+| --------------------- | ------------------------------- | ------------- | ------------------------------------------------- |
+| Gemini 3.1 Flash Lite | `gemini-3.1-flash-lite-preview` | Superseded    | Not served on Vertex. Use `gemini-3.1-flash-lite` |
+| Gemini 3 Pro          | `gemini-3-pro-preview`          | **SHUT DOWN** | Returns 404. Use `gemini-3.1-pro-preview`         |
+| Gemini 2.0 Flash      | `gemini-2.0-flash`              | **SHUT DOWN** | Returns 404. Use `gemini-3.8-flash`               |
+| Gemini 1.5 Pro        | `gemini-1.5-pro`                | **SHUT DOWN** | Returns 404. Use `gemini-2.5-pro`                 |
+| Gemini 1.5 Flash      | `gemini-1.5-flash`              | **SHUT DOWN** | Returns 404. Use `gemini-3.8-flash`               |
 
 ### Embedding Models
 
@@ -194,7 +205,7 @@ const fastReasoning = await ai.generate({
 const realtime = await ai.generate({
   input: { text: "Quick customer query" },
   provider: "google-ai",
-  model: "gemini-2.5-flash", // Fastest response (default)
+  model: "gemini-3.8-flash", // Fastest response (default)
 });
 
 // Complex reasoning (quality priority)
@@ -327,6 +338,10 @@ npx @juspay/neurolink generate "Analyze this code pattern" \
 2. **Consider latency**: Higher thinking levels increase response time
 3. **Token budget awareness**: Thinking tokens count toward your quota
 4. **Streaming recommended**: Use streaming for high thinking levels to see progress
+
+### `maxTokens` and models that think by default
+
+Gemini counts thinking inside its output limit, and most current Gemini models (2.5 Pro and Flash, every 3.x and 4 model except Flash-Lite) think even when you ask for no thinking. A small `maxTokens` used to go entirely on thoughts, and the answer came back empty. On those models (`thinksByDefault` in `model-families.json`), when you set a `maxTokens` below 8,192 and leave thinking off, NeuroLink now adds 1,024 tokens of headroom for the thoughts (`reasoning.unrequestedThinkingHeadroomTokens` and `unrequestedThinkingHeadroomBelowMaxTokens` in `gemini.json`). That leaves room for the answer in the common case; it is not a guarantee, because a model that thinks for more than 1,024 tokens still takes the rest from the answer. A larger `maxTokens`, a call with thinking turned on, and a model outside `thinksByDefault` (such as the Flash-Lite models) get `maxTokens` as is.
 
 ```typescript
 // Stream thinking responses for better UX
@@ -668,7 +683,7 @@ npx @juspay/neurolink gen "Describe this image" \
 GOOGLE_AI_API_KEY=AIza-your-key-here
 
 # Optional
-GOOGLE_AI_MODEL=gemini-2.5-flash  # Default model
+GOOGLE_AI_MODEL=gemini-3.8-flash  # Default model
 GOOGLE_AI_TIMEOUT=60000  # Request timeout (ms)
 GOOGLE_AI_MAX_RETRIES=3  # Retry attempts on rate limits
 GOOGLE_AI_BASE_URL=https://generativelanguage.googleapis.com  # Custom endpoint
@@ -683,7 +698,7 @@ const ai = new NeuroLink({
       name: "google-ai",
       config: {
         apiKey: process.env.GOOGLE_AI_API_KEY,
-        defaultModel: "gemini-2.5-flash",
+        defaultModel: "gemini-3.8-flash",
         timeout: 60000,
         maxRetries: 3,
         retryDelay: 1000,
@@ -880,11 +895,11 @@ for await (const chunk of result.stream) {
 const validModels = [
   "gemini-3.1-pro-preview", // ✅ Latest with thinking
   "gemini-3-flash-preview", // ✅ Fast with thinking
-  "gemini-3.1-flash-lite-preview", // ✅ Lite preview
+  "gemini-3.1-flash-lite", // ✅ Lite
   "gemini-2.5-pro", // ✅ Production flagship
-  "gemini-2.5-flash", // ✅ Default model
+  "gemini-3.8-flash", // ✅ Default model
   "gemini-2.5-flash-lite", // ✅ Cost-optimized
-  "gemini-2.0-flash", // ⚠️ Retiring June 1, 2026
+  "gemini-2.0-flash", // ❌ SHUT DOWN (returns 404)
   "gemini-1.5-pro", // ❌ SHUT DOWN (returns 404)
   "gemini-1.5-flash", // ❌ SHUT DOWN (returns 404)
 ];
@@ -892,7 +907,7 @@ const validModels = [
 const result = await ai.generate({
   input: { text: "test" },
   provider: "google-ai",
-  model: "gemini-2.5-flash", // Use default
+  model: "gemini-3.8-flash", // Use default
 });
 ```
 
@@ -992,7 +1007,7 @@ function selectModel(task: string, needsThinking: boolean = false): string {
     case "multimodal":
       return "gemini-2.5-pro"; // Best multimodal
     default:
-      return "gemini-2.5-flash"; // Default
+      return "gemini-3.8-flash"; // Default
   }
 }
 

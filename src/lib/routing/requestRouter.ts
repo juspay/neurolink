@@ -28,7 +28,10 @@ import type {
   RequestRouterDecision,
   RouterInputContext,
 } from "../types/index.js";
-import { getDefaultModel } from "../providers/rules/fallbackModel.js";
+import {
+  getDefaultGeminiModel,
+  getDefaultModel,
+} from "../providers/rules/fallbackModel.js";
 
 /** Token threshold above which we treat a request as "large". */
 const DEFAULT_LARGE_TOKEN_THRESHOLD = 32_000;
@@ -40,7 +43,7 @@ const DEFAULT_LARGE_TOKEN_THRESHOLD = 32_000;
  */
 const DEFAULT_VISION_TIER: ModelTierEntry = {
   provider: "vertex",
-  model: "gemini-2.5-flash",
+  model: getDefaultGeminiModel(),
 };
 
 const DEFAULT_LARGE_TIER: ModelTierEntry = {

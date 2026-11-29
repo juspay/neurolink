@@ -29,11 +29,22 @@
       "claude-(?:opus|sonnet|haiku)-(?:[4-9]|\\d{2,})",
       "claude-(?:fable|mythos)-\\d"
     ],
-    "gemini3": ["^gemini-3(\\.\\d+)?(-.*)?$"],
+    "gemini3": [
+      "^gemini-3(\\.\\d+)?(-.*)?$",
+      "^gemini-4(-.*)?$",
+      "^gemini-(?:flash|flash-lite|pro)-latest$",
+      "^gemini-robotics-er"
+    ],
     "gemini25": ["^gemini-2\\.5(-.*)?$"],
     "thinkingConfig": ["^gemini-3", "^gemini-2\\.5-pro", "^gemini-2\\.5-flash"],
+    "thinksByDefault": [
+      "^gemini-2\\.5-(?:pro|flash)(?!-lite)",
+      "^gemini-[34](?!.*-lite)",
+      "^gemini-(?:flash|pro)-latest$",
+      "^gemini-robotics-er"
+    ],
     "promptCaching": ["^gemini-3", "^gemini-2\\.5", "^gpt-4", "^claude-3"],
-    "restrictedOutput": ["^gemini-3"],
+    "restrictedOutput": ["^gemini-3", "^gemini-4-(?:argon|carbon)"],
     "maxCompletionTokens": ["^(o\\d|gpt-5)"],
     "samplingExclusive": [
       "opus[-_.]?4[-_.]?[1-6](?![0-9])",
@@ -47,11 +58,12 @@
     "forcedToolChoiceRejected": "Answer a forced tool_choice (any or tool) with a 400: \"tool_choice: type \\\"tool\\\" and \\\"any\\\" are not supported for this model.\" Sonnet 5.5 and Opus 5.5 were probed live on Vertex; the Fable 5.1 docs state the same, and Mythos 5.1 shares Fable 5.1's capabilities. Fable 5.2 was probed live on the Anthropic API on 2026-11-30: it rejects a forced tool_choice, thinking disabled and thinking between_tools. The same families also refuse thinking: {type: \"disabled\"}.",
     "betweenToolsThinking": "Of forcedToolChoiceRejected, the ones that accept thinking: {type: \"between_tools\"} as their lowest setting. The rest think adaptively, always on, and take no thinking field in its place.",
     "claudeModernVision": "Name-first Claude ids with major version 4 or later (claude-sonnet-5, claude-opus-4-7, claude-haiku-4-5) plus Fable/Mythos. Legacy number-first 3.x ids (claude-3-5-haiku) deliberately do not match: claude-3-5-haiku, the last non-vision Claude, must stay rejected.",
-    "gemini3": "Gemini 3 and 3.x: thinking takes thinkingLevel.",
+    "gemini3": "Gemini 3 and 3.x, and every newer Gemini model that takes thinkingLevel: the Gemini 4 models, the -latest aliases and gemini-robotics-er-2-preview each accepted thinkingLevel high, medium and low on Google AI Studio (probed live 2026-11-30). Several reject minimal (\"Thinking level MINIMAL is not supported\").",
     "gemini25": "Gemini 2.5: rejects thinkingLevel with 400 \"thinking_level not supported\"; takes thinkingBudget.",
     "maxCompletionTokens": "Reasoning-class OpenAI models (o-series, gpt-5+) reject max_tokens and take max_completion_tokens. Matched against the id after its last '/'.",
-    "restrictedOutput": "Output capped at gemini.json reasoning.restrictedOutputTokenLimit, as are the imageGeneration models (matched as prefixes).",
-    "samplingExclusive": "Accept temperature or top_p but reject both in one request with a 400 (\"temperature and top_p cannot both be specified for this model\"): Claude Opus 4.1 to 4.6, Sonnet 4.5+ and Haiku 4.5+ (docs.claude.com, what's new in Claude Sonnet 4.5). When a caller sets both, temperature is kept. Opus 4.7+ and Sonnet 5 reject sampling entirely (samplingParamsRejected)."
+    "restrictedOutput": "Output capped at gemini.json reasoning.restrictedOutputTokenLimit, as are the imageGeneration models (matched as prefixes). gemini-4-argon and gemini-4-carbon report an output limit of 32,768 tokens in the Google AI models API (2026-11-30); gemini-4-hydrogen and gemini-4-neon report 65,536.",
+    "samplingExclusive": "Accept temperature or top_p but reject both in one request with a 400 (\"temperature and top_p cannot both be specified for this model\"): Claude Opus 4.1 to 4.6, Sonnet 4.5+ and Haiku 4.5+ (docs.claude.com, what's new in Claude Sonnet 4.5). When a caller sets both, temperature is kept. Opus 4.7+ and Sonnet 5 reject sampling entirely (samplingParamsRejected).",
+    "thinksByDefault": "Gemini models that think when the request carries no thinkingConfig, measured live on Google AI Studio and Vertex 2026-11-30: Gemini 2.5 Pro and Flash, every Gemini 3.x and 4 model except the Flash-Lite ones, gemini-flash-latest, gemini-pro-latest and gemini-robotics-er-2-preview. Flash-Lite models answered with no thought tokens. See gemini.json reasoning.unrequestedThinkingHeadroomTokens."
   },
   "modelFamilyLabels": {
     "rules": [

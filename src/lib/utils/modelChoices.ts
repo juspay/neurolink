@@ -36,6 +36,7 @@ import type {
   CatalogProviderName,
   ModelChoice,
 } from "../types/index.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Looks up the JSON catalog entry for a provider, if it is one of the 11
@@ -137,35 +138,35 @@ const TOP_MODELS_CONFIG: Record<
   ],
   [AIProviderName.GOOGLE_AI]: [
     {
-      model: GoogleAIModels.GEMINI_2_5_FLASH,
-      description: "Recommended - Fast and efficient",
+      model: GoogleAIModels.GEMINI_3_8_FLASH,
+      description: "Recommended - Latest Flash, fast and efficient",
+    },
+    {
+      model: GoogleAIModels.GEMINI_4_HYDROGEN,
+      description: "Gemini 4",
+    },
+    {
+      model: GoogleAIModels.GEMINI_3_5_FLASH_LITE,
+      description: "Cheapest and fastest",
     },
     {
       model: GoogleAIModels.GEMINI_2_5_PRO,
-      description: "Most capable, large context",
-    },
-    {
-      model: GoogleAIModels.GEMINI_2_0_FLASH,
-      description: "Stable production model",
-    },
-    {
-      model: GoogleAIModels.GEMINI_3_PRO_PREVIEW,
-      description: "Latest preview",
+      description: "Most capable 2.5, large context",
     },
   ],
   [AIProviderName.VERTEX]: [
     {
-      model: VertexModels.GEMINI_2_5_FLASH,
-      description: "Recommended - Fast and efficient",
+      model: VertexModels.GEMINI_3_8_FLASH,
+      description: "Recommended - Latest Flash, fast and efficient",
     },
     {
       model: VertexModels.GEMINI_2_5_PRO,
-      description: "Most capable, large context",
+      description: "Most capable 2.5, large context",
     },
     { model: VertexModels.CLAUDE_4_5_SONNET, description: "Claude on Vertex" },
     {
-      model: VertexModels.GEMINI_2_0_FLASH,
-      description: "Stable production model",
+      model: VertexModels.GEMINI_4_HYDROGEN,
+      description: "Gemini 4",
     },
     {
       model: VertexModels.CLAUDE_3_5_SONNET,
@@ -458,8 +459,8 @@ export const DEFAULT_MODELS: Record<
 > = {
   [AIProviderName.OPENAI]: OpenAIModels.GPT_4O_MINI,
   [AIProviderName.ANTHROPIC]: AnthropicModels.CLAUDE_SONNET_4_5,
-  [AIProviderName.GOOGLE_AI]: GoogleAIModels.GEMINI_2_5_FLASH,
-  [AIProviderName.VERTEX]: VertexModels.GEMINI_2_5_FLASH,
+  [AIProviderName.GOOGLE_AI]: getDefaultGeminiModel(),
+  [AIProviderName.VERTEX]: getDefaultGeminiModel(),
   [AIProviderName.BEDROCK]: BedrockModels.CLAUDE_4_5_SONNET,
   [AIProviderName.AZURE]: AzureOpenAIModels.GPT_4O,
   [AIProviderName.OLLAMA]: OllamaModels.LLAMA4_LATEST,

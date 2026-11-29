@@ -17,6 +17,7 @@ import {
 } from "./modelDetection.js";
 import { logger } from "./logger.js";
 import { getProviderRules } from "../providers/rules/registry.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 
 const GEMINI_REASONING = getProviderRules("gemini").reasoning;
 if (!GEMINI_REASONING) {
@@ -204,4 +205,44 @@ export function shouldEnableThinking(
   config: ThinkingConfig | undefined,
 ): boolean {
   return Boolean(config?.enabled || config?.thinkingLevel);
+}
+
+/**
+ * The `maxOutputTokens` to send a Gemini model for a caller's `maxTokens`.
+ *
+ * Gemini counts thinking inside `maxOutputTokens`, and the models in
+ * model-families.json `thinksByDefault` think even when the request asks for
+ * none. With a small `maxTokens` the thoughts used the whole budget and the
+ * answer came back empty. So when the caller sets `maxTokens` and asks for no
+ * thinking, gemini.json `reasoning.unrequestedThinkingHeadroomTokens` is added
+ * on top, and `maxTokens` stays the room for the answer. Only a `maxTokens`
+ * below `reasoning.unrequestedThinkingHeadroomBelowMaxTokens` gets it: a larger
+ * one already leaves room for the thoughts. Returns `maxTokens` unchanged
+ * otherwise, including when it is undefined.
+ */
+export function resolveGeminiMaxOutputTokens(
+  maxTokens: number | undefined,
+  thinkingConfig: ThinkingConfig | undefined,
+  modelName: string | undefined,
+): number | undefined {
+  const headroom = GEMINI_REASONING?.unrequestedThinkingHeadroomTokens;
+  const below =
+    GEMINI_REASONING?.unrequestedThinkingHeadroomBelowMaxTokens ??
+    Number.POSITIVE_INFINITY;
+  if (
+    maxTokens === undefined ||
+    maxTokens >= below ||
+    !headroom ||
+    !modelName ||
+    shouldEnableThinking(thinkingConfig) ||
+    // A fully qualified Vertex id (projects/.../models/gemini-...) is matched
+    // by its last segment, as maxCompletionTokens is.
+    !inModelFamily(
+      "thinksByDefault",
+      modelName.slice(modelName.lastIndexOf("/") + 1),
+    )
+  ) {
+    return maxTokens;
+  }
+  return maxTokens + headroom;
 }

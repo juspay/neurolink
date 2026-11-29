@@ -85,7 +85,10 @@ import {
 import { PROVIDER_RETRY, RetryUtils } from "../dist/constants/retry.js";
 import { validateProviderEnvVars } from "../dist/utils/providerUtils.js";
 import { aiCoreServer } from "../dist/mcp/servers/aiProviders/aiCoreServer.js";
-import { getFamilyDefaultModel } from "../dist/providers/rules/fallbackModel.js";
+import {
+  getDefaultGeminiModel,
+  getFamilyDefaultModel,
+} from "../dist/providers/rules/fallbackModel.js";
 import {
   MODEL_TOKEN_LIMITS,
   PROVIDER_TOKEN_LIMITS,
@@ -194,6 +197,39 @@ const SCENARIOS: Record<string, [number, string]> = {
 let current = "401-invalid-key";
 let cachedUsage = false;
 const requestBodies: string[] = [];
+const requestUrls: string[] = [];
+
+// A Gemini generateContent answer ending with `finishReason` (a Gemini value
+// such as STOP or MAX_TOKENS), as JSON or as the SSE that
+// streamGenerateContent sends.
+function geminiResponse(
+  res: http.ServerResponse,
+  url: string,
+  finishReason: string,
+): void {
+  const answer = {
+    candidates: [
+      {
+        content: { role: "model", parts: [{ text: "ok" }] },
+        finishReason,
+        index: 0,
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 3,
+      candidatesTokenCount: 1,
+      totalTokenCount: 4,
+    },
+    modelVersion: "m",
+  };
+  if (url.includes("streamGenerateContent")) {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(`data: ${body(answer)}\n\n`);
+    return;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(body(answer));
+}
 
 // A successful OpenAI chat completion ending with `finish_reason`, as JSON or
 // as SSE depending on what the client asked for.
@@ -246,6 +282,11 @@ const h1 = http.createServer((req, res) => {
   req.on("data", (part: Buffer) => parts.push(part));
   req.on("end", () => {
     requestBodies.push(Buffer.concat(parts).toString("utf8"));
+    requestUrls.push(req.url ?? "");
+    if (current.startsWith("gemini:")) {
+      geminiResponse(res, req.url ?? "", current.slice("gemini:".length));
+      return;
+    }
     if (current.startsWith("finish:")) {
       finishResponse(
         res,
@@ -2100,6 +2141,134 @@ await test("the MCP provider report derives capabilities from provider data", as
       unknown.localExecution === false,
     "an unknown provider is reported with capabilities",
   );
+});
+
+await test("Gemini: the default model comes from gemini.json, and a small maxTokens leaves room for thoughts", async () => {
+  // gemini.json is the one place the Gemini default is written; the
+  // google-ai descriptor and both Gemini clients read it.
+  const gemini = getProviderRules("gemini");
+  assert(
+    gemini.defaultModel === "gemini-3.8-flash" &&
+      getDefaultGeminiModel() === gemini.defaultModel,
+    "gemini.json defaultModel must be gemini-3.8-flash and getDefaultGeminiModel() must return it",
+  );
+  assert(
+    findBuiltInDescriptor("google-ai")?.defaultModel === gemini.defaultModel,
+    "the google-ai descriptor must take its defaultModel from gemini.json",
+  );
+  const headroom = gemini.reasoning?.unrequestedThinkingHeadroomTokens;
+  if (!headroom) {
+    throw new HardFail(
+      "gemini.json has no reasoning.unrequestedThinkingHeadroomTokens",
+    );
+  }
+
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  const savedModel = process.env.GOOGLE_AI_MODEL;
+  delete process.env.GOOGLE_AI_MODEL;
+  const send = async (
+    options: Record<string, unknown>,
+  ): Promise<{
+    config: Record<string, unknown>;
+    url: string;
+    finishReason?: string;
+  }> => {
+    requestBodies.length = 0;
+    requestUrls.length = 0;
+    const result = await nl.generate({
+      provider: "google-ai",
+      input: { text: "hi" },
+      disableTools: true,
+      disableInternalFallback: true,
+      ...options,
+    } as Parameters<typeof nl.generate>[0]);
+    const index = requestUrls.findIndex((url) =>
+      /:(?:stream)?generateContent/i.test(url),
+    );
+    if (index < 0) {
+      throw new HardFail(
+        "the stand-in recorded no Gemini generateContent call",
+      );
+    }
+    const sent = JSON.parse(requestBodies[index]) as {
+      generationConfig?: Record<string, unknown>;
+    };
+    return {
+      config: sent.generationConfig ?? {},
+      url: requestUrls[index],
+      finishReason: result?.finishReason,
+    };
+  };
+  try {
+    current = "gemini:STOP";
+    // No model named: the request goes to gemini.json's default.
+    const unnamed = await send({ maxTokens: 20 });
+    assert(
+      unnamed.url.includes(`/models/${gemini.defaultModel}:`),
+      "a google-ai call with no model did not go to gemini.json's defaultModel",
+    );
+    // A model that thinks unasked gets the headroom on top of maxTokens.
+    assert(
+      unnamed.config.maxOutputTokens === 20 + headroom,
+      "gemini-3.8-flash with maxTokens 20 and no thinking did not send maxTokens plus the headroom",
+    );
+    // A maxTokens at or above the threshold already leaves room: unchanged.
+    const below = gemini.reasoning?.unrequestedThinkingHeadroomBelowMaxTokens;
+    if (!below) {
+      throw new HardFail(
+        "gemini.json has no reasoning.unrequestedThinkingHeadroomBelowMaxTokens",
+      );
+    }
+    const large = await send({ model: "gemini-3.8-flash", maxTokens: below });
+    assert(
+      large.config.maxOutputTokens === below,
+      "a maxTokens at the headroom threshold was not sent unchanged",
+    );
+    // Thinking asked for: maxTokens is sent as is.
+    const thinking = await send({
+      model: "gemini-3.8-flash",
+      maxTokens: 20,
+      thinkingConfig: { thinkingLevel: "low" },
+    });
+    assert(
+      thinking.config.maxOutputTokens === 20,
+      "with thinking on, maxOutputTokens was not maxTokens",
+    );
+    // A Flash-Lite model does not think unasked: no headroom.
+    const lite = await send({ model: "gemini-3.5-flash-lite", maxTokens: 20 });
+    assert(
+      lite.config.maxOutputTokens === 20,
+      "gemini-3.5-flash-lite (not in thinksByDefault) did not send maxTokens unchanged",
+    );
+    // stopSequences and topK reach the request, and a reply cut short by
+    // the output limit says so.
+    current = "gemini:MAX_TOKENS";
+    const cut = await send({
+      model: "gemini-3.8-flash",
+      maxTokens: 20,
+      stopSequences: ["5"],
+      topK: 3,
+    });
+    assert(
+      JSON.stringify(cut.config.stopSequences) === JSON.stringify(["5"]) &&
+        cut.config.topK === 3,
+      "stopSequences or topK did not reach the Google AI request",
+    );
+    assert(
+      cut.finishReason === "length",
+      'a Google AI reply that ended with MAX_TOKENS did not report finishReason "length"',
+    );
+  } finally {
+    try {
+      await nl.shutdown?.();
+    } finally {
+      if (savedModel === undefined) {
+        delete process.env.GOOGLE_AI_MODEL;
+      } else {
+        process.env.GOOGLE_AI_MODEL = savedModel;
+      }
+    }
+  }
 });
 
 h1.close();

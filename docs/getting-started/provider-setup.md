@@ -533,7 +533,7 @@ export GOOGLE_VERTEX_PROJECT="your-gcp-project-id"
 
 # Optional
 export GOOGLE_VERTEX_LOCATION="us-east5"        # Default: us-east5
-export VERTEX_MODEL_ID="claude-sonnet-4@20250514"  # Default model
+export VERTEX_MODEL="gemini-3.8-flash"          # Pins the model (a Gemini or Claude id)
 
 # Choose ONE authentication method:
 
@@ -573,14 +573,18 @@ const result = await neurolink.generate({
 
 ### Supported Models
 
-**Gemini 3 (Preview):**
+**Gemini 3 and 4:**
 
-- `gemini-3-flash-preview` - Latest Gemini 3 Flash with extended thinking support
-- `gemini-3-pro-preview` - Latest Gemini 3 Pro with extended thinking support
+- `gemini-3.8-flash` - The newest Flash model, with thinking (the default Gemini model when a Gemini model is chosen without naming one)
+- `gemini-3.5-flash-lite` - Cheapest and fastest
+- `gemini-4-hydrogen` - Gemini 4, with thinking
+- `gemini-3.1-pro-preview` - Gemini 3.1 Pro (preview) with extended thinking support
+- `gemini-3-flash-preview` - Gemini 3 Flash (preview) with extended thinking support
 
 **Gemini 2.x:**
 
-- `gemini-2.5-flash` (default) - Fast, efficient model
+- `gemini-2.5-pro` - Most capable 2.5 model
+- `gemini-2.5-flash` - Fast, efficient 2.5 model
 
 **Anthropic Models:**
 
@@ -606,7 +610,7 @@ export GOOGLE_VERTEX_PROJECT="your-project-id"
 export GOOGLE_VERTEX_LOCATION="us-central1"
 
 # Gemini 3 model selection
-export VERTEX_MODEL_ID="gemini-3-flash-preview"  # or gemini-3-pro-preview
+export VERTEX_MODEL="gemini-3-flash-preview"  # or gemini-3.1-pro-preview
 ```
 
 #### Extended Thinking Configuration
@@ -652,7 +656,7 @@ const result = await neurolink.generate({
     text: "Analyze the following business scenario and provide strategic recommendations...",
   },
   provider: "vertex",
-  model: "gemini-3-pro-preview",
+  model: "gemini-3.1-pro-preview",
   thinkingLevel: "high",
   maxTokens: 8000,
   timeout: "2m", // Extended timeout for deep thinking
@@ -668,7 +672,7 @@ console.log(result.content);
 npx @juspay/neurolink generate "Explain quantum computing" --provider vertex --model gemini-3-flash-preview
 
 # Stream with Gemini 3 Pro
-npx @juspay/neurolink stream "Write a detailed analysis" --provider vertex --model gemini-3-pro-preview
+npx @juspay/neurolink stream "Write a detailed analysis" --provider vertex --model gemini-3.1-pro-preview
 ```
 
 ### Claude Sonnet 4 via Vertex AI Configuration
@@ -1889,11 +1893,11 @@ GOOGLE_APPLICATION_CREDENTIALS=/path/to/your/service-account.json
 # Required for all Google Vertex AI methods
 GOOGLE_VERTEX_PROJECT=your-gcp-project-id
 GOOGLE_VERTEX_LOCATION=us-east5
-VERTEX_MODEL_ID=claude-sonnet-4@20250514
+VERTEX_MODEL=claude-sonnet-4@20250514
 
 # Alternative: Gemini 3 models with extended thinking support
-# VERTEX_MODEL_ID=gemini-3-flash-preview
-# VERTEX_MODEL_ID=gemini-3-pro-preview
+# VERTEX_MODEL=gemini-3-flash-preview
+# VERTEX_MODEL=gemini-3.1-pro-preview
 
 # Google AI Studio
 GOOGLE_AI_API_KEY=AIza-your-googleAiStudio-key

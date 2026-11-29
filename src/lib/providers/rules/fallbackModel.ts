@@ -35,3 +35,11 @@ export function getDefaultModel(id: string): string {
   }
   return model;
 }
+
+/**
+ * The default Gemini model, from gemini.json `defaultModel`: used by Google
+ * AI Studio, Vertex Gemini, and NeuroLink's own internal Gemini calls.
+ */
+export function getDefaultGeminiModel(): string {
+  return getDefaultModel("gemini");
+}

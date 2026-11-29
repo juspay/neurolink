@@ -117,7 +117,10 @@ import {
   inlineJsonSchema,
   ensureNestedSchemaTypes,
 } from "../../utils/schemaConversion.js";
-import { createNativeThinkingConfig } from "../../utils/thinkingConfig.js";
+import {
+  createNativeThinkingConfig,
+  resolveGeminiMaxOutputTokens,
+} from "../../utils/thinkingConfig.js";
 import { TimeoutError, withTimeout } from "../../utils/async/index.js";
 import { parseTimeout } from "../../utils/timeout.js";
 import {
@@ -201,7 +204,10 @@ import {
   toolSchemaOf,
   toWireParams,
 } from "../rules/requestFields.js";
-import { getFamilyDefaultModel } from "../rules/fallbackModel.js";
+import {
+  getDefaultGeminiModel,
+  getFamilyDefaultModel,
+} from "../rules/fallbackModel.js";
 import {
   getFinishReasonMap,
   translateFinishReason,
@@ -615,9 +621,8 @@ export const resolveVertexLocation = (
 const resolveVertexRegionForModel = resolveVertexLocation;
 
 const getDefaultVertexModel = (): string => {
-  // Use gemini-3.8-flash as default: gemini-2.5-flash has a scheduled Vertex retirement date of 2026-10-20 (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions)
-  // Override with VERTEX_MODEL environment variable if needed
-  return process.env.VERTEX_MODEL || "gemini-3.8-flash";
+  // gemini.json defaultModel; VERTEX_MODEL overrides it.
+  return process.env.VERTEX_MODEL || getDefaultGeminiModel();
 };
 
 const hasGoogleCredentials = (): boolean => {
@@ -830,7 +835,7 @@ async function* v3StreamToNativeChunks(
  *
  * @example Gemini models with tools + schemas
  * ```typescript
- * const provider = new GoogleVertexProvider("gemini-2.5-flash");
+ * const provider = new GoogleVertexProvider("gemini-3.8-flash");
  * const result = await provider.generate({
  *   input: { text: "Analyze data using tools" },
  *   schema: MySchema,
@@ -2076,7 +2081,13 @@ export class GoogleVertexProvider extends BaseProvider {
       ...(geminiSampling.temperature !== undefined && {
         temperature: geminiSampling.temperature,
       }),
-      maxOutputTokens: options.maxTokens,
+      // Room for thoughts on models that think unasked, so a small maxTokens
+      // still leaves room for the answer (see resolveGeminiMaxOutputTokens).
+      maxOutputTokens: resolveGeminiMaxOutputTokens(
+        options.maxTokens,
+        options.thinkingConfig,
+        modelName,
+      ),
     };
 
     // Cap maxOutputTokens for models with restricted output token limits (32768)
@@ -3176,7 +3187,13 @@ export class GoogleVertexProvider extends BaseProvider {
       ...(geminiSampling.temperature !== undefined && {
         temperature: geminiSampling.temperature,
       }),
-      maxOutputTokens: options.maxTokens,
+      // Room for thoughts on models that think unasked, so a small maxTokens
+      // still leaves room for the answer (see resolveGeminiMaxOutputTokens).
+      maxOutputTokens: resolveGeminiMaxOutputTokens(
+        options.maxTokens,
+        options.thinkingConfig,
+        modelName,
+      ),
     };
 
     // Cap maxOutputTokens for models with restricted output token limits (32768)
@@ -9288,14 +9305,13 @@ export class GoogleVertexProvider extends BaseProvider {
   private getModelSuggestions(requestedModel: string | undefined): string {
     const availableModels = {
       google: [
-        "gemini-3-pro-preview-11-2025",
-        "gemini-3-pro-latest",
-        "gemini-3-pro-preview",
+        getDefaultGeminiModel(),
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-4-hydrogen",
         "gemini-2.5-pro",
-        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.0-flash-001",
-        "gemini-2.0-flash-lite",
       ],
       claude: [
         "claude-sonnet-4-6",

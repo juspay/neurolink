@@ -15,7 +15,7 @@ import inquirer from "inquirer";
 import chalk from "chalk";
 import ora from "ora";
 import { logger } from "../../lib/utils/logger.js";
-import { GoogleAIModels } from "../../lib/constants/enums.js";
+import { getDefaultGeminiModel } from "../../lib/providers/rules/fallbackModel.js";
 import {
   updateEnvFile as updateEnvFileManager,
   displayEnvUpdateSummary,
@@ -33,7 +33,7 @@ import { maskCredential } from "../utils/maskCredential.js";
  * Get the runtime default model that matches the provider implementation
  */
 function getRuntimeDefaultModel(): string {
-  return process.env.GOOGLE_AI_MODEL || GoogleAIModels.GEMINI_2_5_FLASH;
+  return process.env.GOOGLE_AI_MODEL || getDefaultGeminiModel();
 }
 
 export async function handleGoogleAISetup(

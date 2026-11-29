@@ -118,15 +118,85 @@ Retired from Anthropic API. Use CLAUDE_4_6_SONNET instead.
 
 ---
 
+### GEMINI_4_HYDROGEN
+
+> **GEMINI_4_HYDROGEN**: `"gemini-4-hydrogen"`
+
+---
+
+### GEMINI_4_NEON
+
+> **GEMINI_4_NEON**: `"gemini-4-neon"`
+
+---
+
+### GEMINI_4_ARGON
+
+> **GEMINI_4_ARGON**: `"gemini-4-argon"`
+
+---
+
+### GEMINI_4_CARBON
+
+> **GEMINI_4_CARBON**: `"gemini-4-carbon"`
+
+---
+
+### GEMINI_3_8_FLASH
+
+> **GEMINI_3_8_FLASH**: `"gemini-3.8-flash"`
+
+---
+
+### GEMINI_3_7_FLASH
+
+> **GEMINI_3_7_FLASH**: `"gemini-3.7-flash"`
+
+---
+
+### GEMINI_3_6_FLASH
+
+> **GEMINI_3_6_FLASH**: `"gemini-3.6-flash"`
+
+---
+
+### GEMINI_3_5_FLASH
+
+> **GEMINI_3_5_FLASH**: `"gemini-3.5-flash"`
+
+---
+
+### GEMINI_3_5_FLASH_LITE
+
+> **GEMINI_3_5_FLASH_LITE**: `"gemini-3.5-flash-lite"`
+
+---
+
+### GEMINI_3_1_FLASH_LITE
+
+> **GEMINI_3_1_FLASH_LITE**: `"gemini-3.1-flash-lite"`
+
+---
+
+### GEMINI_ROBOTICS_ER_2_PREVIEW
+
+> **GEMINI_ROBOTICS_ER_2_PREVIEW**: `"gemini-robotics-er-2-preview"`
+
+---
+
 ### GEMINI_3_1_PRO_PREVIEW
 
 > **GEMINI_3_1_PRO_PREVIEW**: `"gemini-3.1-pro-preview"`
 
 ---
 
-### GEMINI_3_1_FLASH_LITE_PREVIEW
+### ~~GEMINI_3_1_FLASH_LITE_PREVIEW~~
 
 > **GEMINI_3_1_FLASH_LITE_PREVIEW**: `"gemini-3.1-flash-lite-preview"`
+
+#### Deprecated
+
+Not served on Vertex (404, checked 2026-11-30). Use GEMINI_3_1_FLASH_LITE.
 
 ---
 
@@ -188,21 +258,33 @@ SHUT DOWN March 9, 2026. Migrate to GEMINI_3_1_PRO_PREVIEW.
 
 ---
 
-### GEMINI_2_0_FLASH
+### ~~GEMINI_2_0_FLASH~~
 
 > **GEMINI_2_0_FLASH**: `"gemini-2.0-flash"`
 
+#### Deprecated
+
+SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH.
+
 ---
 
-### GEMINI_2_0_FLASH_001
+### ~~GEMINI_2_0_FLASH_001~~
 
 > **GEMINI_2_0_FLASH_001**: `"gemini-2.0-flash-001"`
 
+#### Deprecated
+
+SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH.
+
 ---
 
-### GEMINI_2_0_FLASH_LITE
+### ~~GEMINI_2_0_FLASH_LITE~~
 
 > **GEMINI_2_0_FLASH_LITE**: `"gemini-2.0-flash-lite"`
+
+#### Deprecated
+
+SHUT DOWN. Returns 404 on Google AI Studio and Vertex (checked 2026-11-30). Use GEMINI_3_8_FLASH.
 
 ---
 
@@ -212,7 +294,7 @@ SHUT DOWN March 9, 2026. Migrate to GEMINI_3_1_PRO_PREVIEW.
 
 #### Deprecated
 
-SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer.
+SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH.
 
 ---
 
@@ -222,4 +304,4 @@ SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer.
 
 #### Deprecated
 
-SHUT DOWN. Returns 404. Use GEMINI_2_5_FLASH or newer.
+SHUT DOWN. Returns 404. Use GEMINI_3_8_FLASH.

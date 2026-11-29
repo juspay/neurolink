@@ -12,22 +12,40 @@ import type {
   ConfigSource,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
-import { getDefaultModel } from "../providers/rules/fallbackModel.js";
+import { calculateCost } from "../utils/pricing.js";
+import {
+  getDefaultGeminiModel,
+  getDefaultModel,
+} from "../providers/rules/fallbackModel.js";
 /**
  * Model name constants - extracted from hardcoded values for better maintainability
  * These constants can be overridden by environment variables
  */
+/**
+ * Price per 1K tokens of the default Gemini model, from the pricing table, so
+ * the Google AI and Vertex fallback cost follows the default model instead of
+ * a hard-coded older one.
+ */
+function defaultGeminiCostPer1K(kind: "input" | "output"): number {
+  const tokens = 1000;
+  return calculateCost("google-ai", getDefaultGeminiModel(), {
+    input: kind === "input" ? tokens : 0,
+    output: kind === "output" ? tokens : 0,
+    total: tokens,
+  });
+}
+
 export const MODEL_NAMES = {
   // Google AI Models
   GOOGLE_AI: {
-    FAST: "gemini-2.5-flash",
+    FAST: getDefaultGeminiModel(),
     BALANCED: "gemini-2.5-pro",
     QUALITY: "gemini-2.5-pro",
   },
 
   // Google Vertex Models
   GOOGLE_VERTEX: {
-    FAST: "gemini-2.5-flash",
+    FAST: getDefaultGeminiModel(),
     BALANCED: "gemini-2.5-pro",
     QUALITY: "gemini-2.5-pro",
   },
@@ -48,7 +66,7 @@ export const MODEL_NAMES = {
 
   // Vertex AI Models (legacy alias)
   VERTEX: {
-    FAST: "gemini-2.5-flash",
+    FAST: getDefaultGeminiModel(),
     BALANCED: "gemini-2.5-pro",
     QUALITY: "gemini-2.5-pro",
   },
@@ -134,11 +152,11 @@ export class ModelConfigurationManager {
       defaultCost: {
         input: this.parseFloat(
           process.env.GOOGLE_AI_DEFAULT_INPUT_COST,
-          0.000075,
+          defaultGeminiCostPer1K("input"),
         ),
         output: this.parseFloat(
           process.env.GOOGLE_AI_DEFAULT_OUTPUT_COST,
-          0.0003,
+          defaultGeminiCostPer1K("output"),
         ),
       },
       requiredEnvVars: ["GOOGLE_AI_API_KEY"],
@@ -179,11 +197,11 @@ export class ModelConfigurationManager {
       defaultCost: {
         input: this.parseFloat(
           process.env.GOOGLE_VERTEX_DEFAULT_INPUT_COST,
-          0.000075,
+          defaultGeminiCostPer1K("input"),
         ),
         output: this.parseFloat(
           process.env.GOOGLE_VERTEX_DEFAULT_OUTPUT_COST,
-          0.0003,
+          defaultGeminiCostPer1K("output"),
         ),
       },
       requiredEnvVars: ["GOOGLE_VERTEX_PROJECT_ID", "GOOGLE_VERTEX_LOCATION"],
@@ -316,8 +334,14 @@ export class ModelConfigurationManager {
         ),
       },
       defaultCost: {
-        input: this.parseFloat(process.env.VERTEX_DEFAULT_INPUT_COST, 0.000075),
-        output: this.parseFloat(process.env.VERTEX_DEFAULT_OUTPUT_COST, 0.0003),
+        input: this.parseFloat(
+          process.env.VERTEX_DEFAULT_INPUT_COST,
+          defaultGeminiCostPer1K("input"),
+        ),
+        output: this.parseFloat(
+          process.env.VERTEX_DEFAULT_OUTPUT_COST,
+          defaultGeminiCostPer1K("output"),
+        ),
       },
       requiredEnvVars: ["GOOGLE_VERTEX_PROJECT_ID", "GOOGLE_VERTEX_LOCATION"],
       performance: {

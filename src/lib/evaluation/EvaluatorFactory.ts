@@ -7,6 +7,7 @@ import { BaseFactory } from "../core/infrastructure/index.js";
 import type { EvaluationConfig, EvaluatorPreset } from "../types/index.js";
 import { Evaluator } from "./index.js";
 import { createConfigurationError } from "./errors/EvaluationError.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Factory for creating Evaluator instances with various configurations.
@@ -67,7 +68,8 @@ export class EvaluatorFactory extends BaseFactory<Evaluator, EvaluationConfig> {
           threshold: 7,
           evaluationStrategy: "ragas",
           evaluationModel:
-            process.env.NEUROLINK_RAGAS_EVALUATION_MODEL || "gemini-2.5-flash",
+            process.env.NEUROLINK_RAGAS_EVALUATION_MODEL ||
+            getDefaultGeminiModel(),
           provider: process.env.NEUROLINK_RAGAS_EVALUATION_PROVIDER || "vertex",
           ...config,
         };
@@ -118,7 +120,8 @@ export class EvaluatorFactory extends BaseFactory<Evaluator, EvaluationConfig> {
           threshold: 5,
           evaluationStrategy: "ragas",
           evaluationModel:
-            process.env.NEUROLINK_RAGAS_EVALUATION_MODEL || "gemini-2.5-flash",
+            process.env.NEUROLINK_RAGAS_EVALUATION_MODEL ||
+            getDefaultGeminiModel(),
           provider: process.env.NEUROLINK_RAGAS_EVALUATION_PROVIDER || "vertex",
           ...config,
         };
@@ -144,7 +147,7 @@ export class EvaluatorFactory extends BaseFactory<Evaluator, EvaluationConfig> {
         const mergedConfig: EvaluationConfig = {
           threshold: 6,
           evaluationStrategy: "ragas",
-          evaluationModel: "gemini-2.5-flash",
+          evaluationModel: getDefaultGeminiModel(),
           provider: "vertex",
           ...config,
         };

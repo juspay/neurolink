@@ -1049,6 +1049,53 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
     category: "reasoning",
   },
 
+  [GoogleAIModels.GEMINI_3_8_FLASH]: {
+    id: GoogleAIModels.GEMINI_3_8_FLASH,
+    name: "Gemini 3.8 Flash",
+    provider: AIProviderName.GOOGLE_AI,
+    description:
+      "The newest Flash model: fast multimodal model with thinking and a large context",
+    capabilities: {
+      vision: true,
+      functionCalling: true,
+      codeGeneration: true,
+      reasoning: true,
+      multimodal: true,
+      streaming: true,
+      jsonMode: true,
+    },
+    pricing: {
+      inputCostPer1K: 0.00075,
+      outputCostPer1K: 0.00375,
+      currency: "USD",
+    },
+    performance: {
+      speed: "fast",
+      quality: "high",
+      accuracy: "high",
+    },
+    limits: {
+      maxContextTokens: 1048576, // 1M tokens
+      maxOutputTokens: 65536,
+      maxRequestsPerMinute: 1000,
+    },
+    useCases: {
+      coding: 8,
+      creative: 7,
+      analysis: 9,
+      conversation: 8,
+      reasoning: 8,
+      translation: 8,
+      summarization: 9,
+    },
+    aliases: ["gemini-flash", "google-fast", "best-value"],
+    deprecated: false,
+    isLocal: false, // Cloud-based model
+    // The date it was added here; Google publishes no release date for it.
+    releaseDate: "2026-11-30",
+    category: "general",
+  },
+
   [GoogleAIModels.GEMINI_2_5_FLASH]: {
     id: GoogleAIModels.GEMINI_2_5_FLASH,
     name: "Gemini 2.5 Flash",
@@ -1087,7 +1134,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gemini-flash", "google-fast", "best-value"],
+    aliases: [],
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-12-11",
@@ -2797,12 +2844,12 @@ export const USE_CASE_RECOMMENDATIONS: Record<string, string[]> = {
     OpenAIModels.GPT_5,
   ],
   summarization: [
-    GoogleAIModels.GEMINI_2_5_FLASH,
+    GoogleAIModels.GEMINI_3_8_FLASH,
     OpenAIModels.GPT_5_MINI,
     AnthropicModels.CLAUDE_4_5_HAIKU,
   ],
   "cost-effective": [
-    GoogleAIModels.GEMINI_2_5_FLASH,
+    GoogleAIModels.GEMINI_3_8_FLASH,
     OpenAIModels.GPT_4O_MINI,
     MistralModels.MISTRAL_SMALL_LATEST,
     BedrockModels.NOVA_LITE,

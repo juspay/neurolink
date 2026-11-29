@@ -66,7 +66,10 @@ import {
   isZodSchema,
 } from "../../utils/schemaConversion.js";
 
-import { createNativeThinkingConfig } from "../../utils/thinkingConfig.js";
+import {
+  createNativeThinkingConfig,
+  resolveGeminiMaxOutputTokens,
+} from "../../utils/thinkingConfig.js";
 import { resolveLiveTool } from "../../tools/toolDiscovery.js";
 import type {
   ToolExecuteFunction,
@@ -551,6 +554,10 @@ export function buildNativeConfig(
      * gets neither on the wire.
      */
     topP?: number;
+    /** Top-k sampling; sent as-is when set. */
+    topK?: number;
+    /** Stop sequences; sent when the list is non-empty. */
+    stopSequences?: string[];
     maxTokens?: number;
     systemPrompt?: string;
     /**
@@ -588,8 +595,20 @@ export function buildNativeConfig(
     ...(samplingParams.topP !== undefined && {
       topP: samplingParams.topP,
     }),
-    maxOutputTokens: options.maxTokens,
+    // Room for thoughts on models that think unasked, so a small maxTokens
+    // still leaves room for the answer (see resolveGeminiMaxOutputTokens).
+    maxOutputTokens: resolveGeminiMaxOutputTokens(
+      options.maxTokens,
+      options.thinkingConfig,
+      options.model,
+    ),
   };
+  if (options.topK !== undefined) {
+    config.topK = options.topK;
+  }
+  if (options.stopSequences && options.stopSequences.length > 0) {
+    config.stopSequences = options.stopSequences;
+  }
 
   if (toolsConfig) {
     config.tools = toolsConfig;

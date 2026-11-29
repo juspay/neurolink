@@ -32,7 +32,7 @@
 
 ### ~~FASTEST_GOOGLE~~
 
-> `readonly` **FASTEST_GOOGLE**: `GEMINI_2_5_FLASH` = `GoogleAIModels.GEMINI_2_5_FLASH`
+> `readonly` **FASTEST_GOOGLE**: `GEMINI_3_8_FLASH` = `GoogleAIModels.GEMINI_3_8_FLASH`
 
 ### ~~BEST_CODING~~
 
@@ -48,7 +48,7 @@
 
 ### ~~BEST_VALUE~~
 
-> `readonly` **BEST_VALUE**: `GEMINI_2_5_FLASH` = `GoogleAIModels.GEMINI_2_5_FLASH`
+> `readonly` **BEST_VALUE**: `GEMINI_3_8_FLASH` = `GoogleAIModels.GEMINI_3_8_FLASH`
 
 ## Deprecated
 

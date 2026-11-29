@@ -14,6 +14,7 @@ import {
 } from "../observability/index.js";
 import { withSpan } from "../telemetry/withSpan.js";
 import { tracers } from "../telemetry/tracers.js";
+import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
 
 /**
  * Implements a RAGAS-style evaluator that uses a "judge" LLM to score the
@@ -35,7 +36,7 @@ export class RAGASEvaluator {
     this.evaluationModel =
       evaluationModel ||
       process.env.NEUROLINK_RAGAS_EVALUATION_MODEL ||
-      "gemini-2.5-flash";
+      getDefaultGeminiModel();
     this.providerName =
       providerName ||
       process.env.NEUROLINK_RAGAS_EVALUATION_PROVIDER ||

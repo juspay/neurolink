@@ -67,10 +67,11 @@ await test("RAGAS evaluator presets no longer default to retired gemini-1.5-flas
     !content.includes("gemini-1.5-flash"),
     "EvaluatorFactory.ts must not reference retired gemini-1.5-flash (SHUT DOWN, returns 404) in any preset",
   );
-  const currentCount = (content.match(/gemini-2\.5-flash/g) ?? []).length;
+  const currentCount = (content.match(/getDefaultGeminiModel\(\)/g) ?? [])
+    .length;
   assert(
     currentCount >= 3,
-    `expected the default/lenient/fast presets to all default to gemini-2.5-flash, found ${currentCount} occurrences`,
+    `expected the default/lenient/fast presets to all default to the shared Gemini default (getDefaultGeminiModel()), found ${currentCount} occurrences`,
   );
 });
 
@@ -81,8 +82,8 @@ await test("RAGASEvaluator class constructor default is not retired gemini-1.5-f
     "ragasEvaluator.ts must not default evaluationModel to retired gemini-1.5-flash",
   );
   assert(
-    content.includes('"gemini-2.5-flash"'),
-    "ragasEvaluator.ts must default evaluationModel to current gemini-2.5-flash",
+    content.includes("getDefaultGeminiModel()"),
+    "ragasEvaluator.ts must default evaluationModel to the shared Gemini default",
   );
 });
 
@@ -93,8 +94,8 @@ await test("EvaluatorRegistry RAGAS metadata default is not retired gemini-1.5-f
     "EvaluatorRegistry.ts must not advertise retired gemini-1.5-flash as the RAGAS evaluator's defaultModel",
   );
   assert(
-    content.includes('defaultModel: "gemini-2.5-flash"'),
-    "EvaluatorRegistry.ts must advertise gemini-2.5-flash as the RAGAS evaluator's defaultModel",
+    content.includes("defaultModel: getDefaultGeminiModel()"),
+    "EvaluatorRegistry.ts must advertise the shared Gemini default as the RAGAS evaluator's defaultModel",
   );
 });
 
@@ -105,8 +106,8 @@ await test("Guardrails precall evaluation default is not retired gemini-1.5-flas
     "guardrailsUtils.ts must not default performPrecallEvaluation's model to retired gemini-1.5-flash",
   );
   assert(
-    content.includes('config.evaluationModel || "gemini-2.5-flash"'),
-    "guardrailsUtils.ts must default performPrecallEvaluation's model to gemini-2.5-flash",
+    content.includes("config.evaluationModel || getDefaultGeminiModel()"),
+    "guardrailsUtils.ts must default performPrecallEvaluation's model to the shared Gemini default",
   );
 });
 
@@ -117,8 +118,8 @@ await test("Multi-judge workflow ensemble no longer includes retired gemini-1.5-
     "multiJudgeWorkflow.ts must not add retired gemini-1.5-flash as an ensemble judge/model",
   );
   assert(
-    content.includes('model: "gemini-2.5-flash"'),
-    "multiJudgeWorkflow.ts must use gemini-2.5-flash for the model it previously pinned to gemini-1.5-flash",
+    content.includes('model: "gemini-3.5-flash"'),
+    "multiJudgeWorkflow.ts must use a current Gemini model, distinct from the base slot's, for the slot it previously pinned to gemini-1.5-flash",
   );
 });
 
@@ -327,6 +328,74 @@ await test("NVIDIA NIM default and model picker do not offer the models NVIDIA r
     picker !== undefined && !mentionsRetired(picker),
     "modelChoices.ts NVIDIA_NIM picker must not offer a model NVIDIA retired",
   );
+});
+
+await test("The Gemini default is written once, in gemini.json, and is not gemini-2.5-flash", async () => {
+  const gemini = JSON.parse(read("providers/rules/gemini.json")) as {
+    defaultModel?: string;
+  };
+  assert(
+    gemini.defaultModel === "gemini-3.8-flash",
+    `gemini.json defaultModel must be gemini-3.8-flash, found ${String(gemini.defaultModel)}`,
+  );
+  const descriptors = JSON.parse(read("providers/rules/descriptors.json")) as {
+    descriptors: Array<{
+      name: string;
+      defaultModel?: string;
+      defaultModelFrom?: string;
+    }>;
+  };
+  const googleAi = descriptors.descriptors.find(
+    (entry) => entry.name === "google-ai",
+  );
+  assert(
+    googleAi?.defaultModelFrom === "gemini" &&
+      googleAi.defaultModel === undefined,
+    "descriptors.json google-ai must take its default from gemini.json (defaultModelFrom: gemini)",
+  );
+  // Every place that used to repeat the Gemini default as a literal.
+  for (const file of [
+    "providers/googleAiStudio/client.ts",
+    "providers/googleVertex/client.ts",
+    "core/modelConfiguration.ts",
+    "core/evaluation.ts",
+    "core/redisConversationMemoryManager.ts",
+    "config/conversationMemory.ts",
+    "context/contextCompactor.ts",
+    "context/fileSummarizationService.ts",
+    "routing/requestRouter.ts",
+    "utils/modelChoices.ts",
+    "evaluation/EvaluatorFactory.ts",
+    "evaluation/EvaluatorRegistry.ts",
+    "evaluation/ragasEvaluator.ts",
+    "middleware/utils/guardrailsUtils.ts",
+    "workflow/workflows/multiJudgeWorkflow.ts",
+  ]) {
+    // Code only: a JSDoc example may name the model.
+    const content = read(file)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    // Workflow ensembles pin their models on purpose; only the old default
+    // is checked there.
+    assert(
+      file.startsWith("workflow/") || !/"gemini-3\.8-flash"/.test(content),
+      `${file} must read the Gemini default from gemini.json, not repeat "gemini-3.8-flash"`,
+    );
+    assert(
+      !/(?:\|\||\?\?|FAST:|[mM]odel:)\s*"gemini-2\.5-flash"/.test(content),
+      `${file} must not default to "gemini-2.5-flash"`,
+    );
+  }
+});
+
+await test("Model pickers and health checks drop the retired gemini-2.0-flash", async () => {
+  for (const file of ["utils/modelChoices.ts", "utils/providerHealth.ts"]) {
+    const content = read(file);
+    assert(
+      !/(?:GoogleAIModels|VertexModels)\.GEMINI_2_0_FLASH/.test(content),
+      `${file} must not offer gemini-2.0-flash (returns 404 on Google AI Studio and Vertex)`,
+    );
+  }
 });
 
 await runSuite();

@@ -583,6 +583,50 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       output: 3.75 / 1_000_000,
       cacheRead: 0.075 / 1_000_000,
     },
+    // Gemini 4, 3.6 Flash, 3.5 Flash-Lite and Robotics-ER 2: paid-tier text
+    // rates from https://ai.google.dev/gemini-api/docs/pricing, read 2026-11-30.
+    // As for gemini-3.8-flash above, the current rate is recorded and a listed
+    // price change is in the comment. gemini-3.5-flash and gemini-3.7-flash
+    // are not on the page.
+    "gemini-4-hydrogen": {
+      input: 1.5 / 1_000_000,
+      output: 7.5 / 1_000_000,
+      cacheRead: 0.075 / 1_000_000,
+    },
+    "gemini-4-neon": {
+      input: 3.0 / 1_000_000,
+      output: 15.0 / 1_000_000,
+      cacheRead: 0.15 / 1_000_000,
+    },
+    // Then $4.00 / $20.00 / cache $0.20 from 2026-12-01.
+    "gemini-4-argon": {
+      input: 2.0 / 1_000_000,
+      output: 10.0 / 1_000_000,
+      cacheRead: 0.1 / 1_000_000,
+    },
+    // Then $4.00 / $20.00 / cache $0.20 from 2026-12-01.
+    "gemini-4-carbon": {
+      input: 2.0 / 1_000_000,
+      output: 10.0 / 1_000_000,
+      cacheRead: 0.1 / 1_000_000,
+    },
+    // Then $1.50 / $7.50 / cache $0.15 from 2027-01-01.
+    "gemini-3.6-flash": {
+      input: 0.75 / 1_000_000,
+      output: 3.75 / 1_000_000,
+      cacheRead: 0.075 / 1_000_000,
+    },
+    "gemini-3.5-flash-lite": {
+      input: 0.3 / 1_000_000,
+      output: 2.5 / 1_000_000,
+      cacheRead: 0.03 / 1_000_000,
+    },
+    // Then $2.00 / $10.00 / cache $0.20 from 2027-01-01.
+    "gemini-robotics-er-2-preview": {
+      input: 1.0 / 1_000_000,
+      output: 5.0 / 1_000_000,
+      cacheRead: 0.1 / 1_000_000,
+    },
     // Gemini 3.1 preview family
     // cacheRead = 0.25x input (cached content tokens; explicit-cache storage is
     // billed separately by TTL/time, so no per-token cacheCreation rate here).

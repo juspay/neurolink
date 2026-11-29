@@ -135,6 +135,20 @@
     },
     "google-ai": {
       "_default": 1048576,
+      "gemini-4-hydrogen": 1048576,
+      "gemini-4-neon": 1048576,
+      "gemini-4-argon": 1048576,
+      "gemini-4-carbon": 1048576,
+      "gemini-3.8-flash": 1048576,
+      "gemini-3.7-flash": 1048576,
+      "gemini-3.6-flash": 1048576,
+      "gemini-3.5-flash": 1048576,
+      "gemini-3.5-flash-lite": 1048576,
+      "gemini-3.1-flash-lite": 1048576,
+      "gemini-robotics-er-2-preview": 131072,
+      "gemini-flash-latest": 1048576,
+      "gemini-flash-lite-latest": 1048576,
+      "gemini-pro-latest": 1048576,
       "gemini-3.1-pro-preview": 1048576,
       "gemini-3.1-flash-lite-preview": 1048576,
       "gemini-3.1-flash-image-preview": 1048576,
@@ -152,6 +166,17 @@
     },
     "vertex": {
       "_default": 1048576,
+      "gemini-4-hydrogen": 1048576,
+      "gemini-4-neon": 1048576,
+      "gemini-4-argon": 1048576,
+      "gemini-4-carbon": 1048576,
+      "gemini-3.8-flash": 1048576,
+      "gemini-3.7-flash": 1048576,
+      "gemini-3.6-flash": 1048576,
+      "gemini-3.5-flash": 1048576,
+      "gemini-3.5-flash-lite": 1048576,
+      "gemini-3.1-flash-lite": 1048576,
+      "gemini-robotics-er-2-preview": 131072,
       "claude-opus-5-5": 1000000,
       "claude-sonnet-5-5": 1000000,
       "claude-fable-5-1": 1000000,
@@ -288,7 +313,8 @@
     "google-ai": {
       "gemini-3.1-pro-preview": "Gemini 3.1 Series (all require -preview suffix)",
       "gemini-3-flash-preview": "Gemini 3 Series",
-      "gemini-3-pro-preview": "@deprecated SHUT DOWN March 9, 2026. Migrate to gemini-3.1-pro-preview."
+      "gemini-3-pro-preview": "@deprecated SHUT DOWN March 9, 2026. Migrate to gemini-3.1-pro-preview.",
+      "gemini-3.8-flash": "inputTokenLimit and outputTokenLimit from the Google AI Studio models API (GET /v1beta/models), read 2026-11-30; each model also answered a live generate on this provider."
     },
     "vertex": {
       "claude-opus-5-5": "Claude on Vertex",
@@ -297,7 +323,8 @@
       "gemini-3.1-pro-preview": "Gemini 3.1 on Vertex (all require -preview suffix)",
       "gemini-3-flash-preview": "Gemini 3 on Vertex",
       "gemini-3-pro-preview": "@deprecated SHUT DOWN March 9, 2026. Migrate to gemini-3.1-pro-preview.",
-      "gemini-2.5-pro": "Gemini 2.x on Vertex"
+      "gemini-2.5-pro": "Gemini 2.x on Vertex",
+      "gemini-3.8-flash": "Same limits as the Google AI Studio models API reports (read 2026-11-30); each model answered a live generate on Vertex (global). The -latest aliases are AI Studio only: Vertex answers 404."
     },
     "bedrock": {
       "anthropic.claude-opus-5-5": "Claude 5.5 / 5.1 (Sep 2026)",
@@ -366,6 +393,20 @@
         "default": 8192
       },
       "GOOGLE_AI": {
+        "gemini-4-hydrogen": 65536,
+        "gemini-4-neon": 65536,
+        "gemini-4-argon": 32768,
+        "gemini-4-carbon": 32768,
+        "gemini-3.8-flash": 65536,
+        "gemini-3.7-flash": 65536,
+        "gemini-3.6-flash": 65536,
+        "gemini-3.5-flash": 65536,
+        "gemini-3.5-flash-lite": 65536,
+        "gemini-3.1-flash-lite": 65536,
+        "gemini-robotics-er-2-preview": 65536,
+        "gemini-flash-latest": 65536,
+        "gemini-flash-lite-latest": 65536,
+        "gemini-pro-latest": 65536,
         "gemini-3.1-pro-preview": 8192,
         "gemini-3.1-flash-lite-preview": 65536,
         "gemini-3.1-flash-image-preview": 8192,
@@ -384,6 +425,17 @@
         "default": 4096
       },
       "VERTEX": {
+        "gemini-4-hydrogen": 65536,
+        "gemini-4-neon": 65536,
+        "gemini-4-argon": 32768,
+        "gemini-4-carbon": 32768,
+        "gemini-3.8-flash": 65536,
+        "gemini-3.7-flash": 65536,
+        "gemini-3.6-flash": 65536,
+        "gemini-3.5-flash": 65536,
+        "gemini-3.5-flash-lite": 65536,
+        "gemini-3.1-flash-lite": 65536,
+        "gemini-robotics-er-2-preview": 65536,
         "gemini-3.1-pro-preview": 8192,
         "gemini-3.1-flash-lite-preview": 65536,
         "gemini-3.1-flash-image-preview": 8192,
@@ -479,6 +531,62 @@
     "LITELLM.default": "Conservative default."
   },
   "modelTokenLimits": {
+    "gemini-4-hydrogen": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-4-neon": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-4-argon": {
+      "input": 1048576,
+      "output": 32768
+    },
+    "gemini-4-carbon": {
+      "input": 1048576,
+      "output": 32768
+    },
+    "gemini-3.8-flash": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.7-flash": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.6-flash": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.5-flash": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.5-flash-lite": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-3.1-flash-lite": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-robotics-er-2-preview": {
+      "input": 131072,
+      "output": 65536
+    },
+    "gemini-flash-latest": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-flash-lite-latest": {
+      "input": 1048576,
+      "output": 65536
+    },
+    "gemini-pro-latest": {
+      "input": 1048576,
+      "output": 65536
+    },
     "gemini-3.1-pro-preview": {
       "input": 1048576,
       "output": 65536
