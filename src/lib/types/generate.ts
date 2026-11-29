@@ -435,7 +435,7 @@ export type GenerateOptions = {
    * const result = await neurolink.generate({
    *   schema: MySchema,
    *   provider: "vertex",
-   *   model: "claude-sonnet-4-6",
+   *   model: "claude-sonnet-5-5",
    * });
    *
    * // ✅ Direct Anthropic + tools: schema honored via the final_result tool

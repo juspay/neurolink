@@ -17,6 +17,7 @@ import {
   OllamaModels,
 } from "../constants/enums.js";
 import type {
+  AnthropicThinkingParam,
   ClaudeDisabledThinkingReplacement,
   JsonValue,
   ModelCapabilities,
@@ -3059,6 +3060,50 @@ export function claudeDisabledThinkingReplacement(
     return "between_tools";
   }
   return "omit";
+}
+
+/** Claude models that take only adaptive thinking (model-families.json). */
+const ADAPTIVE_THINKING_FAMILIES = getModelFamilyPatterns(
+  "adaptiveThinkingOnly",
+);
+
+/**
+ * Make a Claude `thinking` block one the model accepts.
+ *
+ * - `enabled` (with a budget) on a model that takes only adaptive thinking
+ *   becomes `{ type: "adaptive" }`; those models answer `enabled` with a 400.
+ *   The budget has no equivalent there and is dropped.
+ * - `disabled` on a model that refuses it becomes `between_tools` (its lowest
+ *   setting) or is omitted, as `claudeDisabledThinkingReplacement` decides.
+ *
+ * Anything else, and every model outside those families, passes through.
+ */
+export function fitClaudeThinkingToModel(
+  model: string | undefined,
+  thinking: AnthropicThinkingParam | undefined,
+): AnthropicThinkingParam | undefined {
+  if (thinking?.type === "enabled") {
+    return matchesClaudeFamily(ADAPTIVE_THINKING_FAMILIES, model)
+      ? { type: "adaptive" }
+      : thinking;
+  }
+  if (thinking?.type === "disabled") {
+    const replacement = claudeDisabledThinkingReplacement(model, undefined);
+    if (replacement === "omit") {
+      return undefined;
+    }
+    if (replacement === "between_tools") {
+      return { type: "between_tools" };
+    }
+  }
+  return thinking;
+}
+
+/** Whether a `thinking` block turns thinking on (and so rules out sampling). */
+export function claudeThinkingIsOn(
+  thinking: AnthropicThinkingParam | undefined,
+): boolean {
+  return thinking?.type === "enabled" || thinking?.type === "adaptive";
 }
 
 /**

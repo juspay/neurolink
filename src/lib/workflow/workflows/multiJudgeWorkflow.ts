@@ -13,6 +13,7 @@
  */
 
 import { AIProviderName } from "../../constants/enums.js";
+import { getDefaultModel } from "../../providers/rules/fallbackModel.js";
 import type { WorkflowConfig } from "../../types/index.js";
 import { WORKFLOW_CREATION_DATE } from "../config.js";
 
@@ -22,13 +23,13 @@ import { WORKFLOW_CREATION_DATE } from "../config.js";
  * Uses 5 models across different providers:
  * - GPT-4o (OpenAI)
  * - GPT-4o-mini (OpenAI)
- * - Claude Sonnet 4.6 (Anthropic)
+ * - Claude Sonnet (Anthropic)
  * - Claude Haiku 4.5 (Anthropic)
  * - Gemini 3.8 Flash (Google)
  *
  * 3 independent judges vote:
  * - GPT-4o evaluates accuracy & clarity
- * - Claude Sonnet 4.6 evaluates reasoning & depth
+ * - Claude Sonnet evaluates reasoning & depth
  * - Gemini 3.8 Flash evaluates completeness & coherence
  *
  * Scores are averaged across all judges for final selection
@@ -72,8 +73,8 @@ export const MULTI_JUDGE_5_WORKFLOW: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
-      label: "Claude Sonnet 4.6",
+      model: getDefaultModel("anthropic"),
+      label: "Claude Sonnet",
       weight: 1.0,
       temperature: 0.7,
     },
@@ -107,7 +108,7 @@ export const MULTI_JUDGE_5_WORKFLOW: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
+      model: getDefaultModel("anthropic"),
       criteria: ["reasoning_quality", "depth", "nuance"],
       outputFormat: "detailed",
       includeReasoning: true,
@@ -157,8 +158,8 @@ export const MULTI_JUDGE_5_WORKFLOW: WorkflowConfig = {
  * Multi-Judge-3 Workflow (Lighter Version)
  *
  * 3 models with 2 judges (more cost-effective):
- * - GPT-4o, Claude Sonnet 4.6, Gemini 3.8
- * - Judged by GPT-4o and Claude Sonnet 4.6
+ * - GPT-4o, Claude Sonnet, Gemini 3.8
+ * - Judged by GPT-4o and Claude Sonnet
  */
 export const MULTI_JUDGE_3_WORKFLOW: WorkflowConfig = {
   id: "multi-judge-3",
@@ -177,8 +178,8 @@ export const MULTI_JUDGE_3_WORKFLOW: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
-      label: "Claude Sonnet 4.6",
+      model: getDefaultModel("anthropic"),
+      label: "Claude Sonnet",
       weight: 1.0,
       temperature: 0.7,
     },
@@ -204,7 +205,7 @@ export const MULTI_JUDGE_3_WORKFLOW: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
+      model: getDefaultModel("anthropic"),
       criteria: ["reasoning", "depth", "coherence"],
       outputFormat: "detailed",
       includeReasoning: true,
@@ -262,8 +263,8 @@ export function createMultiJudgeWorkflow(
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
-      label: "Claude Sonnet 4.6",
+      model: getDefaultModel("anthropic"),
+      label: "Claude Sonnet",
       weight: 1.0,
       temperature: 0.7,
     },
@@ -324,7 +325,7 @@ export function createMultiJudgeWorkflow(
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-sonnet-4-6",
+      model: getDefaultModel("anthropic"),
       criteria: ["reasoning", "depth", "coherence"],
       outputFormat: "detailed" as const,
       includeReasoning: true,

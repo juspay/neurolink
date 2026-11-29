@@ -7,6 +7,7 @@
  */
 
 import inquirer from "inquirer";
+import { getDefaultModel } from "../../lib/providers/rules/fallbackModel.js";
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -74,7 +75,7 @@ const ConfigSchema: z.ZodType<CliNeuroLinkConfig> = z.object({
       anthropic: z
         .object({
           apiKey: z.string().optional(),
-          model: z.string().default("claude-sonnet-4-6"),
+          model: z.string().default(getDefaultModel("anthropic")),
         })
         .optional(),
       azure: z

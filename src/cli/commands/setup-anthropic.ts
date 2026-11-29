@@ -17,6 +17,7 @@ import chalk from "chalk";
 import ora from "ora";
 import { logger } from "../../lib/utils/logger.js";
 import { getTopModelChoices } from "../../lib/utils/modelChoices.js";
+import { getDefaultModel } from "../../lib/providers/rules/fallbackModel.js";
 import {
   AIProviderName,
   type ProviderSetupArgv,
@@ -54,7 +55,7 @@ export async function handleAnthropicSetup(
         if (hasModel) {
           logger.always(`   Model: ${process.env.ANTHROPIC_MODEL}`);
         } else {
-          logger.always("   Model: claude-sonnet-4-6 (default)");
+          logger.always(`   Model: ${getDefaultModel("anthropic")} (default)`);
         }
       } else {
         logger.always(chalk.yellow("⚠️  Anthropic setup incomplete"));
@@ -74,7 +75,7 @@ export async function handleAnthropicSetup(
       if (hasModel) {
         logger.always(`   Model: ${process.env.ANTHROPIC_MODEL}`);
       } else {
-        logger.always("   Model: claude-sonnet-4-6 (default)");
+        logger.always(`   Model: ${getDefaultModel("anthropic")} (default)`);
       }
 
       if (options.interactive) {
@@ -278,7 +279,7 @@ function displayCurrentStatus(hasApiKey: boolean, hasModel: boolean): void {
   } else {
     logger.always(
       chalk.yellow(
-        "⚠ ANTHROPIC_MODEL not set (will use claude-sonnet-4-6 default)",
+        `⚠ ANTHROPIC_MODEL not set (will use ${getDefaultModel("anthropic")} default)`,
       ),
     );
   }

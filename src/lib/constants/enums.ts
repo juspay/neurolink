@@ -144,6 +144,7 @@ export enum AIProviderName {
  */
 export enum OpenRouterModels {
   // Anthropic Claude models
+  CLAUDE_SONNET_5_5 = "anthropic/claude-sonnet-5.5",
   CLAUDE_OPUS_4_6 = "anthropic/claude-opus-4.6",
   CLAUDE_SONNET_4_6 = "anthropic/claude-sonnet-4.6",
   CLAUDE_SONNET_4_5 = "anthropic/claude-sonnet-4.5",
@@ -540,7 +541,10 @@ export enum AzureOpenAIModels {
  * Supported Models for Google Vertex AI
  */
 export enum VertexModels {
-  // Claude 4.6 Series (Latest - February 2026)
+  // Claude 5.5 Series (Latest - September 2026)
+  CLAUDE_SONNET_5_5 = "claude-sonnet-5-5",
+
+  // Claude 4.6 Series (February 2026)
   CLAUDE_4_6_OPUS = "claude-opus-4-6",
   CLAUDE_4_6_SONNET = "claude-sonnet-4-6",
 

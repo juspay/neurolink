@@ -12,6 +12,7 @@ import type {
   ConfigSource,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 /**
  * Model name constants - extracted from hardcoded values for better maintainability
  * These constants can be overridden by environment variables
@@ -41,8 +42,8 @@ export const MODEL_NAMES = {
   // Anthropic Models
   ANTHROPIC: {
     FAST: "claude-3-haiku-20240307",
-    BALANCED: "claude-3-sonnet-20240229",
-    QUALITY: "claude-3-5-sonnet-20241022",
+    BALANCED: getDefaultModel("anthropic"),
+    QUALITY: getDefaultModel("anthropic"),
   },
 
   // Vertex AI Models (legacy alias)

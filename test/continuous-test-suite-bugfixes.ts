@@ -11396,7 +11396,7 @@ exit 127
           combined.includes(`export ${apiKeyVar}=`) &&
           combined.includes(keysUrl) &&
           combined.includes(`--model ${OpenRouterModels.GEMINI_2_5_FLASH}`) &&
-          combined.includes(OpenRouterModels.CLAUDE_SONNET_4_6) &&
+          combined.includes(OpenRouterModels.CLAUDE_SONNET_5_5) &&
           !combined.includes("claude-3.5-sonnet") &&
           !combined.includes("gemini-2.0-flash-exp:free") &&
           combined.includes("--provider openrouter") &&
@@ -12344,7 +12344,7 @@ exit 127
       ]);
       return (
         message.includes(
-          `ANTHROPIC_MODEL="${AnthropicModels.CLAUDE_SONNET_4_6}"`,
+          `ANTHROPIC_MODEL="${AnthropicModels.CLAUDE_SONNET_5_5}"`,
         ) && !message.includes(AnthropicModels.CLAUDE_3_5_SONNET)
       );
     },

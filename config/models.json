@@ -3,6 +3,30 @@
   "lastUpdated": "2025-06-18T15:00:00Z",
   "models": {
     "anthropic": {
+      "claude-sonnet-5-5": {
+        "id": "claude-sonnet-5-5",
+        "displayName": "Claude Sonnet 5.5",
+        "capabilities": [
+          "function-calling",
+          "vision",
+          "analysis",
+          "code",
+          "advanced-reasoning"
+        ],
+        "deprecated": false,
+        "pricing": {
+          "input": 0.002,
+          "output": 0.01
+        },
+        "contextWindow": 1000000,
+        "releaseDate": "2026-09-28",
+        "metadata": {
+          "description": "Latest Sonnet; the default when no model is named",
+          "useCase": "general",
+          "speed": "medium",
+          "quality": "highest"
+        }
+      },
       "claude-4.5-sonnet": {
         "id": "claude-sonnet-4-5-20250929",
         "displayName": "Claude 4.5 Sonnet",
@@ -432,6 +456,24 @@
       }
     },
     "vertex": {
+      "claude-sonnet-5-5": {
+        "id": "claude-sonnet-5-5",
+        "displayName": "Claude Sonnet 5.5 (Vertex)",
+        "capabilities": [
+          "function-calling",
+          "vision",
+          "analysis",
+          "code",
+          "advanced-reasoning"
+        ],
+        "deprecated": false,
+        "pricing": {
+          "input": 0.002,
+          "output": 0.01
+        },
+        "contextWindow": 1000000,
+        "releaseDate": "2026-09-28"
+      },
       "claude-sonnet-4-5": {
         "id": "claude-sonnet-4-5-20250929",
         "displayName": "Claude 4.5 Sonnet (Vertex)",
@@ -558,12 +600,12 @@
     "claude-sonnet-4-5@20250929": "anthropic/claude-4.5-sonnet"
   },
   "defaults": {
-    "anthropic": "claude-4.5-sonnet",
+    "anthropic": "claude-sonnet-5-5",
     "openai": "gpt-4o-mini",
     "google": "gemini-2.5-pro",
     "bedrock": "claude-4.5-sonnet",
     "azure": "gpt-4o-mini",
     "mistral": "mistral-small",
-    "vertex": "claude-sonnet-4-5"
+    "vertex": "claude-sonnet-5-5"
   }
 }

@@ -1,9 +1,7 @@
-import { OpenRouterModels } from "../../constants/enums.js";
 import { getProviderModel } from "../../utils/providerConfig.js";
+import { getDefaultModel } from "../rules/fallbackModel.js";
 
+/** OPENROUTER_MODEL, else the defaultModel in rules/openrouter.json. */
 export const getDefaultOpenRouterModel = (): string => {
-  return getProviderModel(
-    "OPENROUTER_MODEL",
-    OpenRouterModels.CLAUDE_SONNET_4_5,
-  );
+  return getProviderModel("OPENROUTER_MODEL", getDefaultModel("openrouter"));
 };

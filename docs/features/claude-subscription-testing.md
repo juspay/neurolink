@@ -732,10 +732,10 @@ The refresh flow in the provider calls `ANTHROPIC_TOKEN_URL` (`https://console.a
 
 ### Configuration Variables
 
-| Variable                      | Description          | Default                      | Example                                        |
-| ----------------------------- | -------------------- | ---------------------------- | ---------------------------------------------- |
-| `ANTHROPIC_MODEL`             | Default model to use | `claude-3-5-sonnet-20241022` | `claude-opus-4-20250514`                       |
-| `ANTHROPIC_SUBSCRIPTION_TIER` | Subscription tier    | Auto-detected                | `free`, `pro`, `max`, `max_5`, `max_20`, `api` |
+| Variable                      | Description          | Default             | Example                                        |
+| ----------------------------- | -------------------- | ------------------- | ---------------------------------------------- |
+| `ANTHROPIC_MODEL`             | Default model to use | `claude-sonnet-5-5` | `claude-opus-4-20250514`                       |
+| `ANTHROPIC_SUBSCRIPTION_TIER` | Subscription tier    | Auto-detected       | `free`, `pro`, `max`, `max_5`, `max_20`, `api` |
 
 ### OAuth Configuration Variables
 

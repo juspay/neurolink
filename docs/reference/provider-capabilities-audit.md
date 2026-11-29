@@ -118,7 +118,7 @@ OPENAI_BASE_URL=https://api.openai.com/v1  # For proxy/custom endpoints
 
 **File:** `src/lib/providers/anthropic.ts`
 **Provider Name:** `anthropic`
-**Default Model:** `claude-sonnet-4-5-20250929`
+**Default Model:** `claude-sonnet-5-5`
 
 ### Capabilities
 

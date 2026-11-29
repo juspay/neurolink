@@ -54,8 +54,8 @@ Add to your `.env` file:
 # Required: Your Anthropic API key
 ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 
-# Optional: Override default model (defaults to claude-sonnet-4-6)
-ANTHROPIC_MODEL=claude-sonnet-4-6
+# Optional: Override default model (defaults to claude-sonnet-5-5)
+# ANTHROPIC_MODEL=claude-sonnet-5-5
 ```
 
 ### 3. Test the Setup
@@ -127,7 +127,7 @@ The detailed capabilities (context window, max output, vision, etc.) are defined
 
 ### Default Model
 
-The default model when no model is specified is `claude-sonnet-4-6` (set via `AnthropicModels.CLAUDE_SONNET_4_6`). This can be overridden with the `ANTHROPIC_MODEL` environment variable.
+The default model when no model is specified is `claude-sonnet-5-5` (the `defaultModel` in `src/lib/providers/rules/anthropic.json`). Sonnet 5 rejects `temperature` and `topP`, so NeuroLink leaves them out. An enabled `thinkingConfig` (with a budget) is sent as adaptive thinking, `{type: "adaptive"}`, without the budget; `thinkingConfig: { type: "disabled" }` is sent as `between_tools` on Sonnet 5.5 and left out on models that accept neither. This can be overridden with the `ANTHROPIC_MODEL` environment variable.
 
 ### Model Selection by Use Case
 
@@ -206,7 +206,7 @@ Anthropic offers different access tiers, each with varying rate limits and model
 | Max 20x | `claude-opus-4-20250514`    |
 | API     | `claude-sonnet-4-20250514`  |
 
-**Note:** The global provider default (when no subscription tier is active) is `claude-sonnet-4-6`. The tier defaults above only apply when a subscription tier is configured. When a requested model is not available for the user's subscription tier, the provider automatically falls back to the recommended default model for that tier and logs a warning.
+**Note:** The global provider default (when no subscription tier is active) is `claude-sonnet-5-5`. The tier defaults above only apply when a subscription tier is configured. When a requested model is not available for the user's subscription tier, the provider automatically falls back to the recommended default model for that tier and logs a warning.
 
 ---
 

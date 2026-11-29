@@ -70,6 +70,7 @@ import type {
   ModelMessage,
   TokenUsage,
   MiddlewareFactoryOptions,
+  AnthropicThinkingParam,
 } from "../../types/index.js";
 import { AuthenticationError, ProviderError } from "../../types/index.js";
 import { ERROR_CODES, NeuroLinkError } from "../../utils/errorHandling.js";
@@ -175,6 +176,8 @@ import {
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
 import {
+  claudeThinkingIsOn,
+  fitClaudeThinkingToModel,
   modelSupportsForcedToolChoice,
   resolveSamplingParams,
 } from "../../models/modelRegistry.js";
@@ -4182,12 +4185,20 @@ export class GoogleVertexProvider extends BaseProvider {
    * thinking no longer fits.
    */
   private buildClaudeFinalizationParams(
-    options: { thinkingConfig?: { enabled?: boolean; budgetTokens?: number } },
+    model: string,
+    options: {
+      thinkingConfig?: {
+        enabled?: boolean;
+        type?: "enabled" | "disabled";
+        budgetTokens?: number;
+      };
+    },
     maxTokens: number,
     forcesToolChoice: boolean,
     sampling: { temperature?: number; topP?: number },
   ): Record<string, unknown> {
     const thinking = this.buildClaudeThinkingParam(
+      model,
       options,
       maxTokens,
       forcesToolChoice,
@@ -4200,19 +4211,26 @@ export class GoogleVertexProvider extends BaseProvider {
           temperature: sampling.temperature,
           topP: sampling.topP,
         },
-        { thinkingOn: thinking?.type === "enabled" },
+        { thinkingOn: claudeThinkingIsOn(thinking) },
       ),
       thinking,
     };
   }
 
   private buildClaudeThinkingParam(
+    model: string,
     // Structural, not TextGenerationOptions: the streaming caller passes
     // StreamOptions, and only these two fields are read.
-    options: { thinkingConfig?: { enabled?: boolean; budgetTokens?: number } },
+    options: {
+      thinkingConfig?: {
+        enabled?: boolean;
+        type?: "enabled" | "disabled";
+        budgetTokens?: number;
+      };
+    },
     maxTokens: number,
     forcesToolChoice: boolean,
-  ): { type: "enabled"; budget_tokens: number } | undefined {
+  ): AnthropicThinkingParam | undefined {
     if (forcesToolChoice) {
       if (options.thinkingConfig?.enabled) {
         logger.debug(
@@ -4220,6 +4238,14 @@ export class GoogleVertexProvider extends BaseProvider {
         );
       }
       return undefined;
+    }
+    // An explicit "off": older Claude takes {type: "disabled"}; Claude 5.5
+    // refuses it and gets between_tools or nothing (fitClaudeThinkingToModel).
+    if (
+      options.thinkingConfig?.type === "disabled" &&
+      !options.thinkingConfig.enabled
+    ) {
+      return fitClaudeThinkingToModel(model, { type: "disabled" });
     }
     const budget = options.thinkingConfig?.budgetTokens;
     if (!options.thinkingConfig?.enabled || !budget) {
@@ -4241,7 +4267,12 @@ export class GoogleVertexProvider extends BaseProvider {
     if (clamped < minBudgetTokens) {
       return undefined;
     }
-    return { type: "enabled" as const, budget_tokens: clamped };
+    // Claude 5 models take only adaptive thinking (model-families.json
+    // adaptiveThinkingOnly); the same rule the direct Anthropic path uses.
+    return fitClaudeThinkingToModel(model, {
+      type: "enabled",
+      budget_tokens: clamped,
+    });
   }
 
   private async executeNativeAnthropicStream(
@@ -4550,6 +4581,7 @@ export class GoogleVertexProvider extends BaseProvider {
     const forceFinalResult =
       useFinalResultTool && modelSupportsForcedToolChoice(modelName);
     const streamThinking = this.buildClaudeThinkingParam(
+      modelName,
       options,
       streamMaxTokens,
       forceFinalResult,
@@ -4576,7 +4608,7 @@ export class GoogleVertexProvider extends BaseProvider {
           topP: streamSampling.topP,
           stopSequences: options.stopSequences,
         },
-        { thinkingOn: streamThinking?.type === "enabled" },
+        { thinkingOn: claudeThinkingIsOn(streamThinking) },
       ),
     } as Parameters<typeof client.messages.stream>[0];
 
@@ -5232,6 +5264,7 @@ export class GoogleVertexProvider extends BaseProvider {
                     // request left out while thinking was on returns when thinking no
                     // longer fits at this size.
                     ...this.buildClaudeFinalizationParams(
+                      modelName,
                       options,
                       terminalMaxTokens,
                       forceFinalResult,
@@ -5395,6 +5428,7 @@ export class GoogleVertexProvider extends BaseProvider {
                 // is rebuilt for the shrunk limit rather than inherited
                 // through the spread below.
                 const backstopThinking = this.buildClaudeThinkingParam(
+                  requestParams.model,
                   options,
                   terminalMaxTokens,
                   false,
@@ -5419,7 +5453,7 @@ export class GoogleVertexProvider extends BaseProvider {
                           temperature: streamSampling.temperature,
                           topP: streamSampling.topP,
                         },
-                        { thinkingOn: backstopThinking?.type === "enabled" },
+                        { thinkingOn: claudeThinkingIsOn(backstopThinking) },
                       ),
                       // Assigned outright, never a conditional spread: spreading
                       // requestParams above may already carry a `thinking` sized
@@ -6092,6 +6126,7 @@ export class GoogleVertexProvider extends BaseProvider {
     const forceFinalResult =
       useFinalResultTool && modelSupportsForcedToolChoice(modelName);
     const generateThinking = this.buildClaudeThinkingParam(
+      modelName,
       options,
       generateMaxTokens,
       forceFinalResult,
@@ -6114,7 +6149,7 @@ export class GoogleVertexProvider extends BaseProvider {
           topP: generateSampling.topP,
           stopSequences: options.stopSequences,
         },
-        { thinkingOn: generateThinking?.type === "enabled" },
+        { thinkingOn: claudeThinkingIsOn(generateThinking) },
       ),
     } as Parameters<typeof client.messages.create>[0] & { stream?: false };
 
@@ -6619,6 +6654,7 @@ export class GoogleVertexProvider extends BaseProvider {
                     // request left out while thinking was on returns when thinking no
                     // longer fits at this size.
                     ...this.buildClaudeFinalizationParams(
+                      modelName,
                       options,
                       terminalMaxTokens,
                       forceFinalResult,
@@ -6763,6 +6799,7 @@ export class GoogleVertexProvider extends BaseProvider {
             // rebuilt for the shrunk limit rather than inherited through the
             // spread below.
             const backstopThinking = this.buildClaudeThinkingParam(
+              requestParams.model,
               options,
               terminalMaxTokens,
               false,
@@ -6789,7 +6826,7 @@ export class GoogleVertexProvider extends BaseProvider {
                           temperature: generateSampling.temperature,
                           topP: generateSampling.topP,
                         },
-                        { thinkingOn: backstopThinking?.type === "enabled" },
+                        { thinkingOn: claudeThinkingIsOn(backstopThinking) },
                       ),
                       // Assigned outright, never a conditional spread: spreading
                       // requestParams above may already carry a `thinking` sized

@@ -64,9 +64,9 @@
     "finalizationHeadroomTokens": "Room kept free of the context window when sizing that call, beyond the projected prompt."
   },
   "familyDefaultModels": {
-    "claude": "claude-sonnet-4-6"
+    "claude": "claude-sonnet-5-5"
   },
   "familyDefaultModelNotes": {
-    "claude": "Used on the Claude path when neither the call nor the provider names a model. claude-sonnet-4-6 replaced claude-sonnet-4-5, which reaches end-of-life on November 30, 2026; it keeps the same sampling rules as 4.5 (temperature or top_p, not both), whereas Sonnet 5 rejects sampling parameters outright. Probed live on Vertex 2026-11-29."
+    "claude": "Used on the Claude path when neither the call nor the provider names a model: the latest Sonnet, claude-sonnet-5-5, probed live on Vertex 2026-11-30. It replaced claude-sonnet-4-6 (which had replaced claude-sonnet-4-5 at its November 30, 2026 end of life). Sonnet 5 rejects temperature and top_p and takes only adaptive thinking; model-families.json samplingParamsRejected and adaptiveThinkingOnly apply both on this path."
   }
 }

@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "anthropic",
+  "defaultModel": "claude-sonnet-5-5",
+  "defaultModelNote": "The model used when neither the call nor ANTHROPIC_MODEL names one: the latest Sonnet (claude-sonnet-5-5, listed by GET /v1/models on 2026-11-30). It replaced claude-sonnet-4-6. Sonnet 5 rejects temperature and top_p (model-families.json samplingParamsRejected) and takes only adaptive thinking (adaptiveThinkingOnly); both rules are applied before a request is sent.",
   "errors": {
     "useDefaults": false,
     "rules": [

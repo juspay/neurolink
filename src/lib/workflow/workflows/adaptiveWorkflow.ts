@@ -14,6 +14,7 @@
 
 import { AIProviderName } from "../../constants/enums.js";
 import { WORKFLOW_CREATION_DATE } from "../config.js";
+import { getDefaultModel } from "../../providers/rules/fallbackModel.js";
 import type { WorkflowConfig } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
 
@@ -99,8 +100,8 @@ export const QUALITY_MAX_WORKFLOW: WorkflowConfig = {
         },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-sonnet-4-6",
-          label: "Claude Sonnet 4.6",
+          model: getDefaultModel("anthropic"),
+          label: "Claude Sonnet",
           temperature: 0.7,
           systemPrompt:
             "Think deeply and provide nuanced, well-reasoned responses.",
@@ -119,8 +120,8 @@ export const QUALITY_MAX_WORKFLOW: WorkflowConfig = {
       models: [
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-sonnet-4-6",
-          label: "Claude Sonnet 4.6 Expert",
+          model: getDefaultModel("anthropic"),
+          label: "Claude Sonnet Expert",
           temperature: 0.6, // Lower temp for consistency
           systemPrompt:
             "You are an expert. Provide the highest quality, most accurate response possible. Be thorough, precise, and authoritative.",
@@ -270,7 +271,7 @@ export const SPEED_FIRST_WORKFLOW: WorkflowConfig = {
  *
  * Balances speed, cost, and quality:
  * 1. Standard tier (parallel): GPT-4o-mini + Gemini Flash
- * 2. Premium tier (parallel): GPT-4o + Claude Sonnet 4.6 if standard uncertain
+ * 2. Premium tier (parallel): GPT-4o + Claude Sonnet if standard uncertain
  */
 export const BALANCED_ADAPTIVE_WORKFLOW: WorkflowConfig = {
   id: "balanced-adaptive",
@@ -320,7 +321,7 @@ export const BALANCED_ADAPTIVE_WORKFLOW: WorkflowConfig = {
         },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-sonnet-4-6",
+          model: getDefaultModel("anthropic"),
           temperature: 0.7,
         },
       ],

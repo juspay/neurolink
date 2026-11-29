@@ -21,7 +21,7 @@ const simpleWorkflow = {
 
   models: [
     { provider: "openai", model: "gpt-4o" }, // Uses workflow default
-    { provider: "anthropic", model: "claude-3-5-sonnet-20241022" }, // Uses workflow default
+    { provider: "anthropic", model: "claude-sonnet-5-5" }, // Uses workflow default
     { provider: "google", model: "gemini-2.0-flash" }, // Uses workflow default
   ],
 
@@ -59,7 +59,7 @@ const mixedWorkflow = {
     // Model 2: Overrides with model-specific prompt
     {
       provider: "anthropic",
-      model: "claude-3-5-sonnet-20241022",
+      model: "claude-sonnet-5-5",
       systemPrompt:
         "You are Claude, an AI assistant by Anthropic. Be thoughtful and nuanced.",
     },
@@ -109,7 +109,7 @@ const advancedWorkflow = {
     // Claude: Optimized prompt for Anthropic
     {
       provider: "anthropic",
-      model: "claude-3-5-sonnet-20241022",
+      model: "claude-sonnet-5-5",
       systemPrompt: `You are Claude, created by Anthropic.
 - Think step-by-step through complex problems
 - Acknowledge uncertainty when appropriate
@@ -187,7 +187,7 @@ const multiJudgeWorkflow = {
 
   models: [
     { provider: "openai", model: "gpt-4o" },
-    { provider: "anthropic", model: "claude-3-5-sonnet-20241022" },
+    { provider: "anthropic", model: "claude-sonnet-5-5" },
     { provider: "google", model: "gemini-2.0-flash" },
   ],
 
@@ -209,7 +209,7 @@ const multiJudgeWorkflow = {
     // Judge 2: User experience focus
     {
       provider: "anthropic",
-      model: "claude-3-5-sonnet-20241022",
+      model: "claude-sonnet-5-5",
       criteria: ["clarity", "helpfulness", "user_friendliness"],
       outputFormat: "detailed",
       customPrompt:

@@ -14,6 +14,7 @@
 
 import { AIProviderName } from "../../constants/enums.js";
 import { WORKFLOW_CREATION_DATE } from "../config.js";
+import { getDefaultModel } from "../../providers/rules/fallbackModel.js";
 import type { WorkflowConfig } from "../../types/index.js";
 
 /**
@@ -22,7 +23,7 @@ import type { WorkflowConfig } from "../../types/index.js";
  * Uses layer-based execution with sequential groups:
  * 1. Fast tier: GPT-4o-mini (try first)
  * 2. Mid tier: Gemini 3.8 Flash (if fast fails)
- * 3. Premium tier: GPT-4o or Claude Sonnet 4.6 (last resort)
+ * 3. Premium tier: GPT-4o or Claude Sonnet (last resort)
  *
  * Each group runs sequentially - only proceeds if previous fails
  *
@@ -150,7 +151,7 @@ export const FAST_FALLBACK_WORKFLOW: WorkflowConfig = {
  *
  * More aggressive fallback with parallel premium tier:
  * 1. Fast tier: GPT-4o-mini (sequential)
- * 2. Premium tier: GPT-4o + Claude Sonnet 4.6 (parallel, both execute)
+ * 2. Premium tier: GPT-4o + Claude Sonnet (parallel, both execute)
  *
  * Guarantees high quality if fast tier fails
  */
@@ -197,8 +198,8 @@ export const AGGRESSIVE_FALLBACK_WORKFLOW: WorkflowConfig = {
         },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-sonnet-4-6",
-          label: "Claude Sonnet 4.6",
+          model: getDefaultModel("anthropic"),
+          label: "Claude Sonnet",
           temperature: 0.7,
         },
       ],

@@ -20,7 +20,7 @@ const simpleParallelWorkflow: WorkflowConfig = {
   // Traditional flat array - all execute in parallel
   models: [
     { provider: AIProviderName.OPENAI, model: "gpt-4o" },
-    { provider: AIProviderName.ANTHROPIC, model: "claude-3-5-sonnet-20241022" },
+    { provider: AIProviderName.ANTHROPIC, model: "claude-sonnet-5-5" },
     { provider: AIProviderName.GOOGLE_AI, model: "gemini-2.0-flash" },
   ],
 
@@ -65,7 +65,7 @@ const fastThenPremiumWorkflow: WorkflowConfig = {
         { provider: AIProviderName.OPENAI, model: "gpt-4o" },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-3-5-sonnet-20241022",
+          model: "claude-sonnet-5-5",
         },
       ],
       executionStrategy: "parallel", // Both run simultaneously
@@ -113,7 +113,7 @@ const fallbackChainWorkflow: WorkflowConfig = {
       models: [
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-3-5-sonnet-20241022",
+          model: "claude-sonnet-5-5",
           timeout: 8000,
         },
       ],
@@ -186,7 +186,7 @@ const mixedStrategyWorkflow: WorkflowConfig = {
         },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-3-5-sonnet-20241022",
+          model: "claude-sonnet-5-5",
           systemPrompt:
             "Think carefully and provide nuanced, thoughtful analysis.",
         },
@@ -211,7 +211,7 @@ const mixedStrategyWorkflow: WorkflowConfig = {
     },
     {
       provider: AIProviderName.ANTHROPIC,
-      model: "claude-3-5-sonnet-20241022",
+      model: "claude-sonnet-5-5",
       criteria: ["reasoning_quality", "clarity"],
       outputFormat: "detailed",
       includeReasoning: true,
@@ -266,7 +266,7 @@ const costOptimizedWorkflow: WorkflowConfig = {
         { provider: AIProviderName.OPENAI, model: "gpt-4o", weight: 1.0 },
         {
           provider: AIProviderName.ANTHROPIC,
-          model: "claude-3-5-sonnet-20241022",
+          model: "claude-sonnet-5-5",
           weight: 1.0,
         },
       ],

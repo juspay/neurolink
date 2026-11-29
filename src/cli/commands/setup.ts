@@ -726,7 +726,7 @@ async function handleOpenRouterSetup(): Promise<void> {
   logger.always("");
   logger.always(chalk.green("Available models include:"));
   logger.always(
-    `  • ${OpenRouterModels.CLAUDE_SONNET_4_6} - Best for analysis`,
+    `  • ${OpenRouterModels.CLAUDE_SONNET_5_5} - Best for analysis`,
   );
   logger.always(`  • ${OpenRouterModels.GPT_4O} - Industry standard`);
   logger.always(
