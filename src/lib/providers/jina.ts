@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { JinaModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
@@ -27,7 +28,7 @@ import {
 } from "../utils/providerConfig.js";
 import type { LanguageModel } from "../types/index.js";
 
-const JINA_DEFAULT_BASE_URL = "https://api.jina.ai/v1";
+const JINA_DEFAULT_BASE_URL = getDefaultBaseURL("jina");
 const REQUEST_TIMEOUT_MS = 60_000;
 
 const getJinaApiKey = (): string => validateApiKey(createJinaConfig());
@@ -212,7 +213,7 @@ export class JinaProvider extends BaseProvider {
       response = await this.proxyFetch(`${effectiveBaseURL}/rerank`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${effectiveApiKey}`,
+          ...authHeaders("jina", effectiveApiKey),
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -270,7 +271,7 @@ export class JinaProvider extends BaseProvider {
       response = await this.proxyFetch(`${effectiveBaseURL}/embeddings`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${effectiveApiKey}`,
+          ...authHeaders("jina", effectiveApiKey),
           "Content-Type": "application/json",
         },
         body: JSON.stringify({

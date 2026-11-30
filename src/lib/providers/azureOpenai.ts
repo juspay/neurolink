@@ -1,3 +1,4 @@
+import { authHeaders } from "./rules/topicRules.js";
 import { type AIProviderName, APIVersions } from "../constants/enums.js";
 import type {
   NeurolinkCredentials,
@@ -245,7 +246,7 @@ export class AzureOpenAIProvider extends OpenAIChatCompletionsProvider {
    * header expected by OpenAI-compatible endpoints.
    */
   protected getAuthHeaders(): Record<string, string> {
-    return { "api-key": this.config.apiKey };
+    return authHeaders("azure", this.config.apiKey);
   }
 
   /**

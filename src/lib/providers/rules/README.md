@@ -90,6 +90,22 @@ types are in `src/lib/types/providerRules.ts`.
   vision-capable model ids (substring match) and which model family counts
   as vision-capable. `src/lib/adapters/providerImageAdapter.ts` reads them
   and puts the catalog's vision models first.
+- `transport.json`: each provider's default base URL and how it sends its
+  key (`bearer`, or a named `header`, with `clear` for SDK defaults to drop),
+  plus the Vertex REST hosts. The Google access token stays code.
+- `discovery.json`: the models the health report lists per provider, cache
+  lifetimes for discovered values, Anthropic's cache-marker limit, and the
+  tool-capable model substrings OpenRouter falls back to.
+- `routing.json`: Vertex location env vars and its maxTokens-issue list,
+  OpenAI image counts and sizes, Stability URL paths and Bedrock embedding
+  body kinds. Which Vertex models take the Anthropic path, and which are
+  served from the global location, are families in `model-families.json`,
+  as is the client SDK's provider guess (`modelProviderGuess`).
+- `recovery.json`: context-overflow error text by provider, the margin used
+  when refitting `max_tokens`, which structured-output recovery a provider
+  applies to which error signal, the fields NIM strips after a rejecting 400,
+  and Bedrock's region-to-geography prefixes. `topicRules.ts` reads all four
+  files; the Bedrock retry loop stays code.
 
 To change how a provider classifies an error, edit its JSON file. Then run
 `pnpm run test:provider-rules`: it validates every file against `schema.ts`

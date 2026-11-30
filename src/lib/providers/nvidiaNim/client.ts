@@ -1,3 +1,4 @@
+import { getDefaultBaseURL, getFieldRejection } from "../rules/topicRules.js";
 import { AIProviderName, NvidiaNimModels } from "../../constants/enums.js";
 import type {
   NeurolinkCredentials,
@@ -36,20 +37,9 @@ const NVIDIA_NIM_ERROR_RULES = getProviderErrorRules("nvidia-nim");
  * body mentioning the field once in a code sample plus an unrelated
  * "invalid" elsewhere won't trigger a strip.
  */
-const NIM_REJECTION_KEYWORDS = [
-  "unsupported",
-  "not supported",
-  "does not support",
-  "unrecognized",
-  "unknown field",
-  "unknown parameter",
-  "unknown argument",
-  "invalid field",
-  "invalid parameter",
-  "invalid argument",
-];
 
 const isNimFieldRejection = (body: string, field: string): boolean => {
+  const { keywords, windowChars } = getFieldRejection("nvidia-nim");
   if (!body) {
     return false;
   }
@@ -57,10 +47,13 @@ const isNimFieldRejection = (body: string, field: string): boolean => {
   const fieldLower = field.toLowerCase();
   let idx = lower.indexOf(fieldLower);
   while (idx !== -1) {
-    const windowStart = Math.max(0, idx - 80);
-    const windowEnd = Math.min(lower.length, idx + fieldLower.length + 80);
+    const windowStart = Math.max(0, idx - windowChars);
+    const windowEnd = Math.min(
+      lower.length,
+      idx + fieldLower.length + windowChars,
+    );
     const slice = lower.slice(windowStart, windowEnd);
-    if (NIM_REJECTION_KEYWORDS.some((kw) => slice.includes(kw))) {
+    if (keywords.some((kw) => slice.includes(kw))) {
       return true;
     }
     idx = lower.indexOf(fieldLower, idx + fieldLower.length);
@@ -73,10 +66,7 @@ const isNimFieldRejection = (body: string, field: string): boolean => {
  * stringified body. Returns `null` if the body isn't JSON-parseable or the
  * field isn't present (signal: nothing to retry).
  */
-const stripFieldFromJsonBody = (
-  body: string,
-  field: "reasoning_budget" | "chat_template",
-): string | null => {
+const stripFieldFromJsonBody = (body: string, field: string): string | null => {
   try {
     const parsed = JSON.parse(body) as Record<string, unknown>;
     let mutated = false;
@@ -105,7 +95,7 @@ const stripFieldFromJsonBody = (
   }
 };
 
-const NVIDIA_NIM_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1";
+const NVIDIA_NIM_DEFAULT_BASE_URL = getDefaultBaseURL("nvidia-nim");
 
 const envInt = (k: string): number | undefined => {
   const v = process.env[k];
@@ -292,7 +282,7 @@ export class NvidiaNimProvider extends OpenAIChatCompletionsProvider {
     let serialized = JSON.stringify(body);
     const strippedFields: string[] = [];
 
-    for (const field of ["chat_template", "reasoning_budget"] as const) {
+    for (const field of getFieldRejection("nvidia-nim").fields) {
       if (isNimFieldRejection(responseBody, field)) {
         const next = stripFieldFromJsonBody(serialized, field);
         if (next !== null) {

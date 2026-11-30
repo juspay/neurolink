@@ -1,3 +1,4 @@
+import { getAnthropicMaxCacheBreakpoints } from "../providers/rules/topicRules.js";
 import type {
   ClaudeCacheBreakpointOptions,
   ClaudeCacheControl,
@@ -30,7 +31,8 @@ import type {
 const EPHEMERAL: VertexAnthropicCacheControl = { type: "ephemeral" };
 
 /** Anthropic allows at most four `cache_control` breakpoints per request. */
-export const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+export const ANTHROPIC_MAX_CACHE_BREAKPOINTS =
+  getAnthropicMaxCacheBreakpoints();
 const MAX_BREAKPOINTS = ANTHROPIC_MAX_CACHE_BREAKPOINTS;
 
 /**

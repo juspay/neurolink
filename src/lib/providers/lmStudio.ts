@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import type { NeurolinkCredentials } from "../types/index.js";
 import { logger } from "../utils/logger.js";
@@ -8,7 +9,7 @@ import { getProviderErrorRules } from "./rules/registry.js";
 
 const LM_STUDIO_ERROR_RULES = getProviderErrorRules("lm-studio");
 
-const LM_STUDIO_DEFAULT_BASE_URL = "http://localhost:1234/v1";
+const LM_STUDIO_DEFAULT_BASE_URL = getDefaultBaseURL("lm-studio");
 const LM_STUDIO_PLACEHOLDER_KEY = "lm-studio";
 const FALLBACK_MODEL = "local-model";
 
@@ -83,7 +84,7 @@ export class LMStudioProvider extends OpenAIChatCompletionsProvider {
   async validateConfiguration(): Promise<boolean> {
     return this.probeModelsEndpoint(
       this.config.apiKey && this.config.apiKey !== LM_STUDIO_PLACEHOLDER_KEY
-        ? { Authorization: `Bearer ${this.config.apiKey}` }
+        ? authHeaders("lm-studio", this.config.apiKey)
         : {},
     );
   }

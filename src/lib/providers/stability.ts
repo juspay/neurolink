@@ -1,3 +1,8 @@
+import {
+  authHeaders,
+  getDefaultBaseURL,
+  imagePath,
+} from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { StabilityModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
@@ -22,7 +27,7 @@ import { logger } from "../utils/logger.js";
 import { getProviderModel } from "../utils/providerConfig.js";
 import type { LanguageModel } from "../types/index.js";
 
-const STABILITY_DEFAULT_BASE_URL = "https://api.stability.ai";
+const STABILITY_DEFAULT_BASE_URL = getDefaultBaseURL("stability");
 const REQUEST_TIMEOUT_MS = 120_000;
 
 /**
@@ -182,13 +187,7 @@ export class StabilityProvider extends BaseProvider {
     // Stability's URL slugs are `ultra` / `core` / `sd3` — not the user-facing
     // `stable-image-ultra` / `stable-image-core` model identifiers we expose
     // via StabilityModels. Map both shapes onto the actual path here.
-    const modelPath = this.modelName.startsWith("sd3.5-")
-      ? "sd3"
-      : this.modelName === "stable-image-ultra"
-        ? "ultra"
-        : this.modelName === "stable-image-core"
-          ? "core"
-          : this.modelName;
+    const modelPath = imagePath("stability", this.modelName);
 
     // Image-gen extras live in `output` / image-specific fields. Cast
     // to a permissive shape so we can read aspectRatio / negativePrompt
@@ -224,7 +223,7 @@ export class StabilityProvider extends BaseProvider {
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${effectiveApiKey}`,
+            ...authHeaders("stability", effectiveApiKey),
             Accept: "application/json", // base64 in body
           },
           body: form,

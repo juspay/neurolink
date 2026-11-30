@@ -1,3 +1,4 @@
+import { getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import type { NeurolinkCredentials } from "../types/index.js";
 import { logger } from "../utils/logger.js";
@@ -8,7 +9,7 @@ import { getProviderErrorRules } from "./rules/registry.js";
 
 const LLAMACPP_ERROR_RULES = getProviderErrorRules("llamacpp");
 
-const LLAMACPP_DEFAULT_BASE_URL = "http://localhost:8080/v1";
+const LLAMACPP_DEFAULT_BASE_URL = getDefaultBaseURL("llamacpp");
 const LLAMACPP_PLACEHOLDER_KEY = "llamacpp";
 
 const getLlamaCppBaseURL = (): string => {

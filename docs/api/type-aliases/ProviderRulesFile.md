@@ -8,13 +8,215 @@
 
 > **ProviderRulesFile** = `object`
 
-A provider's rules file. Each block is optional; a provider uses the ones it needs.
-
 ## Properties
 
 ### $schema?
 
 > `optional` **$schema?**: `string`
+
+---
+
+### topicNotes?
+
+> `optional` **topicNotes?**: `Record`\<`string`, `string`\>
+
+Notes on a topic rules file's entries, by key.
+
+---
+
+### transport?
+
+> `optional` **transport?**: `Record`\<`string`, [`ProviderTransport`](ProviderTransport.md)\>
+
+Default endpoint and key presentation, by provider.
+
+---
+
+### vertexHosts?
+
+> `optional` **vertexHosts?**: `object`
+
+Vertex AI REST hosts; `regional` holds `{location}`.
+
+#### global
+
+> **global**: `string`
+
+#### regional
+
+> **regional**: `string`
+
+---
+
+### healthCheckModels?
+
+> `optional` **healthCheckModels?**: `Record`\<`string`, `string`[]\>
+
+Models the health report lists, by provider.
+
+---
+
+### healthCheckModelEnv?
+
+> `optional` **healthCheckModelEnv?**: `Record`\<`string`, `string`\>
+
+An env var whose value is listed first, by provider.
+
+---
+
+### cacheDurationsMs?
+
+> `optional` **cacheDurationsMs?**: `Record`\<`string`, `number`\>
+
+Cache lifetimes for discovered values, by `provider.what`.
+
+---
+
+### anthropicCacheBreakpoints?
+
+> `optional` **anthropicCacheBreakpoints?**: `object`
+
+Anthropic prompt-cache marker limit.
+
+#### max
+
+> **max**: `number`
+
+---
+
+### toolSupportFallback?
+
+> `optional` **toolSupportFallback?**: `Record`\<`string`, `string`[]\>
+
+Tool-capable model substrings used when discovery failed, by provider.
+
+---
+
+### vertexLocation?
+
+> `optional` **vertexLocation?**: `object`
+
+Vertex location env vars and the global location name.
+
+#### globalEnv
+
+> **globalEnv**: `string`
+
+#### imageEnv
+
+> **imageEnv**: `string`
+
+#### global
+
+> **global**: `string`
+
+---
+
+### vertexMaxTokensIssues?
+
+> `optional` **vertexMaxTokensIssues?**: `string`[]
+
+Vertex models that mishandle maxTokens, when the model config has none.
+
+---
+
+### imageModels?
+
+> `optional` **imageModels?**: `Record`\<`string`, [`ProviderImageModelRule`](ProviderImageModelRule.md)[]\>
+
+Image model rules (case-sensitive, first match wins), by provider.
+
+---
+
+### imageModelDefaults?
+
+> `optional` **imageModelDefaults?**: `Record`\<`string`, \{ `maxN`: `number`; `size`: `string`; \}\>
+
+Image settings for an unmatched model, by provider.
+
+---
+
+### imagePaths?
+
+> `optional` **imagePaths?**: `Record`\<`string`, `object`[]\>
+
+Image URL path per model (case-sensitive, first match wins), by provider.
+
+---
+
+### embeddingKinds?
+
+> `optional` **embeddingKinds?**: `Record`\<`string`, [`ProviderEmbeddingKinds`](ProviderEmbeddingKinds.md)\>
+
+Embedding body kinds, by provider.
+
+---
+
+### modelProviderGuess?
+
+> `optional` **modelProviderGuess?**: `Record`\<`string`, `string`[]\>
+
+Case-sensitive model-id patterns guessing a provider, in order.
+
+---
+
+### contextOverflowPatterns?
+
+> `optional` **contextOverflowPatterns?**: `object`[]
+
+Context-overflow error text by provider, checked in order.
+
+#### provider
+
+> **provider**: `string`
+
+#### patterns
+
+> **patterns**: `string`[]
+
+---
+
+### contextOverflowRefit?
+
+> `optional` **contextOverflowRefit?**: `object`
+
+Tokens kept free when refitting max_tokens to a context window.
+
+#### marginTokens
+
+> **marginTokens**: `number`
+
+---
+
+### recover?
+
+> `optional` **recover?**: `Record`\<`string`, [`ProviderRecoverRule`](ProviderRecoverRule.md)[]\>
+
+Structured-output recoveries by provider scope.
+
+---
+
+### fieldRejection?
+
+> `optional` **fieldRejection?**: `Record`\<`string`, [`ProviderFieldRejection`](ProviderFieldRejection.md)\>
+
+Fields stripped and retried once after a rejecting 400, by provider.
+
+---
+
+### bedrockInferenceProfiles?
+
+> `optional` **bedrockInferenceProfiles?**: `object`
+
+Bedrock geography prefix per region (first match), then the fallback prefix.
+
+#### geo
+
+> **geo**: `object`[]
+
+#### fallback
+
+> **fallback**: `string`
 
 ---
 

@@ -1,3 +1,4 @@
+import { getDefaultBaseURL } from "../rules/topicRules.js";
 import type { AIProviderName } from "../../constants/enums.js";
 import { modelConfig } from "../../core/modelConfiguration.js";
 import { createProxyFetch } from "../../proxy/proxyFetch.js";
@@ -23,7 +24,7 @@ const OLLAMA_ERROR_RULES = getProviderErrorRules("ollama");
 // Ollama serves its OpenAI-compatible surface under `/v1` (/v1/chat/completions,
 // /v1/models, /v1/embeddings). The base client appends `/chat/completions` to
 // config.baseURL, so the base URL must already carry the `/v1` suffix.
-const OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1";
+const OLLAMA_DEFAULT_BASE_URL = getDefaultBaseURL("ollama");
 // Local Ollama ignores the Authorization header, but the base HTTP client
 // requires a non-empty apiKey. A real key (OLLAMA_API_KEY) is only needed for
 // Ollama Cloud / an auth-proxying reverse proxy.

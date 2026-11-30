@@ -82,8 +82,92 @@ export type ProviderRuleErrors = {
 export type ProviderRuleTemplateVars = Record<string, string | undefined>;
 
 /** A provider's rules file. Each block is optional; a provider uses the ones it needs. */
+/** How a provider presents its API key (rules file transport.json). */
+export type ProviderTransportAuth = {
+  /** `bearer` sends `Authorization: Bearer <key>`; `header` sends the key in `header`. */
+  scheme: "bearer" | "header";
+  header?: string;
+  /** Headers sent as null so an SDK default is dropped. */
+  clear?: string[];
+};
+
+/** A provider's default endpoint and key presentation. */
+export type ProviderTransport = {
+  defaultBaseURL?: string;
+  auth?: ProviderTransportAuth;
+};
+
+/** An OpenAI-style image model rule: how many images, which sizes. */
+export type ProviderImageModelRule = {
+  match: string;
+  maxN: number;
+  sizes?: Record<string, string>;
+};
+
+/** Which Bedrock embedding ids take the multimodal body. */
+export type ProviderEmbeddingKinds = {
+  novaMultimodal: { allOf: string[] };
+  multimodal: { anyOf: string[]; exact: string[] };
+};
+
+/** A recovery chosen by error signal after a rejected structured-output request. */
+export type ProviderRecoverRule = {
+  onSignals: string[];
+  action: "schemaInSystemPrompt" | "schemalessJson";
+};
+
+/** Fields a provider strips and retries once when a 400 rejects them. */
+export type ProviderFieldRejection = {
+  fields: string[];
+  keywords: string[];
+  windowChars: number;
+};
+
 export type ProviderRulesFile = {
   $schema?: string;
+  /** Notes on a topic rules file's entries, by key. */
+  topicNotes?: Record<string, string>;
+  /** Default endpoint and key presentation, by provider. */
+  transport?: Record<string, ProviderTransport>;
+  /** Vertex AI REST hosts; `regional` holds `{location}`. */
+  vertexHosts?: { global: string; regional: string };
+  /** Models the health report lists, by provider. */
+  healthCheckModels?: Record<string, string[]>;
+  /** An env var whose value is listed first, by provider. */
+  healthCheckModelEnv?: Record<string, string>;
+  /** Cache lifetimes for discovered values, by `provider.what`. */
+  cacheDurationsMs?: Record<string, number>;
+  /** Anthropic prompt-cache marker limit. */
+  anthropicCacheBreakpoints?: { max: number };
+  /** Tool-capable model substrings used when discovery failed, by provider. */
+  toolSupportFallback?: Record<string, string[]>;
+  /** Vertex location env vars and the global location name. */
+  vertexLocation?: { globalEnv: string; imageEnv: string; global: string };
+  /** Vertex models that mishandle maxTokens, when the model config has none. */
+  vertexMaxTokensIssues?: string[];
+  /** Image model rules (case-sensitive, first match wins), by provider. */
+  imageModels?: Record<string, ProviderImageModelRule[]>;
+  /** Image settings for an unmatched model, by provider. */
+  imageModelDefaults?: Record<string, { maxN: number; size: string }>;
+  /** Image URL path per model (case-sensitive, first match wins), by provider. */
+  imagePaths?: Record<string, Array<{ match: string; path: string }>>;
+  /** Embedding body kinds, by provider. */
+  embeddingKinds?: Record<string, ProviderEmbeddingKinds>;
+  /** Case-sensitive model-id patterns guessing a provider, in order. */
+  modelProviderGuess?: Record<string, string[]>;
+  /** Context-overflow error text by provider, checked in order. */
+  contextOverflowPatterns?: Array<{ provider: string; patterns: string[] }>;
+  /** Tokens kept free when refitting max_tokens to a context window. */
+  contextOverflowRefit?: { marginTokens: number };
+  /** Structured-output recoveries by provider scope. */
+  recover?: Record<string, ProviderRecoverRule[]>;
+  /** Fields stripped and retried once after a rejecting 400, by provider. */
+  fieldRejection?: Record<string, ProviderFieldRejection>;
+  /** Bedrock geography prefix per region (first match), then the fallback prefix. */
+  bedrockInferenceProfiles?: {
+    geo: Array<{ match: string; prefix: string }>;
+    fallback: string;
+  };
   /** Provider id, matching the AIProviderName value. */
   id: string;
   /** Error classification. */

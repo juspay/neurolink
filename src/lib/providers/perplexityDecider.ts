@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { PerplexityDeciderModels } from "../constants/enums.js";
 import type {
@@ -19,7 +20,7 @@ import {
   SystemOneDecisionProvider,
 } from "./systemOneDecision.js";
 
-const PERPLEXITY_DEFAULT_BASE_URL = "https://api.perplexity.ai";
+const PERPLEXITY_DEFAULT_BASE_URL = getDefaultBaseURL("perplexity-decider");
 const PERPLEXITY_ROUTE = "/v1/decisions";
 // The same attribution the Perplexity text provider sends (see
 // configuredOpenAICompat.ts): Perplexity asks to identify NeuroLink on its own
@@ -344,7 +345,7 @@ export class PerplexityDeciderProvider extends SystemOneDecisionProvider {
 
   protected decisionHeaders(): Record<string, string> {
     return {
-      Authorization: `Bearer ${this.apiKey}`,
+      ...authHeaders("perplexity-decider", this.apiKey),
       "Content-Type": "application/json",
       ...(isPerplexityApiHost(this.baseURL)
         ? { "X-Pplx-Integration": PERPLEXITY_INTEGRATION }

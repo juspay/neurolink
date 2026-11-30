@@ -1,5 +1,12 @@
 /* eslint-disable max-lines-per-function */
 // Native SDK imports - no more @ai-sdk/google-vertex dependency
+import {
+  getCacheDurationMs,
+  getVertexLocationRules,
+  getVertexMaxTokensIssues,
+  recoverAction,
+  vertexHost,
+} from "../rules/topicRules.js";
 import fs from "fs";
 import { LangfuseOtelSpanAttributes } from "@langfuse/tracing";
 import { guardToolExecutor } from "../../core/toolExecutionGuards.js";
@@ -28,7 +35,6 @@ import {
 } from "../../core/constants.js";
 import { resolveRequestKind } from "../../core/resolveRequestKind.js";
 import { ModelConfigurationManager } from "../../core/modelConfiguration.js";
-import { isSchemaComplexityError } from "../../core/modules/structuredOutputPolicy.js";
 import {
   redactUrlForError,
   stringifyContentSafe,
@@ -198,6 +204,7 @@ import type {
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
 import { getThinkingLimits } from "../rules/thinkingLimits.js";
+import { inModelFamily } from "../rules/modelFamilies.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
 import {
   toolDeclaration,
@@ -600,8 +607,7 @@ export const resolveVertexLocation = (
   }
   const lower = modelName.toLowerCase();
   const isGemini =
-    lower.startsWith("gemini-") ||
-    lower.includes("/gemini-") ||
+    inModelFamily("vertexGlobalLocation", lower) ||
     GLOBAL_LOCATION_MODELS.some(
       (m) =>
         lower === m.toLowerCase() ||
@@ -609,7 +615,8 @@ export const resolveVertexLocation = (
         m.toLowerCase().includes(lower),
     );
   if (isGemini) {
-    return process.env.GOOGLE_VERTEX_GLOBAL_LOCATION || "global";
+    const { globalEnv, global } = getVertexLocationRules();
+    return process.env[globalEnv] || global;
   }
   return fallback;
 };
@@ -690,7 +697,7 @@ const createVertexAnthropicSettings = async (
 
 // Helper function to determine if a model is an Anthropic model
 const isAnthropicModel = (modelName: string): boolean => {
-  return modelName.toLowerCase().includes("claude");
+  return inModelFamily("claudeRoutedOnVertex", modelName);
 };
 
 /**
@@ -1230,7 +1237,8 @@ export class GoogleVertexProvider extends BaseProvider {
   // Uses WeakMap for automatic cleanup and bounded LRU for recently used models
   private static modelConfigCache: Map<string, unknown> = new Map();
   private static modelConfigCacheTime = 0;
-  private static readonly CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+  private static readonly CACHE_DURATION =
+    getCacheDurationMs("vertex.modelConfig");
   private static readonly MAX_CACHE_SIZE = 50; // Prevent memory leaks by limiting cache size
 
   // Memory-managed cache for maxTokens handling decisions to optimize streaming performance
@@ -8036,7 +8044,7 @@ export class GoogleVertexProvider extends BaseProvider {
       if (
         requestedStructured &&
         !hasTools &&
-        isSchemaComplexityError(nativeError)
+        recoverAction("vertex", nativeError) === "schemalessJson"
       ) {
         logger.warn(
           "[GoogleVertex] responseSchema too complex for constrained decoding — retrying native generate in schema-less JSON mode",
@@ -8656,10 +8664,9 @@ export class GoogleVertexProvider extends BaseProvider {
     ) as { modelBehavior?: { maxTokensIssues?: string[] } } | undefined;
 
     // Check if model is in the list of models with maxTokens issues
-    const modelsWithIssues = vertexConfig?.modelBehavior?.maxTokensIssues || [
-      "gemini-2.5-flash",
-      "gemini-2.5-pro",
-    ];
+    const modelsWithIssues =
+      vertexConfig?.modelBehavior?.maxTokensIssues ||
+      getVertexMaxTokensIssues();
 
     return modelsWithIssues.some((problematicModel: string) =>
       modelName.includes(problematicModel),
@@ -8857,7 +8864,8 @@ export class GoogleVertexProvider extends BaseProvider {
 
     // Determine location - some image models require 'global' location
     // Check if the model is in GLOBAL_LOCATION_MODELS array (includes gemini-3-pro-image-preview, gemini-2.5-flash-image, etc.)
-    const imageLocation = process.env.GOOGLE_VERTEX_IMAGE_LOCATION || "global";
+    const { imageEnv, global } = getVertexLocationRules();
+    const imageLocation = process.env[imageEnv] || global;
     const requiresGlobalLocation = GLOBAL_LOCATION_MODELS.some(
       (model) =>
         imageModelName.includes(model) || model.includes(imageModelName),
@@ -9110,13 +9118,8 @@ export class GoogleVertexProvider extends BaseProvider {
       };
 
       // Construct Vertex AI endpoint - use appropriate base URL for location
-      let url: string;
-      if (location === "global") {
-        // Global endpoint doesn't have region prefix
-        url = `https://aiplatform.googleapis.com/v1/projects/${this.projectId}/locations/global/publishers/google/models/${imageModelName}:generateContent`;
-      } else {
-        url = `https://${location}-aiplatform.googleapis.com/v1/projects/${this.projectId}/locations/${location}/publishers/google/models/${imageModelName}:generateContent`;
-      }
+      // Host from transport.json vertexHosts (global has no region prefix).
+      const url = `${vertexHost(location)}/v1/projects/${this.projectId}/locations/${location}/publishers/google/models/${imageModelName}:generateContent`;
 
       logger.debug("Making REST API call to Vertex AI", {
         url,
@@ -9348,7 +9351,10 @@ export class GoogleVertexProvider extends BaseProvider {
 
     // If the requested model looks like a Claude model, provide specific guidance.
     // Worded without requestedModel so the just-failed id isn't echoed back here too.
-    if (requestedModel && requestedModel.toLowerCase().includes("claude")) {
+    if (
+      requestedModel &&
+      inModelFamily("claudeRoutedOnVertex", requestedModel)
+    ) {
       suggestions +=
         "\n💡 Tip: this model id appears to be a Claude model, which just failed.\n";
       suggestions +=

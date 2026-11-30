@@ -1,3 +1,9 @@
+import {
+  authHeaders,
+  getDefaultBaseURL,
+  imageCount,
+  imageSize,
+} from "../rules/topicRules.js";
 import type { AIProviderName } from "../../constants/enums.js";
 import { AIProviderName as AIProviderNameEnum } from "../../constants/enums.js";
 import { createProxyFetch } from "../../proxy/proxyFetch.js";
@@ -30,7 +36,7 @@ import { moveToCompletionBudgetField } from "../rules/requestFields.js";
 
 const OPENAI_ERROR_RULES = getProviderErrorRules("openai");
 
-const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const OPENAI_DEFAULT_BASE_URL = getDefaultBaseURL("openai");
 
 /**
  * Resolve the effective OpenAI base URL from optional credential / env
@@ -312,7 +318,7 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${this.config.apiKey}`,
+          ...authHeaders("openai", this.config.apiKey),
         },
         body: JSON.stringify({
           model: modelName,
@@ -419,16 +425,8 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
 
     // Clamp n per-model: gpt-image-1 and dall-e-3 only support n=1;
     // dall-e-2 supports n=1..10; default to 1 for any future models.
-    const rawN = extras.numberOfImages ?? 1;
-    let clampedN: number;
-    if (model === "gpt-image-1" || model.startsWith("dall-e-3")) {
-      clampedN = 1;
-    } else if (model.startsWith("dall-e-2")) {
-      clampedN = Math.min(Math.max(rawN, 1), 10);
-    } else {
-      clampedN = 1;
-    }
-    const n = clampedN;
+    // Per-model limits in routing.json imageModels.openai.
+    const n = imageCount("openai", model, extras.numberOfImages ?? 1);
 
     const body: Record<string, unknown> = {
       model,
@@ -465,7 +463,7 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
       response = await proxyFetch(`${baseURL}/images/generations`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${this.config.apiKey}`,
+          ...authHeaders("openai", this.config.apiKey),
           "Content-Type": "application/json",
         },
         body: JSON.stringify(body),
@@ -551,25 +549,6 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
     aspectRatio: string | undefined,
     model: string,
   ): string {
-    if (model === "gpt-image-1") {
-      if (aspectRatio === "16:9" || aspectRatio === "3:2") {
-        return "1536x1024";
-      }
-      if (aspectRatio === "9:16" || aspectRatio === "2:3") {
-        return "1024x1536";
-      }
-      return "1024x1024";
-    }
-    if (model.startsWith("dall-e-3")) {
-      if (aspectRatio === "16:9" || aspectRatio === "3:2") {
-        return "1792x1024";
-      }
-      if (aspectRatio === "9:16" || aspectRatio === "2:3") {
-        return "1024x1792";
-      }
-      return "1024x1024";
-    }
-    // dall-e-2 — only square sizes supported.
-    return "1024x1024";
+    return imageSize("openai", model, aspectRatio);
   }
 }

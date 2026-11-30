@@ -1,3 +1,4 @@
+import { authClearHeaders, authHeaders } from "../rules/topicRules.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { trace } from "@opentelemetry/api";
 import {
@@ -1056,7 +1057,10 @@ export class AnthropicProvider extends BaseProvider {
         defaultHeaders: {
           "anthropic-version": ANTHROPIC_API_VERSION,
           ...(apiKeyToUse
-            ? { "x-api-key": apiKeyToUse, authorization: null }
+            ? {
+                ...authHeaders("anthropic", apiKeyToUse),
+                ...authClearHeaders("anthropic"),
+              }
             : {}),
           ...headers,
         },

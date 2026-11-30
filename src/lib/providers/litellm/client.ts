@@ -1,3 +1,8 @@
+import {
+  authHeaders,
+  getCacheDurationMs,
+  getDefaultBaseURL,
+} from "../rules/topicRules.js";
 import type { AIProviderName } from "../../constants/enums.js";
 import {
   registerRuntimeContextWindow,
@@ -32,7 +37,7 @@ const LITELLM_ERROR_RULES = getProviderErrorRules("litellm");
 const FALLBACK_LITELLM_MODEL = "openai/gpt-5.4-mini";
 
 const getLiteLLMConfig = () => ({
-  baseURL: process.env.LITELLM_BASE_URL || "http://localhost:4000",
+  baseURL: process.env.LITELLM_BASE_URL || getDefaultBaseURL("litellm"),
   apiKey: process.env.LITELLM_API_KEY || "sk-anything",
 });
 
@@ -43,7 +48,7 @@ const getDefaultLiteLLMModel = (): string =>
   getProviderModel("LITELLM_MODEL", FALLBACK_LITELLM_MODEL);
 
 /** Cache period for `/model/info` limit discovery (same as the models list). */
-const MODEL_INFO_CACHE_DURATION = 10 * 60 * 1000;
+const MODEL_INFO_CACHE_DURATION = getCacheDurationMs("litellm.modelInfo");
 
 /** In-flight `/model/info` discovery per base URL — dedupes concurrent callers. */
 const modelInfoInFlight = new Map<string, Promise<void>>();
@@ -89,7 +94,7 @@ async function fetchLiteLLMModelLimits(
     const response = await proxyFetch(infoUrl, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        ...authHeaders("litellm", apiKey),
         "Content-Type": "application/json",
       },
       signal: controller.signal,
@@ -269,7 +274,8 @@ const isGemini25Model = (modelName: string): boolean => {
 export class LiteLLMProvider extends OpenAIChatCompletionsProvider {
   private static modelsCache: string[] = [];
   private static modelsCacheTime = 0;
-  private static readonly MODELS_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes
+  private static readonly MODELS_CACHE_DURATION =
+    getCacheDurationMs("litellm.models");
 
   constructor(
     modelName?: string,
@@ -444,7 +450,7 @@ export class LiteLLMProvider extends OpenAIChatCompletionsProvider {
       const response = await proxyFetch(modelsUrl, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${this.config.apiKey}`,
+          ...authHeaders("litellm", this.config.apiKey),
           "Content-Type": "application/json",
         },
         signal: controller.signal,
@@ -569,7 +575,7 @@ export class LiteLLMProvider extends OpenAIChatCompletionsProvider {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${this.config.apiKey}`,
+          ...authHeaders("litellm", this.config.apiKey),
         },
         body: JSON.stringify({
           model: modelName,
