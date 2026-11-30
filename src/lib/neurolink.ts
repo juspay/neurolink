@@ -164,6 +164,8 @@ import type {
   MCPServerInfo,
   MCPStatus,
   ProviderStreamChunk,
+  RunEvent,
+  RunOptions,
   StreamOptions,
   StreamResult,
   StreamToolCall,
@@ -552,6 +554,12 @@ import {
   transformToolsToExpectedFormat,
 } from "./utils/transformationUtils.js";
 import { toToolExecutionRecords } from "./core/toolExecutionRecorder.js";
+import {
+  collectRunEvents,
+  isRunCoreEnabled,
+  runCoreSupports,
+  streamResultToRunEvents,
+} from "./core/runCore.js";
 import { isNonNullObject, isObject } from "./utils/typeUtils.js";
 import { getWorkflow } from "./workflow/core/workflowRegistry.js";
 import { runWorkflow } from "./workflow/core/workflowRunner.js";
@@ -1288,6 +1296,9 @@ export class NeuroLink {
 
   // Add orchestration property
   private enableOrchestration: boolean;
+
+  /** Step 1 of the single core: generate() by collecting run() events. */
+  private readonly runCoreEnabled: boolean;
 
   // Language-model middleware defaults, lowest precedence first: the layer
   // read from NEUROLINK_MIDDLEWARE_PRESET, then the constructor's `middleware`
@@ -2049,6 +2060,7 @@ export class NeuroLink {
 
     // Initialize orchestration setting
     this.enableOrchestration = config?.enableOrchestration ?? false;
+    this.runCoreEnabled = isRunCoreEnabled(config?.runCore);
 
     // NL-004: Initialize model alias configuration
     if (config?.modelAliasConfig) {
@@ -5394,6 +5406,16 @@ Current user's request: ${currentInput}`;
           "[NeuroLink.generate] `conversationHistory` is deprecated and NOT passed to the model — use `conversationMessages` (ChatMessage[]) instead.",
         );
       }
+    }
+    // Behind the runCore switch: a request the collect path covers is
+    // answered by collecting run() events instead of the separate generate
+    // path. Every other request continues below unchanged.
+    if (
+      this.runCoreEnabled &&
+      typeof optionsOrPrompt !== "string" &&
+      this.runCoreCovers(optionsOrPrompt as GenerateOptions)
+    ) {
+      return this.generateViaRunCore(optionsOrPrompt as GenerateOptions);
     }
     // Resolved once here and removed from the options, so no internal
     // re-entrant generate() can prepend the agent instructions twice.
@@ -8812,16 +8834,8 @@ Current user's request: ${currentInput}`;
       options.provider === "auto" || !options.provider
         ? await getBestProvider()
         : options.provider;
-    let availableTools = await this.getAllAvailableTools();
-    const { tools: circuitBreakerFilteredTools, unavailableTools } =
-      this.toolRegistry.getAvailableTools(this.toolCircuitBreakers);
-    const cbFilteredNames = new Set(
-      circuitBreakerFilteredTools.map((tool) => tool.name),
-    );
-    availableTools = availableTools.filter((tool) =>
-      cbFilteredNames.has(tool.name),
-    );
-    availableTools = this.applyToolInfoFiltering(availableTools, options);
+    const { availableTools, unavailableTools } =
+      await this.resolveGenerateToolInventory(options);
 
     const targetTool = availableTools.find(
       (tool) =>
@@ -10403,6 +10417,188 @@ Current user's request: ${currentInput}`;
    * @throws {Error} When all providers fail to generate content
    * @throws {Error} When conversation memory operations fail (if enabled)
    */
+  /**
+   * Run a request and get its typed events: start, text and reasoning deltas,
+   * tool calls and results, the object of a schema turn, usage and finish.
+   * Takes the same options as {@link stream}, which it is built on. A failure
+   * arrives as an `error` event rather than a thrown error.
+   *
+   * @example
+   * ```typescript
+   * for await (const event of neurolink.run({ input: { text: "Hi" } })) {
+   *   if (event.type === "text") process.stdout.write(event.delta);
+   * }
+   * ```
+   */
+  async *run(options: RunOptions | DynamicOptions): AsyncGenerator<RunEvent> {
+    const requestId =
+      (options as { requestId?: string }).requestId ??
+      `run-${crypto.randomUUID()}`;
+    let result: StreamResult;
+    try {
+      result = await this.stream(options);
+    } catch (error) {
+      yield {
+        type: "error",
+        message: error instanceof Error ? error.message : String(error),
+        error,
+      };
+      return;
+    }
+    yield* streamResultToRunEvents(result, requestId);
+  }
+
+  /**
+   * The tools a generate() turn reports as available: every registered tool
+   * the circuit breakers allow, after the per-call include/exclude filters.
+   * Shared by the generate path and the runCore collect path, so both report
+   * the same inventory.
+   */
+  private async resolveGenerateToolInventory(
+    options: TextGenerationOptions | GenerateOptions,
+  ): Promise<{ availableTools: ToolInfo[]; unavailableTools: string[] }> {
+    const allTools = await this.getAllAvailableTools();
+    const { tools: circuitBreakerFilteredTools, unavailableTools } =
+      this.toolRegistry.getAvailableTools(this.toolCircuitBreakers);
+    const cbFilteredNames = new Set(
+      circuitBreakerFilteredTools.map((tool) => tool.name),
+    );
+    const availableTools = this.applyToolInfoFiltering(
+      allTools.filter((tool) => cbFilteredNames.has(tool.name)),
+      options,
+    );
+    return { availableTools, unavailableTools };
+  }
+
+  /**
+   * Whether the runCore switch may answer this generate() request. Beyond the
+   * option and provider checks in runCoreSupports, these keep today's path
+   * because only it handles them: configured middleware, env, constructor or
+   * global (a multi-step answer is taken from the loop, before middleware
+   * would filter it); an instance model pool or router (the generate path
+   * routes and fails over between members); conversation memory (the stream path stores every
+   * step's text as the assistant turn, the generate path only the final
+   * answer); a providerFallback callback or a modelChain (consulted only by
+   * the generate path); an open tool circuit breaker (the generate path withholds that
+   * tool and tells the model so); and a prompt over the model's context
+   * budget (the generate path windows it).
+   */
+  private runCoreCovers(options: GenerateOptions): boolean {
+    if (!runCoreSupports(options)) {
+      return false;
+    }
+    if (
+      this.envMiddleware !== undefined ||
+      this.constructorMiddleware !== undefined ||
+      getGlobalMiddleware() !== undefined
+    ) {
+      return false;
+    }
+    // An instance model pool or router picks the member or route on the
+    // generate path, which also fails over to another pool member; the
+    // stream path rethrows a mid-stream failure instead.
+    if (
+      this.modelPool !== null ||
+      this.requestRouter !== null ||
+      this.classifierRouter !== null
+    ) {
+      return false;
+    }
+    if (
+      this.fallbackConfig.providerFallback !== undefined ||
+      (this.fallbackConfig.modelChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    if (
+      this.toolRegistry.getAvailableTools(this.toolCircuitBreakers)
+        .unavailableTools.length > 0
+    ) {
+      return false;
+    }
+    // Memory initializes lazily on the first call, so the configured flag is
+    // read as well as the manager.
+    if (
+      this.conversationMemory ||
+      this.conversationMemoryConfig?.conversationMemory?.enabled
+    ) {
+      return false;
+    }
+    const budget = checkContextBudget({
+      provider: options.provider ?? "",
+      model: options.model,
+      maxTokens: options.maxTokens,
+      systemPrompt: options.systemPrompt,
+      conversationMessages: [],
+      currentPrompt: options.input?.text,
+      toolDefinitions: options.tools ? Object.values(options.tools) : undefined,
+    });
+    return budget.withinBudget;
+  }
+
+  /**
+   * generate() answered by collecting run() events (the runCore switch). The
+   * fields and the schema recovery are the ones generateTextInternal applies,
+   * so a caller gets the same result shape from either path.
+   */
+  private async generateViaRunCore(
+    options: GenerateOptions,
+  ): Promise<GenerateResult> {
+    const startTime = Date.now();
+    const collected = await collectRunEvents(this.run(options as RunOptions));
+    const textResult: TextGenerationResult = {
+      content: collected.content,
+      structuredData: collected.structuredData,
+      provider: collected.provider,
+      model: collected.model,
+      finishReason: collected.finishReason,
+      rawFinishReason: collected.rawFinishReason,
+      stopReason: collected.stopReason,
+      stepsUsed: collected.stepsUsed,
+      usage: collected.usage,
+      toolsUsed: collected.toolsUsed,
+      toolCalls: collected.toolCalls,
+      ...(collected.reasoning ? { reasoning: collected.reasoning } : {}),
+      ...(collected.usage?.reasoning !== undefined
+        ? { reasoningTokens: collected.usage.reasoning }
+        : {}),
+    };
+    return {
+      content: textResult.content,
+      structuredData: textResult.structuredData,
+      finishReason: textResult.finishReason,
+      stopReason: textResult.stopReason,
+      rawFinishReason: textResult.rawFinishReason,
+      stepsUsed: textResult.stepsUsed,
+      jsonRepaired: textResult.jsonRepaired,
+      jsonTruncated: textResult.jsonTruncated,
+      provider: textResult.provider,
+      model: textResult.model,
+      usage: textResult.usage,
+      responseTime: Date.now() - startTime,
+      toolsUsed: textResult.toolsUsed,
+      toolCalls: collected.toolCalls,
+      toolExecutions: toToolExecutionRecords(
+        collected.toolExecutions,
+        options.toolExecutionCapture,
+      ),
+      enhancedWithTools: collected.toolsUsed.length > 0,
+      // The same two transforms the generate path applies, in order.
+      availableTools: transformAvailableTools(
+        options.disableTools
+          ? []
+          : transformToolsForMCP(
+              transformToolsToExpectedFormat(
+                (await this.resolveGenerateToolInventory(options))
+                  .availableTools,
+              ),
+            ),
+      ),
+      reasoning: textResult.reasoning,
+      reasoningTokens: textResult.reasoningTokens,
+    };
+  }
+
   async stream(options: StreamOptions | DynamicOptions): Promise<StreamResult> {
     const eventScope = Symbol("stream-conversation");
     return this.conversationEventContext.run(eventScope, () =>

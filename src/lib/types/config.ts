@@ -234,6 +234,14 @@ export type NeurolinkConstructorConfig = {
    * {@link AttachmentsConfig}.
    */
   attachments?: AttachmentsConfig;
+  /**
+   * Experimental, off by default: answer `generate()` for the
+   * `openai-compatible` provider by collecting the events of `run()` (the
+   * stream path) instead of the separate generate path. Requests that use an
+   * option the collect path does not cover yet keep today's path. The
+   * `NEUROLINK_RUN_CORE=1` environment variable turns it on as well.
+   */
+  runCore?: boolean;
 };
 
 /**

@@ -83,6 +83,7 @@ import type {
   Tool,
   ToolExecutionSummaryInternal,
   ZodUnknownSchema,
+  RunCoreStreamDetails,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { redactUrlCredentials } from "../utils/logSanitize.js";
@@ -115,6 +116,7 @@ import {
   resolveToolExecutionRecords,
   toolCallsFromSummaries,
 } from "../core/toolExecutionRecorder.js";
+import { RUN_CORE_STREAM_DETAILS } from "../core/runCore.js";
 import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import {
   coerceJsonToSchema,
@@ -2228,7 +2230,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         : {}),
     };
 
-    let loopPromise: Promise<unknown> | undefined;
+    let loopPromise:
+      | Promise<
+          Awaited<ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>>
+        >
+      | undefined;
     // The wire conversation only exists once `doStream` actually runs, and it
     // is built from the MIDDLEWARE-TRANSFORMED prompt, so it cannot be
     // reconstructed from `promptMessages` afterwards. Captured here so the
@@ -2456,7 +2462,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // Surface any error that the loop threw after we drained the channel.
         // `loopPromise` is undefined when a middleware blocked the request
         // before `doStream` ran, in which case there is no loop to surface.
-        await loopPromise;
+        const loopOutcome = await loopPromise;
         // Native loops settle the finish promise before returning. A
         // middleware can close its synthetic stream without calling doStream,
         // leaving no loop to settle it. A promise settles once, so an explicit
@@ -2527,6 +2533,31 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // The reason is the turn's own (a token-limit cut reads "length"), not
         // a blanket "stop" for every stream that drained without throwing.
         streamMetadata.finishReason = toUnifiedFinishReason(rawFinishReason);
+        // What run() needs to rebuild generate()'s result (steps, stop
+        // reason and tool call ids), under a hidden key: stream() callers
+        // see no change, since nothing else reads it and spreads skip it.
+        if (loopOutcome) {
+          // A drained stream never finished in error (that path throws), so
+          // the generate loop's "provider-error" case cannot arise here.
+          const unified = toUnifiedFinishReason(rawFinishReason);
+          const details: RunCoreStreamDetails = {
+            stepsUsed: loopOutcome.steps,
+            stopReason:
+              loopOutcome.steps >= maxSteps && unified === "tool-calls"
+                ? "step-cap"
+                : "completed",
+            toolCallIds: toolExecutionSummaries.map((s) => s.toolCallId ?? ""),
+            toolStartTimes: toolExecutionSummaries.map((s) =>
+              s.startTime.getTime(),
+            ),
+            finalStepText: loopOutcome.finalStepText,
+          };
+          Object.defineProperty(streamMetadata, RUN_CORE_STREAM_DETAILS, {
+            value: details,
+            enumerable: false,
+            configurable: true,
+          });
+        }
         // No-output path: stream completed normally but yielded zero text.
         // Build an enriched sentinel + stamp the active OTel span with the
         // WARNING observation level, which ExporterSpanProcessor exports,
@@ -2671,6 +2702,10 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
   private async runStreamLoop(args: StreamLoopArgs): Promise<{
     finishReason: string;
     usage: OpenAICompatChatResponse["usage"];
+    /** Model calls the loop made, the figure generate() reports as stepsUsed. */
+    steps: number;
+    /** The last step's text: generate()'s answer, which replaces per step. */
+    finalStepText: string;
   }> {
     const {
       maxSteps,
@@ -2738,8 +2773,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       let lastSentEstimate: number | undefined;
       // Completed-step records handed to a caller's prepareStep hook.
       const stepRecords: StepResult<Record<string, Tool>>[] = [];
+      let stepsRun = 0;
+      let lastStepText = "";
 
       for (let step = 0; step < maxSteps; step++) {
+        stepsRun = step + 1;
         stepSpans.begin(step + 1);
         const openAIToolChoice = await stepToolChoice(step, stepRecords);
         // Mid-turn discovery sync: search_tools (tools.discovery) hydrates
@@ -2835,6 +2873,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         );
         lastObservedPromptTokens = stepResult.usage?.prompt_tokens;
         stepFinish = stepResult.finishReason;
+        lastStepText = stepResult.text;
         if (stepResult.usage) {
           stepUsage = mergeUsage(stepUsage, stepResult.usage);
         }
@@ -2923,6 +2962,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       return {
         finishReason: stepFinish ?? "stop",
         usage: stepUsage,
+        steps: stepsRun,
+        finalStepText: lastStepText,
       };
     } catch (err) {
       logger.error(`${this.providerName}: Stream error`, {

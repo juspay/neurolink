@@ -68,6 +68,7 @@ export * from "./proxyIR.js";
 export * from "./proxyClient.js";
 export * from "./proxyContext.js";
 export * from "./rag.js";
+export * from "./runCore.js";
 export * from "./scorer.js";
 export * from "./sdk.js";
 export * from "./server.js";
