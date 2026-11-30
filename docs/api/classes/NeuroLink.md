@@ -490,12 +490,14 @@ Internally calls stream() and converts result format
 
 ---
 
-#### stream()
+#### run()
 
-> **stream**(`options`): `Promise`\<[`StreamResult`](../type-aliases/StreamResult.md)\>
+> **run**(`options`): `AsyncGenerator`\<[`RunEvent`](../type-aliases/RunEvent.md)\>
 
-Stream AI-generated content in real-time using the best available provider.
-This method provides real-time streaming of AI responses with full MCP tool integration.
+Run a request and get its typed events: start, text and reasoning deltas,
+tool calls and results, the object of a schema turn, usage and finish.
+Takes the same options as [stream](#stream), which it is built on. A failure
+arrives as an `error` event rather than a thrown error.
 
 ##### Parameters
 
@@ -503,61 +505,33 @@ This method provides real-time streaming of AI responses with full MCP tool inte
 
 [`StreamOptions`](../type-aliases/StreamOptions.md) \| [`DynamicOptions`](../type-aliases/DynamicOptions.md)
 
-Stream configuration options
-
-[`StreamOptions`](../type-aliases/StreamOptions.md)
-
----
-
-[`DynamicOptions`](../type-aliases/DynamicOptions.md)
-
 ##### Returns
 
-`Promise`\<[`StreamResult`](../type-aliases/StreamResult.md)\>
-
-Promise resolving to StreamResult with an async iterable stream
+`AsyncGenerator`\<[`RunEvent`](../type-aliases/RunEvent.md)\>
 
 ##### Example
 
 ```typescript
-// Basic streaming usage
-const result = await neurolink.stream({
-  input: { text: "Tell me a story about space exploration" },
-});
-
-// Consume the stream
-for await (const chunk of result.stream) {
-  if ("content" in chunk) {
-    process.stdout.write(chunk.content);
-  }
+for await (const event of neurolink.run({ input: { text: "Hi" } })) {
+  if (event.type === "text") process.stdout.write(event.delta);
 }
-
-// Advanced streaming with options
-const result = await neurolink.stream({
-  input: { text: "Explain machine learning" },
-  provider: "openai",
-  model: "gpt-4",
-  temperature: 0.7,
-  enableAnalytics: true,
-  context: { domain: "education", audience: "beginners" },
-});
-
-// Access metadata and analytics
-console.log(result.provider);
-console.log(result.analytics?.usage);
 ```
 
-##### Throws
+---
 
-When input text is missing or invalid
+#### stream()
 
-##### Throws
+> **stream**(`options`): `Promise`\<[`StreamResult`](../type-aliases/StreamResult.md)\>
 
-When all providers fail to generate content
+##### Parameters
 
-##### Throws
+###### options
 
-When conversation memory operations fail (if enabled)
+[`StreamOptions`](../type-aliases/StreamOptions.md) \| [`DynamicOptions`](../type-aliases/DynamicOptions.md)
+
+##### Returns
+
+`Promise`\<[`StreamResult`](../type-aliases/StreamResult.md)\>
 
 ---
 
