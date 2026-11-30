@@ -147,7 +147,7 @@ export const RESTRICTED_OUTPUT_TOKEN_LIMIT =
  * today and still 404 after the transform — no regression either way.
  */
 export function toVertexAnthropicModelId(modelName: string): string {
-  if (!modelName.startsWith("claude-") || modelName.includes("@")) {
+  if (!inModelFamily("claudeId", modelName) || modelName.includes("@")) {
     return modelName;
   }
   const dashDate = modelName.match(/^(claude-[a-z0-9-]+)-(\d{8})$/);

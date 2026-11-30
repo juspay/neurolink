@@ -4,6 +4,7 @@ import {
   resolveManifestEntryExact,
 } from "../models/manifestRegistry.js";
 import { getCatalogJsonEntries } from "../providers/catalog/loader.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 
 /**
  * Per-model pricing for the JSON-catalog providers, derived from
@@ -1188,7 +1189,10 @@ function findRates(
   // (Run BEFORE the provider-level _default fallback so that Vertex Gemini
   // requests get the more specific Google rates rather than a generic Vertex
   // _default if one is ever added.)
-  if (normalizedProvider === "vertex" && model.startsWith("gemini")) {
+  if (
+    normalizedProvider === "vertex" &&
+    inModelFamily("geminiPricedAsGoogle", model)
+  ) {
     const googlePricing = PRICING["google"];
     if (googlePricing) {
       if (googlePricing[model]) {

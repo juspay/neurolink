@@ -29,6 +29,13 @@
       "claude-(?:opus|sonnet|haiku)-(?:[4-9]|\\d{2,})",
       "claude-(?:fable|mythos)-\\d"
     ],
+    "claudeId": ["^claude-"],
+    "claudeRoutedOnVertex": ["claude"],
+    "claudeImageFormat": ["claude"],
+    "geminiImageFormat": ["gemini"],
+    "geminiPricedAsGoogle": ["^gemini"],
+    "gpt4Prompt": ["^gpt-4"],
+    "claude3Prompt": ["^claude-3"],
     "gemini3": [
       "^gemini-3(\\.\\d+)?(-.*)?$",
       "^gemini-4(-.*)?$",
@@ -52,7 +59,20 @@
       "haiku[-_.]?4[-_.]?[5-9](?![0-9])"
     ]
   },
+  "caseSensitiveFamilies": [
+    "claudeId",
+    "claudeImageFormat",
+    "geminiImageFormat",
+    "geminiPricedAsGoogle"
+  ],
   "modelFamilyNotes": {
+    "claudeId": "A Claude model id as Anthropic and Vertex spell it (\"claude-\" first, lower case). structuredOutputPolicy.isGeminiProvider treats every other Vertex model as Gemini, and toVertexAnthropicModelId rewrites only these ids. Case-sensitive, as the startsWith checks it replaced were.",
+    "claudeRoutedOnVertex": "Vertex model ids the Vertex provider sends to the Anthropic SDK: \"claude\" anywhere, any case, matching GoogleVertexProvider.isAnthropicModel. audioFormatSupport and videoFormatSupport read it so they never call a Claude-routed model Gemini.",
+    "claudeImageFormat": "Vertex model ids whose images take the Anthropic format (ImageProcessor.processImageForVertex) and the Claude image limit (ProviderImageAdapter.validateImageCount): \"claude\" anywhere. Case-sensitive, as the includes checks it replaced were.",
+    "geminiImageFormat": "Vertex model ids whose images take the Google format and the Gemini image limit: \"gemini\" anywhere. Case-sensitive, as the includes checks it replaced were; a Vertex id that is in neither family gets the Google format and the Vertex default limit.",
+    "geminiPricedAsGoogle": "Vertex model ids that fall back to the google pricing table when vertex has no entry (pricing.ts): \"gemini\" first. Case-sensitive, as the startsWith check it replaced was.",
+    "gpt4Prompt": "Models that get the GPT-4 prompt additions in modelSpecificPrompts.getModelSpecificInstructions.",
+    "claude3Prompt": "Models that get the Claude 3 prompt additions in modelSpecificPrompts.getModelSpecificInstructions.",
     "samplingParamsRejected": "Reject temperature/topP in favour of reasoning-effort controls: Claude Sonnet 5, Opus 4.7+ (including Opus 5), Haiku 5 and the Fable/Mythos 5 tier, notably as served through Vertex. Patterns, because gateway ids carry arbitrary prefixes and suffixes (vertex_ai/claude-sonnet-5@20260203).",
     "adaptiveThinkingOnly": "Answer thinking: {type: \"enabled\", budget_tokens} with a 400: \"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" ...\". Probed live on the Anthropic API on 2026-11-30 for claude-sonnet-5, claude-sonnet-5-5, claude-opus-4-7, claude-opus-4-8, claude-opus-5, claude-opus-5-5, claude-haiku-5-5, claude-fable-5-1 and claude-fable-5-2 (claude-sonnet-4-6 still accepts enabled), and on Vertex for claude-sonnet-5-5. A request for thinking is sent to these as {type: \"adaptive\"}; the budget does not apply.",
     "forcedToolChoiceRejected": "Answer a forced tool_choice (any or tool) with a 400: \"tool_choice: type \\\"tool\\\" and \\\"any\\\" are not supported for this model.\" Sonnet 5.5 and Opus 5.5 were probed live on Vertex; the Fable 5.1 docs state the same, and Mythos 5.1 shares Fable 5.1's capabilities. Fable 5.2 was probed live on the Anthropic API on 2026-11-30: it rejects a forced tool_choice, thinking disabled and thinking between_tools. The same families also refuse thinking: {type: \"disabled\"}.",

@@ -1,8 +1,8 @@
 /**
  * Named model-id families from `model-families.json`. Each family is a list
- * of case-insensitive patterns; gateway ids carry arbitrary prefixes and
- * suffixes (`vertex_ai/claude-sonnet-5@20260203`), so exact ids can't cover
- * them.
+ * of patterns, case-insensitive unless the family is listed in
+ * `caseSensitiveFamilies`; gateway ids carry arbitrary prefixes and suffixes
+ * (`vertex_ai/claude-sonnet-5@20260203`), so exact ids can't cover them.
  */
 import { getProviderRules } from "./registry.js";
 
@@ -12,13 +12,15 @@ const compiled = new Map<string, RegExp[]>();
 export function getModelFamilyPatterns(name: string): RegExp[] {
   let family = compiled.get(name);
   if (!family) {
-    const sources = getProviderRules("model-families").modelFamilies?.[name];
+    const rules = getProviderRules("model-families");
+    const sources = rules.modelFamilies?.[name];
     if (!sources) {
       throw new Error(
         `Provider rules file "model-families.json" has no modelFamilies.${name}`,
       );
     }
-    family = sources.map((source) => new RegExp(source, "i"));
+    const flags = rules.caseSensitiveFamilies?.includes(name) ? "" : "i";
+    family = sources.map((source) => new RegExp(source, flags));
     compiled.set(name, family);
   }
   return family;

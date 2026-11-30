@@ -13,6 +13,8 @@ import {
 } from "../constants/bedrockIdentifiers.js";
 import { PROVIDER_MAX_TOKENS } from "../core/constants.js";
 import { logger } from "./logger.js";
+import { firstModelRule } from "../providers/rules/modelFamilies.js";
+import { getProviderRules } from "../providers/rules/registry.js";
 import {
   hasRestrictedOutputLimit,
   RESTRICTED_OUTPUT_TOKEN_LIMIT,
@@ -194,50 +196,20 @@ export function getSafeMaxTokens(
  * The native Vertex+Claude and native Anthropic message paths send `max_tokens`
  * straight to the Anthropic API, which returns 400 if the value exceeds the
  * model's published output ceiling. (The AI-SDK path clamps automatically;
- * these native paths do not.) This table lets those paths default to the
+ * these native paths do not.) The ordered rules in anthropic.json
+ * `outputTokenCeilings` let those paths default to the
  * model's real ceiling — 64K for Sonnet/Haiku 4.x, 32K for Opus 4.x — instead of
  * the legacy 4096 that silently truncated large structured responses.
  *
  * Unknown identifiers fall back to a safe modern floor (8192).
  */
 export function getClaudeMaxOutputTokens(model: string | undefined): number {
+  const ceilings = getProviderRules("anthropic").outputTokenCeilings;
+  if (!ceilings) {
+    throw new Error("anthropic.json has no outputTokenCeilings");
+  }
   const m = (model ?? "").toLowerCase();
-  // Claude 4.x family: Opus 4.x = 32K, Sonnet/Haiku 4.x = 64K.
-  if (/opus[-_.]?4/.test(m)) {
-    return 32000;
-  }
-  if (/sonnet[-_.]?4/.test(m) || /haiku[-_.]?4/.test(m)) {
-    return 64000;
-  }
-  // Claude 5.x family (Opus 5 / Opus 5.5 / Sonnet 5 / Fable 5.1 / Mythos):
-  // all confirmed at 128K standard max output on
-  // platform.claude.com/docs/en/about-claude/models/overview. The
-  // (?![0-9]) guard keeps this off dated 4.x ids like "opus-4-5-20251101"
-  // (Opus 4.5, not Opus 5), where the family word sits before the "4", not
-  // directly before this "5".
-  if (/(?:opus|sonnet|fable|mythos)[-_.]?5(?![0-9])/.test(m)) {
-    return 128000;
-  }
-  // Claude 3.7 Sonnet supports 64K output.
-  if (/3[-_.]?7[-_.]?sonnet/.test(m)) {
-    return 64000;
-  }
-  // Claude 3.5 Sonnet / Haiku → 8192.
-  if (/3[-_.]?5[-_.]?(sonnet|haiku)/.test(m)) {
-    return 8192;
-  }
-  // Claude 3 Opus / Sonnet / Haiku → 4096.
-  if (/claude-3-(opus|sonnet|haiku)/.test(m) || /3[-_.]?opus/.test(m)) {
-    return 4096;
-  }
-  // Bare family aliases (latest of a family) → assume the modern ceiling.
-  if (m.includes("opus")) {
-    return 32000;
-  }
-  if (m.includes("sonnet") || m.includes("haiku")) {
-    return 64000;
-  }
-  return 8192;
+  return firstModelRule(ceilings.rules, m)?.value ?? ceilings.default;
 }
 
 /**

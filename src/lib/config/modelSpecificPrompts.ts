@@ -2,6 +2,7 @@
  * Model-specific prompt configurations and enhancement utilities
  */
 
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import { isGemini3Model, isGemini25Model } from "../utils/modelDetection.js";
 
 // Re-export from modelDetection for backwards compatibility
@@ -26,10 +27,10 @@ export function getModelSpecificInstructions(model: string): string {
   if (isGemini25Model(model)) {
     return MODEL_SPECIFIC_INSTRUCTIONS["gemini-2.5"];
   }
-  if (/^gpt-4/i.test(model)) {
+  if (inModelFamily("gpt4Prompt", model)) {
     return MODEL_SPECIFIC_INSTRUCTIONS["gpt-4"];
   }
-  if (/^claude-3/i.test(model)) {
+  if (inModelFamily("claude3Prompt", model)) {
     return MODEL_SPECIFIC_INSTRUCTIONS["claude-3"];
   }
   return MODEL_SPECIFIC_INSTRUCTIONS["default"];

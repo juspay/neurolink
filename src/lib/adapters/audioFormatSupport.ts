@@ -35,6 +35,7 @@
 import type { AudioConversionResult } from "../types/index.js";
 import { withTimeout } from "../utils/errorHandling.js";
 import { logger } from "../utils/logger.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import { getFfmpegPath, runFfmpeg } from "./video/ffmpegAdapter.js";
 
 /**
@@ -123,7 +124,7 @@ export function supportsNativeAudio(provider: string, model?: string): boolean {
     return false;
   }
   if (VERTEX_PROVIDER_NAMES.has(normalizedProvider)) {
-    return !(model ?? "").toLowerCase().includes("claude");
+    return !inModelFamily("claudeRoutedOnVertex", model ?? "");
   }
   return true;
 }

@@ -439,6 +439,7 @@ export const providerRulesFileSchema = z.strictObject({
   toolChoices: z.record(z.string().min(1), toolChoiceMapSchema).optional(),
   toolNames: toolNameRulesSchema.optional(),
   modelFamilies: z.record(z.string().min(1), z.array(regex).min(1)).optional(),
+  caseSensitiveFamilies: z.array(z.string().min(1)).optional(),
   modelFamilyNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   imageLimits: z
     .record(
@@ -471,6 +472,15 @@ export const providerRulesFileSchema = z.strictObject({
     .record(z.string().min(1), z.array(z.string().min(1)).min(1))
     .optional(),
   modelListNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
+  outputTokenCeilings: z
+    .strictObject({
+      rules: z.array(z.strictObject({ match: regex, value: positiveInt })),
+      default: positiveInt,
+    })
+    .optional(),
+  outputTokenCeilingNotes: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
   reasoning: reasoningSchema.optional(),
   reasoningNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   apiKeyFormats: z.record(z.string().min(1), regex).optional(),
