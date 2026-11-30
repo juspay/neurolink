@@ -16,6 +16,7 @@
  * by itself.
  */
 
+import { getCacheDurationMs } from "../rules/topicRules.js";
 import { createHash } from "node:crypto";
 import { CONVERSATION_INSTRUCTIONS } from "../../config/conversationMemory.js";
 import type {
@@ -390,7 +391,7 @@ export function threadRecovery(
 }
 
 /** How long a thread is kept for the next call of its session. */
-const SESSION_THREAD_TTL_MS = 4 * 60 * 1000; // the API drops one after 5 minutes idle
+const SESSION_THREAD_TTL_MS = getCacheDurationMs("anthropic.sessionThread");
 const SESSION_THREAD_MAX = 500;
 
 /**

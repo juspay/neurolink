@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { VoyageModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
@@ -27,7 +28,7 @@ import {
 } from "../utils/providerConfig.js";
 import type { LanguageModel } from "../types/index.js";
 
-const VOYAGE_DEFAULT_BASE_URL = "https://api.voyageai.com/v1";
+const VOYAGE_DEFAULT_BASE_URL = getDefaultBaseURL("voyage");
 const REQUEST_TIMEOUT_MS = 60_000;
 
 const getVoyageApiKey = (): string => validateApiKey(createVoyageConfig());
@@ -212,7 +213,7 @@ export class VoyageProvider extends BaseProvider {
         this.proxyFetch(`${this.baseURL}/embeddings`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${this.apiKey}`,
+            ...authHeaders("voyage", this.apiKey),
             "Content-Type": "application/json",
           },
           body: JSON.stringify({

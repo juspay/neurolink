@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { RecraftModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
@@ -29,7 +30,7 @@ import { safeDownload } from "../utils/safeFetch.js";
 import type { LanguageModel } from "../types/index.js";
 import { detectImageMimeType } from "../utils/imageDetection.js";
 
-const RECRAFT_DEFAULT_BASE_URL = "https://external.api.recraft.ai/v1";
+const RECRAFT_DEFAULT_BASE_URL = getDefaultBaseURL("recraft");
 const REQUEST_TIMEOUT_MS = 120_000;
 
 const getRecraftApiKey = (): string => validateApiKey(createRecraftConfig());
@@ -190,7 +191,7 @@ export class RecraftProvider extends BaseProvider {
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${effectiveApiKey}`,
+            ...authHeaders("recraft", effectiveApiKey),
             "Content-Type": "application/json",
           },
           body: JSON.stringify(body),

@@ -575,4 +575,134 @@ export const providerRulesFileSchema = z.strictObject({
   finalResultToolNotes: z
     .record(z.string().min(1), z.string().min(1))
     .optional(),
+  topicNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
+  transport: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        defaultBaseURL: z.string().url().optional(),
+        auth: z
+          .strictObject({
+            scheme: z.enum(["bearer", "header"]),
+            header: z.string().min(1).optional(),
+            clear: z.array(z.string().min(1)).min(1).optional(),
+          })
+          .refine((auth) => auth.scheme !== "header" || !!auth.header, {
+            message: "a header auth scheme names its header",
+          })
+          .optional(),
+      }),
+    )
+    .optional(),
+  vertexHosts: z
+    .strictObject({
+      global: z.string().url(),
+      regional: z.string().includes("{location}"),
+    })
+    .optional(),
+  healthCheckModels: z
+    .record(z.string().min(1), z.array(z.string().min(1)).min(1))
+    .optional(),
+  healthCheckModelEnv: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  cacheDurationsMs: z
+    .record(z.string().min(1), z.number().int().positive())
+    .optional(),
+  anthropicCacheBreakpoints: z
+    .strictObject({ max: z.number().int().positive() })
+    .optional(),
+  toolSupportFallback: z
+    .record(z.string().min(1), z.array(z.string().min(1)).min(1))
+    .optional(),
+  vertexLocation: z
+    .strictObject({
+      globalEnv: z.string().min(1),
+      imageEnv: z.string().min(1),
+      global: z.string().min(1),
+    })
+    .optional(),
+  vertexMaxTokensIssues: z.array(z.string().min(1)).min(1).optional(),
+  imageModels: z
+    .record(
+      z.string().min(1),
+      z.array(
+        z.strictObject({
+          match: regex,
+          maxN: z.number().int().positive(),
+          sizes: z.record(z.string().min(1), z.string().min(1)).optional(),
+        }),
+      ),
+    )
+    .optional(),
+  imageModelDefaults: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        maxN: z.number().int().positive(),
+        size: z.string().min(1),
+      }),
+    )
+    .optional(),
+  imagePaths: z
+    .record(
+      z.string().min(1),
+      z.array(z.strictObject({ match: regex, path: z.string().min(1) })),
+    )
+    .optional(),
+  embeddingKinds: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        novaMultimodal: z.strictObject({
+          allOf: z.array(z.string().min(1)).min(1),
+        }),
+        multimodal: z.strictObject({
+          anyOf: z.array(z.string().min(1)).min(1),
+          exact: z.array(z.string().min(1)),
+        }),
+      }),
+    )
+    .optional(),
+  modelProviderGuess: z
+    .record(z.string().min(1), z.array(regex).min(1))
+    .optional(),
+  contextOverflowPatterns: z
+    .array(
+      z.strictObject({
+        provider: z.string().min(1),
+        patterns: z.array(regex).min(1),
+      }),
+    )
+    .optional(),
+  contextOverflowRefit: z
+    .strictObject({ marginTokens: z.number().int().nonnegative() })
+    .optional(),
+  recover: z
+    .record(
+      z.string().min(1),
+      z.array(
+        z.strictObject({
+          onSignals: z.array(z.string().min(1)).min(1),
+          action: z.enum(["schemaInSystemPrompt", "schemalessJson"]),
+        }),
+      ),
+    )
+    .optional(),
+  fieldRejection: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        fields: z.array(z.string().min(1)).min(1),
+        keywords: z.array(z.string().min(1)).min(1),
+        windowChars: z.number().int().positive(),
+      }),
+    )
+    .optional(),
+  bedrockInferenceProfiles: z
+    .strictObject({
+      geo: z.array(z.strictObject({ match: regex, prefix: z.string().min(1) })),
+      fallback: z.string().min(1),
+    })
+    .optional(),
 });

@@ -20,6 +20,15 @@ import type {
   NeuroLinkProviderOptions,
 } from "../types/index.js";
 import { createClient, NeuroLinkClient } from "./httpClient.js";
+import modelFamilies from "../providers/rules/model-families.json" with { type: "json" };
+
+/** Model-id patterns that guess a provider, from model-families.json. */
+const MODEL_PROVIDER_GUESS: Array<[string, RegExp[]]> = Object.entries(
+  modelFamilies.modelProviderGuess,
+).map(([provider, sources]) => [
+  provider,
+  sources.map((source) => new RegExp(source)),
+]);
 
 // =============================================================================
 // ClientLanguageModel Implementation
@@ -358,21 +367,11 @@ export class NeuroLinkProvider {
    * Infer provider from model ID
    */
   private inferProvider(modelId: string): string {
-    const providerPatterns: Record<string, RegExp[]> = {
-      openai: [/^gpt-/, /^o1-/, /^o3-/, /^davinci/, /^curie/],
-      anthropic: [/^claude-/],
-      "google-ai": [/^gemini-/, /^palm-/],
-      vertex: [/^gemini-/, /^palm-/, /^codechat-/],
-      mistral: [/^mistral-/, /^codestral-/],
-      bedrock: [/^anthropic\./, /^amazon\./],
-      azure: [/^azure-/],
-    };
-
-    for (const [provider, patterns] of Object.entries(providerPatterns)) {
-      for (const pattern of patterns) {
-        if (pattern.test(modelId)) {
-          return provider;
-        }
+    // Case-sensitive patterns in model-families.json modelProviderGuess,
+    // providers tried in file order.
+    for (const [provider, patterns] of MODEL_PROVIDER_GUESS) {
+      if (patterns.some((pattern) => pattern.test(modelId))) {
+        return provider;
       }
     }
 

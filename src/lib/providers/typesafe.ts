@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { TypeSafeModels } from "../constants/enums.js";
 import type {
@@ -18,7 +19,7 @@ import {
   SystemOneDecisionProvider,
 } from "./systemOneDecision.js";
 
-const TYPESAFE_DEFAULT_BASE_URL = "https://api.typesafe.ai";
+const TYPESAFE_DEFAULT_BASE_URL = getDefaultBaseURL("typesafe");
 
 /**
  * Vercel AI Gateway's evaluation-model endpoint.
@@ -385,7 +386,7 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
    */
   protected decisionHeaders(): Record<string, string> {
     const base = {
-      Authorization: `Bearer ${this.apiKey}`,
+      ...authHeaders("typesafe", this.apiKey),
       "Content-Type": "application/json",
     };
     return this.transport === "gateway"
@@ -421,7 +422,7 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
       });
     }
     const response = await this.proxyFetch(`${this.baseURL}/v1/models`, {
-      headers: { Authorization: `Bearer ${this.apiKey}` },
+      headers: authHeaders("typesafe", this.apiKey),
       signal: AbortSignal.timeout(this.defaultTimeout),
     });
     const payload: unknown = await response.json().catch(() => null);

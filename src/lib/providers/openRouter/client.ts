@@ -1,3 +1,8 @@
+import {
+  getCacheDurationMs,
+  getDefaultBaseURL,
+  getToolSupportFallback,
+} from "../rules/topicRules.js";
 import { AIProviderName } from "../../constants/enums.js";
 import type {
   NeurolinkCredentials,
@@ -18,7 +23,7 @@ const OPENROUTER_ERROR_RULES = getProviderErrorRules("openrouter");
 
 // OpenRouter's OpenAI-compatible gateway. `${baseURL}/chat/completions` and
 // `${baseURL}/models` both resolve correctly off this root.
-const OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
+const OPENROUTER_DEFAULT_BASE_URL = getDefaultBaseURL("openrouter");
 const MODELS_DISCOVERY_TIMEOUT_MS = 5000; // 5 seconds for model discovery
 
 const getOpenRouterApiKey = (): string => {
@@ -60,7 +65,8 @@ export class OpenRouterProvider extends OpenAIChatCompletionsProvider {
   // Cache for available models to avoid repeated API calls
   private static modelsCache: string[] = [];
   private static modelsCacheTime = 0;
-  private static readonly MODELS_CACHE_DURATION = 10 * 60 * 1000; // 10 minutes
+  private static readonly MODELS_CACHE_DURATION =
+    getCacheDurationMs("openrouter.models");
 
   // Cache for model capabilities (which models support tools)
   private static toolCapableModels: Set<string> = new Set();
@@ -168,24 +174,7 @@ export class OpenRouterProvider extends OpenAIChatCompletionsProvider {
     }
 
     // Fallback: Known tool-capable model patterns (conservative list)
-    const knownToolCapablePatterns = [
-      "anthropic/claude",
-      "openai/gpt-4",
-      "openai/gpt-3.5",
-      "openai/o1",
-      "openai/o3",
-      "openai/o4",
-      "google/gemini",
-      "google/gemma-3",
-      "mistralai/mistral-large",
-      "mistralai/mistral-small",
-      "mistralai/devstral",
-      "meta-llama/llama-3.3",
-      "meta-llama/llama-3.2",
-      "meta-llama/llama-3.1",
-      "qwen/qwen3",
-      "nvidia/nemotron",
-    ];
+    const knownToolCapablePatterns = getToolSupportFallback("openrouter");
 
     const isKnownCapable = knownToolCapablePatterns.some((pattern) =>
       modelName.toLowerCase().includes(pattern.toLowerCase()),

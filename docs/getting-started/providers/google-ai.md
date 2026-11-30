@@ -147,6 +147,8 @@ The default is `gemini-3.8-flash`, for Google AI Studio and Vertex alike. It is 
 
 All of them take text and images. Google AI Studio also serves three moving aliases, `gemini-flash-latest`, `gemini-flash-lite-latest` and `gemini-pro-latest`; Vertex does not.
 
+With stop sequences set, Google AI's `gemini-2.5-flash` can return empty text, because the model applies the stop sequence to its own thinking; Google's own API does the same. Use `gemini-3.8-flash` (the default) when you need stop sequences.
+
 ### Deprecated / Retiring Models
 
 | Model                 | Model ID                        | Status        | Notes                                             |

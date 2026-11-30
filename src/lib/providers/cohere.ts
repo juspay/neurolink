@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { CohereModels } from "../constants/enums.js";
 import { ProviderError } from "../types/index.js";
@@ -19,7 +20,7 @@ import { getProviderErrorRules } from "./rules/registry.js";
 
 const COHERE_ERROR_RULES = getProviderErrorRules("cohere");
 
-const COHERE_DEFAULT_BASE_URL = "https://api.cohere.com/compatibility/v1";
+const COHERE_DEFAULT_BASE_URL = getDefaultBaseURL("cohere");
 
 const getCohereApiKey = (): string => validateApiKey(createCohereConfig());
 
@@ -185,7 +186,7 @@ export class CohereProvider extends OpenAIChatCompletionsProvider {
         const response = await fetchImpl(url, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${this.config.apiKey}`,
+            ...authHeaders("cohere", this.config.apiKey),
             "Content-Type": "application/json",
           },
           body: JSON.stringify({

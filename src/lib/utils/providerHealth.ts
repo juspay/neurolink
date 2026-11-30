@@ -2,6 +2,7 @@
  * Provider health checking with captured native diagnostics for Ollama.
  * Configuration/model availability and transport failures remain separate.
  */
+import { getHealthCheckModels } from "../providers/rules/topicRules.js";
 import {
   beginOllamaDiagnostic,
   captureOllamaDiagnosticContext,
@@ -20,13 +21,7 @@ import type {
   OllamaDiagnosticOutcome,
 } from "../types/index.js";
 import { logger } from "./logger.js";
-import {
-  AIProviderName,
-  OpenAIModels,
-  GoogleAIModels,
-  AnthropicModels,
-  BedrockModels,
-} from "../constants/enums.js";
+import { AIProviderName, BedrockModels } from "../constants/enums.js";
 import { PROJECT_ID_FORMAT, satisfiesFallbacks } from "./providerConfig.js";
 import { basename } from "path";
 import { createProxyFetch } from "../proxy/proxyFetch.js";
@@ -1505,66 +1500,8 @@ export class ProviderHealthChecker {
   private static getCommonModelsForProvider(
     providerName: AIProviderName,
   ): string[] {
-    switch (providerName) {
-      case AIProviderName.ANTHROPIC:
-        return [
-          AnthropicModels.CLAUDE_3_5_SONNET,
-          AnthropicModels.CLAUDE_3_HAIKU,
-          AnthropicModels.CLAUDE_3_OPUS,
-        ];
-      case AIProviderName.OPENAI:
-        return [
-          OpenAIModels.GPT_5_4,
-          OpenAIModels.GPT_5_4_MINI,
-          OpenAIModels.GPT_4O_MINI,
-          OpenAIModels.GPT_4O,
-          OpenAIModels.GPT_3_5_TURBO,
-        ];
-      case AIProviderName.GOOGLE_AI:
-        return [
-          GoogleAIModels.GEMINI_3_8_FLASH,
-          GoogleAIModels.GEMINI_2_5_PRO,
-          GoogleAIModels.GEMINI_2_5_FLASH,
-        ];
-      case AIProviderName.VERTEX:
-        return [
-          // Google models (via vertex provider)
-          GoogleAIModels.GEMINI_3_8_FLASH,
-          GoogleAIModels.GEMINI_2_5_PRO,
-          GoogleAIModels.GEMINI_2_5_FLASH,
-          GoogleAIModels.GEMINI_2_5_FLASH_LITE,
-          // Anthropic models (via vertexAnthropic provider)
-          "claude-sonnet-4@20250514",
-          "claude-opus-4@20250514",
-          AnthropicModels.CLAUDE_3_5_SONNET,
-          AnthropicModels.CLAUDE_3_5_HAIKU,
-          AnthropicModels.CLAUDE_3_SONNET,
-          AnthropicModels.CLAUDE_3_HAIKU,
-          AnthropicModels.CLAUDE_3_OPUS,
-        ];
-      case AIProviderName.BEDROCK:
-        return [BedrockModels.CLAUDE_3_SONNET, BedrockModels.CLAUDE_3_HAIKU];
-      case AIProviderName.AZURE:
-        return [OpenAIModels.GPT_4O, OpenAIModels.GPT_4O_MINI, "gpt-35-turbo"];
-      case AIProviderName.LITELLM:
-        return [
-          "openai/gpt-5.4-mini",
-          "anthropic/claude-haiku-4-5-20251001",
-          "google/gemini-2.5-flash",
-        ];
-      case AIProviderName.OLLAMA: {
-        const envModel = process.env.OLLAMA_MODEL;
-        const defaults = [
-          "gemma4:e2b",
-          "llama3.2:latest",
-          "llama3.1:latest",
-          "mistral:latest",
-        ];
-        return envModel ? [envModel, ...defaults] : defaults;
-      }
-      default:
-        return [];
-    }
+    // Health-check model lists live in discovery.json healthCheckModels.
+    return getHealthCheckModels(providerName);
   }
 
   /**

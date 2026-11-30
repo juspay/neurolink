@@ -31,6 +31,7 @@
     ],
     "claudeId": ["^claude-"],
     "claudeRoutedOnVertex": ["claude"],
+    "vertexGlobalLocation": ["^gemini-", "/gemini-"],
     "claudeImageFormat": ["claude"],
     "geminiImageFormat": ["gemini"],
     "geminiPricedAsGoogle": ["^gemini"],
@@ -65,7 +66,18 @@
     "geminiImageFormat",
     "geminiPricedAsGoogle"
   ],
+  "modelProviderGuess": {
+    "openai": ["^gpt-", "^o1-", "^o3-", "^davinci", "^curie"],
+    "anthropic": ["^claude-"],
+    "google-ai": ["^gemini-", "^palm-"],
+    "vertex": ["^gemini-", "^palm-", "^codechat-"],
+    "mistral": ["^mistral-", "^codestral-"],
+    "bedrock": ["^anthropic\\.", "^amazon\\."],
+    "azure": ["^azure-"]
+  },
   "modelFamilyNotes": {
+    "vertexGlobalLocation": "Vertex serves these from the global location (with modelLists.vertexGlobalLocationText and the image models).",
+    "modelProviderGuess": "The client SDK adapter guesses a provider from a model id with these case-sensitive patterns, providers tried in this order; no match uses its default provider.",
     "claudeId": "A Claude model id as Anthropic and Vertex spell it (\"claude-\" first, lower case). structuredOutputPolicy.isGeminiProvider treats every other Vertex model as Gemini, and toVertexAnthropicModelId rewrites only these ids. Case-sensitive, as the startsWith checks it replaced were.",
     "claudeRoutedOnVertex": "Vertex model ids the Vertex provider sends to the Anthropic SDK: \"claude\" anywhere, any case, matching GoogleVertexProvider.isAnthropicModel. audioFormatSupport and videoFormatSupport read it so they never call a Claude-routed model Gemini.",
     "claudeImageFormat": "Vertex model ids whose images take the Anthropic format (ImageProcessor.processImageForVertex) and the Claude image limit (ProviderImageAdapter.validateImageCount): \"claude\" anywhere. Case-sensitive, as the includes checks it replaced were.",

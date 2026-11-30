@@ -1,3 +1,4 @@
+import { getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { IdeogramModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
@@ -27,7 +28,7 @@ import { MAX_IMAGE_BYTES } from "../utils/sizeGuard.js";
 import { safeDownload } from "../utils/safeFetch.js";
 import type { LanguageModel } from "../types/index.js";
 
-const IDEOGRAM_DEFAULT_BASE_URL = "https://api.ideogram.ai";
+const IDEOGRAM_DEFAULT_BASE_URL = getDefaultBaseURL("ideogram");
 const REQUEST_TIMEOUT_MS = 120_000;
 
 const getIdeogramApiKey = (): string => validateApiKey(createIdeogramConfig());

@@ -18,6 +18,11 @@
  * direct HTTP client + multi-step tool-execution loop driven by SSE.
  */
 
+import {
+  authHeaders,
+  getContextOverflowRefitMargin,
+  recoverAction,
+} from "./rules/topicRules.js";
 import { trace } from "@opentelemetry/api";
 import type { AIProviderName } from "../constants/enums.js";
 import {
@@ -119,11 +124,6 @@ import {
 import { resolveToolChoice } from "../utils/toolChoice.js";
 import { transformToolExecutions } from "../utils/transformationUtils.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
-import {
-  isResponseFormatUnsupportedError,
-  isSchemaComplexityError,
-  isToolsSchemaConflictError,
-} from "../core/modules/structuredOutputPolicy.js";
 import { resolveDeferredTool } from "../tools/toolDiscovery.js";
 import {
   buildAPIError,
@@ -161,7 +161,7 @@ import {
  * context window: the char-based input estimate and the backend's own prompt
  * framing differ by a few hundred tokens, so an exact fit would still 400.
  */
-const WINDOW_FIT_MARGIN_TOKENS = 512;
+const WINDOW_FIT_MARGIN_TOKENS = getContextOverflowRefitMargin();
 
 /**
  * Abstract HTTP+SSE provider for OpenAI chat-completions-shaped endpoints.
@@ -666,7 +666,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
    * uses an `api-key` header instead of `Authorization: Bearer`).
    */
   protected getAuthHeaders(): Record<string, string> {
-    return { Authorization: `Bearer ${this.config.apiKey}` };
+    return authHeaders("openai-compatible", this.config.apiKey);
   }
 
   // ===========================================================================
@@ -1415,9 +1415,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     } catch (error) {
       const recoverable =
         responseFormat !== undefined &&
-        (isToolsSchemaConflictError(error) ||
-          isSchemaComplexityError(error) ||
-          isResponseFormatUnsupportedError(error));
+        recoverAction("openai-compatible", error) === "schemaInSystemPrompt";
       if (!recoverable) {
         throw error;
       }

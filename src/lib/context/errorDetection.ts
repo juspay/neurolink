@@ -4,64 +4,7 @@
  * Cross-provider regex patterns to detect context window overflow errors.
  * Modeled on Cline + pi-mono patterns.
  */
-
-/**
- * Provider-specific error patterns for context overflow.
- *
- * IMPORTANT: Order matters for getContextOverflowProvider - more specific
- * patterns should be checked first. OpenAI patterns are very specific
- * (e.g., "This model's maximum context length is") so they come first.
- */
-const OVERFLOW_PATTERNS: Array<{ provider: string; patterns: RegExp[] }> = [
-  {
-    provider: "openai",
-    patterns: [
-      /This model's maximum context length is/i,
-      /tokens\. However, (?:your messages|you requested)/i,
-      /reduce the length of the messages/i,
-      /Please reduce the length/i,
-    ],
-  },
-  {
-    provider: "azure",
-    patterns: [/content_length_exceeded/i],
-  },
-  {
-    provider: "google",
-    patterns: [
-      /RESOURCE_EXHAUSTED/i,
-      /exceeds the maximum number of tokens/i,
-      /content is too long/i,
-      /request payload size exceeds/i,
-      /input token limit/i,
-    ],
-  },
-  {
-    provider: "bedrock",
-    patterns: [
-      /ValidationException.*token/i,
-      /Input is too long/i,
-      /exceeds the model's maximum/i,
-    ],
-  },
-  {
-    provider: "mistral",
-    patterns: [/context length exceeded/i, /maximum number of tokens/i],
-  },
-  {
-    provider: "openrouter",
-    patterns: [/context_length_exceeded/i],
-  },
-  {
-    provider: "anthropic",
-    patterns: [
-      /prompt is too long/i,
-      /input is too long/i,
-      /too many tokens/i,
-      /maximum context length/i,
-    ],
-  },
-];
+import { getContextOverflowPatterns } from "../providers/rules/topicRules.js";
 
 /**
  * Check if an error is a context overflow error from any provider.
@@ -72,7 +15,7 @@ export function isContextOverflowError(error: unknown): boolean {
     return false;
   }
 
-  return OVERFLOW_PATTERNS.some(({ patterns }) =>
+  return getContextOverflowPatterns().some(({ patterns }) =>
     patterns.some((pattern) => pattern.test(errorMessage)),
   );
 }
@@ -86,7 +29,7 @@ export function getContextOverflowProvider(error: unknown): string | null {
     return null;
   }
 
-  for (const { provider, patterns } of OVERFLOW_PATTERNS) {
+  for (const { provider, patterns } of getContextOverflowPatterns()) {
     if (patterns.some((pattern) => pattern.test(errorMessage))) {
       return provider;
     }

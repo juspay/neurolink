@@ -33,6 +33,10 @@
  * model/region pair.
  */
 
+import {
+  bedrockFallbackPrefix,
+  bedrockGeoPrefix,
+} from "../rules/topicRules.js";
 import { hasBedrockProfilePrefix } from "../../constants/bedrockIdentifiers.js";
 import { logger } from "../../utils/logger.js";
 
@@ -40,7 +44,7 @@ import { logger } from "../../utils/logger.js";
  * Geography prefixes, in the order AWS documents them. `global.` is not a
  * geography — it routes anywhere and is tried last, as the broadest option.
  */
-const GLOBAL_PREFIX = "global";
+const GLOBAL_PREFIX = bedrockFallbackPrefix();
 
 /**
  * Maps an AWS region to the geography whose inference profile covers it.
@@ -52,22 +56,7 @@ const GLOBAL_PREFIX = "global";
  * falls under `apac`.
  */
 function geoPrefixForRegion(region: string): string | undefined {
-  if (/^(us|ca)-/.test(region)) {
-    return "us";
-  }
-  if (/^(eu|il|me|af)-/.test(region)) {
-    return "eu";
-  }
-  if (/^ap-northeast-[13]$/.test(region)) {
-    return "jp";
-  }
-  if (/^ap-southeast-[246]$/.test(region)) {
-    return "au";
-  }
-  if (/^ap-/.test(region)) {
-    return "apac";
-  }
-  return undefined;
+  return bedrockGeoPrefix(region);
 }
 
 /**

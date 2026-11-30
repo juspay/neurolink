@@ -1,3 +1,4 @@
+import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { CloudflareClefModels } from "../constants/enums.js";
 import type {
@@ -17,7 +18,7 @@ import {
   SystemOneDecisionProvider,
 } from "./systemOneDecision.js";
 
-const CLOUDFLARE_DEFAULT_BASE_URL = "https://api.cloudflare.com/client/v4";
+const CLOUDFLARE_DEFAULT_BASE_URL = getDefaultBaseURL("cloudflare-clef");
 const MODEL_PREFIX = "@cf/cloudflare/";
 
 /**
@@ -364,7 +365,7 @@ export class CloudflareClefProvider extends SystemOneDecisionProvider {
 
   protected decisionHeaders(): Record<string, string> {
     return {
-      Authorization: `Bearer ${this.apiKey}`,
+      ...authHeaders("cloudflare-clef", this.apiKey),
       "Content-Type": "application/json",
     };
   }

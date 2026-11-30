@@ -1,3 +1,4 @@
+import { embeddingKind } from "../rules/topicRules.js";
 import type {
   Tool as BedrockTool,
   ContentBlock,
@@ -2100,14 +2101,9 @@ export class AmazonBedrockProvider extends BaseProvider {
     // Normalize input to EmbedInput shape
     const embedInput = typeof input === "string" ? { text: input } : input;
 
-    const isNovaModel =
-      embeddingModelName.includes("nova") &&
-      embeddingModelName.includes("multimodal");
-    const isMultiModalModel =
-      embeddingModelName.includes("image") ||
-      embeddingModelName.includes("multimodal") ||
-      embeddingModelName === "amazon.titan-embed-image-v1" ||
-      isNovaModel;
+    // Body kinds in routing.json embeddingKinds.bedrock.
+    const { novaMultimodal: isNovaModel, multimodal: isMultiModalModel } =
+      embeddingKind("bedrock", embeddingModelName);
 
     logger.debug("Generating embedding", {
       provider: this.providerName,

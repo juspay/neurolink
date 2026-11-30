@@ -217,11 +217,13 @@ await test("CLI model choice lists drop retired gemini-1.5 entries", async () =>
 });
 
 await test("Provider health checks recommend current models, not retired gemini-1.5 ids", async () => {
-  const content = read("utils/providerHealth.ts");
+  // The health-check model lists live in discovery.json healthCheckModels.
+  const content =
+    read("utils/providerHealth.ts") + read("providers/rules/discovery.json");
   assert(
     !content.includes("GEMINI_1_5_PRO") &&
       !content.includes("GEMINI_1_5_FLASH"),
-    "providerHealth.ts getCommonModelsForProvider() must not recommend retired GEMINI_1_5_PRO/GEMINI_1_5_FLASH for GOOGLE_AI or VERTEX",
+    "providerHealth.ts and discovery.json healthCheckModels must not recommend retired GEMINI_1_5_PRO/GEMINI_1_5_FLASH for GOOGLE_AI or VERTEX",
   );
   assert(
     !content.includes("gemini-1.5-pro") &&
@@ -231,7 +233,9 @@ await test("Provider health checks recommend current models, not retired gemini-
 });
 
 await test("Provider health LiteLLM recommendations are current, not stale/retired", async () => {
-  const content = read("utils/providerHealth.ts");
+  // The LiteLLM list lives in discovery.json healthCheckModels.litellm.
+  const content =
+    read("utils/providerHealth.ts") + read("providers/rules/discovery.json");
   assert(
     !content.includes('"openai/gpt-4o-mini"'),
     "providerHealth.ts LITELLM case must not recommend stale openai/gpt-4o-mini",

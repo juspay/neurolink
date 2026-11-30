@@ -469,13 +469,19 @@ export const toNativeToolDeclaration = (name: string, tool: Tool) => ({
 // A lazy schema that throws must not take the whole request down: SageMaker and
 // Anthropic declared any function-valued schema as the empty object schema
 // before the lazy form was resolved here, so a broken one falls back to that.
+// A tool written as `tool({ parameters })` carries its schema in `parameters`
+// rather than `inputSchema`; the stream path (nativeToolFormat.ts) already reads
+// both, so generate() must too or it declares the tool with no arguments.
 function declaredInputSchema(name: string, tool: Tool): object {
   const empty = { type: "object", properties: {} };
-  if (!tool.inputSchema) {
+  const schema =
+    tool.inputSchema ??
+    (tool as { parameters?: Tool["inputSchema"] }).parameters;
+  if (!schema) {
     return empty;
   }
   try {
-    return convertZodToJsonSchema(resolveToolInputSchema(tool.inputSchema));
+    return convertZodToJsonSchema(resolveToolInputSchema(schema));
   } catch (error) {
     logger.warn(
       `[nativeGenerateLoop] input schema of tool "${name}" could not be resolved; declaring it with an empty object schema`,

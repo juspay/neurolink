@@ -2314,6 +2314,362 @@ await test("Gemini: the default model comes from gemini.json, and a small maxTok
   }
 });
 
+// ---------------------------------------------------------------------------
+// 9. Transport, discovery, routing and recovery come from their topic files.
+// ---------------------------------------------------------------------------
+
+await test("no provider hand-codes a default base URL or a Bearer header", async () => {
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (
+        entry.name.endsWith(".ts") &&
+        !full.includes(`${path.sep}rules${path.sep}`)
+      ) {
+        const text = fs.readFileSync(full, "utf8");
+        if (
+          /_DEFAULT_BASE_URL = "https?:/.test(text) ||
+          /Bearer \$\{/.test(text.replace(/^\s*(\/\/|\*).*$/gm, ""))
+        ) {
+          offenders.push(path.relative(path.join(root, "src", "lib"), full));
+        }
+      }
+    }
+  };
+  walk(path.join(root, "src", "lib", "providers"));
+  // Bearer headers built from config (configured decide and OpenAI-compatible
+  // endpoints) and the OAuth/Google-token sign-in paths stay code by design.
+  const allowed = new Set([
+    path.join("providers", "configuredDecision.ts"),
+    path.join("providers", "configuredOpenAICompat.ts"),
+    path.join("providers", "anthropic", "client.ts"),
+    path.join("providers", "googleVertex", "client.ts"),
+    path.join("providers", "nvidiaNim", "constants.ts"),
+  ]);
+  const unexpected = offenders.filter((file) => !allowed.has(file));
+  if (unexpected.length > 0) {
+    console.error("hand-coded transport:", unexpected);
+  }
+  assert(
+    unexpected.length === 0,
+    `${unexpected.length} provider file(s) hand-code a base URL or Bearer header instead of transport.json`,
+  );
+});
+
+await test("each recovery in recovery.json retries with the recorded request bytes", async () => {
+  const golden = JSON.parse(
+    fs.readFileSync(
+      path.join(here, "fixtures", "provider-recovery-requests.json"),
+      "utf8",
+    ),
+  ).requests as Record<string, string[]>;
+  const seen: string[] = [];
+  const reply = (res: http.ServerResponse, code: number, payload: unknown) => {
+    res.writeHead(code, { "content-type": "application/json" });
+    res.end(JSON.stringify(payload));
+  };
+  const server = http.createServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on("data", (part: Buffer) => parts.push(part));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(parts).toString("utf8") || "{}");
+      delete body.metadata;
+      seen.push(JSON.stringify(body));
+      const url = req.url ?? "";
+      if (url.includes("/chat/completions")) {
+        if (url.startsWith("/rf400/") && body.response_format) {
+          return reply(res, 400, {
+            error: {
+              message:
+                "The model does not support 'json_schema' response format. Supported formats: text",
+            },
+          });
+        }
+        if (url.startsWith("/nim400/") && body.chat_template) {
+          return reply(res, 400, {
+            error: {
+              message:
+                "Request field chat_template is not supported for this model",
+            },
+          });
+        }
+        const json =
+          !!body.response_format ||
+          JSON.stringify(body.messages ?? [])
+            .toLowerCase()
+            .includes("json");
+        return reply(res, 200, {
+          id: "c1",
+          object: "chat.completion",
+          created: 1,
+          model: body.model ?? "m",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: json ? '{"city":"Paris"}' : "done",
+              },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        });
+      }
+      const cfg = body.generationConfig ?? {};
+      if (
+        url.startsWith("/vx400/") &&
+        (cfg.responseSchema || cfg.responseJsonSchema)
+      ) {
+        return reply(res, 400, {
+          error: {
+            code: 400,
+            message:
+              "The specified schema produces a constraint that has too many states for serving.",
+            status: "INVALID_ARGUMENT",
+          },
+        });
+      }
+      const gemini = {
+        candidates: [
+          {
+            content: { role: "model", parts: [{ text: '{"city":"Paris"}' }] },
+            finishReason: "STOP",
+            index: 0,
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: 5,
+          candidatesTokenCount: 1,
+          totalTokenCount: 6,
+        },
+      };
+      if (/stream/i.test(url)) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify(gemini)}\n\n`);
+        return;
+      }
+      reply(res, 200, gemini);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const saved = { ...process.env };
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  const schema = z.object({ city: z.string() });
+  const mismatched: string[] = [];
+  const check = async (key: string, run: () => Promise<unknown>) => {
+    seen.length = 0;
+    await run();
+    if (JSON.stringify(seen) !== JSON.stringify(golden[key])) {
+      mismatched.push(key);
+      const want = golden[key] ?? [];
+      const at = seen.findIndex((body, i) => body !== want[i]);
+      const got = seen[at] ?? "";
+      const expected = want[at] ?? "";
+      let offset = 0;
+      while (offset < got.length && got[offset] === expected[offset]) {
+        offset++;
+      }
+      console.error(
+        `recovery fixture ${key}: ${seen.length} request(s) vs ${want.length}; request ${at} differs at byte ${offset}`,
+      );
+      console.error(
+        "  got     :",
+        got.slice(Math.max(0, offset - 60), offset + 120),
+      );
+      console.error(
+        "  recorded:",
+        expected.slice(Math.max(0, offset - 60), offset + 120),
+      );
+    }
+  };
+  try {
+    Object.assign(process.env, {
+      NVIDIA_NIM_API_KEY: "local-fixture-key",
+      NVIDIA_NIM_BASE_URL: `${base}/nim400/v1`,
+      NVIDIA_NIM_CHAT_TEMPLATE: "{{ messages }}",
+      OPENAI_COMPATIBLE_API_KEY: "local-fixture-key",
+      OPENAI_COMPATIBLE_BASE_URL: `${base}/rf400/v1`,
+      OPENAI_COMPATIBLE_MODEL: "mock-model",
+    });
+    const common = {
+      input: { text: "hi" },
+      disableTools: true,
+      disableInternalFallback: true,
+    };
+    await check("nvidia-nim:meta/llama-3.1-8b-instruct", () =>
+      nl.generate({
+        ...common,
+        provider: "nvidia-nim",
+        model: "meta/llama-3.1-8b-instruct",
+      }),
+    );
+    await check("openai-compatible:mock-model", () =>
+      nl.generate({
+        ...common,
+        provider: "openai-compatible",
+        model: "mock-model",
+        schema,
+        output: { format: "json" },
+      }),
+    );
+    for (const model of ["gemini-3.8-flash", "gemini-2.5-flash"]) {
+      await check(`vertex:${model}`, () =>
+        nl.generate({
+          ...common,
+          provider: "vertex",
+          model,
+          schema,
+          output: { format: "json" },
+          credentials: {
+            vertex: { apiKey: "express-key", baseURL: `${base}/vx400` },
+          },
+        }),
+      );
+    }
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in saved)) {
+        delete process.env[key];
+      }
+    }
+    Object.assign(process.env, saved);
+    await nl.shutdown?.();
+    server.close();
+  }
+  assert(
+    mismatched.length === 0,
+    `${mismatched.length} recovery fixture(s) sent different request bytes than the recorded ones`,
+  );
+});
+
+await test("generate() and stream() declare a tool's parameters the same way", async () => {
+  // tool({ parameters }) and a tool carrying inputSchema must reach the wire
+  // with their full schema on both paths; generate() used to send `parameters`
+  // tools as an empty object schema.
+  const bodies: Array<{
+    tools?: Array<{ function?: { name?: string; parameters?: unknown } }>;
+  }> = [];
+  const server = http.createServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on("data", (part: Buffer) => parts.push(part));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(parts).toString("utf8") || "{}");
+      bodies.push(body);
+      const base = { id: "c1", created: 1, model: body.model ?? "m" };
+      if (body.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: null }] })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`,
+        );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ...base,
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "done" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const saved = { ...process.env };
+  Object.assign(process.env, {
+    OPENAI_COMPATIBLE_API_KEY: "local-fixture-key",
+    OPENAI_COMPATIBLE_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`,
+    OPENAI_COMPATIBLE_MODEL: "mock-model",
+  });
+  const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+  const args = z.object({ a: z.number(), b: z.number() });
+  const execute = async ({ a, b }: { a: number; b: number }) => ({
+    sum: a + b,
+  });
+  // tool() returns its argument unchanged, so plain objects are exactly what
+  // the docs' tool({ parameters }) form produces; its types only name
+  // inputSchema, which is why the parameters form is written out here.
+  const styles: Record<string, unknown> = {
+    parameters: { description: "Add two numbers.", parameters: args, execute },
+    inputSchema: {
+      description: "Add two numbers.",
+      inputSchema: args,
+      execute,
+    },
+  };
+  const declared = (name: string) => {
+    const found = bodies[0]?.tools?.find((t) => t.function?.name === name);
+    return JSON.stringify(found?.function?.parameters ?? null);
+  };
+  const problems: string[] = [];
+  try {
+    for (const [style, addTool] of Object.entries(styles)) {
+      const opts = {
+        provider: "openai-compatible",
+        model: "mock-model",
+        input: { text: "add 2 and 3" },
+        tools: { add: addTool },
+        disableInternalFallback: true,
+        maxSteps: 1,
+      } as Parameters<typeof nl.generate>[0];
+      bodies.length = 0;
+      await nl.generate(opts);
+      const onGenerate = declared("add");
+      bodies.length = 0;
+      const streamed = await nl.stream(opts as Parameters<typeof nl.stream>[0]);
+      for await (const _ of streamed.stream) {
+        // drain
+      }
+      const onStream = declared("add");
+      const props =
+        (
+          JSON.parse(onGenerate) as {
+            properties?: Record<string, unknown>;
+          } | null
+        )?.properties ?? {};
+      if (!("a" in props) || !("b" in props)) {
+        problems.push(`${style}: generate() declared no a/b`);
+      }
+      if (onGenerate !== onStream) {
+        problems.push(
+          `${style}: generate() and stream() declared different schemas`,
+        );
+      }
+    }
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in saved)) {
+        delete process.env[key];
+      }
+    }
+    Object.assign(process.env, saved);
+    await nl.shutdown?.();
+    server.close();
+  }
+  if (problems.length > 0) {
+    console.error("tool schema problems:", problems);
+  }
+  assert(
+    problems.length === 0,
+    `${problems.length} tool-schema mismatch(es) between generate() and stream()`,
+  );
+});
+
 h1.close();
 h2.close();
 await runSuite();

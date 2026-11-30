@@ -1,0 +1,21 @@
+{
+  "_note": "Request bodies recorded from release 8c877d187 for each recovery in recovery.json: the rejected request, then the retry. The provider-rules suite replays the same calls and requires these bytes.",
+  "requests": {
+    "nvidia-nim:meta/llama-3.1-8b-instruct": [
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"chat_template\":\"{{ messages }}\"}",
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+    ],
+    "openai-compatible:mock-model": [
+      "{\"model\":\"mock-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Output ONLY valid JSON. No markdown, text, or decorations—ever.\\n\\nFORBIDDEN: markdown code blocks, text before/after JSON, explanations, preambles, summaries, conversational text about tools.\\n\\nREQUIRED: response starts with { and ends with }, valid JSON only, no additional characters.\\n\\nIF YOU CALLED TOOLS: Incorporate data directly into the JSON structure. Do NOT explain what you did.\\n\\nWRONG: ```json\\n{\\\"field\\\": \\\"value\\\"}\\n```\\nWRONG: Based on the data, here's the result: {\\\"field\\\": \\\"value\\\"}\\nCORRECT: {\\\"field\\\": \\\"value\\\"}\\n\\nYour entire response = raw JSON object. Nothing else.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"response\",\"schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false},\"strict\":true}}}",
+      "{\"model\":\"mock-model\",\"messages\":[{\"role\":\"system\",\"content\":\"Output ONLY valid JSON. No markdown, text, or decorations—ever.\\n\\nFORBIDDEN: markdown code blocks, text before/after JSON, explanations, preambles, summaries, conversational text about tools.\\n\\nREQUIRED: response starts with { and ends with }, valid JSON only, no additional characters.\\n\\nIF YOU CALLED TOOLS: Incorporate data directly into the JSON structure. Do NOT explain what you did.\\n\\nWRONG: ```json\\n{\\\"field\\\": \\\"value\\\"}\\n```\\nWRONG: Based on the data, here's the result: {\\\"field\\\": \\\"value\\\"}\\nCORRECT: {\\\"field\\\": \\\"value\\\"}\\n\\nYour entire response = raw JSON object. Nothing else.\\n\\nWhen you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"city\\\"],\\\"additionalProperties\\\":false}\"},{\"role\":\"user\",\"content\":\"hi\"}]}"
+    ],
+    "vertex:gemini-3.8-flash": [
+      "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"generationConfig\":{\"temperature\":1,\"maxOutputTokens\":32768,\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"city\":{\"type\":\"STRING\"}},\"required\":[\"city\"]}}}",
+      "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"generationConfig\":{\"temperature\":1,\"maxOutputTokens\":32768,\"responseMimeType\":\"application/json\"}}"
+    ],
+    "vertex:gemini-2.5-flash": [
+      "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"generationConfig\":{\"temperature\":1,\"responseMimeType\":\"application/json\",\"responseSchema\":{\"type\":\"OBJECT\",\"properties\":{\"city\":{\"type\":\"STRING\"}},\"required\":[\"city\"]}}}",
+      "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"generationConfig\":{\"temperature\":1,\"responseMimeType\":\"application/json\"}}"
+    ]
+  }
+}
