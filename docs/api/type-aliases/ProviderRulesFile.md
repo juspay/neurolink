@@ -190,7 +190,15 @@ Which tool names this wire accepts, and how others are rewritten.
 
 > `optional` **modelFamilies?**: `Record`\<`string`, `string`[]\>
 
-Named model-id families: case-insensitive regex sources, any match counts.
+Named model-id families: regex sources, any match counts; case-insensitive unless listed in `caseSensitiveFamilies`.
+
+---
+
+### caseSensitiveFamilies?
+
+> `optional` **caseSensitiveFamilies?**: `string`[]
+
+`modelFamilies` names whose patterns match case-sensitively.
 
 ---
 
@@ -287,6 +295,30 @@ Named lists of exact model ids.
 > `optional` **modelListNotes?**: `Record`\<`string`, `string`\>
 
 Why each model list holds the models it does.
+
+---
+
+### outputTokenCeilings?
+
+> `optional` **outputTokenCeilings?**: `object`
+
+The largest max_tokens per model: the first matching rule wins, else `default`.
+
+#### rules
+
+> **rules**: [`ProviderModelRule`](ProviderModelRule.md)\<\{ `value`: `number`; \}\>[]
+
+#### default
+
+> **default**: `number`
+
+---
+
+### outputTokenCeilingNotes?
+
+> `optional` **outputTokenCeilingNotes?**: `Record`\<`string`, `string`\>
+
+Why the output token ceilings are what they are, by key.
 
 ---
 

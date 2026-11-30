@@ -945,6 +945,49 @@ await test("the Claude thinking-budget clamps read anthropic.json thinkingLimits
   );
 });
 
+await test("shared code asks model-families.json instead of testing model names", async () => {
+  // A hand-written test of a model id against a vendor or family name in
+  // these shared files is the pattern this suite exists to stop: the
+  // question belongs in a modelFamilies entry, read through inModelFamily.
+  const nameTest =
+    /(?:startsWith|includes)\(\s*["'](?:claude|gemini|gpt)[^"']*["']\s*\)|\/\^?(?:claude|gemini|gpt)[^/\n]*\/i?\.test\(|(?:opus|sonnet|haiku)\/\.test\(|\.includes\(\s*["'](?:opus|sonnet|haiku)["']\s*\)/;
+  const files = [
+    "src/lib/core/modules/structuredOutputPolicy.ts",
+    "src/lib/utils/modelDetection.ts",
+    "src/lib/utils/pricing.ts",
+    "src/lib/utils/imageProcessor.ts",
+    "src/lib/utils/tokenLimits.ts",
+    "src/lib/adapters/audioFormatSupport.ts",
+    "src/lib/adapters/videoFormatSupport.ts",
+    "src/lib/adapters/providerImageAdapter.ts",
+    "src/lib/config/modelSpecificPrompts.ts",
+  ];
+  const offenders = files.filter((file) =>
+    nameTest.test(
+      fs
+        .readFileSync(path.join(root, file), "utf8")
+        .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ""),
+    ),
+  );
+  assert(
+    offenders.length === 0,
+    `model-name tests belong in model-families.json; found in: ${offenders.join(", ")}`,
+  );
+  const families = getProviderRules("model-families");
+  const unknown = (families.caseSensitiveFamilies ?? []).filter(
+    (name) => !families.modelFamilies?.[name],
+  );
+  assert(
+    unknown.length === 0,
+    `caseSensitiveFamilies names a family modelFamilies lacks: ${unknown.join(", ")}`,
+  );
+  const ceilings = getProviderRules("anthropic").outputTokenCeilings;
+  assert(
+    (ceilings?.rules.length ?? 0) > 0 && (ceilings?.default ?? 0) > 0,
+    "anthropic.json has no outputTokenCeilings rules",
+  );
+});
+
 await test("Ollama's default and fallback models come from ollama.json", async () => {
   const fallback = getProviderRules("ollama").fallbackModel;
   assert(

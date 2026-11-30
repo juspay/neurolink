@@ -6,6 +6,7 @@
 import { basename } from "path";
 import { SUPPORTED_INPUT_IMAGE_MIME_TYPES } from "../adapters/imageFormatSupport.js";
 import { logger } from "./logger.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import {
   redactPathFromMessage,
   redactUrlForError,
@@ -614,10 +615,10 @@ export class ImageProcessor {
   ): { mimeType?: string; mediaType?: string; data: string } {
     try {
       // Route based on model type
-      if (model.includes("gemini")) {
+      if (inModelFamily("geminiImageFormat", model)) {
         // Use Google AI format for Gemini models
         return ImageProcessor.processImageForGoogle(image);
-      } else if (model.includes("claude")) {
+      } else if (inModelFamily("claudeImageFormat", model)) {
         // Use Anthropic format for Claude models
         return ImageProcessor.processImageForAnthropic(image);
       } else {

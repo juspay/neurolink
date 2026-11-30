@@ -126,8 +126,10 @@ export type ProviderRulesFile = {
   toolChoices?: Record<string, ProviderToolChoiceMap>;
   /** Which tool names this wire accepts, and how others are rewritten. */
   toolNames?: ProviderToolNameRules;
-  /** Named model-id families: case-insensitive regex sources, any match counts. */
+  /** Named model-id families: regex sources, any match counts; case-insensitive unless listed in `caseSensitiveFamilies`. */
   modelFamilies?: Record<string, string[]>;
+  /** `modelFamilies` names whose patterns match case-sensitively. */
+  caseSensitiveFamilies?: string[];
   /** Why each model family holds the models it does. */
   modelFamilyNotes?: Record<string, string>;
   /** Images per request, by provider; an object gives a limit per model family. */
@@ -153,6 +155,13 @@ export type ProviderRulesFile = {
   modelLists?: Record<string, string[]>;
   /** Why each model list holds the models it does. */
   modelListNotes?: Record<string, string>;
+  /** The largest max_tokens per model: the first matching rule wins, else `default`. */
+  outputTokenCeilings?: {
+    rules: ProviderModelRule<{ value: number }>[];
+    default: number;
+  };
+  /** Why the output token ceilings are what they are, by key. */
+  outputTokenCeilingNotes?: Record<string, string>;
   /** Thinking (reasoning) defaults and per-model budgets. */
   reasoning?: ProviderReasoningRules;
   /** Why the reasoning values are what they are, by key. */

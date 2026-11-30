@@ -8,7 +8,10 @@ import { ImageProcessor } from "../utils/imageProcessor.js";
 import { logger } from "../utils/logger.js";
 import { resolveManifestEntryStrict } from "../models/manifestRegistry.js";
 import { getCatalogJsonEntries } from "../providers/catalog/loader.js";
-import { getModelFamilyPatterns } from "../providers/rules/modelFamilies.js";
+import {
+  getModelFamilyPatterns,
+  inModelFamily,
+} from "../providers/rules/modelFamilies.js";
 import { getProviderRules } from "../providers/rules/registry.js";
 
 /**
@@ -166,12 +169,15 @@ export class ProviderImageAdapter {
     // Determine the limit based on provider
     if (normalizedProvider === "vertex") {
       // Vertex has model-specific limits; with no model, its default applies
-      if (model?.includes("claude")) {
+      if (model !== undefined && inModelFamily("claudeImageFormat", model)) {
         limit =
           VERTEX_IMAGE_LIMITS.claude ??
           VERTEX_IMAGE_LIMITS.default ??
           DEFAULT_IMAGE_LIMIT;
-      } else if (model?.includes("gemini")) {
+      } else if (
+        model !== undefined &&
+        inModelFamily("geminiImageFormat", model)
+      ) {
         limit =
           VERTEX_IMAGE_LIMITS.gemini ??
           VERTEX_IMAGE_LIMITS.default ??

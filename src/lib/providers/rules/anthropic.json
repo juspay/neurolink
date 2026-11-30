@@ -3,6 +3,26 @@
   "id": "anthropic",
   "defaultModel": "claude-sonnet-5-5",
   "defaultModelNote": "The model used when neither the call nor ANTHROPIC_MODEL names one: the latest Sonnet (claude-sonnet-5-5, listed by GET /v1/models on 2026-11-30). It replaced claude-sonnet-4-6. Sonnet 5 rejects temperature and top_p (model-families.json samplingParamsRejected) and takes only adaptive thinking (adaptiveThinkingOnly); both rules are applied before a request is sent.",
+  "outputTokenCeilings": {
+    "rules": [
+      { "match": "opus[-_.]?4", "value": 32000 },
+      { "match": "sonnet[-_.]?4|haiku[-_.]?4", "value": 64000 },
+      {
+        "match": "(?:opus|sonnet|fable|mythos)[-_.]?5(?![0-9])",
+        "value": 128000
+      },
+      { "match": "3[-_.]?7[-_.]?sonnet", "value": 64000 },
+      { "match": "3[-_.]?5[-_.]?(?:sonnet|haiku)", "value": 8192 },
+      { "match": "claude-3-(?:opus|sonnet|haiku)|3[-_.]?opus", "value": 4096 },
+      { "match": "opus", "value": 32000 },
+      { "match": "sonnet|haiku", "value": 64000 }
+    ],
+    "default": 8192
+  },
+  "outputTokenCeilingNotes": {
+    "rules": "The largest max_tokens each Claude model accepts; the native Anthropic and Vertex Claude paths default to it and clamp to it, because the API answers 400 above it (getClaudeMaxOutputTokens). The first matching rule wins, so the order matters: Opus 4.x is 32K and Sonnet/Haiku 4.x 64K; Opus 5, Opus 5.5, Sonnet 5, Fable and Mythos are 128K (platform.claude.com models overview), where (?![0-9]) keeps dated 4.x ids such as opus-4-5-20251101 out; 3.7 Sonnet is 64K, 3.5 Sonnet and Haiku 8192, Claude 3 Opus, Sonnet and Haiku 4096; a bare family alias gets that family's modern ceiling.",
+    "default": "An id no rule matches gets a safe modern floor."
+  },
   "errors": {
     "useDefaults": false,
     "rules": [

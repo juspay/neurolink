@@ -17,6 +17,7 @@
  */
 
 import { matchesErrorSignal } from "../../providers/rules/errorSignals.js";
+import { inModelFamily } from "../../providers/rules/modelFamilies.js";
 
 /** True when the provider+model is a Gemini model (the only family with the tools↔schema conflict). */
 export function isGeminiProvider(
@@ -29,7 +30,7 @@ export function isGeminiProvider(
   if (providerName === "vertex") {
     // Vertex hosts both Gemini and Claude. Only non-Claude (Gemini) models
     // have the tools↔schema conflict.
-    return !(modelName?.startsWith("claude-") ?? false);
+    return !(modelName !== undefined && inModelFamily("claudeId", modelName));
   }
   return false;
 }

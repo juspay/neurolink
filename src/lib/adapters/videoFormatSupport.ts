@@ -46,6 +46,7 @@
  * @module adapters/videoFormatSupport
  */
 
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import type {
   MultimodalVideoEntry,
   VideoDeliveryDecision,
@@ -259,17 +260,14 @@ const VERTEX_ALIASES: ReadonlySet<string> = new Set([
 
 /**
  * Whether `model` is one `GoogleVertexProvider.isAnthropicModel` (client.ts)
- * would route to the native Anthropic Vertex SDK rather than Gemini.
- *
- * Duplicated here rather than imported: `isAnthropicModel` lives in
- * `providers/googleVertex/client.ts`, and importing a provider module from an
+ * would route to the native Anthropic Vertex SDK rather than Gemini: the
+ * `claudeRoutedOnVertex` family in model-families.json, which
+ * `audioFormatSupport.ts` reads too. Importing the provider module from an
  * adapter would put `adapters/` on the wrong side of the provider/adapter
- * dependency direction. `providerImageAdapter.ts` carries the same
- * `model.includes("claude")` check for the same reason — keep both in sync
- * if Vertex's routing predicate ever changes.
+ * dependency direction, so the predicate lives in data both can read.
  */
 function isClaudeModelId(model: string): boolean {
-  return model.toLowerCase().includes("claude");
+  return inModelFamily("claudeRoutedOnVertex", model);
 }
 
 /**
