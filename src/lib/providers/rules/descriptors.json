@@ -195,7 +195,7 @@
       "healthCheck": "env-only",
       "setupUrl": "https://aistudio.google.com/apikey",
       "timeouts": {
-        "generateMs": 30000,
+        "generateMs": 60000,
         "streamMs": 120000
       },
       "autoSelectPriority": 4,

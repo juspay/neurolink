@@ -109,7 +109,7 @@ export const DEFAULT_TIMEOUTS = {
     vertex: "60s", // Google Cloud can be slower
     anthropic: "60s", // Increased timeout for Anthropic API stability
     azure: "30s", // Azure OpenAI similar to OpenAI
-    "google-ai": "30s", // Google AI Studio is fast
+    "google-ai": "60s", // gemini-3.8-flash with tools and a schema can exceed 30s
     huggingface: "2m", // Open source models vary significantly
     ollama: "5m", // Local models need more time, especially large ones
     mistral: "45s", // Mistral AI moderate speed
