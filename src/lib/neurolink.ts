@@ -10484,7 +10484,12 @@ Current user's request: ${currentInput}`;
    * budget (the generate path windows it).
    */
   private runCoreCovers(options: GenerateOptions): boolean {
-    if (!runCoreSupports(options)) {
+    if (
+      !runCoreSupports(
+        options,
+        (name) => ProviderFactory.getDescriptor(name)?.wire,
+      )
+    ) {
       return false;
     }
     if (

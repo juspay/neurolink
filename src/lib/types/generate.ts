@@ -2167,6 +2167,12 @@ export type NativeGenerateLoopResult = {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /**
+   * Reasoning tokens summed over every step, when the vendor reports them
+   * (`completion_tokens_details.reasoning_tokens` on Chat Completions). A
+   * subset of `outputTokens`, as on the stream path; absent when zero.
+   */
+  reasoningTokens?: number;
   toolsUsed: string[];
   steps: number;
 };

@@ -43,6 +43,7 @@
       },
       "defaultModel": "gpt-4o-mini",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "models-probe",
       "setupUrl": "https://platform.openai.com/api-keys",
@@ -64,6 +65,7 @@
       },
       "defaultModel": "",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "env-only"
     },
@@ -78,6 +80,7 @@
       },
       "defaultModelFrom": "openrouter",
       "toolSupport": "model-dependent",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "env-only",
       "setupUrl": "https://openrouter.ai/keys"
@@ -164,6 +167,7 @@
       },
       "defaultModel": "gpt-4o-mini",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "env-only",
       "setupUrl": "https://portal.azure.com/",
@@ -211,6 +215,7 @@
       },
       "defaultModelFrom": "ollama",
       "toolSupport": "model-dependent",
+      "wire": "openai-chat",
       "localRuntime": true,
       "healthCheck": "models-probe",
       "setupUrl": "https://ollama.com/download",
@@ -241,6 +246,7 @@
       },
       "defaultModel": "openai/gpt-4o-mini",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "models-probe",
       "setupUrl": "https://docs.litellm.ai/docs/proxy/quick_start",
@@ -295,6 +301,7 @@
       },
       "defaultModel": "openai/gpt-oss-20b",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "env-only",
       "setupUrl": "https://build.nvidia.com/settings/api-keys",
@@ -313,6 +320,7 @@
       },
       "defaultModel": "",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": true,
       "healthCheck": "env-only",
       "setupUrl": "https://lmstudio.ai/"
@@ -328,6 +336,7 @@
       },
       "defaultModel": "",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": true,
       "healthCheck": "env-only",
       "setupUrl": "https://github.com/ggerganov/llama.cpp"
@@ -343,6 +352,7 @@
       },
       "defaultModel": "command-r-plus-08-2024",
       "toolSupport": "native",
+      "wire": "openai-chat",
       "localRuntime": false,
       "healthCheck": "env-only",
       "setupUrl": "https://dashboard.cohere.com/api-keys"
@@ -559,6 +569,7 @@
   "descriptorNotes": {
     "scope": "Identity, credentials, defaults and runtime classification of every provider that is not a catalog entry. Catalog providers get theirs from src/lib/providers/catalog/*.json. providerDescriptors.ts reads this file; the order here is the order of PROVIDER_DESCRIPTORS.",
     "apiKeyFormat": "A key into credentials.json apiKeyFormats.",
+    "wire": "openai-chat marks the providers built on the shared Chat Completions base (catalog providers get it from providerDescriptors.ts). The runCore collect path covers exactly these providers.",
     "defaultModelFrom": "Take the default model from that rules file's defaultModel, so it is written once.",
     "traitLists": "Labels the MCP provider report shows. Lists, not descriptor fields, so they can name catalog providers too. openWeights: providers that serve open-weight models; LM Studio and llama.cpp were missing from the hand-written check. noTextOutput: embedding and image providers; the report says they do not stream, without changing the inference kinds that the fallback chain and the health sweep read.",
     "hooks": "Named code hooks, as <provider>.<hook>. Shared code asks whether a descriptor lists a hook instead of comparing provider names."

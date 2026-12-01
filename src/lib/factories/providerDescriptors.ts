@@ -123,6 +123,8 @@ function buildCatalogDescriptor(
       entry,
     ) as ProviderDescriptor["credentialsKey"],
     envVars,
+    // Every catalog provider runs on the shared Chat Completions base.
+    wire: "openai-chat",
     defaultModel: entry.models.registryDefaultModel ?? entry.models.default,
     // "none" (not an invented literal — it's the union's own
     // no-tool-support member, the same one

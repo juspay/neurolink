@@ -144,3 +144,9 @@ export type RunCoreStreamDetails = {
 
 /** What `run()` takes: the same options as `stream()`. */
 export type RunOptions = StreamOptions;
+
+/**
+ * Looks up a provider's request format (its descriptor's `wire`); the runCore
+ * collect path covers the providers that answer `"openai-chat"`.
+ */
+export type RunCoreWireLookup = (provider: string) => string | undefined;

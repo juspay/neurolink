@@ -1146,6 +1146,17 @@ export const createDeferredAnalytics = () => {
   return { usagePromise, finishPromise, resolveUsage, resolveFinish };
 };
 
+/** A response's reasoning tokens, capped at its completion_tokens (never negative). */
+const includedReasoningTokens = (u: OpenAICompatUsage): number => {
+  const reasoning = Math.max(
+    0,
+    u.completion_tokens_details?.reasoning_tokens ?? 0,
+  );
+  return typeof u.completion_tokens === "number"
+    ? Math.min(reasoning, Math.max(0, u.completion_tokens))
+    : reasoning;
+};
+
 export const mergeUsage = (
   a: OpenAICompatUsage | undefined,
   b: OpenAICompatUsage | undefined,
@@ -1163,9 +1174,13 @@ export const mergeUsage = (
   const cachedTokens =
     (a.prompt_tokens_details?.cached_tokens ?? 0) +
     (b.prompt_tokens_details?.cached_tokens ?? 0);
+  // Reasoning is a subset of each response's completion_tokens, so each
+  // side is capped at its own completion count before the sum, the same
+  // per-response rule the generate path applies (doGenerate caps every
+  // response, the loop adds them). Capping only the merged total let one
+  // response's excess reasoning spill into another's output allowance.
   const reasoningTokens =
-    (a.completion_tokens_details?.reasoning_tokens ?? 0) +
-    (b.completion_tokens_details?.reasoning_tokens ?? 0);
+    includedReasoningTokens(a) + includedReasoningTokens(b);
   // A step that omits total_tokens contributes its prompt+completion sum
   // instead of 0 — otherwise one totals-reporting step next to one that
   // omits it yields a nonzero-but-partial aggregate that downstream
