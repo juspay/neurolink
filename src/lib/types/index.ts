@@ -141,3 +141,4 @@ export * from "./ollamaDiagnostics.js";
 
 // Provider rules as JSON (src/lib/providers/rules/<id>.json)
 export * from "./providerRules.js";
+export * from "./turnAttempt.js";

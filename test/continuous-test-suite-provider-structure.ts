@@ -74,6 +74,12 @@ const PROVIDER_REGISTRATION_EXCLUSIONS = new Set([
   "anthropicImageBlocks",
   "openaiChatCompletionsBase",
   "openaiChatCompletionsClient",
+  // The three modules openaiChatCompletionsBase is split into (step loop,
+  // per-step middleware adapter, structured-output recovery): free functions
+  // and no provider class, imported by the base and never registered.
+  "chatCompletionsStepLoop",
+  "chatCompletionsStepMiddleware",
+  "chatCompletionsSchemaRecovery",
   // The abstract base the decision providers (typesafe, laya, xor,
   // perplexity-decider, cloudflare-clef) extend. Like
   // openaiChatCompletionsBase, it is imported by providers and never itself

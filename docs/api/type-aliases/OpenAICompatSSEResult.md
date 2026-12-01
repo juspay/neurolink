@@ -55,3 +55,40 @@ Response id from the first stream chunk that carried one.
 > `optional` **model?**: `string`
 
 Served model from the first stream chunk that carried one.
+
+---
+
+### deliveredText?
+
+> `optional` **deliveredText?**: `string`
+
+The step's text as the caller received it, when model middleware
+forwarded something other than the provider's `text` (a redaction in
+`wrapStream`). The turn's answer is this text; the loop's own decisions
+still read the provider's `text`.
+
+---
+
+### deliveredReasoning?
+
+> `optional` **deliveredReasoning?**: `string`
+
+The step's reasoning as a generate() middleware returned it, when that
+differs from the provider's `reasoning`. An empty string is a removal.
+The next request replays this reasoning, not the provider's.
+
+---
+
+### requestBody?
+
+> `optional` **requestBody?**: `Record`\<`string`, `unknown`\>
+
+The request body the step sent, for generate() middleware; never streamed.
+
+---
+
+### responseBody?
+
+> `optional` **responseBody?**: `unknown`
+
+The JSON-wire response body, for generate() middleware; never streamed.

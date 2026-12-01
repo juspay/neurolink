@@ -941,10 +941,22 @@ export type LoopGuardPolicy = {
   thresholdRatio?: number;
   /** Fraction of the window the guard reclaims down to once it fires. */
   lowWaterRatio?: number;
-  /** Newest entries the guard must never modify. */
+  /**
+   * Newest entries the guard leaves out of its pruning and dropping stages.
+   * One exception: a tool result in this tail that alone exceeds the
+   * threshold is replaced by a preview (the planner's last stage), since the
+   * request could not fit otherwise. Every other protected entry is sent
+   * unchanged.
+   */
   protectedTailCount?: number;
   /** Observed/estimated token ratio, used to tighten both marks. */
   calibration?: number;
+  /**
+   * Cost of the note an adapter inserts where history was dropped. Reserved
+   * once the first batch is dropped, so the projection (and the estimate the
+   * adapter reports for the request it sends) includes the note.
+   */
+  elisionNoteTokens?: number;
 };
 
 /**

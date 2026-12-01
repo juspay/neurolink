@@ -45,3 +45,31 @@ Each tool execution's start time, epoch milliseconds, in execution order.
 > **finalStepText**: `string`
 
 The last step's text, which is generate()'s answer for a tool turn.
+
+---
+
+### toolErrors?
+
+> `optional` **toolErrors?**: `boolean`[]
+
+Whether each tool execution failed, in execution order. Absent reads as
+no failures.
+
+---
+
+### answerText?
+
+> `optional` **answerText?**: `string`
+
+The turn's answer when generate()'s schema recovery replaced it (a retry
+with the schema in the prompt, or a tool-free re-ask), on a turn answered
+through the stream engine for generate(). The streamed text deltas are the
+replaced attempt's; this is what generate() returns as `content`.
+
+---
+
+### answerReasoning?
+
+> `optional` **answerReasoning?**: `string`
+
+The replacing attempt's reasoning, which goes with `answerText`.

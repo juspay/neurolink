@@ -703,8 +703,12 @@ export type StreamOptions = {
   replayToolSteps?: ToolReplayMode;
 
   /**
-   * Optional callback that runs before each stream step in a multi-step generation.
-   * Only a returned `toolChoice` is honoured (for that step); `activeTools` is
+   * Optional callback that runs before each stream step whose tool list,
+   * before any model middleware runs, is not empty, in a multi-step
+   * generation. The trigger is that pre-middleware list, not the request
+   * finally sent: it still runs when a middleware then removes every tool,
+   * and it does not run for a step whose tools a middleware added. Only a
+   * returned `toolChoice` is honoured (for that step); `activeTools` is
    * accepted but ignored. See GenerateOptions.prepareStep.
    */
   prepareStep?: (options: {
@@ -868,12 +872,24 @@ export type StreamOptions = {
    * @internal Set by NeuroLink SDK — not typically used directly by consumers.
    */
   attachmentPolicy?: AttachmentPolicy;
+  /**
+   * Set to `"generate"` when generate() is answered through the stream engine
+   * (the runCore collect path), so providers that run one engine for both can
+   * keep generate()'s request wire and per-step budget.
+   *
+   * @internal Set by NeuroLink SDK — not typically used directly by consumers.
+   */
+  stepWire?: "generate";
   /** BZ-1341: Override fallback provider name (takes precedence over env/model config). */
   fallbackProvider?: string;
   /** BZ-1341: Override fallback model name (takes precedence over env/model config). */
   fallbackModel?: string;
 
-  /** Callback invoked when streaming completes successfully. */
+  /**
+   * Callback invoked once, when the whole stream completes successfully,
+   * with the turn's text, usage and finish reason. A turn that runs tools
+   * reports it once, after its last step, never once per step.
+   */
   onFinish?: OnFinishCallback;
 
   /** Callback invoked when streaming encounters an error. */
@@ -1093,6 +1109,12 @@ export type StreamResult = {
     structuredDataUsage?: {
       inputTokens: number;
       outputTokens: number;
+      /** Cached prompt tokens the re-ask read, apart from `inputTokens`. */
+      cacheReadTokens?: number;
+      /** Prompt tokens the re-ask wrote to the cache, apart from `inputTokens`. */
+      cacheCreationTokens?: number;
+      /** Reasoning tokens, a part of `outputTokens`. */
+      reasoningTokens?: number;
     };
     // Thought/reasoning metadata
     thoughtSignature?: string;

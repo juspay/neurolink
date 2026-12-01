@@ -9,6 +9,8 @@
  *   Stage 2 — drop the oldest complete tool batches, as units, when previews
  *             are not enough (or when outputs are already small enough that
  *             truncation buys nothing).
+ *   Stage 3 — preview a protected-tail tool output that alone exceeds the
+ *             threshold (otherwise the newest entries are never touched).
  *
  * What differs per provider is only the message SHAPE. So this module owns the
  * decision and adapters own the mechanics: map your history onto
@@ -109,6 +111,7 @@ export function planLoopGuardReclaim(
     lowWaterRatio = DEFAULT_LOOP_GUARD_LOW_WATER_RATIO,
     protectedTailCount = DEFAULT_LOOP_GUARD_PROTECTED_TAIL,
     calibration = 1,
+    elisionNoteTokens = 0,
   } = policy;
 
   const safeCalibration = calibration > 0 ? calibration : 1;
@@ -162,6 +165,10 @@ export function planLoopGuardReclaim(
       if (total <= lowWaterTokens) {
         break;
       }
+      if (dropped.size === 0) {
+        // The note that marks the removed history is sent too.
+        total += elisionNoteTokens;
+      }
       for (let i = batch.start; i < batch.end; i++) {
         const entry = entries[i];
         // A truncated entry now costs its preview, not its original payload.
@@ -174,8 +181,41 @@ export function planLoopGuardReclaim(
     }
   }
 
+  // Stage 3: a tool output inside the protected tail that ALONE exceeds the
+  // threshold. Nothing above can help — the stages above never touch the
+  // protected tail — so without this the request goes out over the window
+  // and fails. This is the one exception to the tail's protection, and the
+  // `protectedTailCount` contract documents it. Preview it (newest first) so the model still sees the
+  // result. Best effort: the preview reduces the request, and the turn
+  // continues only if what remains fits; this stage does not guarantee it.
+  // Smaller outputs keep the protected tail.
+  if (total > thresholdTokens) {
+    for (
+      let i = entries.length - 1;
+      i >= maxIndexExclusive && total > thresholdTokens;
+      i--
+    ) {
+      const entry = entries[i];
+      if (
+        entry.kind !== "toolResult" ||
+        entry.previewTokens === undefined ||
+        entry.tokens <= thresholdTokens
+      ) {
+        continue;
+      }
+      const saving = entry.tokens - entry.previewTokens;
+      if (saving <= 0) {
+        continue;
+      }
+      truncate.push(i);
+      total -= saving;
+    }
+  }
+
   // Truncating an entry that is being dropped anyway is wasted work.
-  const effectiveTruncate = truncate.filter((i) => !dropped.has(i));
+  const effectiveTruncate = truncate
+    .filter((i) => !dropped.has(i))
+    .sort((a, b) => a - b);
 
   return {
     fire: effectiveTruncate.length > 0 || dropped.size > 0,

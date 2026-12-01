@@ -786,6 +786,8 @@ for (const mode of ["generate", "stream"] as const) {
     assert.ok(address && typeof address === "object");
     const sdk = new NeuroLink();
     let calls = 0;
+    const record = emptyRecord();
+    const finishes: LifecycleFinishPayload[] = [];
     try {
       const options = {
         input: { text: "call lookup" },
@@ -810,7 +812,10 @@ for (const mode of ["generate", "stream"] as const) {
             },
           }),
         },
-        middleware: middlewareOptions(emptyRecord()),
+        middleware: middlewareOptions(record),
+        onFinish: (payload: LifecycleFinishPayload) => {
+          finishes.push(payload);
+        },
       };
       const result =
         mode === "generate"
@@ -829,6 +834,50 @@ for (const mode of ["generate", "stream"] as const) {
         "tool result not sent back",
       );
       assert.equal(content, "answer 42", "final tool answer lost");
+      // The middleware chain runs once per step on both paths: two steps,
+      // two transformParams calls and two wraps of the matching kind.
+      assert.deepEqual(
+        record.transformParamsCalls,
+        [mode, mode],
+        "transformParams did not run once per step",
+      );
+      assert.equal(
+        mode === "generate" ? record.wrapGenerateCalls : record.wrapStreamCalls,
+        2,
+        "the middleware did not wrap each step",
+      );
+      if (mode === "generate") {
+        // generate() reports each step, as it always has.
+        assert.equal(finishes.length, 2, "onFinish did not fire once per step");
+        // The tool-call step reports its own payload, not the answer's.
+        assert.equal(
+          finishes[0]?.text,
+          "",
+          "the tool step's onFinish carried text",
+        );
+        assert.equal(
+          finishes[0]?.finishReason,
+          "tool-calls",
+          "the tool step's onFinish did not report tool-calls",
+        );
+        assert.equal(
+          finishes[1]?.text,
+          "answer 42",
+          "the answer step's onFinish carried the wrong text",
+        );
+      } else {
+        // stream() reports once, for the turn, as it always has.
+        assert.equal(
+          finishes.length,
+          1,
+          "stream's onFinish did not fire once for the turn",
+        );
+        assert.equal(
+          finishes[0]?.text,
+          "answer 42",
+          "stream's onFinish carried the wrong text",
+        );
+      }
     } finally {
       await sdk.shutdown();
       server.closeAllConnections();
@@ -2602,10 +2651,11 @@ await test("stream() fires onChunk/onFinish exactly once per real chunk through 
       "accumulated onChunk text did not match the real deltas",
     );
 
+    // onFinish fires once for the stream's turn; this turn is a single step.
     assert.equal(
       onFinishCalls.length,
       1,
-      "onFinish fired a different number of times than exactly once",
+      "onFinish fired a different number of times than once for a one-step turn",
     );
     assert.equal(
       onFinishCalls[0]?.text,

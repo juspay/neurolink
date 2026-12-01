@@ -52,6 +52,14 @@ Re-arm the idle timeout when any upstream wire bytes arrive.
 
 ---
 
+### stepWire?
+
+> `optional` **stepWire?**: [`StepWire`](StepWire.md)
+
+generate()'s wire and per-step budget; absent on stream().
+
+---
+
 ### options
 
 > **options**: [`StreamOptions`](StreamOptions.md)
@@ -157,17 +165,7 @@ Signals the channel that no further chunks will arrive (success or error path al
 
 ##### u
 
-###### promptTokens
-
-`number`
-
-###### completionTokens
-
-`number`
-
-###### totalTokens
-
-`number`
+[`DeferredUsage`](DeferredUsage.md)
 
 #### Returns
 
@@ -201,6 +199,27 @@ schema was requested, or when tools suppress it.
 
 ---
 
+### responseFormatSchema?
+
+> `optional` **responseFormatSchema?**: `Record`\<`string`, `unknown`\>
+
+The JSON Schema behind `responseFormat`, kept so the turn can fall back to
+spelling it into the system prompt when the vendor rejects
+`response_format` outright — the recovery generate() already applies.
+
+---
+
+### schemaResponseFormat?
+
+> `optional` **schemaResponseFormat?**: [`OpenAICompatResponseFormat`](OpenAICompatResponseFormat.md)
+
+The wire format for the caller's schema, which a step can send even when
+`responseFormat` is absent (a generate() middleware that removed every
+tool restores it). A rejection of it is recovered like one of
+`responseFormat`.
+
+---
+
 ### onModelObserved?
 
 > `optional` **onModelObserved?**: (`model`) => `void`
@@ -218,6 +237,71 @@ fallback.
 ##### model
 
 `string`
+
+#### Returns
+
+`void`
+
+---
+
+### middlewareStep?
+
+> `optional` **middlewareStep?**: [`OpenAICompatMiddlewareStep`](OpenAICompatMiddlewareStep.md)
+
+Present when model middleware is configured: each step runs through it.
+
+---
+
+### pushStepFinish?
+
+> `optional` **pushStepFinish?**: (`pushChunk`) => `void`
+
+Pushes a step's finish marker after a step that ran without middleware
+(the middleware path pushes its own), so the stream counts as committed
+once any step has finished, even one that only called tools.
+
+#### Parameters
+
+##### pushChunk
+
+(`chunk`) => `void`
+
+#### Returns
+
+`void`
+
+---
+
+### dispatchTools?
+
+> `optional` **dispatchTools?**: `boolean`
+
+False on a run that declares no tools (generate()'s tool-free schema
+re-ask): a tool call the backend returns anyway is not run, and the
+step's text is the answer. Omitted means tool calls are run.
+
+---
+
+### onReaskRolledBack?
+
+> `optional` **onReaskRolledBack?**: () => `void`
+
+Called when a tools-off re-ask is discarded and the turn goes back to the
+step before it, so state kept per step outside the loop can go back too.
+
+#### Returns
+
+`void`
+
+---
+
+### onResponseFormatDropped?
+
+> `optional` **onResponseFormatDropped?**: () => `void`
+
+Called when the vendor rejected `response_format` and the loop resent
+the step with the schema in the system prompt, so a caller that also
+falls back that way knows the loop already did.
 
 #### Returns
 

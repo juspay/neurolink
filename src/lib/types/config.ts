@@ -109,15 +109,21 @@ export type NeurolinkConstructorConfig = {
    * primary, provider B on failure". The callback receives the original
    * error unmodified and returns the next `{ provider, model }` to try, or
    * `null` to bubble the error.
+   *
+   * Not consulted once a tool of the failed attempt has started: restarting
+   * the turn would run that tool again, so such an error propagates to the
+   * caller without invoking the callback.
    */
   providerFallback?: ProviderFallbackCallback;
   /**
    * Curator P2-3: ordered list of model names to try in sequence. Sugar
    * over `providerFallback`, but with a narrower trigger: without an
-   * explicit callback the chain only advances on model-access-denied
-   * errors — other failures (network, 5xx, timeouts) bubble immediately.
-   * The current provider is preserved across the chain; only the model
-   * name changes.
+   * explicit callback the chain only advances on model-access-denied and
+   * model-not-found errors — other failures (network, 5xx, timeouts) bubble
+   * immediately. It applies to `generate()` and to `stream()` (before any
+   * content reached the caller). The current provider is preserved across
+   * the chain; only the model name changes. Like `providerFallback`, it never
+   * advances after a tool of the failed attempt started.
    */
   modelChain?: string[];
   /**
@@ -235,11 +241,11 @@ export type NeurolinkConstructorConfig = {
    */
   attachments?: AttachmentsConfig;
   /**
-   * Experimental, off by default: answer `generate()` for the
-   * `openai-compatible` provider by collecting the events of `run()` (the
-   * stream path) instead of the separate generate path. Requests that use an
-   * option the collect path does not cover yet keep today's path. The
-   * `NEUROLINK_RUN_CORE=1` environment variable turns it on as well.
+   * @deprecated No effect. The Chat Completions providers (descriptor
+   * `wire: "openai-chat"`) always answer `generate()` through their stream
+   * engine now, and every other provider keeps its own generate path; the
+   * option and the `NEUROLINK_RUN_CORE` variable are no longer read. Kept so
+   * existing callers that pass it still compile.
    */
   runCore?: boolean;
 };

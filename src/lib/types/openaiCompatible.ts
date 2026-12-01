@@ -146,6 +146,26 @@ export type OpenAICompatChatResponse = {
   system_fingerprint?: string;
 };
 
+/**
+ * A non-streaming Chat Completions body as received. Some gateways answer
+ * HTTP 200 with an error envelope, with or without `choices`, so both are
+ * optional here. Only the stream engine's JSON step reader (`readJsonStep`)
+ * checks `error` before reading `choices`; the native `doGenerate` reader
+ * reads `choices?.[0]` directly. `OpenAICompatChatResponse` keeps `choices`
+ * required for its callers.
+ */
+export type OpenAICompatChatResponseBody = Omit<
+  OpenAICompatChatResponse,
+  "choices"
+> & {
+  choices?: OpenAICompatChatChoice[];
+  error?: {
+    message?: string;
+    type?: string;
+    code?: string | number;
+  };
+};
+
 export type OpenAICompatStreamDelta = {
   role?: OpenAICompatChatRole;
   content?: string | null;
@@ -284,6 +304,23 @@ export type OpenAICompatSSEResult = {
   id?: string;
   /** Served model from the first stream chunk that carried one. */
   model?: string;
+  /**
+   * The step's text as the caller received it, when model middleware
+   * forwarded something other than the provider's `text` (a redaction in
+   * `wrapStream`). The turn's answer is this text; the loop's own decisions
+   * still read the provider's `text`.
+   */
+  deliveredText?: string;
+  /**
+   * The step's reasoning as a generate() middleware returned it, when that
+   * differs from the provider's `reasoning`. An empty string is a removal.
+   * The next request replays this reasoning, not the provider's.
+   */
+  deliveredReasoning?: string;
+  /** The request body the step sent, for generate() middleware; never streamed. */
+  requestBody?: Record<string, unknown>;
+  /** The JSON-wire response body, for generate() middleware; never streamed. */
+  responseBody?: unknown;
 };
 
 // Reasoning deltas ride alongside an always-present (empty) `content` string
@@ -309,6 +346,91 @@ export type ToolExecutionSummaryInternal = {
 
 // Arguments bundle for OpenAICompatibleProvider.runStreamLoop. Kept here per
 // the no-local-type-alias rule.
+/**
+ * How one step of the Chat Completions stream engine reaches the provider.
+ * stream() never sets it (SSE, no per-step budget). generate() answered
+ * through the engine sets it so its wire stays what generate() has always
+ * sent: JSON unless the provider opts into SSE for generate
+ * (useStreamingWireForGenerate), with the same per-step timeout and the same
+ * one-shot JSON retry when a backend rejects `stream` itself.
+ */
+export type StepWire = {
+  mode: "sse" | "json";
+  /** On a 400 that names `stream`, retry this step once on the JSON wire. */
+  fallbackToJsonOnStreamRejection?: boolean;
+  /** Per-step budget: an idle timer, plus a never-reset ceiling on SSE. */
+  stepTimeoutMs?: number;
+};
+
+/**
+ * One step's wire call, run with the prompt and sampling a middleware chose
+ * for that step. `conversation` is absent when the middleware left the prompt
+ * untouched, so the loop's own conversation is sent byte for byte.
+ */
+export type OpenAICompatStepRun = (overrides: {
+  conversation?: OpenAICompatChatMessage[];
+  options?: StreamOptions;
+  /**
+   * The response format a generate() middleware chose for this step: null
+   * when it cleared the format, omitted when it left it unchanged.
+   */
+  responseFormat?: OpenAICompatResponseFormat | null;
+  /**
+   * The tools a generate() middleware declared for this step: null when it
+   * removed them all, omitted when it left them unchanged.
+   */
+  tools?: OpenAICompatChatTool[] | null;
+  /**
+   * The tool choice a generate() middleware set for this step: null when it
+   * cleared the choice, omitted when it left it unchanged.
+   */
+  toolChoice?: OpenAICompatToolChoiceWire | null;
+  /**
+   * The abort signal a generate() middleware handed the step's model call,
+   * composed with the turn's own: either one cancels the request.
+   */
+  abortSignal?: AbortSignal;
+  /**
+   * generate() only: the per-request budget a middleware set through
+   * `providerOptions.neurolink.timeoutMs`, replacing the step's own.
+   */
+  stepTimeoutMs?: number;
+  pushChunk: (chunk: OpenAICompatStreamChunk) => void;
+}) => Promise<OpenAICompatSSEResult>;
+
+/**
+ * A middleware's rewrite of one step's prompt, kept for a recovery request:
+ * the conversation it sent, and where the loop's own conversation stood then
+ * (the step's tool exchange is appended from there). Undefined when the
+ * prompt went out unchanged.
+ */
+export type OpenAICompatStepRewrite =
+  | {
+      conversation: Array<Record<string, unknown>>;
+      tail: { loop: Array<Record<string, unknown>>; from: number };
+    }
+  | undefined;
+
+/**
+ * Runs one step of the stream loop through the caller's model middleware
+ * (transformParams, wrapStream, and the built-ins such as lifecycle and
+ * analytics), the way generate() applies them once per step. The step's
+ * deltas reach the turn through `pushChunk` after the middleware saw them.
+ */
+export type OpenAICompatMiddlewareStep = (step: {
+  conversation: OpenAICompatChatMessage[];
+  /** The tools this step's request declares, including any hydrated mid-turn. */
+  tools: OpenAICompatChatTool[] | undefined;
+  /** Wire tool name → registry name, including tools hydrated mid-turn. */
+  toolNameFromWire: Map<string, string> | undefined;
+  pushChunk: (chunk: OpenAICompatStreamChunk) => void;
+  run: OpenAICompatStepRun;
+  /** The response format this step sends, before any middleware. */
+  responseFormat?: OpenAICompatResponseFormat;
+  /** The tool choice this step sends, before any middleware. */
+  toolChoice?: OpenAICompatToolChoiceWire;
+}) => Promise<OpenAICompatSSEResult>;
+
 export type StreamLoopArgs = {
   maxSteps: number;
   modelId: string;
@@ -317,6 +439,8 @@ export type StreamLoopArgs = {
   abortSignal: AbortSignal | undefined;
   /** Re-arm the idle timeout when any upstream wire bytes arrive. */
   onStreamActivity?: () => void;
+  /** generate()'s wire and per-step budget; absent on stream(). */
+  stepWire?: StepWire;
   options: StreamOptions;
   conversation: OpenAICompatChatMessage[];
   openAITools: OpenAICompatChatTool[] | undefined;
@@ -338,11 +462,7 @@ export type StreamLoopArgs = {
   pushChunk: (chunk: OpenAICompatStreamChunk) => void;
   /** Signals the channel that no further chunks will arrive (success or error path alike). */
   closeChannel: () => void;
-  resolveUsage: (u: {
-    promptTokens: number;
-    completionTokens: number;
-    totalTokens: number;
-  }) => void;
+  resolveUsage: (u: DeferredUsage) => void;
   resolveFinish: (reason: string) => void;
   /**
    * `response_format` for this turn's requests, computed once up front from
@@ -350,6 +470,19 @@ export type StreamLoopArgs = {
    * schema was requested, or when tools suppress it.
    */
   responseFormat?: OpenAICompatResponseFormat;
+  /**
+   * The JSON Schema behind `responseFormat`, kept so the turn can fall back to
+   * spelling it into the system prompt when the vendor rejects
+   * `response_format` outright — the recovery generate() already applies.
+   */
+  responseFormatSchema?: Record<string, unknown>;
+  /**
+   * The wire format for the caller's schema, which a step can send even when
+   * `responseFormat` is absent (a generate() middleware that removed every
+   * tool restores it). A rejection of it is recovered like one of
+   * `responseFormat`.
+   */
+  schemaResponseFormat?: OpenAICompatResponseFormat;
   /**
    * Fired once per step that echoes a `model` field on the wire (SSE
    * `chunk.model`, captured by `parseSSEStream` into `OpenAICompatSSEResult.model`).
@@ -360,6 +493,54 @@ export type StreamLoopArgs = {
    * fallback.
    */
   onModelObserved?: (model: string) => void;
+  /** Present when model middleware is configured: each step runs through it. */
+  middlewareStep?: OpenAICompatMiddlewareStep;
+  /**
+   * Pushes a step's finish marker after a step that ran without middleware
+   * (the middleware path pushes its own), so the stream counts as committed
+   * once any step has finished, even one that only called tools.
+   */
+  pushStepFinish?: (
+    pushChunk: (chunk: OpenAICompatStreamChunk) => void,
+  ) => void;
+  /**
+   * False on a run that declares no tools (generate()'s tool-free schema
+   * re-ask): a tool call the backend returns anyway is not run, and the
+   * step's text is the answer. Omitted means tool calls are run.
+   */
+  dispatchTools?: boolean;
+  /**
+   * Called when a tools-off re-ask is discarded and the turn goes back to the
+   * step before it, so state kept per step outside the loop can go back too.
+   */
+  onReaskRolledBack?: () => void;
+  /**
+   * Called when the vendor rejected `response_format` and the loop resent
+   * the step with the schema in the system prompt, so a caller that also
+   * falls back that way knows the loop already did.
+   */
+  onResponseFormatDropped?: () => void;
+};
+
+/**
+ * One more run of the Chat Completions stream engine's loop after the caller's
+ * stream drained (generate()'s schema recovery), with the tokens it spent.
+ */
+export type GenerateWireRerun = {
+  finishReason: string;
+  steps: number;
+  finalStepText: string;
+  /** The rerun's reasoning, which goes with its answer when it replaces one. */
+  reasoning?: string;
+  responseFormatDropped: boolean;
+  /** Whether the turn's last request carried a `response_format`. */
+  schemaFormatSent?: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  /** Cached prompt tokens, apart from `inputTokens`. */
+  cacheReadTokens?: number;
+  /** Reasoning tokens, a part of `outputTokens`. */
+  reasoningTokens?: number;
 };
 
 export type OpenAICompatBuildBodyArgs = {

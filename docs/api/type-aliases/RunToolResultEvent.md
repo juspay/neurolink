@@ -49,3 +49,13 @@ How long the tool ran, when the provider path measured it.
 > `optional` **startedAt?**: `number`
 
 When the tool started, epoch milliseconds, when the provider path recorded it.
+
+---
+
+### isError?
+
+> `optional` **isError?**: `boolean`
+
+Set when the call did not run to a result: an unregistered tool, input
+the tool's schema rejected, or a tool that threw. `output` then carries
+the error the model was shown.

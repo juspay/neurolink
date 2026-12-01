@@ -73,10 +73,14 @@ import {
   extractRetryAfterMsFromError,
 } from "../utils/providerRetry.js";
 import {
+  isStreamStepFinishChunk,
+  carryTurnCommitted,
   getLifecycleMiddlewareConfig,
   hasLifecycleErrorFired,
   markLifecycleErrorFired,
+  markTurnCommitted,
 } from "../utils/lifecycleCallbacks.js";
+import { canRestartTurn, runTurnAttempt } from "../utils/turnAttempt.js";
 import { resolveLifecycleTimeoutMs } from "../utils/lifecycleTimeout.js";
 import { logger } from "../utils/logger.js";
 import { interleaveTTSStream } from "../utils/ttsStream.js";
@@ -545,9 +549,10 @@ export abstract class BaseProvider implements AIProvider {
           timestamp: Date.now(),
         });
 
-        const realStreamResult = await this.executeStream(
-          options,
-          analysisSchema,
+        // Its own attempt, bound to the result: the catalog fallback while it
+        // is read must know whether a tool of this attempt ran.
+        const realStreamResult = await runTurnAttempt(() =>
+          this.executeStream(options, analysisSchema),
         );
 
         logger.info(`Real streaming succeeded`, {
@@ -573,18 +578,33 @@ export abstract class BaseProvider implements AIProvider {
           disposeComposedSignal,
         );
       } catch (realStreamError) {
+        // Neither fallback below may start the turn again once a tool of it
+        // ran: the catalog retry and the fake stream would run it twice.
+        if (!canRestartTurn(realStreamError)) {
+          await this.fireLifecycleErrorCallback(options, realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
+        }
         // Retired-model fallback runs FIRST, before any lifecycle callback has
         // fired and before a single chunk has reached the consumer: onChunk and
         // onFinish are only wired on the success path above, and onError fires
         // further down this same catch. That ordering is what makes retrying a
         // stream safe at all — nothing observable has happened yet.
-        const recovered = await this.retryStreamWithFallbackModel(
-          realStreamError,
-          options,
-          analysisSchema,
-          teardownController,
-          disposeComposedSignal,
-        );
+        let recovered: StreamResult | undefined;
+        try {
+          recovered = await this.retryStreamWithFallbackModel(
+            realStreamError,
+            options,
+            analysisSchema,
+            teardownController,
+            disposeComposedSignal,
+          );
+        } catch (candidateError) {
+          // A fallback candidate whose own tool ran ends the call: report it
+          // the way any terminal stream failure is reported (onError, then
+          // classified), and keep it committed so no outer layer restarts it.
+          await this.fireLifecycleErrorCallback(options, candidateError);
+          throw markTurnCommitted(this.handleProviderError(candidateError));
+        }
         if (recovered) {
           return recovered;
         }
@@ -614,7 +634,7 @@ export abstract class BaseProvider implements AIProvider {
           errMsg.includes("authentication")
         ) {
           await this.fireLifecycleErrorCallback(options, realStreamError);
-          throw this.handleProviderError(realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
         }
 
         logger.warn(
@@ -650,7 +670,7 @@ export abstract class BaseProvider implements AIProvider {
             `Real streaming failed for ${this.providerName}:`,
             realStreamError,
           );
-          throw this.handleProviderError(realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
         }
       }
     } catch (streamSetupError) {
@@ -732,6 +752,13 @@ export abstract class BaseProvider implements AIProvider {
       if (typeof chunk !== "object" || chunk === null) {
         return false;
       }
+      // A step-finish marker is held like any empty chunk: it reports a step
+      // to the lifecycle layer above, which has not seen it yet, so dropping
+      // it with a failed attempt delivers nothing. A tool that started in
+      // that step still blocks the retry, through canRestartTurn below.
+      if (isStreamStepFinishChunk(chunk)) {
+        return true;
+      }
       const shape = chunk as {
         content?: unknown;
         metadata?: { noOutput?: unknown };
@@ -764,6 +791,7 @@ export abstract class BaseProvider implements AIProvider {
       } catch (error) {
         if (
           committed ||
+          !canRestartTurn(error, result) ||
           !isInvalidModelError(provider.formatProviderError(error))
         ) {
           // Not retrying: release what was withheld — the sentinel included —
@@ -782,9 +810,13 @@ export abstract class BaseProvider implements AIProvider {
           );
           provider.refreshHandlersForModel(candidate);
           let retryCommitted = false;
+          let retryResult: StreamResult | undefined;
           const retryHeld: unknown[] = [];
           try {
-            const retry = await provider.executeStream(options, analysisSchema);
+            const retry = await runTurnAttempt(() =>
+              provider.executeStream(options, analysisSchema),
+            );
+            retryResult = retry;
             const retryIterator = retry.stream[Symbol.asyncIterator]();
             activeStream = retry.stream;
             activeIterator = retryIterator;
@@ -805,6 +837,8 @@ export abstract class BaseProvider implements AIProvider {
               }
               yield chunk;
             }
+            // Only markers came back: this candidate still served the stream.
+            activeResult = retry;
             while (retryHeld.length > 0) {
               yield retryHeld.shift();
             }
@@ -813,7 +847,12 @@ export abstract class BaseProvider implements AIProvider {
             // Same rule as above: once this candidate has emitted real
             // content its output is committed, and moving to another model
             // would splice two different responses together.
-            if (retryCommitted) {
+            // Nor once this candidate's own tool ran.
+            if (retryCommitted || !canRestartTurn(retryError, retryResult)) {
+              provider.refreshHandlersForModel(requestedModel);
+              while (retryHeld.length > 0) {
+                yield retryHeld.shift();
+              }
               throw retryError;
             }
           }
@@ -937,18 +976,25 @@ export abstract class BaseProvider implements AIProvider {
       );
       this.refreshHandlersForModel(candidate);
       try {
-        const result = await this.executeStream(options, analysisSchema);
+        const result = await runTurnAttempt(() =>
+          this.executeStream(options, analysisSchema),
+        );
         return this.wrapStreamWithLifecycleCallbacks(
           result,
           options,
           teardownController,
           disposeComposedSignal,
         );
-      } catch {
+      } catch (candidateError) {
         // Any failure on a candidate — stale id or otherwise — just moves to
         // the next one. Nothing is reported from here: if none succeed the
         // caller still handles the ORIGINAL error, which names the model the
-        // caller actually asked for.
+        // caller actually asked for. A candidate whose own tool ran is the
+        // exception: the next candidate would run it again.
+        if (!canRestartTurn(candidateError)) {
+          this.refreshHandlersForModel(requestedModel);
+          throw candidateError;
+        }
       }
     }
     // Restore the caller's model so a failed request does not leave this
@@ -1068,6 +1114,11 @@ export abstract class BaseProvider implements AIProvider {
       let seq = 0;
       try {
         for await (const chunk of upstreamIterable) {
+          if (isStreamStepFinishChunk(chunk)) {
+            // A commit marker: never yielded, and `onFinish` still reports
+            // once, for the turn, below.
+            continue;
+          }
           const textPart =
             chunk &&
             typeof chunk === "object" &&
@@ -1500,7 +1551,7 @@ export abstract class BaseProvider implements AIProvider {
       // lifecycle-fired WeakSet mark prevents double-fire if a wrapper
       // layer also handles this.
       await this.fireLifecycleErrorCallback(options, error);
-      throw this.handleProviderError(error);
+      throw this.classifyKeepingMark(error);
     }
   }
 
@@ -2082,9 +2133,15 @@ export abstract class BaseProvider implements AIProvider {
   ): Promise<EnhancedGenerateResult | null> {
     const requestedModel = this.modelName;
     try {
-      return await attempt();
+      return await runTurnAttempt(attempt);
     } catch (error) {
-      if (callerOwnsFallback || !isInvalidModelError(error)) {
+      // A turn whose tool step already completed is not restarted on another
+      // model: the tool would run again.
+      if (
+        callerOwnsFallback ||
+        !isInvalidModelError(error) ||
+        !canRestartTurn(error)
+      ) {
         throw error;
       }
       const candidates = options
@@ -2099,11 +2156,13 @@ export abstract class BaseProvider implements AIProvider {
         );
         this.refreshHandlersForModel(candidate);
         try {
-          return await attempt();
+          return await runTurnAttempt(attempt);
         } catch (retryError) {
-          if (!isInvalidModelError(retryError)) {
-            // Restore the caller's model: this failure is unrelated to the
-            // model id, so the instance must not be left on a fallback.
+          // A fallback attempt whose own tool step already ran is not moved
+          // on to the next candidate either: the tool would run again.
+          if (!isInvalidModelError(retryError) || !canRestartTurn(retryError)) {
+            // Restore the caller's model: the instance must not be left on a
+            // fallback after the attempt failed.
             this.refreshHandlersForModel(requestedModel);
             throw retryError;
           }
@@ -2233,7 +2292,7 @@ export abstract class BaseProvider implements AIProvider {
       } else {
         logger.error(`Generate failed for ${this.providerName}:`, error);
       }
-      throw this.handleProviderError(error);
+      throw this.classifyKeepingMark(error);
     } finally {
       if (!otelSpanState.ended) {
         otelSpan.setStatus({ code: SpanStatusCode.OK });
@@ -3586,6 +3645,15 @@ export abstract class BaseProvider implements AIProvider {
       return err;
     }
     return this.handleProviderError(err);
+  }
+
+  /**
+   * Classify a provider error for the caller, keeping the committed-turn mark
+   * it carries: `handleProviderError` returns a new error, and without the
+   * mark a layer above could start the turn again and run its tools twice.
+   */
+  private classifyKeepingMark(error: unknown): unknown {
+    return carryTurnCommitted(error, this.handleProviderError(error));
   }
 
   protected handleProviderError(error: unknown): Error {
