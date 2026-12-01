@@ -409,7 +409,10 @@ How stored tool steps are replayed into the prompt. See GenerateOptions.replayTo
 
 > `optional` **prepareStep?**: (`options`) => `PromiseLike`\<\{ `model?`: [`LanguageModel`](LanguageModel.md); `toolChoice?`: [`ToolChoice`](ToolChoice.md)\<`Record`\<`string`, [`Tool`](Tool.md)\>\>; `experimental_activeTools?`: `string`[]; \} \| `undefined`\>
 
-Optional callback that runs before each step in a multi-step generation.
+Optional callback that runs before each step that declares tools before
+model middleware runs, in a multi-step generation; a step with no
+declared tools does not consult it, and one whose tools a middleware
+then removes still has.
 Only a returned `toolChoice` is honoured (for that step); `model` and
 `experimental_activeTools` are accepted but ignored. See
 GenerateOptions.prepareStep.

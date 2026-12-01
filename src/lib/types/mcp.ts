@@ -658,6 +658,9 @@ export type ExternalToolExecutionOptions = {
    * and sends `notifications/cancelled` to the server.
    */
   signal?: AbortSignal;
+
+  /** Called once the call is validated and about to be sent. */
+  onToolStart?: () => void;
 };
 
 /**
@@ -2502,7 +2505,17 @@ export type BatchResult<T> = {
  */
 
 export type BatchExecutor<T> = (
-  requests: Array<{ tool: string; args: unknown; serverId?: string }>,
+  requests: Array<{
+    tool: string;
+    args: unknown;
+    serverId?: string;
+    /**
+     * Runs a function in the turn-attempt context that submitted the request
+     * (the restart guard's scope, from `captureTurnAttempt()`). Other
+     * async-local values of the submitter are not restored.
+     */
+    runInContext?: <R>(fn: () => R) => R;
+  }>,
   /** Aborted when the batch times out, so a call still waiting can be withdrawn. */
   signal?: AbortSignal,
 ) => Promise<Array<{ success: boolean; result?: T; error?: Error }>>;
@@ -2733,6 +2746,7 @@ export type PendingRequest<T = unknown> = {
   tool: string;
   args: unknown;
   serverId?: string;
+  runInContext?: <R>(fn: () => R) => R;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
   addedAt: number;

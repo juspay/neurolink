@@ -12,7 +12,8 @@
     "responseFormatUnsupported": [
       "does not support[^.]{0,80}response[\\s_-]?format",
       "response[\\s_-]?format[^.]{0,60}(?:is )?not support",
-      "unsupported response[\\s_-]?format"
+      "unsupported response[\\s_-]?format",
+      "invalid json schema for response[\\s_-]?format[^.]{0,20}schema must have type ['\\\"]?object"
     ]
   },
   "errorSignalNotes": {

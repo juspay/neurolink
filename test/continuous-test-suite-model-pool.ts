@@ -1072,6 +1072,226 @@ await test("stream: falls back to member#2 when member#1's provider creation fai
   );
 });
 
+// The restart guard at the pool's handle acquisition: a member whose stream()
+// ran a tool and then rejected before returning a handle is not replaced by
+// the next member. The control rejects the same way before any tool starts and
+// must reach member#2.
+for (const toolRuns of [true, false]) {
+  await test(`stream: a member that ${toolRuns ? "ran a tool and then" : "never ran a tool and"} rejects before a handle ${toolRuns ? "is not replaced by member#2" : "falls back to member#2"}`, async () => {
+    const m1: ModelPoolMember = { provider: "mistral", model: "mistral-large" };
+    const m2 = makeProviderStub("anthropic", "from-m2");
+    const nl = new NeuroLink({
+      ...BASE_CONFIG,
+      modelPool: {
+        members: [m1, POOL_M2],
+        strategy: "priority",
+        cooldownMs: 0,
+      },
+    });
+    try {
+      let ran = 0;
+      nl.registerTool("pool_probe", {
+        name: "pool_probe",
+        description: "Counts its own runs.",
+        execute: async () => {
+          ran += 1;
+          return { ok: true };
+        },
+      });
+      const m1Provider = {
+        ...makeProviderStub("mistral", "unused").provider,
+        stream: async () => {
+          if (toolRuns) {
+            await nl.executeTool("pool_probe", {});
+          }
+          throw new Error("rate limit exceeded, please retry after 60s");
+        },
+      } as unknown as AIProvider;
+      // Acquiring the handle and draining it are told apart: the committed
+      // failure must reject the acquisition, not surface while draining.
+      let acquireError: unknown;
+      let drainError: unknown;
+      const { calls } = await withCreateProvider(
+        async (providerName) =>
+          providerName === "mistral"
+            ? m1Provider
+            : providerName === "anthropic"
+              ? m2.provider
+              : makeProviderStub("openai", "init-stub").provider,
+        async (calls) => {
+          let result: Awaited<ReturnType<NeuroLink["stream"]>> | undefined;
+          try {
+            result = await nl.stream({
+              input: { text: "ping" },
+              disableTools: true,
+            });
+          } catch (error) {
+            acquireError = error;
+          }
+          try {
+            for await (const chunk of result?.stream ?? []) {
+              void chunk;
+            }
+          } catch (error) {
+            drainError = error;
+          }
+          return { calls };
+        },
+      );
+      assertEqual(ran, toolRuns ? 1 : 0, "precondition: the probe tool's runs");
+      if (toolRuns) {
+        assert(
+          acquireError !== undefined &&
+            /rate limit exceeded/i.test(String(acquireError)),
+          "the committed failure must reject the handle acquisition with the member's own failure",
+        );
+        assert(
+          drainError === undefined,
+          "the failure surfaced while draining, not at acquisition",
+        );
+        assertEqual(m2.stream.callCount, 0, "member#2 must not be started");
+      } else {
+        assert(
+          acquireError === undefined && drainError === undefined,
+          "the control must fall back to member#2",
+        );
+        assert(m2.stream.callCount > 0, "member#2 must serve the control");
+      }
+      assert(calls.includes("mistral"), "member#1 must have been attempted");
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
+// A setup failure retried through providerFallback: a callback that names
+// only another provider takes none of the failed dispatch's fields (the
+// member's model may not exist there), so the replacement picks its own.
+await test("stream: a provider-only setup retry to another provider does not carry the failed pool member's model", async () => {
+  const member: ModelPoolMember = {
+    provider: "mistral",
+    model: "member-model",
+  };
+  const replacement = makeProviderStub("anthropic", "from-replacement");
+  const nl = new NeuroLink({
+    ...BASE_CONFIG,
+    modelPool: { members: [member], strategy: "priority", cooldownMs: 0 },
+    providerFallback: async () => ({ provider: "anthropic" }),
+  });
+  try {
+    const failing = {
+      ...makeProviderStub("mistral", "unused").provider,
+      stream: async () => {
+        throw new Error("model not found");
+      },
+    } as unknown as AIProvider;
+    const modelsFor: Record<string, Array<string | null | undefined>> = {};
+    await withCreateProvider(
+      async (providerName, model) => {
+        (modelsFor[providerName] ??= []).push(model);
+        return providerName === "mistral"
+          ? failing
+          : providerName === "anthropic"
+            ? replacement.provider
+            : makeProviderStub("openai", "init-stub").provider;
+      },
+      async () => {
+        const result = await nl.stream({
+          input: { text: "ping" },
+          model: "request-model",
+          disableTools: true,
+          disableInternalFallback: true,
+        });
+        for await (const chunk of result.stream) {
+          void chunk;
+        }
+      },
+    );
+    assert(
+      (modelsFor["mistral"] ?? []).includes("member-model"),
+      "precondition: the pool member was never dispatched",
+    );
+    assertEqual(
+      JSON.stringify(modelsFor["anthropic"]),
+      JSON.stringify([null]),
+      "the replacement provider must get its own default model, not the failed member's or the request's",
+    );
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+// A lazy stream whose first pull awaits a tool and then fails: the tool starts
+// while the facade reads the stream, so the read has to count in the attempt
+// that made it, or providerFallback is offered a turn that already ran a tool.
+for (const toolRuns of [true, false]) {
+  await test(`stream: a lazy iterator that ${toolRuns ? "runs a tool and then fails is not" : "fails with no tool is"} offered to providerFallback`, async () => {
+    let fallbackCalls = 0;
+    const nl = new NeuroLink({
+      ...BASE_CONFIG,
+      providerFallback: async () => {
+        fallbackCalls += 1;
+        return null;
+      },
+    });
+    try {
+      let ran = 0;
+      nl.registerTool("lazy_probe", {
+        name: "lazy_probe",
+        description: "Counts its own runs.",
+        execute: async () => {
+          ran += 1;
+          return { ok: true };
+        },
+      });
+      const lazy = {
+        ...makeProviderStub("mistral", "unused").provider,
+        stream: async () => ({
+          stream: {
+            [Symbol.asyncIterator]: () => ({
+              next: async () => {
+                if (toolRuns) {
+                  await nl.executeTool("lazy_probe", {});
+                }
+                throw new Error("model not found");
+              },
+            }),
+          },
+          metadata: Promise.resolve({ provider: "mistral", model: "m" }),
+        }),
+      } as unknown as AIProvider;
+      await withCreateProvider(
+        async () => lazy,
+        async () => {
+          try {
+            const result = await nl.stream({
+              input: { text: "ping" },
+              provider: "mistral",
+              model: "m",
+              disableTools: true,
+            });
+            for await (const chunk of result.stream) {
+              void chunk;
+            }
+          } catch {
+            // The failure itself is expected; what matters is below.
+          }
+        },
+      );
+      assertEqual(ran, toolRuns ? 1 : 0, "precondition: the probe's runs");
+      assertEqual(
+        fallbackCalls,
+        toolRuns ? 0 : 1,
+        toolRuns
+          ? "providerFallback was offered a turn whose tool already ran"
+          : "the control must reach providerFallback",
+      );
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
 await test("stream: context and abort errors during consumption preserve member health", async () => {
   const m1 = makeProviderStub("openai", "stream-ok");
   const m2 = makeProviderStub("anthropic", "should-not-be-used");

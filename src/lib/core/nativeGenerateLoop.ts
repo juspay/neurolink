@@ -18,6 +18,7 @@ import { observeGeneration } from "../telemetry/observation.js";
 import { StepSpans, withGeneration } from "../telemetry/withSpan.js";
 import { logger } from "../utils/logger.js";
 import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
+import { raceWithAbort } from "../utils/async/withTimeout.js";
 import type {
   FinishReason,
   GenerationRecord,
@@ -926,6 +927,103 @@ export async function runNativeGenerateLoop(
   }
 }
 
+/**
+ * One tool-free request through a provider's doGenerate: the request a
+ * one-step, tool-less runNativeGenerateLoop sends, with the same span and the
+ * same token accounting, for a follow-up that is not a tool loop (the Chat
+ * Completions stream's structured-output re-ask).
+ */
+export async function runSingleGenerateRequest(args: {
+  doGenerate: NativeGenerateLoopArgs["doGenerate"];
+  provider: string;
+  modelId: string;
+  conversation: Array<Record<string, unknown>>;
+  responseFormat?: Record<string, unknown>;
+  maxOutputTokens?: number;
+  abortSignal?: AbortSignal;
+}): Promise<{
+  text: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  /** Prompt tokens written to the cache, apart from `inputTokens`. */
+  cacheCreationTokens: number;
+  /** The reasoning part of `outputTokens`, when the provider reported one. */
+  reasoningTokens: number;
+}> {
+  const loopArgs: NativeGenerateLoopArgs = {
+    doGenerate: args.doGenerate,
+    provider: args.provider,
+    modelId: args.modelId,
+    conversation: args.conversation,
+    toolsRecord: {},
+    maxSteps: 1,
+    ...(args.maxOutputTokens ? { maxOutputTokens: args.maxOutputTokens } : {}),
+    ...(args.abortSignal ? { abortSignal: args.abortSignal } : {}),
+    runStep: (call) => call(),
+  };
+  const stepSpans = new StepSpans("generate");
+  try {
+    stepSpans.begin(1);
+    // No middleware starts work for a turn that is already cancelled.
+    args.abortSignal?.throwIfAborted();
+    // Settles when the signal fires, even if a middleware ignores it.
+    const res = await raceWithAbort(
+      stepSpans.run(() =>
+        generateObservedStep(loopArgs, {
+          prompt: args.conversation,
+          ...(args.responseFormat
+            ? { responseFormat: args.responseFormat }
+            : {}),
+          ...(args.maxOutputTokens
+            ? { maxOutputTokens: args.maxOutputTokens }
+            : {}),
+          ...(args.abortSignal ? { abortSignal: args.abortSignal } : {}),
+        }),
+      ),
+      args.abortSignal,
+    );
+    const text = asParts(res.content)
+      .filter((p) => p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text as string)
+      .join("");
+    const usage = res.usage as
+      | { inputTokens?: unknown; outputTokens?: unknown }
+      | undefined;
+    const inShaped = usage?.inputTokens as
+      | { noCache?: number; cacheRead?: number; cacheWrite?: number }
+      | undefined;
+    const outShaped = usage?.outputTokens as { reasoning?: number } | undefined;
+    // Cached prompt tokens are billed too, apart from `inputTokens`.
+    const cacheReadTokens =
+      typeof inShaped?.cacheRead === "number" ? inShaped.cacheRead : 0;
+    const cacheCreationTokens =
+      typeof inShaped?.cacheWrite === "number" ? inShaped.cacheWrite : 0;
+    return {
+      text,
+      reasoningTokens:
+        typeof outShaped?.reasoning === "number" ? outShaped.reasoning : 0,
+      cacheReadTokens,
+      cacheCreationTokens,
+      // The uncached part: noCache when reported, else the total (which
+      // includes the cached tokens, read and written) less them, so no
+      // bucket is counted twice.
+      inputTokens:
+        typeof inShaped?.noCache === "number"
+          ? inShaped.noCache
+          : Math.max(
+              0,
+              readTotal(usage?.inputTokens) -
+                cacheReadTokens -
+                cacheCreationTokens,
+            ),
+      outputTokens: readTotal(usage?.outputTokens),
+    };
+  } finally {
+    stepSpans.end();
+  }
+}
+
 async function runGenerateSteps(
   args: NativeGenerateLoopArgs,
   toolExecutionSummaries: ToolExecutionSummaryInternal[],
@@ -953,8 +1051,28 @@ async function runGenerateSteps(
   // top of a call that already produced a result, so if it fails the honest
   // answer is that result — not a thrown turn.
   let preReask:
-    | { text: string; finishReason: string; rawFinishReason?: string }
+    | {
+        text: string;
+        finishReason: string;
+        rawFinishReason?: string;
+        reasoning: string;
+      }
     | undefined;
+  // A re-ask that supplied no answer leaves the turn as it stood before it;
+  // its usage stays billed, its finish and reasoning go with it.
+  const restoreBeforeEmptyReask = (): void => {
+    if (preReask && text.trim() === "") {
+      text = preReask.text;
+      // A re-ask the provider filtered is the provider's answer to the turn:
+      // the finish survives, the text is the one it replaces.
+      // The filtered finish keeps the reasoning that came with it.
+      if (finishReason !== "content-filter") {
+        finishReason = preReask.finishReason;
+        rawFinishReason = preReask.rawFinishReason;
+        reasoning = preReask.reasoning;
+      }
+    }
+  };
   const hasTools = Boolean(args.tools && args.tools.length > 0);
   // The declarations actually sent. It is the caller's own array and grows in
   // place when a tool joins toolsRecord mid-turn (discovery loads tools into
@@ -1076,6 +1194,7 @@ async function runGenerateSteps(
       }
       throw stepError;
     }
+    const wasReask = reaskPending;
     reaskPending = false;
 
     args.observeUsage?.(res.usage);
@@ -1198,10 +1317,23 @@ async function runGenerateSteps(
       if (emptyToolCallsFinish) {
         reasked = true;
         reaskPending = true;
-        preReask = { text, finishReason, rawFinishReason };
+        preReask = { text, finishReason, rawFinishReason, reasoning };
         args.conversation.push({ role: "assistant", content: parts });
         continue;
       }
+      if (wasReask) {
+        restoreBeforeEmptyReask();
+      }
+      break;
+    }
+    // The re-ask went out with tool_choice "none": a backend that called a
+    // tool anyway does not get it run. Its text, if any, is the answer, else
+    // the turn stands as before the re-ask.
+    if (wasReask) {
+      logger.warn(
+        "toolChoice: none re-ask returned tool calls; not executing them",
+      );
+      restoreBeforeEmptyReask();
       break;
     }
 
@@ -1259,7 +1391,11 @@ async function runGenerateSteps(
           );
           toolsUsed.push(name);
         } catch (err) {
-          failure = err instanceof Error ? err.message : String(err);
+          const message = err instanceof Error ? err.message : String(err);
+          // An empty message (`throw new Error()`) is still a failure: without
+          // a text the summary would carry no `error` and the call would
+          // count as a tool that ran. Same wording as the stream engine.
+          failure = message || `Tool '${name}' failed.`;
           output = { error: failure };
         }
       }

@@ -21,48 +21,38 @@
 import {
   authHeaders,
   getContextOverflowRefitMargin,
-  recoverAction,
 } from "./rules/topicRules.js";
 import { trace } from "@opentelemetry/api";
 import type { AIProviderName } from "../constants/enums.js";
 import {
-  getAvailableInputTokens,
   getRuntimeContextWindow,
   getRuntimeOutputCeiling,
   registerRuntimeContextWindow,
 } from "../constants/contextWindows.js";
-import { guardOpenAICompatConversation } from "../context/openaiCompatLoopGuard.js";
-import {
-  estimateTokens,
-  serializeForEstimate,
-} from "../utils/tokenEstimation.js";
-import { createNativeGenerateGuard } from "../context/nativeGenerateGuard.js";
 import {
   isContextOverflowError,
   parseProviderOverflowDetails,
 } from "../context/errorDetection.js";
 import { ContextBudgetExceededError } from "../context/errors.js";
 import { BaseProvider } from "../core/baseProvider.js";
-import { DEFAULT_MAX_STEPS } from "../core/constants.js";
+import { DEFAULT_MAX_STEPS, resolveToolTimeoutMs } from "../core/constants.js";
 import { streamAnalyticsCollector } from "../core/streamAnalytics.js";
 import type { NeuroLink } from "../neurolink.js";
 import { createProxyFetch } from "../proxy/proxyFetch.js";
 import { observeGeneration } from "../telemetry/observation.js";
-import { StepSpans, withGeneration } from "../telemetry/withSpan.js";
+import { withGeneration } from "../telemetry/withSpan.js";
 import type {
-  DeferredUsage,
   LanguageModel,
-  LanguageModelV3StreamPart,
-  LanguageModelV3,
   LanguageModelV3CallOptions,
   ModelsResponse,
   OpenAICompatBuildBodyArgs,
-  OpenAICompatChatChoice,
   OpenAICompatChatMessage,
+  GenerateWireRerun,
   OpenAICompatChatRequest,
-  OpenAICompatChatResponse,
+  OpenAICompatChatResponseBody,
   OpenAICompatChatTool,
   OpenAICompatMessage,
+  OpenAICompatMiddlewareStep,
   OpenAICompatResponseFormat,
   OpenAICompatSSEResult,
   OpenAICompatStreamChunk,
@@ -72,18 +62,18 @@ import type {
   OpenAICompatV3CallToolChoice,
   OpenAICompatV3CallTools,
   Schema,
+  StepWire,
   StreamLoopArgs,
   EnhancedGenerateResult,
-  GenerateStopReason,
   TextGenerationOptions,
   ValidationSchema,
-  StepResult,
   StreamOptions,
   StreamResult,
   Tool,
   ToolExecutionSummaryInternal,
   ZodUnknownSchema,
   RunCoreStreamDetails,
+  TokenUsage,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { redactUrlCredentials } from "../utils/logSanitize.js";
@@ -99,33 +89,28 @@ import {
   getStreamLifetimeTimeout,
   mergeAbortSignals,
   monitorStreamActivity,
-  TimeoutError,
+  parseTimeout,
 } from "../utils/timeout.js";
 import { resolveRequestKind } from "../core/resolveRequestKind.js";
 import {
-  appendJsonSchemaInstruction,
-  hasNativeDoGenerate,
   parseToolInput,
   resolveStepToolChoice,
-  runNativeGenerateLoop,
-  toNativeToolDeclaration,
-  toPrepareStepRecord,
   validateToolInput,
 } from "../core/nativeGenerateLoop.js";
 import {
   resolveToolExecutionRecords,
   toolCallsFromSummaries,
 } from "../core/toolExecutionRecorder.js";
-import { RUN_CORE_STREAM_DETAILS } from "../core/runCore.js";
-import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import {
-  coerceJsonToSchema,
-  recoverScalarRoot,
-  schemaAccepts,
-} from "../utils/json/coerce.js";
+  RUN_CORE_STREAM_DETAILS,
+  collectRunEvents,
+  streamResultToRunEvents,
+} from "../core/runCore.js";
+import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import { resolveToolChoice } from "../utils/toolChoice.js";
 import { transformToolExecutions } from "../utils/transformationUtils.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
+import { guardToolExecutor } from "../core/toolExecutionGuards.js";
 import { resolveDeferredTool } from "../tools/toolDiscovery.js";
 import {
   buildAPIError,
@@ -135,10 +120,11 @@ import {
   createDeferredAnalytics,
   ensureJsonWordInBody,
   estimateWireTokens,
+  KEPT_REASONING,
   mapNeuroLinkToolChoice,
-  mergeUsage,
   messageBuilderToOpenAI,
   parseSSEStream,
+  streamFailure,
   stringifyToolOutput,
   stripTrailingSlash,
   v3ResponseFormatToOpenAI,
@@ -147,16 +133,36 @@ import {
 } from "./openaiChatCompletionsClient.js";
 import { createStreamChannel } from "../core/streamChannel.js";
 import {
-  getFinishReasonMap,
-  translateFinishReason,
-} from "./rules/finishReasons.js";
-import { getOutputBudgetFields } from "./rules/requestFields.js";
+  createStreamStepFinishChunk,
+  markTurnCommitted,
+  carryTurnCommitted,
+} from "../utils/lifecycleCallbacks.js";
 import {
-  getWireUsage,
-  readWireUsage,
-  splitIncludedCount,
-  splitIncludedPart,
-} from "./rules/wireUsage.js";
+  currentAttemptRanTool,
+  executorCountsOwnStart,
+  noteToolExecutionStarted,
+  TOOL_START_HOOK,
+} from "../utils/turnAttempt.js";
+import { getOutputBudgetFields } from "./rules/requestFields.js";
+import { readWireUsage, splitIncludedPart } from "./rules/wireUsage.js";
+import {
+  CHAT_USAGE,
+  TOOL_MESSAGE_OUTPUTS,
+  runChatCompletionsStepLoop,
+  toUnifiedFinishReason,
+} from "./chatCompletionsStepLoop.js";
+import {
+  RERUN_FAILED_USAGE,
+  PROVIDER_FORMAT_REJECTED,
+  SCHEMA_FALLBACK_SENT,
+  resolveAgainstSchema,
+  resolveGenerateWireStructuredOutput,
+  resolveStreamStructuredData,
+} from "./chatCompletionsSchemaRecovery.js";
+import { createChatCompletionsStepMiddleware } from "./chatCompletionsStepMiddleware.js";
+
+/** Fields added to a classified error for `wrapGenerate` only, by error. */
+const MIDDLEWARE_ONLY_FIELDS = new WeakMap<object, string[]>();
 
 /**
  * Safety margin (tokens) when fitting `max_tokens` to a runtime-discovered
@@ -165,162 +171,79 @@ import {
  */
 const WINDOW_FIT_MARGIN_TOKENS = getContextOverflowRefitMargin();
 
-/**
- * Abstract HTTP+SSE provider for OpenAI chat-completions-shaped endpoints.
- */
+/** Logged when generate() is answered by the stream engine. */
+const GENERATE_VIA_STREAM_ENGINE =
+  "generate() answered by the stream engine (runCore)";
 
 /**
- * Did the model's text yield an object the caller's schema accepts?
- *
- * This is the trigger for the prompt-side structured-output fallback. It asks
- * the question the ai-package's structured-output parser used to ask by
- * throwing: did the native `response_format` attempt actually produce the
- * object. A schema we cannot validate with accepts everything, so an unknown
- * schema never forces a pointless second request.
+ * Hidden key on a generate-wire stream's metadata holding the turn's tool
+ * execution records, the ones generate()'s result is built from.
+ * Read only by executeGenerateViaStreamEngine; spreads and JSON skip it.
  */
-/**
- * Thrown internally to unwind to the "keep the original answer" path when a
- * structured-output re-ask completed but did not produce the object. Never
- * escapes executeNativeGenerate.
- */
-class StructuredReformatRejected extends Error {}
-
-const yieldsSchemaValidObject = (
-  text: string,
-  schema: ValidationSchema,
-): boolean => {
-  const coerced = coerceJsonToSchema(text, schema);
-  return coerced !== null && schemaAccepts(schema, coerced.structuredData);
-};
-
-/**
- * Resolve a model answer against the requested schema, accepting the roots a
- * ValidationSchema actually allows.
- *
- * `coerceJsonToSchema` scans for a balanced object or array span, so it
- * recovers object and array roots but never a scalar one: a schema of
- * `z.string()` answered with `"sunny"` finds no span and yields null. That is
- * why `recoverScalarRoot` exists — it was already the second half of this
- * decision on the neurolink.ts generate path (`recoverStructuredData`), and
- * was simply never wired into the provider path. Without it a scalar-root
- * schema silently produces no structured output no matter how correctly the
- * model answers.
- *
- * Returns `undefined` when neither route accepts, which callers treat as "the
- * model did not produce the value".
- */
-const resolveAgainstSchema = (
-  text: string,
-  schema: ValidationSchema,
-): unknown | undefined => {
-  const coerced = coerceJsonToSchema(text, schema);
-  if (coerced !== null && schemaAccepts(schema, coerced.structuredData)) {
-    return coerced.structuredData;
-  }
-  const scalar = recoverScalarRoot(text, schema);
-  return scalar.kind === "accepted" ? scalar.value : undefined;
-};
-
-/**
- * The one place a finish reason becomes the unified spelling. Accepts the wire's
- * `finish_reason` (`tool_calls`, `content_filter`) and the unified spelling a
- * middleware's own finish part already carries (`tool-calls`, `content-filter`),
- * since both reach the stream path. Anything else, including `stop` and an
- * absent value, reads as `stop`. A wire `error` finish never gets here: the SSE
- * parser throws on it, and on a stream that ended with no terminal marker.
- */
-const CHAT_USAGE = getWireUsage("openai-chat");
-const CHAT_FINISH_REASONS = getFinishReasonMap(
-  "openai-chat",
-  "chatCompletions",
+const GENERATE_TOOL_SUMMARIES: unique symbol = Symbol(
+  "neurolink.generateWire.toolSummaries",
 );
-const toUnifiedFinishReason = (reason: string | null | undefined) =>
-  translateFinishReason(CHAT_FINISH_REASONS, reason) as
-    | "stop"
-    | "length"
-    | "tool-calls"
-    | "content-filter";
 
-// Pull one native chunk at a time and forward cancellation to its iterator.
-const chunksToV3Stream = (
-  source: AsyncIterable<OpenAICompatStreamChunk>,
-  completion: Promise<LanguageModelV3StreamPart>,
-  cancel: () => void,
-): ReadableStream<LanguageModelV3StreamPart> => {
-  const iterator = source[Symbol.asyncIterator]();
-  return new ReadableStream<LanguageModelV3StreamPart>({
-    async pull(controller) {
-      try {
-        const next = await iterator.next();
-        if (next.done) {
-          controller.enqueue(await completion);
-          controller.close();
-        } else if (next.value.reasoning) {
-          controller.enqueue({
-            type: "reasoning-delta",
-            delta: next.value.reasoning,
-          });
-        } else {
-          controller.enqueue({ type: "text-delta", delta: next.value.content });
-        }
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-    async cancel() {
-      cancel();
-      await iterator.return?.();
-    },
-  });
-};
-
-async function* v3StreamToChunks(
-  stream: ReadableStream<LanguageModelV3StreamPart>,
-  onFinish: (
-    part: Extract<LanguageModelV3StreamPart, { type: "finish" }>,
-  ) => void,
-): AsyncIterable<OpenAICompatStreamChunk> {
-  const reader = stream.getReader();
-  let done = false;
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) {
-        done = true;
-        return;
-      }
-      const part = next.value;
-      if (part.type === "text-delta") {
-        yield { content: part.delta };
-      } else if (part.type === "reasoning-delta") {
-        yield { content: "", reasoning: part.delta };
-      } else if (part.type === "finish") {
-        onFinish(part);
-      } else if (part.type === "error") {
-        throw part.error;
-      }
-    }
-  } finally {
-    try {
-      if (!done) {
-        await reader.cancel();
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  }
+/**
+ * An SSE step's aggregate in the JSON wire's response shape, so the code that
+ * reads a completion (and a generate() middleware that reads its `body`) sees
+ * one shape for both wires.
+ */
+function sseAsChatResponse(
+  sse: OpenAICompatSSEResult,
+): OpenAICompatChatResponseBody {
+  return {
+    ...(sse.id ? { id: sse.id } : {}),
+    ...(sse.model ? { model: sse.model } : {}),
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content: sse.text.length > 0 ? sse.text : null,
+          ...(sse.reasoning ? { reasoning: sse.reasoning } : {}),
+          ...(sse.toolCalls.size > 0
+            ? {
+                tool_calls: [...sse.toolCalls.values()].map((tc) => ({
+                  id: tc.id,
+                  type: "function" as const,
+                  function: { name: tc.name, arguments: tc.argsBuffered },
+                })),
+              }
+            : {}),
+        },
+        finish_reason: sse.finishReason ?? "stop",
+      },
+    ],
+    ...(sse.usage ? { usage: sse.usage } : {}),
+  };
 }
 
 /**
- * Reasoning tokens of two billed generate passes, summed, as an optional field:
- * absent when neither pass reported any.
+ * The wire sampling fields buildBody sends that StreamOptions does not
+ * declare (`seed`, `presencePenalty`, `frequencyPenalty`), read from options
+ * a caller passed them through, in V3 form.
  */
-function sumReasoningTokens(
-  a: { reasoningTokens?: number },
-  b: { reasoningTokens?: number },
-): { reasoningTokens?: number } {
-  const total = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
-  return total > 0 ? { reasoningTokens: total } : {};
+function wireExtrasOf(
+  options: StreamOptions,
+): Pick<
+  LanguageModelV3CallOptions,
+  "seed" | "presencePenalty" | "frequencyPenalty"
+> {
+  const extras = options as {
+    seed?: unknown;
+    presencePenalty?: unknown;
+    frequencyPenalty?: unknown;
+  };
+  return {
+    ...(typeof extras["seed"] === "number" ? { seed: extras["seed"] } : {}),
+    ...(typeof extras.presencePenalty === "number"
+      ? { presencePenalty: extras.presencePenalty }
+      : {}),
+    ...(typeof extras.frequencyPenalty === "number"
+      ? { frequencyPenalty: extras.frequencyPenalty }
+      : {}),
+  };
 }
 
 export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
@@ -830,7 +753,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       opts: Record<string, unknown> | undefined,
     ): number => this.getTimeout((opts ?? {}) as never);
 
-    return {
+    const model = {
       specificationVersion: "v3",
       provider: providerName,
       modelId,
@@ -970,7 +893,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
                 ]).signal
               : timeoutController?.controller.signal,
           );
-        let json: OpenAICompatChatResponse;
+        let json: OpenAICompatChatResponseBody;
         // Whether the response we end up consuming is SSE. Starts as the
         // provider's wire preference; the 400 fallback below can flip it
         // when a backend rejects `stream`/`stream_options` outright.
@@ -987,17 +910,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           });
           if (!res.ok) {
             const apiErr = await buildAPIError(url, body, res);
-            // One-shot 400 retry. The overflow corrector runs FIRST (it can
-            // re-fit max_tokens from the provider's own numbers and also
-            // self-heals the runtime window registry); its output then feeds
-            // a subclass hook that may strip a rejected field (e.g. NIM's
-            // chat_template / reasoning_budget), so a body that needs BOTH
-            // fixes gets both — a plain `??` between the two would let
-            // whichever ran first silently win and drop the other's fix. The
-            // retry runs under the SAME timeout controller as the first
-            // attempt, so the configured timeout caps the overall call —
-            // matching the streaming path, which reuses its composed signal
-            // for the retry.
+            // One-shot 400 retry. The overflow corrector runs first (it re-fits
+            // max_tokens from the provider's own numbers); its output then feeds a
+            // subclass hook that may strip a rejected field (NIM's chat_template), so a
+            // body that needs both fixes gets both. The retry runs under the SAME
+            // timeout controller, so the configured timeout caps the overall call.
             const typedErr = apiErr as Error & {
               statusCode?: number;
               responseBody?: string;
@@ -1072,36 +989,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             // line below this point (content parts, finish-reason mapping,
             // usage clamping, response metadata) is shared verbatim between
             // the two wires and cannot drift.
-            json = {
-              ...(sse.id ? { id: sse.id } : {}),
-              ...(sse.model ? { model: sse.model } : {}),
-              choices: [
-                {
-                  index: 0,
-                  message: {
-                    role: "assistant",
-                    content: sse.text.length > 0 ? sse.text : null,
-                    ...(sse.reasoning ? { reasoning: sse.reasoning } : {}),
-                    ...(sse.toolCalls.size > 0
-                      ? {
-                          tool_calls: [...sse.toolCalls.values()].map((tc) => ({
-                            id: tc.id,
-                            type: "function" as const,
-                            function: {
-                              name: tc.name,
-                              arguments: tc.argsBuffered,
-                            },
-                          })),
-                        }
-                      : {}),
-                  },
-                  finish_reason: sse.finishReason ?? "stop",
-                },
-              ],
-              ...(sse.usage ? { usage: sse.usage } : {}),
-            };
+            json = sseAsChatResponse(sse);
           } else {
-            json = (await res.json()) as OpenAICompatChatResponse;
+            json = (await res.json()) as OpenAICompatChatResponseBody;
           }
         } finally {
           timeoutController?.cleanup();
@@ -1186,6 +1076,21 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         );
       },
     };
+    // A failure of a request that asked for a JSON format is the provider's.
+    return {
+      ...model,
+      doGenerate: (...args: Parameters<typeof model.doGenerate>) =>
+        model.doGenerate(...args).catch((error: unknown) => {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            args[0].responseFormat?.type === "json"
+          ) {
+            PROVIDER_FORMAT_REJECTED.add(error);
+          }
+          throw error;
+        }),
+    };
   }
 
   /**
@@ -1194,22 +1099,15 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
    * telemetry, abort handling all inline.
    */
   /**
-   * Native non-streaming generate.
+   * generate(): this base's stream engine, collected.
    *
-   * Drives the SAME `doGenerate` the ai loop drove — `buildDelegatingModel`'s,
-   * reached through `getAISDKModel()` — and supplies only the multi-step tool
-   * iteration around it. That matters: `doGenerate` is where the JSON-versus-SSE
-   * wire choice lives (`useStreamingWireForGenerate()`, false by default), along
-   * with the 400 retry, the context-overflow refit and the invalid-model
-   * fallback. An earlier attempt ran generate through the STREAMING loop
-   * instead and silently began sending `stream: true` on a path that had always
-   * sent plain JSON; ten providers returned empty content against a
-   * non-streaming body and a stream-rejecting backend failed outright. Loop
-   * around doGenerate, never around streamOneStep.
-   *
-   * Tool turns are appended in the message-builder shape, which
-   * `messageBuilderToOpenAI` already round-trips: an assistant message carrying
-   * `tool-call` parts, then one `tool` message of `tool-result` parts.
+   * The engine runs on generate()'s own wire (`stepWire: "generate"`):
+   * non-streaming requests unless a provider opts into SSE
+   * (`useStreamingWireForGenerate()`), generate()'s per-step budget, its
+   * middleware through `wrapGenerate`, and its schema recovery. Everything
+   * around the engine (the NeuroLink pipeline, the invalid-model fallback,
+   * the turn budget) is composed here, as the native generate loop this
+   * replaced had it, so a caller gets the same result.
    */
   override async generate(
     optionsOrPrompt: TextGenerationOptions | string,
@@ -1228,904 +1126,192 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     const callerOwnsFallback =
       "disableInternalFallback" in options &&
       options.disableInternalFallback === true;
-    // The native loop bypasses BaseProvider.executeGeneration, so the turn
+    // This override bypasses BaseProvider.executeGeneration, so the turn
     // budget has to be composed here or it stops existing for this provider.
     return this.runGenerateWithModelFallback(
       () =>
         this.withTurnTimeout(
           { ...options, tools: mergedTools },
           this.getDescriptorGenerateMs(),
-          (timedOptions) => this.executeNativeGenerate(timedOptions),
+          (timedOptions) =>
+            this.executeGenerateViaStreamEngine(
+              timedOptions,
+              options.abortSignal,
+            ),
         ),
       callerOwnsFallback,
       options,
     );
   }
 
-  private async executeNativeGenerate(
+  /**
+   * generate() answered by collecting this base's stream engine. Its events
+   * are collected into the result the native generate loop built, from the
+   * same tool records, and closed out through finalizeNativeGenerate.
+   */
+  private async executeGenerateViaStreamEngine(
     options: TextGenerationOptions,
+    callerAbortSignal?: AbortSignal,
   ): Promise<EnhancedGenerateResult> {
     const startTime = Date.now();
+    logger.debug(`[${this.providerName}] ${GENERATE_VIA_STREAM_ENGINE}`, {
+      provider: this.providerName,
+    });
+    // The resolved model id generate() has always reported, not the dated
+    // one a server may echo.
     const modelId = await this.resolveModelName();
-    // Middleware must wrap the model here. The native loop bypasses
-    // BaseProvider.executeGeneration, and with it the only place middleware was
-    // ever applied — a probe showed a caller's wrapGenerate running zero times
-    // on every native provider while their onFinish still fired, because
-    // onFinish had been special-cased and nothing else had.
-    const model = await this.getAISDKModelWithMiddleware(options);
-    // Runtime guard rather than an assertion: `LanguageModel` is a union that
-    // includes a bare string id, and a double assertion through unknown is
-    // banned by Critical Rule 14.
-    if (!hasNativeDoGenerate(model)) {
-      throw this.handleProviderError(
-        new Error(`${this.providerName}: model handle exposes no doGenerate()`),
-      );
-    }
-    const doGenerate = model.doGenerate.bind(model);
-
-    const shouldUseTools = !options.disableTools && this.supportsTools();
-    // `options.tools` arrives from BaseProvider's merge (getToolsForStream)
-    // already event-wrapped, recorder-wrapped and discovery-partitioned. It
-    // must be used AS IS: copying it would drop the discovery record's null
-    // prototype and non-enumerable resolver, and tools search_tools hydrates
-    // later land only in the original object.
-    const toolsRecord = shouldUseTools
-      ? (options.tools as Record<string, Tool>) || (await this.getAllTools())
-      : {};
-
-    // v3 tool shape — the same one doGenerate already converts internally.
-    const v3Tools = shouldUseTools
-      ? Object.entries(toolsRecord).map(([name, t]) =>
-          toNativeToolDeclaration(name, t),
-        )
-      : undefined;
-    const hasTools = !!v3Tools && v3Tools.length > 0;
-
-    // Structured output rides response_format, which is what Output.object did
-    // on the ai path. Suppressed where the provider says the combination with
-    // tools is rejected.
-    const schemaJson = options.schema
-      ? (convertZodToJsonSchema(options.schema as ZodUnknownSchema) as Record<
-          string,
-          unknown
-        >)
-      : undefined;
-    // Suppression is the DEFAULT (see suppressResponseFormatWithTools) and
-    // tools ride along on virtually every turn, so for a `generate({ schema })`
-    // call this is the ORDINARY path, not an edge case.
-    const responseFormatSuppressed =
-      schemaJson !== undefined &&
-      hasTools &&
-      this.suppressResponseFormatWithTools();
-    const responseFormat =
-      schemaJson && !responseFormatSuppressed
-        ? {
-            type: "json" as const,
-            schema: schemaJson,
-          }
-        : undefined;
-
-    const conversation = (await this.buildMessagesForStream(
-      options as StreamOptions,
-    )) as Array<Record<string, unknown>>;
-
-    const toolExecutionSummaries: ToolExecutionSummaryInternal[] = [];
-    const runLoop = (
-      conv: Array<Record<string, unknown>>,
-      format: typeof responseFormat,
-      // Omit the tools for a pass that only has to reformat an answer the
-      // model has already given. Dropping them is what makes `response_format`
-      // legal again on a vendor that refuses the two together.
-      withTools: boolean = true,
-    ) => {
-      // What this pass sends: the initial declarations, which the loop appends
-      // to for tools discovery loads mid-turn, so the guard counts them too.
-      const passTools = withTools && v3Tools ? [...v3Tools] : undefined;
-      return runNativeGenerateLoop(
-        {
-          doGenerate,
-          provider: this.providerName,
-          ...createNativeGenerateGuard({
-            provider: this.providerName,
-            availableInputTokens: getAvailableInputTokens(
-              this.providerName,
-              modelId,
-              options.maxTokens ?? undefined,
-            ),
-            // Runs on every step of the generate loop, so a cyclic or
-            // oversized tool schema must not throw the turn away. Shares the
-            // estimator's own serializer: its fallback over-reports, which
-            // makes the guard fire rather than silently size the overhead at
-            // nothing.
-            // Charge the guard only for what this pass actually sends. A
-            // reformat pass runs with `withTools === false` and omits `tools`
-            // from the request (see the spread below), so counting them here
-            // over-reports the fixed overhead. That inflation is not cosmetic:
-            // it feeds `planLoopGuardReclaim`, so a large tool schema can push
-            // the estimate past the reclaim threshold and drop older tool
-            // exchanges out of a reformat request that would have fit.
-            getFixedOverheadTokens: () =>
-              estimateTokens(
-                serializeForEstimate({
-                  ...(passTools ? { tools: passTools } : {}),
-                  responseFormat: format,
-                }),
-                this.providerName,
-              ),
-          }),
-          conversation: conv,
-          ...(passTools ? { tools: passTools } : {}),
-          toolsRecord,
-          // The same tool_choice the stream path sends (resolveToolChoice:
-          // the caller's choice, else "auto" whenever tools are declared), so
-          // generate() and stream() put one request on the wire. "auto" is the
-          // Chat Completions default when tools are present, so this changes
-          // the bytes, not the vendor's behavior.
-          ...(withTools && hasTools
-            ? { toolChoice: resolveToolChoice(options, toolsRecord, true) }
-            : {}),
-          ...(options.toolChoiceSteps !== undefined
-            ? { toolChoiceSteps: options.toolChoiceSteps }
-            : {}),
-          ...(options.prepareStep ? { prepareStep: options.prepareStep } : {}),
-          modelId,
-          // The per-call `timeout` keeps its per-MODEL-CALL meaning once
-          // `turnTimeoutMs` owns the whole-turn deadline, and it reaches the
-          // model layer only through this channel. Without it each step fell
-          // back to the provider default, so a caller asking for a short
-          // per-call timeout got the default on every request.
-          ...(typeof options.timeout === "number"
-            ? {
-                providerOptions: {
-                  neurolink: { timeoutMs: options.timeout },
-                },
-              }
-            : {}),
-          ...(format ? { responseFormat: format } : {}),
-          maxSteps: options.maxSteps || DEFAULT_MAX_STEPS,
-          ...(options.maxTokens ? { maxOutputTokens: options.maxTokens } : {}),
-          ...(options.temperature !== undefined
-            ? { temperature: options.temperature }
-            : {}),
-          ...(options.topP !== undefined && options.topP !== null
-            ? { topP: options.topP }
-            : {}),
-          ...(options.stopSequences && options.stopSequences.length > 0
-            ? { stopSequences: options.stopSequences }
-            : {}),
-          ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
-          ...(options.toolTimeoutMs !== undefined
-            ? { toolTimeoutMs: options.toolTimeoutMs }
-            : {}),
-          // withProviderRetry + handleProviderError are what the ai loop
-          // supplied around each call: without them a 429 surfaces as a raw
-          // upstream string instead of a RateLimitError, and a throttle is
-          // never retried.
-          runStep: (call) =>
-            withProviderRetry<Record<string, unknown>>(
-              call,
-              trace.getActiveSpan() ?? undefined,
-              `${this.providerName} generate`,
-              undefined,
-              options.abortSignal,
-            ).catch((err) => {
-              throw this.handleProviderError(err);
-            }),
-          onRejectedToolCall: (name, error, id) =>
-            this.emitRejectedToolCall(name, error, id),
-        },
-        toolExecutionSummaries,
-      );
-    };
-
-    // Structured output rides `response_format` first. When a vendor rejects
-    // that outright — a tools/JSON-mode conflict, or a schema its constrained
-    // decoder will not accept — the recovery is to ask for the same object in
-    // words instead: drop `response_format` and spell the JSON Schema into the
-    // system prompt, letting coerceJsonToSchema recover the object from text.
-    //
-    // Ported from GenerationHandler's `promptJsonInstruction` fallback on the
-    // ai-package path, which has since been deleted — GMI Cloud's MiniMax
-    // endpoint, the one it was written for, is a Tier-2 catalog provider on
-    // this very base class, so without this the recovery would simply not
-    // happen for it.
-    let promptSideFallbackRan = false;
-    let loop: Awaited<ReturnType<typeof runNativeGenerateLoop>>;
+    let streamed: StreamResult;
+    let collected: Awaited<ReturnType<typeof collectRunEvents>>;
     try {
-      loop = await runLoop(conversation, responseFormat);
-    } catch (error) {
-      const recoverable =
-        responseFormat !== undefined &&
-        recoverAction("openai-compatible", error) === "schemaInSystemPrompt";
-      if (!recoverable) {
-        throw error;
-      }
-      logger.warn(
-        `[${this.providerName}] provider rejected response_format — retrying with the schema in the system prompt`,
-        { provider: this.providerName, model: modelId },
-      );
-      // Re-asking after this fallback would bill the same request again.
-      promptSideFallbackRan = true;
-      loop = await runLoop(
-        appendJsonSchemaInstruction(conversation, responseFormat.schema),
-        undefined,
-      );
-    }
-
-    // The vendor can also IGNORE `response_format` and answer in prose without
-    // erroring at all — GMI Cloud's MiniMax endpoint does exactly that, and it
-    // is the case the fallback was written for. On the ai-package path the
-    // structured-output parser threw on the unparseable answer, so the catch
-    // above was reached; the native loop has no such parser, so the silent
-    // case sailed through and handed the caller prose. Same recovery, keyed on
-    // the result rather than on an exception.
-    if (
-      !promptSideFallbackRan &&
-      responseFormat !== undefined &&
-      options.schema !== undefined &&
-      !yieldsSchemaValidObject(loop.text, options.schema as ValidationSchema)
-    ) {
-      logger.warn(
-        `[${this.providerName}] response_format did not yield a schema-valid object — retrying with the schema in the system prompt`,
-        { provider: this.providerName, model: modelId },
-      );
-      // Unlike the catch above — where the first call threw and reported no
-      // usage — this branch is reached from a call that SUCCEEDED and was
-      // billed. Replacing `loop` outright would drop the tool phase's tokens
-      // from the caller's usage while the vendor still charges for them.
-      const rejected = loop;
-      const retried = await runLoop(
-        appendJsonSchemaInstruction(conversation, responseFormat.schema),
-        undefined,
-      );
-      loop = {
-        ...retried,
-        inputTokens: rejected.inputTokens + retried.inputTokens,
-        outputTokens: rejected.outputTokens + retried.outputTokens,
-        cacheReadTokens:
-          (rejected.cacheReadTokens ?? 0) + (retried.cacheReadTokens ?? 0),
-        cacheWriteTokens:
-          (rejected.cacheWriteTokens ?? 0) + (retried.cacheWriteTokens ?? 0),
-        ...sumReasoningTokens(rejected, retried),
+      // A caller of the provider's own generate() may pass only `prompt`, or
+      // `prompt` with an `input` that carries attachments but no text. The
+      // stream options carry the text in `input`; the text is the one the
+      // generate path's message builder used (`prompt`, else `input.text`),
+      // and the attachments stay.
+      const given = (options as { input?: StreamOptions["input"] }).input;
+      const input: StreamOptions["input"] = {
+        ...(given ?? {}),
+        text: options.prompt || given?.text || "",
       };
-    }
-
-    // Ordinary case: tools rode along, so response_format was dropped and the
-    // model was never asked for JSON at all. Recover it with a tool-free
-    // re-ask. See reformatWithoutTools for why it is not done in the prompt.
-    if (responseFormatSuppressed && schemaJson && options.schema) {
-      loop = await this.reformatWithoutTools({
-        toolPhase: loop,
-        conversation,
-        schemaJson,
-        schema: options.schema as ValidationSchema,
-        runLoop,
-        modelId,
-        abortSignal: options.abortSignal,
+      streamed = await this.executeStream({
+        ...(options as StreamOptions),
+        input,
+        stepWire: "generate",
+        ...(callerAbortSignal ? { callerAbortSignal } : {}),
       });
+      collected = await collectRunEvents(
+        streamResultToRunEvents(
+          streamed,
+          (options as { requestId?: string }).requestId ?? "",
+        ),
+      );
+    } catch (error) {
+      // Classified through handleProviderError, as generate() always has
+      // (it marks what it has classified, so an error the engine already
+      // classified passes through unchanged). A committed turn stays
+      // committed through the classification.
+      const classified = this.handleProviderError(error);
+      // The vendor's body and the raw error were for `wrapGenerate` only.
+      for (const key of MIDDLEWARE_ONLY_FIELDS.get(classified as object) ??
+        []) {
+        Reflect.deleteProperty(classified as object, key);
+      }
+      throw carryTurnCommitted(error, classified);
     }
-
-    const { text, finishReason, toolsUsed } = loop;
-    const inputTokens = loop.inputTokens;
-    const outputTokens = loop.outputTokens;
-    // `loop.rawFinishReason` is where reformatWithoutTools's raw/unified
-    // pairing lands — without forwarding it here, that pairing logic is
-    // computed but never reaches the caller, and `result.rawFinishReason`
-    // is silently undefined regardless of what the tool phase reported.
-
-    // stopReason / stepsUsed parity with the other native loops (Vertex
-    // Gemini / Claude / Bedrock) and with the ai-package path this replaced.
-    // Without them a consumer cannot tell a completed turn from one the step
-    // cap truncated: the turn that ends on a `tool-calls` finish with the
-    // budget spent is exactly the case the caller configured `maxSteps` to
-    // bound, and reporting it as a plain completion hides that.
-    const stepsUsed = loop.steps;
-    const stopReason: GenerateStopReason =
-      stepsUsed >= (options.maxSteps || DEFAULT_MAX_STEPS) &&
-      finishReason === "tool-calls"
-        ? "step-cap"
-        : finishReason === "error"
-          ? "provider-error"
-          : "completed";
-
+    const summaries: ToolExecutionSummaryInternal[] =
+      (streamed.metadata
+        ? (Reflect.get(streamed.metadata, GENERATE_TOOL_SUMMARIES) as
+            | ToolExecutionSummaryInternal[]
+            | undefined)
+        : undefined) ?? [];
+    // The usage fields generate() has always reported, and no others: the
+    // stream's analytics carry extras (cache savings) generate() never
+    // returned.
+    const settled = collected.usage;
+    const usage: TokenUsage | undefined = settled
+      ? {
+          input: settled.input,
+          output: settled.output,
+          // Built from the components, as the native generate path always
+          // did: `input` is the uncached figure, so cache tokens are added
+          // back, and a gateway's own total_tokens (which can omit them) is
+          // not trusted. Reasoning is part of `output`, never added twice.
+          total:
+            settled.input +
+            settled.output +
+            (settled.cacheReadTokens ?? 0) +
+            (settled.cacheCreationTokens ?? 0),
+          ...(settled.cacheReadTokens
+            ? { cacheReadTokens: settled.cacheReadTokens }
+            : {}),
+          ...(settled.cacheCreationTokens
+            ? { cacheCreationTokens: settled.cacheCreationTokens }
+            : {}),
+          ...(settled.reasoning ? { reasoning: settled.reasoning } : {}),
+        }
+      : undefined;
     const enhanced: EnhancedGenerateResult = {
-      content: text,
+      content: collected.content,
       provider: this.providerName,
       model: modelId,
-      finishReason,
-      ...(loop.rawFinishReason
-        ? { rawFinishReason: loop.rawFinishReason }
+      finishReason: collected.finishReason,
+      ...(collected.rawFinishReason
+        ? { rawFinishReason: collected.rawFinishReason }
         : {}),
-      stopReason,
-      stepsUsed,
-      usage: {
-        input: inputTokens,
-        output: outputTokens,
-        // `inputTokens` is the disjoint (uncached) figure — doGenerate
-        // already subtracts the overlapping prompt_tokens_details.cached_tokens
-        // subset before handing it to the loop — so cache tokens must be
-        // added back in here to keep `total` billing-complete.
-        total:
-          inputTokens +
-          outputTokens +
-          loop.cacheReadTokens +
-          loop.cacheWriteTokens,
-        // doGenerate reads prompt_tokens_details.cached_tokens, and the loop
-        // carries the counters out; discarding them here billed cached input
-        // at the full rate in calculateCost and made cache effectiveness
-        // invisible. Anthropic's native path already forwards both.
-        ...(loop.cacheReadTokens
-          ? { cacheReadTokens: loop.cacheReadTokens }
-          : {}),
-        ...(loop.cacheWriteTokens
-          ? { cacheCreationTokens: loop.cacheWriteTokens }
-          : {}),
-        // Reasoning tokens are a subset of `output`, reported as the stream
-        // path reports them (TokenUsage.reasoning); generate() dropped them.
-        ...(loop.reasoningTokens ? { reasoning: loop.reasoningTokens } : {}),
-      },
+      ...(collected.stopReason ? { stopReason: collected.stopReason } : {}),
+      ...(collected.stepsUsed !== undefined
+        ? { stepsUsed: collected.stepsUsed }
+        : {}),
+      usage: usage ?? { input: 0, output: 0, total: 0 },
       responseTime: Date.now() - startTime,
-      ...(loop.reasoning ? { reasoning: loop.reasoning } : {}),
-      // Also as the top-level count generate() forwards (neurolink.ts reads
-      // result.reasoningTokens), matching what the collect path reports.
-      ...(loop.reasoningTokens
-        ? { reasoningTokens: loop.reasoningTokens }
+      ...(collected.reasoning ? { reasoning: collected.reasoning } : {}),
+      ...(usage?.reasoning ? { reasoningTokens: usage.reasoning } : {}),
+      // The accepted object, kept as its own property even when it is `null`.
+      ...(collected.hasObject
+        ? { structuredData: collected.structuredData }
         : {}),
-      toolsUsed,
-      toolCalls: toolCallsFromSummaries(toolExecutionSummaries),
+      // generate() lists the tools that ran to completion, as its native loop
+      // did: a rejected or failed call is in toolCalls, not here.
+      toolsUsed: summaries
+        .filter((s) => s.error === undefined)
+        .map((s) => s.toolName),
+      toolCalls: toolCallsFromSummaries(summaries),
       toolExecutions: resolveToolExecutionRecords(
         options,
-        transformToolExecutions(toolExecutionSummaries),
+        transformToolExecutions(summaries),
       ),
-      enhancedWithTools: toolsUsed.length > 0,
+      // toolsUsed counts every attempted call; this flag says a tool RAN.
+      enhancedWithTools: summaries.some((s) => s.error === undefined),
     };
-
-    return this.finalizeNativeGenerate(
-      enhanced,
-      options,
-      startTime,
-      toolExecutionSummaries,
-    );
+    return this.finalizeNativeGenerate(enhanced, options, startTime, summaries);
   }
 
-  /**
-   * Recover structured output on a turn where tools forced `response_format`
-   * off the wire.
-   *
-   * Runs only after the tool turn is complete, and only when its answer does
-   * not already satisfy the schema. The re-ask drops the tools, which is what
-   * makes native `response_format` legal again on a vendor that refuses the two
-   * together, so this is a formatting pass over an answer the model has already
-   * produced rather than a second attempt at the question.
-   *
-   * The schema is deliberately NOT spelled into the tool turn's system prompt
-   * instead. That was tried and reverted: a model handed a JSON Schema next to a
-   * tool list can read it as another tool — Groq's llama-3.3 answers by calling
-   * one named "json", which the server rejects — turning a wrong answer into a
-   * hard error.
-   *
-   * Returns the merged result, or the untouched `toolPhase` whenever the re-ask
-   * cannot be run or cannot be trusted, so it can improve an outcome but never
-   * degrade one.
-   */
-  private async reformatWithoutTools(args: {
-    toolPhase: Awaited<ReturnType<typeof runNativeGenerateLoop>>;
-    conversation: Array<Record<string, unknown>>;
-    schemaJson: Record<string, unknown>;
-    schema: ValidationSchema;
-    runLoop: (
-      conv: Array<Record<string, unknown>>,
-      format: { type: "json"; schema: Record<string, unknown> } | undefined,
-      withTools?: boolean,
-    ) => Promise<Awaited<ReturnType<typeof runNativeGenerateLoop>>>;
-    modelId: string;
-    abortSignal?: AbortSignal;
-  }): Promise<Awaited<ReturnType<typeof runNativeGenerateLoop>>> {
-    const {
-      toolPhase,
-      conversation,
-      schemaJson,
-      schema,
-      runLoop,
-      modelId,
-      abortSignal,
-    } = args;
-    let loop = toolPhase;
-    // A function, not a captured boolean: the signal is read once before the
-    // re-ask and again after it, and it can legitimately flip in between — a
-    // const would let the compiler narrow the second read away.
-    const isCancelled = (): boolean => abortSignal?.aborted === true;
-    // The suppressed case, which is the ordinary one: tools rode along, so
-    // `response_format` was dropped — and because BOTH branches above are keyed
-    // on `responseFormat !== undefined`, the very condition that dropped it also
-    // disabled the fallback that would have asked for the object in words. The
-    // model was never asked for JSON in any form, answered in prose, and
-    // `structuredData` came back unset, breaking the documented
-    // `generate({ schema })` guarantee.
-    //
-    // The fix is NOT to spell the schema into the system prompt of the tool
-    // turn. That collides with the tool-call channel: Groq's llama-3.3, handed
-    // a JSON Schema while tools are declared, answers by trying to call a tool
-    // literally named "json", and the server rejects the turn outright — a hard
-    // error where there used to be a merely wrong answer.
-    //
-    // Instead, let the tool turn finish untouched and re-ask ONCE with the
-    // tools removed, which is what makes native `response_format` legal again.
-    // By then the tool phase is over and this is a pure formatting pass over an
-    // answer the model has already produced.
-    //
-    // Wrapped so it can only ever improve the outcome: if the reformat pass
-    // fails for any reason, the original tool-phase result stands and the turn
-    // succeeds exactly as it did before.
-    if (
-      // Nothing to reformat. An empty completion has its own handling
-      // downstream, and asking a model to restate a blank answer as JSON
-      // invites it to invent one.
-      loop.text.trim().length > 0 &&
-      // Already cancelled: starting a second request here could only burn
-      // quota on a turn nobody is waiting for.
-      !isCancelled() &&
-      !yieldsSchemaValidObject(loop.text, schema)
-    ) {
-      logger.warn(
-        `[${this.providerName}] tools suppressed response_format and the answer is not schema-valid — re-asking once without tools`,
-        { provider: this.providerName, model: modelId },
-      );
-      // Every request this block makes is billed, including the ones whose
-      // ANSWER is discarded — a re-ask the vendor answered off-schema, and a
-      // re-ask rejected below for still not being the object. Accumulate as
-      // each response lands rather than reading the survivor at the end,
-      // because the acceptance throw unwinds past the merge: reporting only
-      // the kept response would bill a four-request turn as a two-request one.
-      const billedReask = {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        reasoningTokens: 0,
-      };
-      const bill = (
-        billed: Awaited<ReturnType<typeof runNativeGenerateLoop>>,
-      ): void => {
-        billedReask.inputTokens += billed.inputTokens;
-        billedReask.outputTokens += billed.outputTokens;
-        billedReask.cacheReadTokens += billed.cacheReadTokens ?? 0;
-        billedReask.cacheWriteTokens += billed.cacheWriteTokens ?? 0;
-        billedReask.reasoningTokens += billed.reasoningTokens ?? 0;
-      };
-      try {
-        // `conversation` is load-bearing here, and its contents are not
-        // obvious: runNativeGenerateLoop PUSHES each assistant tool-call turn
-        // and each tool-result turn onto this very array, but breaks out before
-        // pushing the final text answer. So it already carries the whole tool
-        // exchange and is missing exactly one message — the answer — which is
-        // what the assistant turn below supplies. That is what lets the
-        // reformat restate tool-derived values instead of re-answering blind.
-        // If that loop is ever changed to build a new array instead of pushing
-        // onto its input, this call must be changed to take the loop's
-        // conversation, or the reformat goes blind to the tools.
-        const reaskConversation = [
-          ...conversation,
-          { role: "assistant", content: toolPhase.text },
-          {
-            role: "user",
-            content:
-              // "value", not "object": ValidationSchema also accepts array
-              // and scalar roots (z.array(...), z.string()). Demanding an
-              // object told a compliant model to emit something those roots
-              // can never satisfy, so yieldsSchemaValidObject rejected every
-              // such re-ask and the recovery silently never fired for them.
-              "Return that same answer as a single JSON value conforming to " +
-              "the required schema. No prose before or after it, and no " +
-              "markdown code fence.",
-          },
-        ];
-        // Two strategies, native first. A vendor can reject the SCHEMA itself
-        // rather than the request: Groq answers a non-object root with
-        // "invalid JSON schema for response_format: schema must have type
-        // 'object'", so every array- and scalar-root schema fails here. The
-        // non-suppressed path already degrades to spelling the schema into the
-        // prompt (its catch classifies that error via
-        // isToolsSchemaConflictError); this path has to do the same or the
-        // recovery is dead for exactly the roots the "value" wording was meant
-        // to serve. Still tools-free either way, so response_format stays legal.
-        let reformatted;
-        let schemaSpelledOut = false;
-        try {
-          reformatted = await runLoop(
-            reaskConversation,
-            { type: "json" as const, schema: schemaJson },
-            false,
-          );
-          bill(reformatted);
-        } catch (nativeFormatError) {
-          if (isCancelled()) {
-            throw nativeFormatError;
-          }
-          logger.warn(
-            `[${this.providerName}] the re-ask's response_format was rejected — retrying with the schema in the prompt`,
-            {
-              provider: this.providerName,
-              model: modelId,
-              error:
-                nativeFormatError instanceof Error
-                  ? nativeFormatError.message
-                  : String(nativeFormatError),
-            },
-          );
-          reformatted = await runLoop(
-            appendJsonSchemaInstruction(reaskConversation, schemaJson),
-            undefined,
-            false,
-          );
-          bill(reformatted);
-          schemaSpelledOut = true;
-        }
-        // A vendor whose `response_format` cannot carry a schema does not
-        // reject the request — it accepts it and answers with JSON of a shape
-        // it invented, because the schema never reached the model. DeepSeek is
-        // the standing case: it supports only `json_object`, so the native
-        // re-ask above returns well-formed JSON echoing the format envelope
-        // (`{"type":"json_object","value":…}`) instead of the schema, and the
-        // acceptance check below would keep the prose and count the recovery a
-        // loss. The rejection branch already knows the remedy, so reach it by
-        // OUTCOME as well as by exception: one more tools-free pass with the
-        // schema spelled into the prompt. It costs an extra request only on a
-        // turn that was already going to be thrown away.
-        if (
-          !schemaSpelledOut &&
-          !isCancelled() &&
-          !yieldsSchemaValidObject(reformatted.text, schema)
-        ) {
-          logger.warn(
-            `[${this.providerName}] the re-ask's response_format carried no schema — retrying with the schema in the prompt`,
-            { provider: this.providerName, model: modelId },
-          );
-          reformatted = await runLoop(
-            appendJsonSchemaInstruction(reaskConversation, schemaJson),
-            undefined,
-            false,
-          );
-          bill(reformatted);
-        }
-        // Accept the reformat ONLY if it actually produced the object. Sending
-        // response_format is not the same as being obeyed: some vendors ignore
-        // it outright (the branch above this one exists for precisely that),
-        // and the pass can also be cut short by the same maxTokens cap the
-        // prose answer just used. Without this check a substantive prose answer
-        // could be replaced by a worse non-answer, which is the one thing this
-        // fallback must never do.
-        if (!yieldsSchemaValidObject(reformatted.text, schema)) {
-          logger.warn(
-            `[${this.providerName}] the tool-free re-ask did not yield a schema-valid object either; keeping the original answer`,
-            { provider: this.providerName, model: modelId },
-          );
-          throw new StructuredReformatRejected();
-        }
-        // Keep the tool phase's accounting. The reformat pass ran without
-        // tools, so on its own it reports no tool use and only its own tokens —
-        // publishing that verbatim would erase the tools the turn really did
-        // call and under-report what the turn really did cost.
-        loop = {
-          ...reformatted,
-          toolsUsed: [
-            ...new Set([...toolPhase.toolsUsed, ...reformatted.toolsUsed]),
-          ],
-          inputTokens: toolPhase.inputTokens + billedReask.inputTokens,
-          outputTokens: toolPhase.outputTokens + billedReask.outputTokens,
-          cacheReadTokens:
-            (toolPhase.cacheReadTokens ?? 0) + billedReask.cacheReadTokens,
-          cacheWriteTokens:
-            (toolPhase.cacheWriteTokens ?? 0) + billedReask.cacheWriteTokens,
-          ...sumReasoningTokens(toolPhase, billedReask),
-          // NOT summed. `steps` is the agentic-loop budget that `maxSteps`
-          // bounds, and the reformat is not a tool step — it runs after the
-          // loop, with no tools. Adding it lets `stepsUsed` exceed the very
-          // bound it is measured against, and pushes a tool phase that stopped
-          // one step short of the cap over the `stepsUsed >= maxSteps`
-          // threshold below, reporting a "step-cap" that never happened.
-          steps: toolPhase.steps,
-          // Only the TOOL phase can end for an alarming reason — the reformat
-          // runs without tools and stops on its own — so any tool-phase reason
-          // other than a clean "stop" is a signal the caller must still get.
-          // Taking the reformat's cheerful "stop" verbatim would erase it:
-          // "tool-calls" is what the step-cap stopReason just below is derived
-          // from, and "length" is what tells the truncation machinery the
-          // underlying answer was cut off. A turn cut short would report itself
-          // as a clean completion. Deferring to the reformat only on a clean
-          // tool phase also lets a reformat that itself hit the cap surface its
-          // own "length".
-          //
-          // `rawFinishReason` moves WITH it. It arrives via the spread, so
-          // taking the tool phase's unified reason while leaving the reformat's
-          // raw one would hand a consumer a contradictory pair — unified
-          // "length" beside raw "stop".
-          ...(toolPhase.finishReason !== "stop"
-            ? {
-                finishReason: toolPhase.finishReason,
-                // Override unconditionally: even when the tool phase has no
-                // raw reason of its own, the reformat's raw "stop" must not
-                // survive alongside a non-"stop" unified reason — that
-                // contradictory pairing is exactly what this block exists to
-                // prevent.
-                rawFinishReason: toolPhase.rawFinishReason,
-              }
-            : { finishReason: reformatted.finishReason }),
-        };
-      } catch (reformatError) {
-        // A caller who cancelled deserves their cancellation, but OUR OWN turn
-        // deadline must not turn an answer they used to receive into an error:
-        // withTurnTimeout races no timer, it only translates errors, so a
-        // deadline reached DURING the reformat would do exactly that. The two
-        // are distinguishable even though both arrive on one composed signal —
-        // AbortSignal.any propagates the reason of whichever fired, and the
-        // turn timer aborts with a TimeoutError. So: our deadline keeps the
-        // tool-phase answer, a caller's abort propagates.
-        if (isCancelled() && !(abortSignal?.reason instanceof TimeoutError)) {
-          throw reformatError;
-        }
-        if (!(reformatError instanceof StructuredReformatRejected)) {
-          logger.warn(
-            `[${this.providerName}] the tool-free structured-output re-ask failed; keeping the original answer`,
-            {
-              provider: this.providerName,
-              model: modelId,
-              error:
-                reformatError instanceof Error
-                  ? reformatError.message
-                  : String(reformatError),
-            },
-          );
-        }
-        // The answer is the tool phase's, but the cost is not: the re-ask
-        // requests above were charged for whether or not their answers were
-        // used. `loop` is still the untouched tool phase here — the merge
-        // above never ran — so carry the bill onto it.
-        loop = {
-          ...loop,
-          inputTokens: loop.inputTokens + billedReask.inputTokens,
-          outputTokens: loop.outputTokens + billedReask.outputTokens,
-          cacheReadTokens:
-            (loop.cacheReadTokens ?? 0) + billedReask.cacheReadTokens,
-          cacheWriteTokens:
-            (loop.cacheWriteTokens ?? 0) + billedReask.cacheWriteTokens,
-          ...sumReasoningTokens(loop, billedReask),
-        };
-      }
-    }
-    return loop;
+  private resolveStreamStructuredData(
+    args: Parameters<typeof resolveStreamStructuredData>[1],
+  ) {
+    return resolveStreamStructuredData(this.schemaRecoveryHost(), args);
   }
 
-  /**
-   * Resolve the parsed object for a `stream({ schema })` turn, after the
-   * stream has been drained.
-   *
-   * Before this, streaming never sent `response_format` under any condition —
-   * unlike the generate path, where the gap is only tools-dependent (see
-   * suppressResponseFormatWithTools), so `structuredData` was never available
-   * to a streaming caller at all. `executeStream` now sends `response_format`
-   * on the wire whenever a schema is present and tools aren't suppressing it;
-   * this method covers what's left: the common case where the streamed text
-   * already parses against the schema, and the tools-suppressed case, which is
-   * re-asked once without tools — the same recovery `reformatWithoutTools`
-   * performs for generate(), reusing its acceptance rule
-   * (`yieldsSchemaValidObject`) and its two-strategy fallback (native
-   * `response_format` first, the schema spelled into the prompt if a vendor
-   * rejects that).
-   *
-   * Returns `undefined` on every failure path rather than throwing: a turn
-   * whose text the caller has already consumed and streamed to their UI must
-   * not be turned into an error by a follow-up they never asked for.
-   */
-  private async resolveStreamStructuredData(args: {
-    schema: ValidationSchema;
-    schemaJson: Record<string, unknown>;
-    text: string;
-    conversation: Array<Record<string, unknown>> | undefined;
-    modelId: string;
-    abortSignal?: AbortSignal;
-    options: StreamOptions;
-  }): Promise<
-    | {
-        data: unknown;
-        usage: { inputTokens: number; outputTokens: number };
-      }
-    | undefined
-  > {
-    const {
-      schema,
-      schemaJson,
-      text,
-      conversation,
-      modelId,
-      abortSignal,
-      options,
-    } = args;
-    // A function, not a captured boolean: the signal is read once before the
-    // re-ask and again after it, and it can legitimately flip in between — a
-    // const read of `abortSignal.aborted` would let the compiler narrow the
-    // second read away (it cannot know the underlying signal mutates between
-    // the two checks).
-    const isCancelled = (): boolean => abortSignal?.aborted === true;
-    // Nothing streamed — a middleware short-circuit, or a turn that only
-    // called tools. Nothing to parse and nothing to restate.
-    if (text.trim().length === 0) {
-      return undefined;
-    }
-    // The happy path: the streamed answer already satisfies the schema (this
-    // is what sending `response_format` on the wire was for), so no second
-    // request.
-    const streamedValue = resolveAgainstSchema(text, schema);
-    if (streamedValue !== undefined) {
-      return {
-        data: streamedValue,
-        usage: { inputTokens: 0, outputTokens: 0 },
-      };
-    }
-    // No conversation means `doStream` never ran (a middleware short
-    // -circuited and returned its own stream), so there is no turn for a
-    // re-ask to build on.
-    if (!conversation || isCancelled()) {
-      return undefined;
-    }
-    try {
-      const model = await this.getAISDKModelWithMiddleware(options);
-      if (!hasNativeDoGenerate(model)) {
-        return undefined;
-      }
-      logger.warn(
-        `[${this.providerName}] streamed answer is not schema-valid — re-asking once without tools`,
-        { provider: this.providerName, model: modelId },
-      );
-      const doGenerate = model.doGenerate.bind(model);
-      // Every request here is billed, including one whose ANSWER is
-      // discarded (a native-format attempt the vendor rejected, or a re-ask
-      // that came back off-schema). Accumulate as each response lands rather
-      // than reading the survivor, for the same reason the generate path
-      // does: otherwise a two-request recovery reports as one.
-      const billed = { inputTokens: 0, outputTokens: 0 };
-      const runLoop = (
-        conv: Array<Record<string, unknown>>,
-        format: { type: "json"; schema: Record<string, unknown> } | undefined,
-      ) =>
-        runNativeGenerateLoop(
-          {
-            doGenerate,
-            provider: this.providerName,
-            conversation: conv,
-            toolsRecord: {},
-            modelId,
-            ...(format ? { responseFormat: format } : {}),
-            maxSteps: 1,
-            ...(options.maxTokens
-              ? { maxOutputTokens: options.maxTokens }
-              : {}),
-            ...(abortSignal ? { abortSignal } : {}),
-            runStep: (call) => call(),
-          },
-          [],
-        ).then((loopResult) => {
-          billed.inputTokens += loopResult.inputTokens;
-          billed.outputTokens += loopResult.outputTokens;
-          return loopResult;
-        });
-      // `conversation` here is the STREAMING loop's own array (see
-      // executeToolBatch), which is already wire-shaped: an assistant turn
-      // that called a tool carries a real `tool_calls` field and the matching
-      // reply is a `{role: "tool", tool_call_id, content}` message — not the
-      // ai-sdk-parts shape `messageBuilderToOpenAI` expects from `doGenerate`'s
-      // `options.prompt`. Re-running `runNativeGenerateLoop` on those turns
-      // unchanged would send them through `messageBuilderToOpenAI` a second
-      // time, which only ever reads the ai-sdk-parts fields — it silently
-      // drops `tool_calls` (it inspects `content` for `{type:"tool-call",
-      // toolCallId}` parts, never a wire `tool_calls` property) and blanks
-      // `tool_call_id` to `""` (it reads `toolCallId`, the pre-wire field,
-      // never the wire `tool_call_id`). The result is a `tool` message with no
-      // matching preceding tool call, which a real vendor rejects outright.
-      // None of that history is actually needed for this re-ask: the
-      // assistant turn appended below already restates whatever the tool call
-      // produced, in the model's own words, so the tool exchange itself is
-      // dropped rather than repaired.
-      const conversationWithoutToolExchange = conversation.filter((message) => {
-        if (message.role === "tool") {
-          return false;
-        }
-        const toolCalls = (message as { tool_calls?: unknown[] }).tool_calls;
-        return !(
-          message.role === "assistant" &&
-          Array.isArray(toolCalls) &&
-          toolCalls.length > 0
-        );
-      });
-      const reaskConversation: Array<Record<string, unknown>> = [
-        ...conversationWithoutToolExchange,
-        { role: "assistant", content: text },
-        {
-          role: "user",
-          content:
-            // "value", not "object": ValidationSchema also accepts array and
-            // scalar roots (z.array(...), z.string()).
-            "Return that same answer as a single JSON value conforming to " +
-            "the required schema. No prose before or after it, and no " +
-            "markdown code fence.",
-        },
-      ];
-      let reformatted: Awaited<ReturnType<typeof runLoop>>;
-      try {
-        reformatted = await runLoop(reaskConversation, {
-          type: "json",
-          schema: schemaJson,
-        });
-      } catch (nativeFormatError) {
-        if (isCancelled()) {
-          throw nativeFormatError;
-        }
-        logger.warn(
-          `[${this.providerName}] the stream re-ask's response_format was rejected — retrying with the schema in the prompt`,
-          {
-            provider: this.providerName,
-            model: modelId,
-            error:
-              nativeFormatError instanceof Error
-                ? nativeFormatError.message
-                : String(nativeFormatError),
-          },
-        );
-        reformatted = await runLoop(
-          appendJsonSchemaInstruction(reaskConversation, schemaJson),
-          undefined,
-        );
-      }
-      // Sending response_format is not the same as being obeyed: accept the
-      // reformat only if it actually produced the object.
-      const reaskedValue = resolveAgainstSchema(reformatted.text, schema);
-      if (reaskedValue === undefined) {
-        logger.warn(
-          `[${this.providerName}] the tool-free stream re-ask did not yield a schema-valid value either; leaving structuredData unset`,
-          { provider: this.providerName, model: modelId },
-        );
-        return { data: undefined, usage: billed };
-      }
-      return { data: reaskedValue, usage: billed };
-    } catch (error) {
-      // A caller who cancelled deserves their cancellation. Swallowing here
-      // resolved a cancelled turn as though the abort never happened — the
-      // inner handler already rethrows for exactly that case, and this outer
-      // one was catching its rethrow and turning it back into `undefined`.
-      //
-      // Our OWN turn deadline is the one thing that must NOT propagate: the
-      // caller has already consumed the streamed text, and a deadline reached
-      // during a follow-up they never asked for must not retroactively turn
-      // their answer into an error. The two arrive on the same composed
-      // signal but are distinguishable by reason, since the turn timer aborts
-      // with a TimeoutError. Same rule as the generate path's reformat guard.
-      if (isCancelled() && !(abortSignal?.reason instanceof TimeoutError)) {
-        throw error;
-      }
-      logger.warn(
-        `[${this.providerName}] the tool-free structured-output re-ask failed for a stream; leaving structuredData unset`,
-        {
-          provider: this.providerName,
-          model: modelId,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-      return undefined;
-    }
+  private resolveGenerateWireStructuredOutput(
+    args: Parameters<typeof resolveGenerateWireStructuredOutput>[1],
+  ) {
+    return resolveGenerateWireStructuredOutput(this.schemaRecoveryHost(), args);
+  }
+
+  /** What the structured-output recovery needs from this provider. */
+  private schemaRecoveryHost(): Parameters<
+    typeof resolveStreamStructuredData
+  >[0] {
+    return {
+      providerName: this.providerName,
+      modelWithMiddleware: (options) =>
+        this.getAISDKModelWithMiddleware(options),
+    };
   }
 
   protected async executeStream(
     options: StreamOptions,
     _analysisSchema?: ZodUnknownSchema | Schema<unknown>,
   ): Promise<StreamResult> {
-    this.validateStreamOptions(options);
+    // generate() validated its own options (audio with no text is valid
+    // there); only a stream() call needs the stream's text check.
+    if (options.stepWire !== "generate") {
+      this.validateStreamOptions(options);
+    }
 
     const startTime = Date.now();
-    const timeout = this.getTimeout(options, "stream");
+    // generate() answered through this engine keeps generate()'s whole-turn
+    // budget, a fixed deadline: its JSON steps send no chunks, so the stream's
+    // idle timer would otherwise bound the whole turn. The per-step timers
+    // still apply inside it. stream() keeps its resettable idle timer.
+    const generateTurnMs =
+      options.stepWire === "generate"
+        ? this.resolveGenerateTurnTimeoutMs(options)
+        : undefined;
     const timeoutController = createTimeoutController(
-      timeout,
+      generateTurnMs ?? this.getTimeout(options, "stream"),
       this.providerName,
-      "stream",
+      generateTurnMs !== undefined ? "generate" : "stream",
     );
     const lifetimeController = createTimeoutController(
       getStreamLifetimeTimeout(options.turnTimeoutMs),
@@ -2162,8 +1348,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     try {
       modelId = await this.resolveModelName();
       const shouldUseTools = !options.disableTools && this.supportsTools();
-      // Same identity rule as executeNativeGenerate: the merged record is
-      // the discovery hot record and is never copied here.
+      // The merged record is the discovery hot record and is never copied
+      // here.
       toolsRecord = shouldUseTools
         ? (options.tools as Record<string, Tool>) || (await this.getAllTools())
         : {};
@@ -2203,13 +1389,17 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       schemaJson !== undefined &&
       hasToolsForStream &&
       this.suppressResponseFormatWithTools();
-    const responseFormat: OpenAICompatResponseFormat | undefined =
-      schemaJson && !responseFormatSuppressed
+    // The wire format for the schema, whether or not this turn sends it: a
+    // tool-free re-ask sends it even when tools suppressed it on the turn.
+    const schemaResponseFormat: OpenAICompatResponseFormat | undefined =
+      schemaJson
         ? this.adjustResponseFormat(
             v3ResponseFormatToOpenAI({ type: "json", schema: schemaJson }),
             modelId,
           )
         : undefined;
+    const responseFormat: OpenAICompatResponseFormat | undefined =
+      responseFormatSuppressed ? undefined : schemaResponseFormat;
 
     const url = this.getChatCompletionsURL(modelId);
     const fetchImpl = createProxyFetch();
@@ -2226,30 +1416,18 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // Per-provider lifecycle hook (e.g. OTel span wrap for LiteLLM).
     const lifecycle = this.onStreamStart(modelId);
 
-    // Model middleware on the streaming path.
+    // Model middleware, once per step on both paths: the middleware wraps a
+    // model whose `doStream` runs ONE step of the loop below, so
+    // `transformParams` sees each step's prompt in the pre-wire shape and
+    // `wrapStream` each step's stream. generate()'s `onFinish` fires per step;
+    // stream()'s fires once, for the turn, from BaseProvider.
     //
-    // The base model below is not `buildDelegatingModel()`'s — that one's
-    // `doGenerate` is a single wire call and its `doStream` is a stub. This
-    // one's `doStream` starts the real multi-step stream loop, which is what
-    // "produce the stream for this request" means here. Wrapping it gives the
-    // streaming path the contract the generate path has always had:
-    // `transformParams` can rewrite the prompt before a byte is sent, and
-    // `wrapStream` can observe, filter, or replace the stream outright.
-    //
-    // Honoured on the way back in: `prompt`, `maxOutputTokens`, `temperature`,
-    // `topP` and `stopSequences`. `tools` is offered read-only — a
-    // middleware that rewrites it gets a WARN rather than a silent drop,
-    // because re-deriving the wire tool list here would diverge from
-    // `buildToolsForOpenAI`.
-    const v3Tools = openAITools?.map((t) => ({
-      type: "function" as const,
-      name: t.function.name,
-      description: t.function.description,
-      inputSchema: t.function.parameters,
-    }));
-    const v3Params: LanguageModelV3CallOptions = {
-      prompt: promptMessages as LanguageModelV3CallOptions["prompt"],
-      ...(v3Tools ? { tools: v3Tools } : {}),
+    // Honoured on the way back in, for that step only: `prompt`,
+    // `maxOutputTokens`, `temperature`, `topP` and `stopSequences`; on
+    // generate()'s wire also `tools` and `responseFormat`. stream() offers
+    // `tools` read-only and warns on a rewrite. The tools are added per step,
+    // below, as a copy for the middleware.
+    const v3Sampling: Omit<LanguageModelV3CallOptions, "prompt"> = {
       ...(options.maxTokens !== undefined
         ? { maxOutputTokens: options.maxTokens }
         : {}),
@@ -2260,21 +1438,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       ...(options.stopSequences && options.stopSequences.length > 0
         ? { stopSequences: options.stopSequences }
         : {}),
+      // Not StreamOptions fields, but buildBody sends them when present, so
+      // a caller's value (passed through) is shown and a middleware's edit
+      // is forwarded, as the native generate path did.
+      ...wireExtrasOf(options),
     };
 
-    let loopPromise:
-      | Promise<
-          Awaited<ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>>
-        >
-      | undefined;
-    // The wire conversation only exists once `doStream` actually runs, and it
-    // is built from the MIDDLEWARE-TRANSFORMED prompt, so it cannot be
-    // reconstructed from `promptMessages` afterwards. Captured here so the
-    // post-drain structured-output re-ask (resolveStreamStructuredData) can
-    // build on the same turn the model actually saw. Stays undefined when a
-    // middleware short-circuits the request — the case where there is no
-    // turn to build on at all.
-    let loopConversation: Array<Record<string, unknown>> | undefined;
     // Cell-3 identity fix: the last model id the SERVER actually echoed on
     // the wire (via `onModelObserved`, see `runStreamLoop`), distinct from
     // the pre-call resolved/requested `modelId` below. Stays undefined for
@@ -2282,158 +1451,258 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // `result.model` getter falls back to `modelId` — unchanged behavior.
     let observedServerModel: string | undefined;
     const providerNameForLoop = this.providerName;
-    const streamBaseModel: LanguageModelV3 = {
-      specificationVersion: "v3" as const,
-      provider: providerNameForLoop,
-      modelId,
-      supportedUrls: {},
-      doGenerate: async (params) => {
-        const model = await this.getAISDKModel();
-        if (typeof model === "string") {
-          throw new Error("Native model handle required");
-        }
-        return model.doGenerate(params);
-      },
-      doStream: async (params) => {
-        if (params?.tools !== undefined && params.tools !== v3Tools) {
-          logger.warn(
-            `${providerNameForLoop}: middleware rewrote 'tools' on the streaming path; tool rewrites are not applied to the wire request yet — the original tool list was sent.`,
-          );
-        }
-        const transformedPrompt = Array.isArray(params?.prompt)
-          ? (params.prompt as OpenAICompatMessage[])
-          : promptMessages;
-        const conversation = messageBuilderToOpenAI(
-          transformedPrompt,
-          wireNameMaps?.toWire,
-          this.replayReasoningContent(),
-        );
-        loopConversation = conversation as Array<Record<string, unknown>>;
-        const sampled: StreamOptions = {
-          ...options,
-          ...(typeof params?.maxOutputTokens === "number"
-            ? { maxTokens: params.maxOutputTokens }
-            : {}),
-          ...(typeof params?.temperature === "number"
-            ? { temperature: params.temperature }
-            : {}),
-          ...(typeof params?.topP === "number" ? { topP: params.topP } : {}),
-          // An empty list is kept, so a middleware can clear the caller's stop
-          // sequences as well as replace them.
-          ...(Array.isArray(params?.stopSequences)
-            ? { stopSequences: params.stopSequences }
-            : {}),
-        };
-        loopPromise = this.runStreamLoop({
-          maxSteps,
-          modelId,
-          url,
-          fetchImpl,
-          abortSignal,
-          onStreamActivity: timeoutController?.reset,
-          options: sampled,
-          conversation,
-          openAITools,
-          // No declared tools → no tool_choice, and the hook is not consulted:
-          // a forced choice on a tool-less request is a 400.
-          stepToolChoice: async (step, steps) =>
-            openAITools && openAITools.length > 0
-              ? mapNeuroLinkToolChoice(
-                  await resolveStepToolChoice({
-                    base: turnToolChoice,
-                    step,
-                    toolChoiceSteps: options.toolChoiceSteps,
-                    prepareStep: options.prepareStep,
-                    steps,
-                    maxSteps,
-                    model: modelId,
-                    declaredTools: toolsRecord,
-                    ...(abortSignal ? { abortSignal } : {}),
-                  }),
-                  wireNameMaps?.toWire,
-                )
-              : undefined,
-          toolsRecord,
-          toolNameFromWire: wireNameMaps?.fromWire,
-          toolsUsed,
-          toolExecutionSummaries,
-          pushChunk: channel.push,
-          closeChannel: channel.close,
-          resolveUsage,
-          resolveFinish,
-          responseFormat,
-          onModelObserved: (model) => {
-            observedServerModel = model;
-          },
-        });
-        const completion: Promise<LanguageModelV3StreamPart> = loopPromise.then(
-          () =>
-            Promise.all([usagePromise, finishPromise]).then(
-              ([usage, reason]) => ({
-                type: "finish" as const,
-                finishReason: { unified: reason },
-                usage: {
-                  inputTokens: {
-                    total: usage.promptTokens,
-                    cacheRead: usage.cacheReadTokens,
-                  },
-                  outputTokens: { total: usage.completionTokens },
-                },
-              }),
-            ),
-        );
-        // The producer can reject before the consumer pulls its terminal event.
-        void completion.catch(() => undefined);
-        return {
-          stream: chunksToV3Stream(channel.iterable, completion, () =>
-            consumerAbortController.abort(),
-          ),
-        };
-      },
+    const replayReasoning = this.replayReasoningContent();
+    // generate()'s per-call timeout, shown to its middleware.
+    const shownTimeoutMs =
+      options.stepWire === "generate"
+        ? parseTimeout(options.timeout)
+        : undefined;
+
+    // Marks a step finished once any step has: the stream's commit point.
+    const pushStepFinish = (
+      pushChunk: (chunk: OpenAICompatStreamChunk) => void,
+    ): void => {
+      pushChunk(createStreamStepFinishChunk());
     };
 
-    // A middleware chain that blocks (guardrails' precall path) returns its own
-    // stream without calling `doStream`, so the loop may never start. Every
-    // later reader of `loopPromise` has to tolerate that.
-    let chunkSource: AsyncIterable<OpenAICompatStreamChunk>;
+    const stepMiddleware = createChatCompletionsStepMiddleware({
+      options,
+      modelId,
+      providerName: providerNameForLoop,
+      toolsRecord,
+      wireNameMaps,
+      v3Sampling,
+      schemaJson,
+      responseFormatSuppressed,
+      schemaResponseFormat,
+      abortSignal,
+      replayReasoning,
+      shownTimeoutMs,
+      pushStepFinish,
+      closeConsumer: () => consumerAbortController.abort(),
+      adjustResponseFormat: (format, id) =>
+        this.adjustResponseFormat(format, id),
+      suppressResponseFormatWithTools: () =>
+        this.suppressResponseFormatWithTools(),
+      getAISDKModel: () => this.getAISDKModel(),
+    });
+    const turn = stepMiddleware.turn;
+    let middlewareStep: OpenAICompatMiddlewareStep | undefined;
     try {
-      const wrappedStreamModel = await this.applyMiddlewareToModel(
-        streamBaseModel,
+      const wrappedStepModel = await this.applyMiddlewareToModel(
+        stepMiddleware.stepBaseModel,
         options,
       );
-      if (typeof wrappedStreamModel === "string") {
+      if (typeof wrappedStepModel === "string") {
         throw new Error("Native stream model handle required");
       }
-      const { stream } = await wrappedStreamModel.doStream(v3Params);
-      chunkSource = v3StreamToChunks(stream, (part) => {
-        if (!loopPromise) {
-          const input = part.usage.inputTokens.total ?? 0;
-          const output = part.usage.outputTokens.total ?? 0;
-          // `total` is cache-INCLUSIVE (OpenAI-style prompt_tokens), so the
-          // cached portion has to be split out here the same way
-          // doGenerate/toDeferredUsage do — otherwise this branch bills the
-          // cached tokens at the full input rate instead of the cheaper
-          // cacheRead rate. Clamped like the other call sites in this file
-          // in case a gateway reports cacheRead > total.
-          const { rest: uncachedInput, part: cacheRead } = splitIncludedCount(
-            input,
-            part.usage.inputTokens.cacheRead ?? 0,
-          );
-          resolveUsage({
-            promptTokens: uncachedInput,
-            completionTokens: output,
-            totalTokens: input + output,
-            ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
-          });
-          resolveFinish(part.finishReason.unified);
-        }
-      });
+      if (wrappedStepModel !== stepMiddleware.stepBaseModel) {
+        middlewareStep = stepMiddleware.stepFor(wrappedStepModel);
+      }
     } catch (error) {
       consumerAbortController.abort();
       channel.close();
       cleanupTimeouts();
       throw error;
     }
+
+    // The wire conversation the loop owns. Captured here so the post-drain
+    // structured-output re-ask (resolveStreamStructuredData) builds on the
+    // same turn.
+    const conversation = messageBuilderToOpenAI(
+      promptMessages,
+      wireNameMaps?.toWire,
+      replayReasoning,
+    );
+    const loopConversation = conversation as Array<Record<string, unknown>>;
+    const recoveryConversation = (): Array<Record<string, unknown>> =>
+      turn.recoveryConversation(loopConversation);
+    // No declared tools → no tool_choice, and the hook is not consulted:
+    // a forced choice on a tool-less request is a 400. Release's generate
+    // and stream paths both skip it there too.
+    const stepToolChoice: StreamLoopArgs["stepToolChoice"] = async (
+      step,
+      steps,
+    ) =>
+      openAITools && openAITools.length > 0
+        ? mapNeuroLinkToolChoice(
+            await resolveStepToolChoice({
+              base: turnToolChoice,
+              step,
+              toolChoiceSteps: options.toolChoiceSteps,
+              prepareStep: options.prepareStep,
+              steps,
+              maxSteps,
+              model: modelId,
+              declaredTools: toolsRecord,
+              ...(abortSignal ? { abortSignal } : {}),
+            }),
+          )
+        : undefined;
+    const loopArgs: StreamLoopArgs = {
+      maxSteps,
+      modelId,
+      url,
+      fetchImpl,
+      abortSignal,
+      ...(generateTurnMs === undefined
+        ? { onStreamActivity: timeoutController?.reset }
+        : {}),
+      // generate() answered through this engine asks for its own wire
+      // (non-streaming unless the provider opts into SSE for generate)
+      // and per-step budget; stream() leaves it unset and stays on SSE.
+      ...(options.stepWire === "generate"
+        ? {
+            stepWire: {
+              mode: this.useStreamingWireForGenerate() ? "sse" : "json",
+              fallbackToJsonOnStreamRejection: true,
+              // generate() middleware sees the first rejection; the step loop
+              // retries around it (`runStepRetried`), as the native path did.
+              retriedOutside: middlewareStep !== undefined,
+              stepTimeoutMs: this.resolveGenerateStepTimeoutMs(options),
+              defaultStepTimeoutMs: this.resolveGenerateStepTimeoutMs({
+                ...options,
+                timeout: undefined,
+              }),
+            } satisfies StepWire,
+          }
+        : {}),
+      options,
+      conversation,
+      openAITools,
+      stepToolChoice,
+      toolsRecord,
+      toolNameFromWire: wireNameMaps?.fromWire,
+      toolsUsed,
+      toolExecutionSummaries,
+      pushChunk: channel.push,
+      closeChannel: channel.close,
+      resolveUsage,
+      resolveFinish,
+      responseFormat,
+      ...(schemaJson ? { responseFormatSchema: schemaJson } : {}),
+      onResponseFormatDropped: turn.rejectSchemaFormat,
+      onModelObserved: (model) => {
+        observedServerModel = model;
+      },
+      ...(middlewareStep ? { middlewareStep } : { pushStepFinish }),
+      // The discarded step's middleware state (its raw finish included)
+      // goes with it: the turn reports the earlier step.
+      onReaskRolledBack: turn.rollBackStep,
+    };
+    const loopPromise: Promise<
+      Awaited<ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>>
+    > = this.runStreamLoop(loopArgs);
+    // More of the same turn, after the caller's stream drained: generate()'s
+    // schema recovery (see resolveGenerateWireStructuredOutput). Nothing it
+    // sends reaches the caller's stream; its usage is reported to the caller
+    // as the recovery's own.
+    const rerunLoop = async (
+      conv: Array<Record<string, unknown>>,
+      format: OpenAICompatResponseFormat | undefined,
+      withTools: boolean,
+    ): Promise<GenerateWireRerun> => {
+      // A rerun with no format has the schema in its prompt: no step of it
+      // restores the format a middleware's tool removal made room for.
+      if (format === undefined) {
+        turn.rejectSchemaFormat();
+      }
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let cacheReadTokens = 0;
+      let cacheCreationTokens = 0;
+      let reasoningTokens = 0;
+      let rerunReasoning = "";
+      let formatDropped = false;
+      let outcome: Awaited<
+        ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>
+      >;
+      try {
+        outcome = await this.runStreamLoop({
+          ...loopArgs,
+          // The rerun's steps follow the first run's in the tool records, so
+          // replay does not read two runs' calls as one parallel step.
+          stepIndexBase:
+            1 +
+            toolExecutionSummaries.reduce(
+              (last, summary) => Math.max(last, summary.stepIndex ?? -1),
+              -1,
+            ),
+          conversation: conv as OpenAICompatChatMessage[],
+          openAITools: withTools ? openAITools : undefined,
+          dispatchTools: withTools,
+          onResponseFormatDropped: () => {
+            formatDropped = true;
+            turn.rejectSchemaFormat();
+          },
+          stepToolChoice: withTools ? stepToolChoice : async () => undefined,
+          // Nothing reaches the caller's stream; the reasoning is kept, as
+          // it replaces the turn's along with the answer.
+          pushChunk: (chunk) => {
+            if (chunk.reasoning) {
+              rerunReasoning += chunk.reasoning;
+            }
+          },
+          closeChannel: () => undefined,
+          resolveUsage: (usage) => {
+            promptTokens = usage.promptTokens;
+            completionTokens = usage.completionTokens;
+            cacheReadTokens = usage.cacheReadTokens ?? 0;
+            cacheCreationTokens = usage.cacheCreationTokens ?? 0;
+            reasoningTokens = usage.reasoningTokens ?? 0;
+          },
+          resolveFinish: () => undefined,
+          responseFormat: format,
+        });
+      } catch (error) {
+        // The loop already sent the schema-in-prompt fallback and that
+        // failed too: marked so the recovery does not send it again.
+        if (formatDropped && typeof error === "object" && error !== null) {
+          SCHEMA_FALLBACK_SENT.add(error);
+        }
+        // A request that was answered and billed before the failure still
+        // counts in the turn's usage.
+        if (
+          (promptTokens > 0 ||
+            completionTokens > 0 ||
+            cacheReadTokens > 0 ||
+            cacheCreationTokens > 0) &&
+          typeof error === "object" &&
+          error !== null
+        ) {
+          const failedUsage = RERUN_FAILED_USAGE.get(error) ?? [];
+          failedUsage.push({
+            inputTokens: promptTokens,
+            outputTokens: completionTokens,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+            ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+            ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+          });
+          RERUN_FAILED_USAGE.set(error, failedUsage);
+        }
+        throw error;
+      }
+      return {
+        ...outcome,
+        answeredByMiddleware: turn.answeredByMiddleware(),
+        // The loop's restored reasoning (a discarded re-ask's is not the
+        // answer's) wins over the rerun's.
+        ...(outcome.answerReasoning !== undefined
+          ? { reasoning: outcome.answerReasoning }
+          : rerunReasoning
+            ? { reasoning: rerunReasoning }
+            : {}),
+        inputTokens: promptTokens,
+        outputTokens: completionTokens,
+        ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+        ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+        ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+      };
+    };
+    // Read by the stream generator below; a rejection surfaces there.
+    void loopPromise.catch(() => undefined);
+    const chunkSource: AsyncIterable<OpenAICompatStreamChunk> =
+      channel.iterable;
 
     // Closure-scoped capture: the runStreamLoop's catch block stashes the
     // underlying provider error here so we can pass it through to
@@ -2472,6 +1741,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       startTime,
       streamId: `${this.providerName}-${Date.now()}`,
     };
+    if (options.stepWire === "generate") {
+      Object.defineProperty(streamMetadata, GENERATE_TOOL_SUMMARIES, {
+        value: toolExecutionSummaries,
+        enumerable: false,
+      });
+    }
     const transformedStream = async function* () {
       let contentYielded = 0;
       // Only accumulated when a schema was actually requested — every other
@@ -2492,44 +1767,137 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           yield chunk;
         }
         // Surface any error that the loop threw after we drained the channel.
-        // `loopPromise` is undefined when a middleware blocked the request
-        // before `doStream` ran, in which case there is no loop to surface.
+        // The loop always runs and settles the finish promise before it
+        // returns: a middleware that answers a step itself ends the turn
+        // through the loop with that step's own finish reason.
         const loopOutcome = await loopPromise;
-        // Native loops settle the finish promise before returning. A
-        // middleware can close its synthetic stream without calling doStream,
-        // leaving no loop to settle it. A promise settles once, so an explicit
-        // finish part already observed still wins.
-        //
         // `rawFinishReason` is the verbatim vendor value (e.g. "stop",
         // "length", "tool_calls", "content_filter") and is accurate the
         // moment the wire stream itself finished, independent of whatever
         // post-stream work follows. The graded `finishReason` is set later,
         // once that post-stream work (the structured-output re-ask below)
         // has actually succeeded — see the assignment after that block.
-        if (!loopPromise) {
-          resolveFinish("stop");
-        }
-        const rawFinishReason = await finishPromise;
+        let rawFinishReason = await finishPromise;
         streamMetadata.rawFinishReason = rawFinishReason;
+        // generate() answered through this engine: its schema recovery, which
+        // can replace the turn's answer (see resolveGenerateWireStructuredOutput).
+        let generateTurn: GenerateWireRerun | undefined;
+        let generateAnswerReplaced = false;
+        // generate()'s abortSignal folds in the turn deadline, which keeps
+        // the answer; only the caller's own signal cancels.
+        const callerSignal =
+          options.stepWire === "generate"
+            ? options.callerAbortSignal
+            : options.abortSignal;
         // Structured output for a `stream({ schema })` turn. Runs HERE —
         // after the stream is fully drained — so a tool-free re-ask (when the
         // streamed answer isn't already schema-valid) never reaches
         // `wrapStream` and a caller's guardrail middleware never sees a
         // second stream it did not ask for.
-        //
-        // When a middleware short-circuited the request, `loopPromise` is
-        // undefined and `schemaText` is empty, so this resolves to nothing
-        // and the field stays absent rather than hanging a reader.
-        if (options.schema && schemaJson) {
-          const resolved = await self.resolveStreamStructuredData({
-            schema: options.schema as ValidationSchema,
-            schemaJson,
-            text: schemaText,
-            conversation: loopConversation,
-            modelId,
-            abortSignal,
-            options,
-          });
+        if (
+          options.schema &&
+          schemaJson &&
+          schemaResponseFormat &&
+          options.stepWire === "generate" &&
+          loopOutcome
+        ) {
+          generateTurn = {
+            finishReason: rawFinishReason,
+            steps: loopOutcome.steps,
+            stepCapped: loopOutcome.stepCapped,
+            finalStepText: loopOutcome.finalStepText,
+            responseFormatDropped: loopOutcome.responseFormatDropped,
+            schemaFormatSent: loopOutcome.schemaFormatSent,
+            textFormatSent: loopOutcome.textFormatSent,
+            inputTokens: 0,
+            outputTokens: 0,
+          };
+          // No request when a middleware answered the final step itself, as
+          // on stream() below.
+          if (!turn.answeredByMiddleware()) {
+            // The finish reason and its raw form travel together: recovery
+            // keeps the tool turn's finish unless that was "stop", and a
+            // rerun's middleware may have set its own raw finish meanwhile.
+            const originalFinish = rawFinishReason;
+            const originalMiddlewareRawFinish = turn.rawFinish();
+            const recovered = await self
+              .resolveGenerateWireStructuredOutput({
+                schema: options.schema as ValidationSchema,
+                schemaJson,
+                responseFormat,
+                schemaResponseFormat,
+                responseFormatSuppressed,
+                turn: generateTurn,
+                conversation: recoveryConversation(),
+                rerun: rerunLoop,
+                toolRan: currentAttemptRanTool() || loopOutcome.executorRan,
+                modelId,
+                abortSignal,
+                ...(callerSignal ? { callerAbortSignal: callerSignal } : {}),
+              })
+              .catch((err: unknown) => {
+                // A recovery request that fails after the turn ran a tool
+                // must not let a model fallback restart the turn: the tool
+                // would run again. Before any tool, the fallback still may,
+                // unless the rerun's own tool ran and marked the error.
+                throw currentAttemptRanTool() || loopOutcome.executorRan
+                  ? markTurnCommitted(err)
+                  : err;
+              });
+            generateTurn = recovered.turn;
+            generateAnswerReplaced = recovered.replaced;
+            if (!recovered.replaced || originalFinish !== "stop") {
+              turn.setRawFinish(originalMiddlewareRawFinish);
+            }
+            if (
+              recovered.usage.inputTokens > 0 ||
+              recovered.usage.outputTokens > 0 ||
+              (recovered.usage.cacheReadTokens ?? 0) > 0 ||
+              (recovered.usage.cacheCreationTokens ?? 0) > 0
+            ) {
+              streamMetadata.structuredDataUsage = recovered.usage;
+            }
+          }
+          rawFinishReason = generateTurn.finishReason;
+          streamMetadata.rawFinishReason = rawFinishReason;
+          // run()'s object event; generate() parses the answer itself.
+          const value = resolveAgainstSchema(
+            generateTurn.finalStepText,
+            options.schema as ValidationSchema,
+          );
+          // A validator may cancel the caller as it runs: that is a cancel.
+          if (callerSignal?.aborted) {
+            throw callerSignal.reason;
+          }
+          if (value !== undefined) {
+            streamMetadata.structuredData = value;
+          }
+        } else if (options.schema && schemaJson) {
+          const resolved = await self
+            .resolveStreamStructuredData({
+              schema: options.schema as ValidationSchema,
+              schemaJson,
+              text: schemaText,
+              // No re-ask when a middleware answered the final step itself:
+              // the provider never produced that answer, and asking it now
+              // would bypass the middleware that refused. The answer is still
+              // parsed locally.
+              conversation: turn.answeredByMiddleware()
+                ? undefined
+                : recoveryConversation(),
+              modelId,
+              abortSignal,
+              options,
+              responseFormatDropped:
+                loopOutcome?.responseFormatDropped === true,
+            })
+            .catch((err: unknown) => {
+              // A re-ask that fails after a tool ran must not let a layer that
+              // sees only the error start the turn again, as on generate().
+              throw loopOutcome?.executorRan || currentAttemptRanTool()
+                ? markTurnCommitted(err)
+                : err;
+            });
           // Assign only when there is something to assign. A bare
           // `= resolved?.data` creates the own property even when the value
           // is undefined, so `"structuredData" in metadata` reports true for
@@ -2541,9 +1909,14 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           // Only when a re-ask actually spent something. The common case is
           // the streamed answer already parsing, which costs nothing extra
           // and leaves the field absent rather than reporting a zero.
+          // A request answered wholly from the prompt cache bills only
+          // cache-read tokens (inputTokens excludes them), and is still spent.
           if (
             resolved &&
-            (resolved.usage.inputTokens > 0 || resolved.usage.outputTokens > 0)
+            (resolved.usage.inputTokens > 0 ||
+              resolved.usage.outputTokens > 0 ||
+              (resolved.usage.cacheReadTokens ?? 0) > 0 ||
+              (resolved.usage.cacheCreationTokens ?? 0) > 0)
           ) {
             streamMetadata.structuredDataUsage = resolved.usage;
             logger.info(
@@ -2565,25 +1938,49 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // The reason is the turn's own (a token-limit cut reads "length"), not
         // a blanket "stop" for every stream that drained without throwing.
         streamMetadata.finishReason = toUnifiedFinishReason(rawFinishReason);
+        // A middleware's raw finish is the turn's when it answered the last
+        // step, or when generate()'s wrapGenerate returned it for a step
+        // that reached the provider.
+        const middlewareRawFinish = turn.rawFinish();
+        if (middlewareRawFinish !== undefined) {
+          streamMetadata.rawFinishReason = middlewareRawFinish;
+        }
         // What run() needs to rebuild generate()'s result (steps, stop
         // reason and tool call ids), under a hidden key: stream() callers
         // see no change, since nothing else reads it and spreads skip it.
         if (loopOutcome) {
           // A drained stream never finished in error (that path throws), so
           // the generate loop's "provider-error" case cannot arise here.
-          const unified = toUnifiedFinishReason(rawFinishReason);
+          const stepsUsed = generateTurn?.steps ?? loopOutcome.steps;
           const details: RunCoreStreamDetails = {
-            stepsUsed: loopOutcome.steps,
+            stepsUsed,
             stopReason:
-              loopOutcome.steps >= maxSteps && unified === "tool-calls"
+              (generateTurn?.stepCapped ?? loopOutcome.stepCapped)
                 ? "step-cap"
                 : "completed",
             toolCallIds: toolExecutionSummaries.map((s) => s.toolCallId ?? ""),
             toolStartTimes: toolExecutionSummaries.map((s) =>
               s.startTime.getTime(),
             ),
-            finalStepText: loopOutcome.finalStepText,
+            finalStepText:
+              generateTurn?.finalStepText ?? loopOutcome.finalStepText,
+            toolErrors: toolExecutionSummaries.map(
+              (s) => s.error !== undefined,
+            ),
+            ...(generateTurn && generateAnswerReplaced
+              ? {
+                  answerText: generateTurn.finalStepText,
+                  answerReasoning: generateTurn.reasoning ?? "",
+                }
+              : loopOutcome.answerReasoning !== undefined
+                ? { answerReasoning: loopOutcome.answerReasoning }
+                : {}),
           };
+          // A turn the step cap ended says so on the stream's metadata, as the
+          // native streams do: `fallbackOnMaxSteps` reads it there.
+          if (details.stopReason === "step-cap") {
+            streamMetadata.stopReason = "step-cap";
+          }
           Object.defineProperty(streamMetadata, RUN_CORE_STREAM_DETAILS, {
             value: details,
             enumerable: false,
@@ -2611,6 +2008,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         }
       } catch (streamError) {
         if (NoOutputGeneratedError.isInstance(streamError)) {
+          // generate() rejects with it, as the native generate path did;
+          // only stream() reports it as an empty reply.
+          if (options.stepWire === "generate") {
+            throw streamError;
+          }
           const sentinel = await buildNoOutputSentinel(
             streamError,
             undefined,
@@ -2629,14 +2031,6 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         yield sentinel as { content: string };
         throw streamError;
       } finally {
-        if (!loopPromise) {
-          resolveUsage({
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-          });
-          resolveFinish("stop");
-        }
         cleanupTimeouts();
         if (!consumerAbortController.signal.aborted) {
           consumerAbortController.abort();
@@ -2678,19 +2072,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       toolsUsed,
       metadata: streamMetadata,
     };
-    // Cell-3 identity fix: `model` starts as a plain `modelId` data property
-    // above (satisfying StreamResult's type and giving every reader a value
-    // even before the loop starts), then gets redefined as a live getter.
-    // A plain reassignment (`result.model = observedServerModel`) would not
-    // survive `preserveLiveStreamAccessors`' re-wrapping at the
-    // BaseProvider/NeuroLink boundaries — those boundaries spread `result`
-    // into a new object BEFORE the background loop has produced a single
-    // chunk, which freezes a plain field at its construction-time value.
-    // Re-defining as a getter (the same mechanism already used for
-    // `toolExecutions` below) means every boundary's spread re-applies the
-    // getter itself, so a caller reading `.model` after draining `.stream`
-    // sees whatever the server actually echoed, falling back to the
-    // pre-call resolved `modelId` when the backend never echoed one.
+    // `model` starts as a plain `modelId` property, then is redefined as a live
+    // getter: BaseProvider/NeuroLink spread `result` into a new object before
+    // the loop has produced a chunk, which would freeze a plain field. A caller
+    // reading `.model` after draining `.stream` sees what the server echoed,
+    // else the pre-call `modelId`.
     Object.defineProperty(result, "model", {
       enumerable: true,
       configurable: true,
@@ -2711,15 +2097,24 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             output: s.output,
             duration: s.endTime.getTime() - s.startTime.getTime(),
           })),
-        ),
+        ).map((e, i) => ({
+          ...e,
+          // The call's own status, so a success that returns an `error`
+          // field is not read as a failure.
+          isError: toolExecutionSummaries[i]?.error !== undefined,
+        })),
     });
 
     // The structured-output re-ask runs after the loop settles and is still
     // inside the turn, so an explicit turnTimeoutMs stays armed until the
-    // stream generator's own cleanup. Only the idle timer ends with the loop.
+    // stream generator's own cleanup, and so does generate()'s whole-turn
+    // timer: its schema recovery is part of the turn it bounds. Only
+    // stream()'s idle timer ends with the loop.
     loopPromise
-      ?.finally(() => {
-        timeoutController?.cleanup();
+      .finally(() => {
+        if (generateTurnMs === undefined) {
+          timeoutController?.cleanup();
+        }
         if (!options.schema) {
           lifetimeController?.cleanup();
         }
@@ -2731,285 +2126,38 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     return result;
   }
 
-  private async runStreamLoop(args: StreamLoopArgs): Promise<{
-    finishReason: string;
-    usage: OpenAICompatChatResponse["usage"];
-    /** Model calls the loop made, the figure generate() reports as stepsUsed. */
-    steps: number;
-    /** The last step's text: generate()'s answer, which replaces per step. */
-    finalStepText: string;
-  }> {
-    const {
-      maxSteps,
-      modelId,
-      url,
-      fetchImpl,
-      abortSignal,
-      options,
-      conversation,
-      openAITools,
-      stepToolChoice,
-      toolsRecord,
-      toolNameFromWire,
-      toolsUsed,
-      toolExecutionSummaries,
-      pushChunk,
-      closeChannel,
-      resolveUsage,
-      resolveFinish,
-      responseFormat,
-      onModelObserved,
-      onStreamActivity,
-    } = args;
-
-    // Hoisted above the try so the catch can resolve the usage accumulated
-    // by steps that completed BEFORE the failure — those steps were billed.
-    let stepFinish: OpenAICompatChatChoice["finish_reason"] = null;
-    let stepUsage: OpenAICompatChatResponse["usage"] | undefined;
-    // Aggregated DeferredUsage from whatever accumulated in stepUsage.
-    // prompt_tokens is OVERLAPPING with cached_tokens (a subset), so the
-    // uncached remainder goes in promptTokens and the cached part in
-    // cacheReadTokens — the non-overlapping convention extractTokenUsage
-    // and calculateCost expect. reasoning_tokens stays a subset of
-    // completionTokens (informational).
-    const toDeferredUsage = (): DeferredUsage => {
-      const counts = readWireUsage(CHAT_USAGE, stepUsage);
-      const promptTokens = counts.input ?? 0;
-      const completionTokens = counts.output ?? 0;
-      const { rest: uncachedPromptTokens, part: cachedTokens } =
-        splitIncludedCount(promptTokens, counts.cacheRead ?? 0);
-      // Reasoning is a subset of completion_tokens; a negative count reads as 0.
-      const reasoningTokens = splitIncludedCount(
-        completionTokens,
-        Math.max(0, counts.reasoning ?? 0),
-      ).part;
-      return {
-        promptTokens: uncachedPromptTokens,
-        completionTokens,
-        // Gateways that omit total_tokens must not collapse to 0.
-        totalTokens: counts.total || promptTokens + completionTokens,
-        ...(cachedTokens > 0 ? { cacheReadTokens: cachedTokens } : {}),
-        ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
-      };
-    };
-    const stepSpans = new StepSpans("stream");
-    try {
-      // May grow mid-turn: hydrated tools with wire-unsafe names need
-      // reverse-mapping even when the initial name set required none.
-      let effectiveToolNameFromWire = toolNameFromWire;
-      // The provider's REAL prompt-token count for the previous step, used to
-      // calibrate the guard's char-based estimate for free, paired with the
-      // guard's own estimate for that same request — a ratio between counts of
-      // two different payloads would be meaningless.
-      let lastObservedPromptTokens: number | undefined;
-      let lastSentEstimate: number | undefined;
-      // Completed-step records handed to a caller's prepareStep hook.
-      const stepRecords: StepResult<Record<string, Tool>>[] = [];
-      let stepsRun = 0;
-      let lastStepText = "";
-
-      for (let step = 0; step < maxSteps; step++) {
-        stepsRun = step + 1;
-        stepSpans.begin(step + 1);
-        const openAIToolChoice = await stepToolChoice(step, stepRecords);
-        // Mid-turn discovery sync: search_tools (tools.discovery) hydrates
-        // new tools into toolsRecord between steps. Dispatch already re-reads
-        // the record — this block makes the request DECLARE them so the model
-        // can call them, keeping the wire-name round-trip intact.
-        if (openAITools) {
-          const declared = new Set(
-            openAITools.map(
-              (t) =>
-                effectiveToolNameFromWire?.get(t.function.name) ??
-                t.function.name,
-            ),
-          );
-          const hydrated = Object.fromEntries(
-            Object.entries(toolsRecord).filter(([name]) => !declared.has(name)),
-          );
-          if (Object.keys(hydrated).length > 0) {
-            // Seed with the wire names already declared this turn — mapping
-            // only the hydrated subset could otherwise re-issue a wire name
-            // an earlier tool claimed (sanitized or literal), making the
-            // reverse mapping ambiguous.
-            const extraMaps = buildWireToolNameMaps(
-              Object.keys(hydrated),
-              new Set(openAITools.map((t) => t.function.name)),
-            );
-            if (extraMaps) {
-              effectiveToolNameFromWire ??= new Map<string, string>();
-              for (const [wireName, registryName] of extraMaps.fromWire) {
-                effectiveToolNameFromWire.set(wireName, registryName);
-              }
-            }
-            openAITools.push(
-              ...(buildToolsForOpenAI(hydrated, extraMaps?.toWire) ?? []),
-            );
-            logger.info(
-              `${this.providerName}: ${Object.keys(hydrated).length} tool(s) hydrated mid-turn via discovery: ${Object.keys(hydrated).join(", ")}`,
-            );
-          }
-        }
-        // In-turn context guard. This loop appends an assistant tool-call
-        // message plus one tool message per result on every step — growth the
-        // pre-dispatch budget check never sees. Without this, a long agentic
-        // run walks into a provider "context length exceeded" and loses every
-        // completed step. Shares its reclaim policy with the other provider
-        // loops via loopGuardCore; returns undefined (leaving `conversation`
-        // byte-identical) whenever the request still fits, so a loop that fits
-        // never pays a prompt-cache invalidation.
-        const guarded = guardOpenAICompatConversation({
-          conversation,
-          availableInputTokens: getAvailableInputTokens(
-            this.providerName,
-            modelId,
-            options.maxTokens ?? undefined,
-          ),
-          // Tool definitions ride outside the message array. Passing an empty
-          // message list yields the tools-only overhead, and reuses the same
-          // estimator the wire path already trusts.
-          fixedOverheadTokens: estimateWireTokens(
-            [],
-            openAITools,
-            this.providerName,
-          ),
-          provider: this.providerName,
-          observedPromptTokens: lastObservedPromptTokens,
-          // Both halves of the calibration ratio must describe the same
-          // request: the tokens the provider reported, and this guard's own
-          // estimate for what was sent to earn them.
-          previousSentEstimate: lastSentEstimate,
-          onSentEstimate: (tokens) => {
-            lastSentEstimate = tokens;
-          },
-        });
-        if (guarded) {
-          conversation.length = 0;
-          conversation.push(...guarded);
-        }
-
-        const stepResult = await stepSpans.run(() =>
-          this.streamObservedStep({
-            modelId,
-            url,
-            fetchImpl,
-            abortSignal,
-            options,
-            conversation,
-            openAITools,
-            openAIToolChoice,
-            pushChunk,
-            responseFormat,
-            onStreamActivity,
-          }),
-        );
-        lastObservedPromptTokens = stepResult.usage?.prompt_tokens;
-        stepFinish = stepResult.finishReason;
-        lastStepText = stepResult.text;
-        if (stepResult.usage) {
-          stepUsage = mergeUsage(stepUsage, stepResult.usage);
-        }
-        // Cell-3 identity fix: `stepResult.model` is what the SERVER echoed
-        // on the wire (parseSSEStream captures `chunk.model`), which can
-        // differ from the pre-call resolved `modelId` a gateway/router was
-        // asked for. Surfaced via callback rather than the method's return
-        // value so `executeStream` can update the already-returned
-        // `StreamResult` in place (see `onModelObserved` wiring there).
-        if (stepResult.model) {
-          onModelObserved?.(stepResult.model);
-        }
-
-        if (stepResult.toolCalls.size === 0) {
-          break;
-        }
-
-        await stepSpans.run(() =>
-          this.executeToolBatch({
-            stepResult,
-            conversation,
-            toolsRecord,
-            toolNameFromWire: effectiveToolNameFromWire,
-            toolsUsed,
-            toolExecutionSummaries,
-            options,
-            stepIndex: step,
-            abortSignal,
-          }),
-        );
-        const executed = toolExecutionSummaries.slice(
-          -stepResult.toolCalls.size,
-        );
-        // prompt_tokens includes cached_tokens; report the disjoint figures so
-        // a prepareStep hook sees the same numbers from stream() and generate().
-        const stepCounts = readWireUsage(CHAT_USAGE, stepResult.usage);
-        const stepCachedSplit = splitIncludedCount(
-          stepCounts.input ?? 0,
-          stepCounts.cacheRead ?? 0,
-        );
-        stepRecords.push(
-          toPrepareStepRecord({
-            stepNumber: step,
-            content: [
-              ...(stepResult.text
-                ? [{ type: "text", text: stepResult.text }]
-                : []),
-              ...executed.map((s) => ({
-                type: "tool-call",
-                toolCallId: s.toolCallId,
-                toolName: s.toolName,
-                input: s.input,
-              })),
-            ],
-            text: stepResult.text,
-            toolCalls: executed.map((s) => ({
-              toolName: s.toolName,
-              toolCallId: s.toolCallId,
-              input: s.input,
-            })),
-            toolResults: executed.map((s) => ({
-              toolName: s.toolName,
-              toolCallId: s.toolCallId,
-              output: s.output,
-            })),
-            finishReason: "tool-calls",
-            // prompt_tokens already includes cached_tokens; subtract it so
-            // this agrees with the generate loop's toDeferredUsage, which
-            // reports the disjoint noCache figure for the same field —
-            // otherwise a cached step reports cached tokens twice (once
-            // here, once in cacheReadTokens) and a prepareStep hook that
-            // budgets on steps[].usage sees different numbers from
-            // stream() and generate() for the same step.
-            inputTokens: stepCachedSplit.rest,
-            outputTokens: stepCounts.output ?? 0,
-            ...(stepCounts.cacheRead !== undefined
-              ? { cacheReadTokens: stepCachedSplit.part }
-              : {}),
-          }),
-        );
-      }
-
-      resolveUsage(toDeferredUsage());
-      resolveFinish(stepFinish ?? "stop");
-      closeChannel();
-      return {
-        finishReason: stepFinish ?? "stop",
-        usage: stepUsage,
-        steps: stepsRun,
-        finalStepText: lastStepText,
-      };
-    } catch (err) {
-      logger.error(`${this.providerName}: Stream error`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      // Steps that completed before the failure were billed — report them
-      // instead of zeroing the whole turn.
-      resolveUsage(toDeferredUsage());
-      resolveFinish("error");
-      closeChannel();
-      throw err;
-    } finally {
-      stepSpans.end();
+  /**
+   * generate()'s whole-turn budget on this base, as withTurnTimeout composes
+   * it around generate(): an explicit turnTimeoutMs, else the per-call
+   * timeout, else the descriptor's generate budget with a 3-minute floor.
+   */
+  private resolveGenerateTurnTimeoutMs(options: StreamOptions): number {
+    const turn = options.turnTimeoutMs;
+    if (typeof turn === "number" && Number.isFinite(turn) && turn > 0) {
+      return turn;
     }
+    const perCall = parseTimeout(options.timeout);
+    return perCall ?? Math.max(this.getDescriptorGenerateMs() ?? 0, 180_000);
+  }
+
+  /** The per-step budget generate() applies on this base (see doGenerate). */
+  private resolveGenerateStepTimeoutMs(
+    options: StreamOptions,
+  ): number | undefined {
+    const ms = this.getTimeout(options, "generate");
+    return ms > 0 ? ms : undefined;
+  }
+
+  private runStreamLoop(args: StreamLoopArgs) {
+    return runChatCompletionsStepLoop(
+      {
+        providerName: this.providerName,
+        replayReasoningContent: () => this.replayReasoningContent(),
+        streamObservedStep: (stepArgs) => this.streamObservedStep(stepArgs),
+        executeToolBatch: (batchArgs) => this.executeToolBatch(batchArgs),
+      },
+      args,
+    );
   }
 
   private streamObservedStep(
@@ -3017,7 +2165,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
   ): Promise<OpenAICompatSSEResult> {
     return withGeneration(
       {
-        operation: "stream",
+        // generate() answered through this engine is still a generate
+        // request in telemetry, as on the native loop.
+        operation: args.options.stepWire === "generate" ? "generate" : "stream",
         provider: this.providerName,
         model: args.modelId,
         modelParameters: {
@@ -3036,6 +2186,31 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             firstChunkAt ??= new Date();
             args.pushChunk(chunk);
           },
+        }).catch((err: unknown) => {
+          // generate() classifies a failed step inside its generation span,
+          // as the native loop did, so the span records the thrown message.
+          if (args.options.stepWire !== "generate") {
+            throw err;
+          }
+          const classified = this.handleProviderError(err);
+          // A wrapGenerate handler reads the vendor's body and the original
+          // error off the rejection, as it did before classification moved
+          // inside the model call.
+          if (
+            err instanceof Error &&
+            classified instanceof Error &&
+            classified !== err
+          ) {
+            MIDDLEWARE_ONLY_FIELDS.set(classified, [
+              ...("responseBody" in classified ? [] : ["responseBody"]),
+              ...(classified.cause === undefined ? ["cause"] : []),
+            ]);
+            Object.assign(classified, {
+              responseBody: (err as { responseBody?: unknown }).responseBody,
+            });
+            classified.cause ??= err;
+          }
+          throw classified;
         });
         const toolCalls = [...result.toolCalls.values()].map((call) => ({
           id: call.id,
@@ -3079,7 +2254,90 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     pushChunk: (chunk: OpenAICompatStreamChunk) => void;
     responseFormat?: OpenAICompatResponseFormat;
     onStreamActivity?: () => void;
+    /** How this step reaches the provider; absent = SSE (see StepWire). */
+    stepWire?: StepWire;
   }): Promise<OpenAICompatSSEResult> {
+    const stepWire = args.stepWire;
+    // Whether the response this step consumes is SSE. Starts as the requested
+    // wire; the stream-rejection fallback below can flip it to JSON.
+    let wireIsStreaming = stepWire?.mode !== "json";
+    // Per-step budget, only when the caller set one (generate()'s wire): an
+    // idle timer every SSE chunk re-arms, plus on the SSE wire a never-reset
+    // ceiling. stream() passes none. Every request opens its own timer, so a
+    // retry gets a full budget.
+    let openTimer: { reset: () => void; dispose: () => void } | undefined;
+    const openStepTimer = (): AbortSignal | undefined => {
+      openTimer?.dispose();
+      const budget = stepWire?.stepTimeoutMs;
+      if (budget === undefined) {
+        openTimer = undefined;
+        return args.abortSignal;
+      }
+      const timeout = createTimeoutController(
+        budget,
+        this.providerName,
+        "generate",
+      );
+      if (!timeout) {
+        openTimer = undefined;
+        return args.abortSignal;
+      }
+      const cap =
+        wireIsStreaming && budget
+          ? createTimeoutController(
+              getStepHardCapTimeout(budget),
+              this.providerName,
+              "generate",
+            )
+          : undefined;
+      const composed = composeAbortSignalsScoped(
+        args.abortSignal,
+        cap
+          ? mergeAbortSignals([
+              timeout.controller.signal,
+              cap.controller.signal,
+            ]).signal
+          : timeout.controller.signal,
+      );
+      openTimer = {
+        reset: timeout.reset,
+        dispose: () => {
+          timeout.cleanup();
+          cap?.cleanup();
+          composed.dispose();
+        },
+      };
+      return composed.signal;
+    };
+    try {
+      return await this.sendOneStep(
+        args,
+        openStepTimer,
+        () => wireIsStreaming,
+        () => {
+          wireIsStreaming = false;
+        },
+        stepWire?.stepTimeoutMs !== undefined
+          ? () => openTimer?.reset()
+          : undefined,
+      );
+    } finally {
+      openTimer?.dispose();
+    }
+  }
+
+  /**
+   * One step on the wire: build the body, send it with 429/5xx retry, the
+   * one-shot 400 recoveries, then read SSE or JSON. Shared by both wires so
+   * the recoveries cannot drift between stream() and generate().
+   */
+  private async sendOneStep(
+    args: Parameters<OpenAIChatCompletionsProvider["streamOneStep"]>[0],
+    openAttemptSignal: () => AbortSignal | undefined,
+    isStreaming: () => boolean,
+    switchToJson: () => void,
+    resetStepTimer: (() => void) | undefined,
+  ): Promise<OpenAICompatSSEResult> {
     // Per-step max_tokens fit: the conversation grows every step of the
     // tool loop, so the window fit is recomputed per request (no-op when
     // nothing was runtime-discovered).
@@ -3103,7 +2361,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           ...(args.openAIToolChoice !== undefined
             ? { toolChoice: args.openAIToolChoice }
             : {}),
-          streaming: true,
+          streaming: isStreaming(),
           ...(args.responseFormat
             ? { responseFormat: args.responseFormat }
             : {}),
@@ -3111,37 +2369,47 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         args.modelId,
       ),
     );
+    // The body that actually went out (a 400 retry replaces it), kept for
+    // generate() middleware that reads `request.body`.
+    let sentBody: Record<string, unknown> = body;
     // The initial fetch gets 429/5xx retry-with-backoff via the same
     // primitive the non-streaming path already uses (withProviderRetry).
     // `doFetch` throws the classified APIError (buildAPIError attaches
     // .statusCode + .responseHeaders, which withProviderRetry's duck-typing
     // reads directly) so a non-ok response is what drives the retry
     // decision, not a return value.
-    const doFetch = async (): Promise<Response> => {
-      const attemptRes = await args.fetchImpl(args.url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...this.getAuthHeaders(),
+    // The corrected request after a 400 gets the same retry.
+    // With generate() middleware the retry sits around the middleware instead.
+    const retryFetch: typeof withProviderRetry = args.stepWire?.retriedOutside
+      ? (operation) => operation()
+      : withProviderRetry;
+    const sendWithRetry = (requestBody: OpenAICompatChatRequest) =>
+      retryFetch(
+        async (): Promise<Response> => {
+          const signal = openAttemptSignal();
+          const attemptRes = await args.fetchImpl(args.url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...this.getAuthHeaders(),
+            },
+            body: JSON.stringify(requestBody),
+            ...(signal ? { signal } : {}),
+          });
+          if (!attemptRes.ok) {
+            throw await buildAPIError(args.url, requestBody, attemptRes);
+          }
+          return attemptRes;
         },
-        body: JSON.stringify(body),
-        ...(args.abortSignal ? { signal: args.abortSignal } : {}),
-      });
-      if (!attemptRes.ok) {
-        throw await buildAPIError(args.url, body, attemptRes);
-      }
-      return attemptRes;
-    };
-
-    let res: Response;
-    try {
-      res = await withProviderRetry(
-        doFetch,
         trace.getActiveSpan() ?? undefined,
         `${this.providerName} stream`,
         undefined,
         args.abortSignal,
       );
+
+    let res: Response;
+    try {
+      res = await sendWithRetry(body);
     } catch (err) {
       // The one-shot 400 context-overflow fallback lives outside
       // withProviderRetry (400 isn't retryable there anyway — see
@@ -3159,7 +2427,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // a model rejects them), so a body needing BOTH fixes gets both — a
       // plain `??` between the two would let whichever ran first silently
       // win and drop the other's fix.
-      const retryBody =
+      let retryBody =
         apiErr.statusCode === 400
           ? (() => {
               const overflowCorrected = this.correctBodyAfterContextOverflow(
@@ -3172,29 +2440,48 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
               );
             })()
           : undefined;
+      // SSE-wire net for generate(): a backend that rejects streaming itself
+      // (the 400 names `stream`/`stream_options`) gets ONE retry on the JSON
+      // wire, as the delegating model's step does. stream() never opts in.
+      if (
+        !retryBody &&
+        args.stepWire?.fallbackToJsonOnStreamRejection &&
+        isStreaming() &&
+        apiErr.statusCode === 400 &&
+        /stream/i.test(apiErr.responseBody ?? "")
+      ) {
+        const {
+          stream: _stream,
+          stream_options: _streamOptions,
+          ...jsonWireBody
+        } = body;
+        retryBody = jsonWireBody;
+        switchToJson();
+      }
       if (!retryBody) {
         throw apiErr;
       }
-      res = await args.fetchImpl(args.url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...this.getAuthHeaders(),
-        },
-        body: JSON.stringify(retryBody),
-        ...(args.abortSignal ? { signal: args.abortSignal } : {}),
-      });
-      if (!res.ok) {
-        throw await buildAPIError(args.url, retryBody, res);
-      }
+      sentBody = retryBody;
+      res = await sendWithRetry(retryBody);
+    }
+    if (!isStreaming()) {
+      return {
+        ...(await this.readJsonStep(res, args.pushChunk)),
+        requestBody: sentBody,
+      };
     }
     if (!res.body) {
       throw new Error(`${this.providerName}: stream response had no body`);
     }
-    return parseSSEStream(
-      args.onStreamActivity
-        ? monitorStreamActivity(res.body, args.onStreamActivity)
-        : res.body,
+    const onActivity =
+      args.onStreamActivity && resetStepTimer
+        ? () => {
+            args.onStreamActivity?.();
+            resetStepTimer();
+          }
+        : (args.onStreamActivity ?? resetStepTimer);
+    const streamed = await parseSSEStream(
+      onActivity ? monitorStreamActivity(res.body, onActivity) : res.body,
       (delta) => {
         args.pushChunk({ content: delta });
       },
@@ -3204,6 +2491,92 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         args.pushChunk({ content: "", reasoning: reasoningDelta });
       },
     );
+    return {
+      ...streamed,
+      requestBody: sentBody,
+      // generate() middleware reads the response body: the SSE wire has none,
+      // so it gets the aggregate in the JSON wire's shape.
+      ...(args.options.stepWire === "generate"
+        ? { responseBody: sseAsChatResponse(streamed) }
+        : {}),
+    };
+  }
+
+  /**
+   * One non-streaming step's response in the shape a streamed step yields, so
+   * the loop treats both wires the same. Text and reasoning reach the caller
+   * as one chunk each, once the response is complete.
+   */
+  private async readJsonStep(
+    res: Response,
+    pushChunk: (chunk: OpenAICompatStreamChunk) => void,
+  ): Promise<OpenAICompatSSEResult> {
+    const json = (await res.json()) as OpenAICompatChatResponseBody;
+    // An HTTP 200 carrying an error envelope instead of a choice is a failed
+    // step, as the SSE reader rejects it; checked before the choices, since a
+    // placeholder choice beside the error is not an answer.
+    if (json.error) {
+      throw streamFailure(
+        "OPENAI_COMPAT_STREAM_ERROR_FRAME",
+        `Upstream answered with an error body: ${String(
+          json.error.message ?? JSON.stringify(json.error),
+        ).slice(0, 500)}`,
+        {
+          upstreamError: JSON.stringify(json.error).slice(0, 500),
+          partialTextLength: 0,
+        },
+      );
+    }
+    const choice = json.choices?.[0];
+    // The same terminal failure the SSE parser rejects: checked before any
+    // text reaches the caller, so an errored step is not a normal answer.
+    if ((choice?.finish_reason as string | null | undefined) === "error") {
+      throw streamFailure(
+        "OPENAI_COMPAT_STREAM_FINISH_ERROR",
+        'Upstream ended the response with finish_reason "error".',
+        {
+          partialTextLength:
+            typeof choice?.message?.content === "string"
+              ? choice.message.content.length
+              : 0,
+        },
+      );
+    }
+    const text =
+      typeof choice?.message?.content === "string"
+        ? choice.message.content
+        : "";
+    // `||` so an empty reasoning_content falls through to `reasoning`, as the
+    // delegating model's JSON step reads it.
+    const reasoningText =
+      choice?.message?.reasoning_content || choice?.message?.reasoning;
+    const reasoning = typeof reasoningText === "string" ? reasoningText : "";
+    if (reasoning.length > 0) {
+      pushChunk({ content: "", reasoning });
+    }
+    if (text.length > 0) {
+      pushChunk({ content: text });
+    }
+    const toolCalls: OpenAICompatSSEResult["toolCalls"] = new Map();
+    (choice?.message?.tool_calls ?? []).forEach((tc, index) => {
+      toolCalls.set(index, {
+        id: tc.id,
+        name: tc.function.name,
+        argsBuffered: tc.function.arguments ?? "",
+      });
+    });
+    return {
+      text,
+      reasoning,
+      toolCalls,
+      finishReason: choice?.finish_reason ?? null,
+      // A copy: generate() middleware sees the body, and an edit to its
+      // usage must not change the provider's counts the loop bills from.
+      ...(json.usage ? { usage: structuredClone(json.usage) } : {}),
+      ...(json.id ? { id: json.id } : {}),
+      ...(json.model ? { model: json.model } : {}),
+      responseBody: json,
+    };
   }
 
   private async executeToolBatch(args: {
@@ -3225,7 +2598,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
      * turn's abort reaches the call's confirmation, its attempts and the tool.
      */
     abortSignal: AbortSignal | undefined;
-  }): Promise<void> {
+  }): Promise<boolean> {
+    let executorRan = false;
     const {
       stepResult,
       conversation,
@@ -3246,14 +2620,29 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         function: { name: t.name, arguments: t.argsBuffered },
       });
     }
-    conversation.push({
+    // The history carries the text the middleware delivered for the step,
+    // as the native generate path appended the wrapped result: a redaction
+    // must not reach the provider again on the next request.
+    const historyText = stepResult.deliveredText ?? stepResult.text;
+    // Reasoning the middleware removed (an empty string) is not replayed.
+    const historyReasoning =
+      stepResult.deliveredReasoning ?? stepResult.reasoning;
+    const historyMessage: OpenAICompatChatMessage = {
       role: "assistant",
-      content: stepResult.text.length > 0 ? stepResult.text : null,
+      content: historyText.length > 0 ? historyText : null,
       tool_calls: toolCallsForMessage,
-      ...(this.replayReasoningContent() && stepResult.reasoning
-        ? { reasoning_content: stepResult.reasoning }
+      ...(this.replayReasoningContent() && historyReasoning
+        ? { reasoning_content: historyReasoning }
         : {}),
-    });
+    };
+    // Not sent to this provider, but generate() middleware still reads it.
+    if (historyReasoning && !("reasoning_content" in historyMessage)) {
+      Object.defineProperty(historyMessage, KEPT_REASONING, {
+        value: historyReasoning,
+        enumerable: true,
+      });
+    }
+    conversation.push(historyMessage);
 
     let executedCount = 0;
     for (const [, t] of stepResult.toolCalls) {
@@ -3265,7 +2654,6 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       if (abortSignal?.aborted) {
         break;
       }
-      executedCount += 1;
       const startedAt = new Date();
       const parsed = parseToolInput(t.argsBuffered);
       let output: unknown;
@@ -3299,14 +2687,44 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         output = { error: errorMsg };
         this.emitRejectedToolCall(registryName, errorMsg, t.id);
       } else {
+        // Async input validation can outlast the turn's abort.
+        if (abortSignal?.aborted) {
+          break;
+        }
         try {
-          output = await toolDef.execute(input as never, {
+          // The per-tool cap (`toolTimeoutMs`) and the turn's abort have to
+          // reach the tool, or a wedged tool parks the stream inside
+          // `await execute` past the deadline — the guard generate()'s loop
+          // already applies to every tool call.
+          const guarded = guardToolExecutor(registryName, toolDef.execute, {
+            ...(abortSignal ? { abortSignal } : {}),
+            // Omitted means the documented 300s default; `null` stays
+            // unbounded.
+            toolTimeoutMs: resolveToolTimeoutMs(options.toolTimeoutMs),
+          });
+          // An executor that does not count its own start (a plain function
+          // the caller passed) is counted here, as it is called. One that
+          // does is counted by the restart guard once any confirmation is
+          // granted, so a declined call is not a tool that ran.
+          if (!executorCountsOwnStart(toolDef.execute)) {
+            noteToolExecutionStarted();
+            executorRan = true;
+          }
+          output = await guarded(input as Record<string, unknown>, {
             toolCallId: t.id,
             messages: [],
             ...(abortSignal ? { abortSignal } : {}),
+            // A self-counting executor reports its start (the guard cannot
+            // where there is no async context).
+            [TOOL_START_HOOK]: () => {
+              executorRan = true;
+            },
           });
         } catch (err) {
-          errorMsg = err instanceof Error ? err.message : String(err);
+          // A tool that threw failed, whatever its message: an empty one
+          // (`throw new Error()`) must not read as a success below.
+          const message = err instanceof Error ? err.message : String(err);
+          errorMsg = message || `Tool '${registryName}' failed.`;
           output = { error: errorMsg };
         }
       }
@@ -3322,15 +2740,23 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         endTime: endedAt,
         stepIndex,
       });
-      conversation.push({
+      executedCount += 1;
+      const toolMessage: OpenAICompatChatMessage = {
         role: "tool",
         tool_call_id: t.id,
         content: stringifyToolOutput(output),
-      });
+      };
+      TOOL_MESSAGE_OUTPUTS.set(toolMessage, output);
+      conversation.push(toolMessage);
     }
 
+    // generate() stores its tool steps once the turn ends
+    // (finalizeNativeGenerate), on either engine; storing them here as well
+    // would write every step twice.
     const justExecuted =
-      executedCount > 0 ? toolExecutionSummaries.slice(-executedCount) : [];
+      executedCount > 0 && options.stepWire !== "generate"
+        ? toolExecutionSummaries.slice(-executedCount)
+        : [];
     // No `tool:end` here: the executor already emitted start/end with the
     // real duration, and a second emission per result doubled every
     // consumer's count.
@@ -3368,9 +2794,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         },
       );
     }
-    // An abort during the batch's last tool: the turn ends with it even when
-    // no step follows to make a request that would throw it.
-    abortSignal?.throwIfAborted();
+    return executorRan;
   }
 
   /**

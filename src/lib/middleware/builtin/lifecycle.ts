@@ -65,7 +65,13 @@ export function createLifecycleMiddleware(
       try {
         const result = await doGenerate();
 
-        if (config.onFinish) {
+        // A stream() config is fired once per turn by BaseProvider; a request
+        // a stream turn makes through wrapGenerate (a schema re-ask) is not
+        // another turn.
+        if (
+          config.onFinish &&
+          !isLifecycleStreamCallbacksOwnedByBaseProvider(config)
+        ) {
           try {
             const content =
               result.content
@@ -82,7 +88,17 @@ export function createLifecycleMiddleware(
                   }
                 : undefined,
               duration: Date.now() - startTime,
-              finishReason: String(result.finishReason ?? ""),
+              // The V3 finish reason is { unified, raw }: String() of it
+              // read "[object Object]". Report the unified reason, as the
+              // stream path's payload does.
+              finishReason:
+                typeof result.finishReason === "object" &&
+                result.finishReason !== null
+                  ? String(
+                      (result.finishReason as { unified?: unknown }).unified ??
+                        "",
+                    )
+                  : String(result.finishReason ?? ""),
             });
             Promise.resolve(callbackResult).catch((e) => {
               logger.warn("[LifecycleMiddleware] onFinish callback error:", e);

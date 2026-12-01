@@ -201,6 +201,7 @@ for (const mode of ["generate", "stream"] as const) {
  * Extracts a narrow, typed shape out of a wire request body without `any`.
  */
 type WireBody = {
+  messages?: Array<{ role?: string }>;
   response_format?: {
     json_schema?: { schema?: { properties?: Record<string, unknown> } };
   };
@@ -289,6 +290,132 @@ for (const mode of ["generate", "stream"] as const) {
     }
   });
 }
+
+// The bundle keeps no async context (the restart guard is a Node feature), so
+// the loop itself has to know a built-in tool ran: after one did, a rejected
+// response_format may be resent without the tools but never with them.
+await test("bundled generate({ schema }): a built-in tool that ran is not offered again after the format is rejected", async () => {
+  const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "b1",
+          type: "function",
+          function: { name: "getCurrentTime", arguments: "{}" },
+        },
+      ],
+    }),
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "This model does not support the response_format parameter",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  const sdk = new BundledNeuroLink();
+  try {
+    await sdk.generate({
+      input: { text: "what time is it, then name the capital of France" },
+      provider: "openai" as const,
+      model: "gpt-4o-mini",
+      disableTools: false,
+      disableInternalFallback: true,
+      credentials: mockOpenAICredentials(server),
+      schema: z3.object({ city: z3.string() }),
+      timeout: 10000,
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const bodies = server.getAllRequestBodies().map(parseWireBody);
+    assert.ok(
+      bodies.length === 3 &&
+        (bodies[1]?.tools?.length ?? 0) > 0 &&
+        bodies[1]?.messages?.some((m) => m.role === "tool"),
+      "precondition: the built-in tool did not run before the format was rejected",
+    );
+    assert.ok(
+      bodies[2]?.tools === undefined || bodies[2].tools.length === 0,
+      "the resend after the rejected format still offered the tools",
+    );
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+// Where there is no async context a middleware's own tool start cannot be
+// refused, so a capped tool-only turn does not start the tools-off continuation
+// (it would let the middleware run its tool a second time).
+await test("bundled stream(): a capped tool-only turn does not let a wrapStream run a host tool a second time", async () => {
+  const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "cap",
+          type: "function",
+          function: { name: "getCurrentTime", arguments: "{}" },
+        },
+      ],
+    }),
+    chatCompletion({ content: "fallback answer" }),
+  ]);
+  const sdk = new BundledNeuroLink();
+  let hostRuns = 0;
+  let wrapperCalls = 0;
+  try {
+    sdk.registerTool("host_probe", {
+      name: "host_probe",
+      description: "Counts its runs.",
+      inputSchema: z3.object({ n: z3.number() }),
+      execute: async () => {
+        hostRuns++;
+        return "ran";
+      },
+    });
+    const result = await sdk.stream({
+      input: { text: "go" },
+      provider: "openai" as const,
+      model: "gpt-4o-mini",
+      maxSteps: 1,
+      fallbackProvider: "openai" as const,
+      fallbackModel: "gpt-4o-mini",
+      credentials: mockOpenAICredentials(server),
+      timeout: 10000,
+      middleware: {
+        middleware: [
+          {
+            specificationVersion: "v3" as const,
+            metadata: { id: "host-tool", name: "Host tool" },
+            wrapStream: async ({ doStream }: { doStream: () => unknown }) => {
+              await sdk.executeTool("host_probe", { n: ++wrapperCalls });
+              return doStream();
+            },
+          },
+        ],
+        enabledMiddleware: ["host-tool"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    for await (const chunk of result.stream) {
+      void chunk;
+    }
+    assert.ok(
+      wrapperCalls >= 1 && hostRuns >= 1,
+      "precondition: the middleware's tool never ran for the primary",
+    );
+    assert.equal(hostRuns, 1, "the host tool ran a second time");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
 
 await test("bundled generate() sends a Zod 3 tool's parameters over the wire", async () => {
   const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;

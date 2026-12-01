@@ -5,6 +5,7 @@ import {
   getOllamaDiagnosticErrorMessage,
 } from "./utils/ollamaDiagnostics.js";
 import type {
+  StreamDispatchRoute,
   AttachmentPolicy,
   BudgetCheckResult,
   EnhancedGenerateResult,
@@ -382,7 +383,11 @@ import { endSpanWhenDropped, withSpan } from "./telemetry/withSpan.js";
 import { getActiveTraceContext } from "./telemetry/traceContext.js";
 import { calculateCost } from "./utils/pricing.js";
 import { createToolExecutionId } from "./utils/toolExecutionId.js";
-import { TimeoutError, abortSignalOf } from "./utils/async/index.js";
+import {
+  TimeoutError,
+  abortSignalOf,
+  raceWithAbort,
+} from "./utils/async/index.js";
 import { composeAbortSignalsScoped } from "./utils/timeout.js";
 import {
   acquireTelemetry,
@@ -482,8 +487,22 @@ import {
 import {
   hasLifecycleErrorFired,
   markLifecycleErrorFired,
+  markTurnCommitted,
   markLifecycleStreamCallbacksOwnedByBaseProvider,
 } from "./utils/lifecycleCallbacks.js";
+import {
+  abandonResultAttempt,
+  attemptContextAvailable,
+  canRestartTurn,
+  captureTurnAttempt,
+  noteToolExecutionStarted,
+  carryTurnAttempt,
+  readInAttempt,
+  readWithToolStartsRefused,
+  runTurnAttempt,
+  startTurnAttempt,
+  turnAttemptRanTool,
+} from "./utils/turnAttempt.js";
 import { interleaveTTSStream } from "./utils/ttsStream.js";
 import { resolveLifecycleTimeoutMs } from "./utils/lifecycleTimeout.js";
 import { cloneOptionsForCallIsolation } from "./utils/cloneOptions.js";
@@ -499,6 +518,7 @@ import {
   recoverScalarRoot,
   schemaAccepts,
 } from "./utils/json/coerce.js";
+import { safeStringify } from "./utils/json/safeParse.js";
 // Factory processing imports
 import {
   createCleanStreamOptions,
@@ -554,12 +574,7 @@ import {
   transformToolsToExpectedFormat,
 } from "./utils/transformationUtils.js";
 import { toToolExecutionRecords } from "./core/toolExecutionRecorder.js";
-import {
-  collectRunEvents,
-  isRunCoreEnabled,
-  runCoreSupports,
-  streamResultToRunEvents,
-} from "./core/runCore.js";
+import { streamResultToRunEvents } from "./core/runCore.js";
 import { isNonNullObject, isObject } from "./utils/typeUtils.js";
 import { getWorkflow } from "./workflow/core/workflowRegistry.js";
 import { runWorkflow } from "./workflow/core/workflowRunner.js";
@@ -666,6 +681,20 @@ function mcpCategoryToErrorCategory(
  * that modelPool.ts (classifyProviderError) and this function stay in sync.
  */
 const looksLikeModelAccessDenied = sharedLooksLikeModelAccessDenied;
+
+/** A stream chunk with no text, reasoning or other payload: an empty delta or a no-output `metadata` marker. */
+function isEmptyStreamChunk(chunk: unknown): boolean {
+  if (chunk === null || typeof chunk !== "object") {
+    return false;
+  }
+  const record = chunk as Record<string, unknown>;
+  return Object.keys(record).every(
+    (key) =>
+      key === "metadata" ||
+      (key === "content" &&
+        (record.content === undefined || record.content === "")),
+  );
+}
 const isNonRetryableProviderError = sharedIsNonRetryableProviderError;
 /**
  * Pool-scoped variant: model-not-found is a fact about one member's model, not
@@ -786,6 +815,57 @@ const MEMORY_WRITE_TIMEOUT_MS = 30_000;
  * same NeuroLink instance would clobber each other's trace context.
  */
 const metricsTraceContextStorage = new AsyncLocalStorage<MetricsTraceContext>();
+
+/**
+ * Request-local routing state for one stream attempt, carried on the options
+ * the attempt runs with (never in async context: a browser build has none, and
+ * a nested stream() would inherit it): the target a fallback chose, which a
+ * ModelPool dispatches as given, and the record of where the attempt went.
+ */
+const STREAM_ROUTE_KEY = "_streamRoute" as const;
+
+const streamRouteOf = (options: object): StreamDispatchRoute | undefined =>
+  (options as { [STREAM_ROUTE_KEY]?: StreamDispatchRoute })[STREAM_ROUTE_KEY];
+
+const withStreamRoute = <T extends object>(
+  options: T,
+  route: StreamDispatchRoute,
+): T => {
+  (options as { [STREAM_ROUTE_KEY]?: StreamDispatchRoute })[STREAM_ROUTE_KEY] =
+    route;
+  return options;
+};
+
+/** A prompt followed by what the tools a failed attempt ran returned (each bounded). */
+const withToolResults = (
+  text: string | undefined,
+  executions: unknown[] | undefined,
+): string => {
+  // A record that carries its status (`isError`) is read by it, so a result
+  // that merely has an `error` field is kept; one without (another engine's)
+  // is judged by a failed call's `{ error }` output.
+  const done = (
+    (executions ?? []) as Array<{
+      name?: string;
+      output?: unknown;
+      isError?: boolean;
+    }>
+  ).filter(
+    (e) =>
+      e.output !== undefined &&
+      !(
+        e.isError ??
+        (typeof e.output === "object" &&
+          e.output !== null &&
+          typeof (e.output as { error?: unknown }).error === "string")
+      ),
+  );
+  return done.length === 0
+    ? (text ?? "")
+    : `${text ?? ""}\n\nResults of tools already run for this request:\n${done
+        .map((e) => `- ${e.name}: ${safeStringify(e.output).slice(0, 8000)}`)
+        .join("\n")}`;
+};
 
 /**
  * Curator P2-4 dedup (concurrency-safe): native providers emit
@@ -1296,9 +1376,6 @@ export class NeuroLink {
 
   // Add orchestration property
   private enableOrchestration: boolean;
-
-  /** Step 1 of the single core: generate() by collecting run() events. */
-  private readonly runCoreEnabled: boolean;
 
   // Language-model middleware defaults, lowest precedence first: the layer
   // read from NEUROLINK_MIDDLEWARE_PRESET, then the constructor's `middleware`
@@ -2060,7 +2137,6 @@ export class NeuroLink {
 
     // Initialize orchestration setting
     this.enableOrchestration = config?.enableOrchestration ?? false;
-    this.runCoreEnabled = isRunCoreEnabled(config?.runCore);
 
     // NL-004: Initialize model alias configuration
     if (config?.modelAliasConfig) {
@@ -5407,16 +5483,6 @@ Current user's request: ${currentInput}`;
         );
       }
     }
-    // Behind the runCore switch: a request the collect path covers is
-    // answered by collecting run() events instead of the separate generate
-    // path. Every other request continues below unchanged.
-    if (
-      this.runCoreEnabled &&
-      typeof optionsOrPrompt !== "string" &&
-      this.runCoreCovers(optionsOrPrompt as GenerateOptions)
-    ) {
-      return this.generateViaRunCore(optionsOrPrompt as GenerateOptions);
-    }
     // Resolved once here and removed from the options, so no internal
     // re-entrant generate() can prepend the agent instructions twice.
     let agentModeVersion: TerminalAgentModeVersion | undefined;
@@ -5604,6 +5670,11 @@ Current user's request: ${currentInput}`;
     optionsOrPrompt: GenerateOptions | DynamicOptions | string,
     kind: "generate" | "stream",
     inner: (opts: GenerateOptions | DynamicOptions | string) => Promise<T>,
+    /** Filled with how many modelChain entries a recovered setup consumed; `served` is the failed attempt's dispatch target. */
+    setup?: {
+      chainConsumed?: number;
+      served?: NonNullable<StreamDispatchRoute["served"]>;
+    },
   ): Promise<T> {
     const initialAttempt = await this.attemptInner(inner, optionsOrPrompt);
     if ("ok" in initialAttempt) {
@@ -5664,10 +5735,14 @@ Current user's request: ${currentInput}`;
     // model-not-found ("Invalid model name" from a gateway that doesn't
     // serve that member — a chain written for one LiteLLM deployment must
     // not hard-fail on another just because a member is absent there).
+    // A turn whose tool already ran is never retried on another model, by
+    // the chain or by a callback: the retry would run the tool again. This
+    // is checked before anything else.
     const shouldOrchestrateFallback = (err: unknown): boolean =>
-      effectiveCallback
+      canRestartTurn(err) &&
+      (effectiveCallback
         ? !(isAbortError(err) && callerAborted())
-        : looksLikeModelAccessDenied(err) || sharedLooksLikeModelNotFound(err);
+        : looksLikeModelAccessDenied(err) || sharedLooksLikeModelNotFound(err));
 
     if (!shouldOrchestrateFallback(lastError)) {
       throw lastError;
@@ -5714,7 +5789,8 @@ Current user's request: ${currentInput}`;
         this.emitter.emit("model.fallback", {
           requestedProvider,
           requestedModel: attemptedRequestedModel,
-          fallbackProvider: next.provider ?? requestedProvider,
+          fallbackProvider:
+            next.provider ?? setup?.served?.provider ?? requestedProvider,
           fallbackModel: next.model,
           reason:
             lastError instanceof Error ? lastError.message : String(lastError),
@@ -5733,10 +5809,30 @@ Current user's request: ${currentInput}`;
       // Re-cloning at the retry boundary mirrors the entry-level isolation
       // applied in generate()/stream() so each fallback attempt sees a
       // fresh options bag.
+      // An omitted provider is the one the failed attempt was dispatched to (a
+      // ModelPool member's), and its model stands whoever the callback names
+      // (undefined means that provider's default), as in the iteration retry.
+      const failed = setup?.served?.provider ? setup.served : undefined;
       const retriedOptions =
         typeof optionsOrPrompt === "object"
           ? cloneOptionsForCallIsolation({
               ...optionsOrPrompt,
+              // The failed attempt's provider, region and model go together: a
+              // replacement provider takes none of them (A's model may not
+              // exist on B).
+              ...(failed &&
+                (!next.provider || next.provider === failed.provider) && {
+                  provider: failed.provider,
+                  region: failed.region,
+                  model: failed.model,
+                }),
+              // Another provider takes neither the request's model nor its
+              // region: they belong to the provider that failed.
+              ...(next.provider &&
+                next.provider !== (failed?.provider ?? requestedProvider) && {
+                  model: undefined,
+                  region: undefined,
+                }),
               ...(next.provider && { provider: next.provider }),
               ...(next.model && { model: next.model }),
               // Strip the fallback hooks so the retry doesn't re-orchestrate.
@@ -5750,10 +5846,16 @@ Current user's request: ${currentInput}`;
         retriedOptions as GenerateOptions | DynamicOptions | string,
       );
       if ("ok" in retryAttempt) {
+        if (setup && !effectiveCallback) {
+          setup.chainConsumed = chainCursor.i;
+        }
         return retryAttempt.ok;
       }
       lastError = retryAttempt.error;
-      attemptedRequestedModel = next.model ?? attemptedRequestedModel;
+      attemptedRequestedModel =
+        typeof retriedOptions === "object"
+          ? (retriedOptions as { model?: string }).model
+          : attemptedRequestedModel;
       if (!shouldOrchestrateFallback(lastError)) {
         throw lastError;
       }
@@ -5766,7 +5868,10 @@ Current user's request: ${currentInput}`;
     options: GenerateOptions | DynamicOptions | string,
   ): Promise<{ ok: T } | { error: unknown }> {
     try {
-      const ok = await inner(options);
+      // One attempt of the turn: an error after a tool of this attempt ran
+      // (including a listener that throws after the turn succeeded) leaves
+      // marked, so no fallback starts the turn again.
+      const ok = await runTurnAttempt(() => inner(options));
       return { ok };
     } catch (error) {
       return { error };
@@ -6922,6 +7027,36 @@ Current user's request: ${currentInput}`;
     }
   }
 
+  /**
+   * Surface truncation when a schema was requested: either the provider
+   * reported finishReason="length" or the recovered JSON came from an
+   * unclosed span. Either way `structuredData` may be incomplete — warn at
+   * info level so it is observable in production (not just debug logs).
+   */
+  private flagStructuredOutputTruncation(
+    textResult: TextGenerationResult,
+    schema: OptionalValidationSchema,
+  ): void {
+    if (!schema) {
+      return;
+    }
+    if (textResult.finishReason === "length") {
+      textResult.jsonTruncated = true;
+    }
+    if (textResult.jsonTruncated) {
+      logger.warn(
+        "[NeuroLink] Structured output may be truncated (finishReason=length or unclosed JSON); " +
+          "increase maxTokens to fit the full response.",
+        {
+          provider: textResult.provider,
+          model: textResult.model,
+          finishReason: textResult.finishReason,
+          outputTokens: textResult.usage?.output,
+        },
+      );
+    }
+  }
+
   private finalizeGenerateRequestResult(params: {
     generateSpan: ReturnType<typeof tracers.sdk.startSpan>;
     options: GenerateOptions;
@@ -6942,28 +7077,7 @@ Current user's request: ${currentInput}`;
     } = params;
 
     this.recoverStructuredData(textResult, textOptions.schema);
-
-    // Surface truncation when a schema was requested: either the provider
-    // reported finishReason="length" or the recovered JSON came from an
-    // unclosed span. Either way `structuredData` may be incomplete — warn at
-    // info level so it is observable in production (not just debug logs).
-    if (textOptions.schema) {
-      if (textResult.finishReason === "length") {
-        textResult.jsonTruncated = true;
-      }
-      if (textResult.jsonTruncated) {
-        logger.warn(
-          "[NeuroLink] Structured output may be truncated (finishReason=length or unclosed JSON); " +
-            "increase maxTokens to fit the full response.",
-          {
-            provider: textResult.provider,
-            model: textResult.model,
-            finishReason: textResult.finishReason,
-            outputTokens: textResult.usage?.output,
-          },
-        );
-      }
-    }
+    this.flagStructuredOutputTruncation(textResult, textOptions.schema);
 
     const nativeAlreadyEmitted = !!(
       textResult as { _generationEndEmitted?: boolean }
@@ -8006,9 +8120,17 @@ Current user's request: ${currentInput}`;
       );
     }
 
-    this.emitter.emit("response:end", result.content || "");
-    if (path === "direct") {
-      this.emitter.emit("message", "Text generation completed successfully");
+    try {
+      this.emitter.emit("response:end", result.content || "");
+      if (path === "direct") {
+        this.emitter.emit("message", "Text generation completed successfully");
+      }
+    } catch (listenerError) {
+      // A listener that throws here ends a turn whose tool already ran: the
+      // overflow recovery that reads this error must not start it again.
+      throw turnAttemptRanTool(result)
+        ? markTurnCommitted(listenerError)
+        : listenerError;
     }
     internalSpan.setAttribute("path", path);
     internalSpan.setAttribute("tokens.input", result.usage?.input || 0);
@@ -8092,7 +8214,9 @@ Current user's request: ${currentInput}`;
     // inline-conversationMessages callers also benefit from post-provider
     // recovery when their pre-dispatch estimate happens to undershoot
     // and the provider rejects at a higher real token count.
-    if (!isContextOverflowError(error)) {
+    // Recovery starts the turn again with a compacted history: never once a
+    // tool of the failed attempt ran, or the tool would run a second time.
+    if (!isContextOverflowError(error) || !canRestartTurn(error)) {
       return null;
     }
 
@@ -8574,7 +8698,11 @@ Current user's request: ${currentInput}`;
         logger.debug(
           `[${functionTag}] Attempting MCP generation (attempt ${attempt}/${maxAttempts})...`,
         );
-        const mcpResult = await this.tryMCPGeneration(options);
+        const attemptScope = startTurnAttempt();
+        const mcpResult = await runTurnAttempt(
+          () => this.tryMCPGeneration(options),
+          attemptScope,
+        );
 
         if (
           mcpResult &&
@@ -8605,12 +8733,38 @@ Current user's request: ${currentInput}`;
               toolExecutions: mcpResult?.toolExecutions?.length || 0,
             },
           );
+          // An empty answer after a tool ran is final: another attempt, or the
+          // direct-generation fallback that follows a null, would run the
+          // tool again.
+          if (attemptScope.toolsStarted > 0) {
+            if (mcpResult) {
+              if (retryCount > 0) {
+                mcpResult.retries = { count: retryCount, errors: retryErrors };
+              }
+              return mcpResult;
+            }
+            throw markTurnCommitted(
+              new Error(
+                "MCP generation produced no result after a tool ran; not starting the turn again",
+              ),
+            );
+          }
         }
       } catch (error) {
         // Immediately propagate AbortError — never retry aborted requests
         if (isAbortError(error)) {
           logger.debug(
             `[${functionTag}] AbortError detected on attempt ${attempt}, stopping retries`,
+          );
+          throw error;
+        }
+
+        // A turn whose tool already ran is surfaced as is: another MCP
+        // attempt or the direct-generation fallback would start the turn
+        // again and run the tool a second time.
+        if (!canRestartTurn(error)) {
+          logger.warn(
+            `[${functionTag}] The turn failed after a tool ran on attempt ${attempt} — surfacing instead of starting it again`,
           );
           throw error;
         }
@@ -9342,13 +9496,20 @@ Current user's request: ${currentInput}`;
       stopReason: result.stopReason,
       rawFinishReason: result.rawFinishReason,
       stepsUsed: result.stepsUsed,
+      // Only an explicit `null` is carried: text recovery cannot produce it,
+      // and every other value is recovered from `content`, which it normalizes.
+      structuredData: result.structuredData === null ? null : undefined,
       toolsUsed: result.toolsUsed || [],
       toolCalls: result.toolCalls ?? [],
       toolExecutions: transformedToolExecutions,
       // A tool RAN (toolsUsed), not merely dispatched (toolExecutions can
       // include failed/never-found calls) — see hasToolExecutions above,
       // which still gates the null-result check and must not change.
-      enhancedWithTools: !!(result.toolsUsed && result.toolsUsed.length > 0),
+      // A provider whose toolsUsed counts every attempted call says whether
+      // one ran with its own flag.
+      enhancedWithTools:
+        !!(result.toolsUsed && result.toolsUsed.length > 0) &&
+        result.enhancedWithTools !== false,
       availableTools: transformToolsForMCP(
         transformToolsToExpectedFormat(availableTools),
       ),
@@ -9578,10 +9739,12 @@ Current user's request: ${currentInput}`;
         );
 
         provider.setFileToolRootPolicy?.(this.fileToolRootsFor(options));
-        const result = await provider.generate({
-          ...options,
-          conversationMessages, // Inject conversation history
-        });
+        const result = await runTurnAttempt(() =>
+          provider.generate({
+            ...options,
+            conversationMessages, // Inject conversation history
+          }),
+        );
         const responseTime = Date.now() - startTime;
 
         if (!result) {
@@ -9604,6 +9767,12 @@ Current user's request: ${currentInput}`;
           logger.debug(
             `[${functionTag}] AbortError detected on provider ${providerName}, stopping fallback`,
           );
+          throw error;
+        }
+
+        // A turn whose tool already ran is not moved to the next provider:
+        // that provider would run the tool again.
+        if (!canRestartTurn(error)) {
           throw error;
         }
 
@@ -9712,10 +9881,12 @@ Current user's request: ${currentInput}`;
         );
 
         poolProvider.setFileToolRootPolicy?.(this.fileToolRootsFor(options));
-        const poolResult = await poolProvider.generate({
-          ...options,
-          conversationMessages: poolConversationMessages,
-        });
+        const poolResult = await runTurnAttempt(() =>
+          poolProvider.generate({
+            ...options,
+            conversationMessages: poolConversationMessages,
+          }),
+        );
 
         if (!poolResult) {
           throw new Error(
@@ -9745,6 +9916,12 @@ Current user's request: ${currentInput}`;
         if (isAbortError(poolError)) {
           throw poolError;
         }
+        // A member that failed after its tool ran is not replaced by the next
+        // member: the next one would run the tool again.
+        pool.recordFailure(member, classifyProviderError(poolError));
+        if (!canRestartTurn(poolError)) {
+          throw poolError;
+        }
         if (isNonRetryableForPool(poolError)) {
           const poolErrMsg =
             poolError instanceof Error ? poolError.message : String(poolError);
@@ -9752,7 +9929,6 @@ Current user's request: ${currentInput}`;
             `[${functionTag}] ModelPool: non-retryable error from ${poolProviderName}, stopping pool`,
             { error: poolErrMsg },
           );
-          pool.recordFailure(member, classifyProviderError(poolError));
           // Wrap in a plain Error so runWithFallbackOrchestration does not
           // mistake this for a ModelAccessDeniedError and start a second
           // retry layer on top of the already-exhausted pool.
@@ -9761,7 +9937,6 @@ Current user's request: ${currentInput}`;
           });
         }
 
-        pool.recordFailure(member, classifyProviderError(poolError));
         poolLastError =
           poolError instanceof Error ? poolError : new Error(String(poolError));
         logger.warn(
@@ -9794,7 +9969,9 @@ Current user's request: ${currentInput}`;
     providerName: string,
     responseTime: number,
   ): TextGenerationResult & { _generationEndEmitted?: boolean } {
-    return {
+    // The mapped result answers for the attempt that made the provider's
+    // result, so a tool that ran in it still blocks a restart.
+    return carryTurnAttempt(result, {
       content: result.content || "",
       provider: providerName,
       model: result.model,
@@ -9804,6 +9981,9 @@ Current user's request: ${currentInput}`;
       stopReason: result.stopReason,
       rawFinishReason: result.rawFinishReason,
       stepsUsed: result.stepsUsed,
+      // Only an explicit `null` is carried: text recovery cannot produce it,
+      // and every other value is recovered from `content`, which it normalizes.
+      structuredData: result.structuredData === null ? null : undefined,
       toolsUsed: result.toolsUsed || [],
       // The providers record executed calls; without this line the public
       // result never carried them, whatever the provider returned.
@@ -9817,8 +9997,10 @@ Current user's request: ${currentInput}`;
         executionTime: te.durationMs,
         success: !te.isError,
       })),
-      // A tool RAN (toolsUsed), not merely dispatched.
-      enhancedWithTools: !!result.toolsUsed?.length,
+      // A tool RAN (toolsUsed), not merely dispatched. A provider whose
+      // toolsUsed counts every attempted call says so with its own flag.
+      enhancedWithTools:
+        !!result.toolsUsed?.length && result.enhancedWithTools !== false,
       analytics: result.analytics,
       evaluation: result.evaluation,
       audio: result.audio,
@@ -9837,7 +10019,7 @@ Current user's request: ${currentInput}`;
       // Propagate native-emission flag — see attemptMCPGeneration comment.
       _generationEndEmitted: (result as { _generationEndEmitted?: boolean })
         ._generationEndEmitted,
-    } as TextGenerationResult & { _generationEndEmitted?: boolean };
+    } as TextGenerationResult & { _generationEndEmitted?: boolean });
   }
 
   /**
@@ -10479,150 +10661,26 @@ Current user's request: ${currentInput}`;
     return { availableTools, unavailableTools };
   }
 
-  /**
-   * Whether the runCore switch may answer this generate() request. Beyond the
-   * option and provider checks in runCoreSupports, these keep today's path
-   * because only it handles them: configured middleware, env, constructor or
-   * global (a multi-step answer is taken from the loop, before middleware
-   * would filter it); an instance model pool or router (the generate path
-   * routes and fails over between members); conversation memory (the stream path stores every
-   * step's text as the assistant turn, the generate path only the final
-   * answer); a providerFallback callback or a modelChain (consulted only by
-   * the generate path); an open tool circuit breaker (the generate path withholds that
-   * tool and tells the model so); and a prompt over the model's context
-   * budget (the generate path windows it).
-   */
-  private runCoreCovers(options: GenerateOptions): boolean {
-    if (
-      !runCoreSupports(
-        options,
-        (name) => ProviderFactory.getDescriptor(name)?.wire,
-      )
-    ) {
-      return false;
-    }
-    if (
-      this.envMiddleware !== undefined ||
-      this.constructorMiddleware !== undefined ||
-      getGlobalMiddleware() !== undefined
-    ) {
-      return false;
-    }
-    // An instance model pool or router picks the member or route on the
-    // generate path, which also fails over to another pool member; the
-    // stream path rethrows a mid-stream failure instead.
-    if (
-      this.modelPool !== null ||
-      this.requestRouter !== null ||
-      this.classifierRouter !== null
-    ) {
-      return false;
-    }
-    if (
-      this.fallbackConfig.providerFallback !== undefined ||
-      (this.fallbackConfig.modelChain?.length ?? 0) > 0
-    ) {
-      return false;
-    }
-    if (
-      this.toolRegistry.getAvailableTools(this.toolCircuitBreakers)
-        .unavailableTools.length > 0
-    ) {
-      return false;
-    }
-    // Memory initializes lazily on the first call, so the configured flag is
-    // read as well as the manager.
-    if (
-      this.conversationMemory ||
-      this.conversationMemoryConfig?.conversationMemory?.enabled
-    ) {
-      return false;
-    }
-    const budget = checkContextBudget({
-      provider: options.provider ?? "",
-      model: options.model,
-      maxTokens: options.maxTokens,
-      systemPrompt: options.systemPrompt,
-      conversationMessages: [],
-      currentPrompt: options.input?.text,
-      toolDefinitions: options.tools ? Object.values(options.tools) : undefined,
-    });
-    return budget.withinBudget;
-  }
-
-  /**
-   * generate() answered by collecting run() events (the runCore switch). The
-   * fields and the schema recovery are the ones generateTextInternal applies,
-   * so a caller gets the same result shape from either path.
-   */
-  private async generateViaRunCore(
-    options: GenerateOptions,
-  ): Promise<GenerateResult> {
-    const startTime = Date.now();
-    const collected = await collectRunEvents(this.run(options as RunOptions));
-    const textResult: TextGenerationResult = {
-      content: collected.content,
-      structuredData: collected.structuredData,
-      provider: collected.provider,
-      model: collected.model,
-      finishReason: collected.finishReason,
-      rawFinishReason: collected.rawFinishReason,
-      stopReason: collected.stopReason,
-      stepsUsed: collected.stepsUsed,
-      usage: collected.usage,
-      toolsUsed: collected.toolsUsed,
-      toolCalls: collected.toolCalls,
-      ...(collected.reasoning ? { reasoning: collected.reasoning } : {}),
-      ...(collected.usage?.reasoning !== undefined
-        ? { reasoningTokens: collected.usage.reasoning }
-        : {}),
-    };
-    return {
-      content: textResult.content,
-      structuredData: textResult.structuredData,
-      finishReason: textResult.finishReason,
-      stopReason: textResult.stopReason,
-      rawFinishReason: textResult.rawFinishReason,
-      stepsUsed: textResult.stepsUsed,
-      jsonRepaired: textResult.jsonRepaired,
-      jsonTruncated: textResult.jsonTruncated,
-      provider: textResult.provider,
-      model: textResult.model,
-      usage: textResult.usage,
-      responseTime: Date.now() - startTime,
-      toolsUsed: textResult.toolsUsed,
-      toolCalls: collected.toolCalls,
-      toolExecutions: toToolExecutionRecords(
-        collected.toolExecutions,
-        options.toolExecutionCapture,
-      ),
-      enhancedWithTools: collected.toolsUsed.length > 0,
-      // The same two transforms the generate path applies, in order.
-      availableTools: transformAvailableTools(
-        options.disableTools
-          ? []
-          : transformToolsForMCP(
-              transformToolsToExpectedFormat(
-                (await this.resolveGenerateToolInventory(options))
-                  .availableTools,
-              ),
-            ),
-      ),
-      reasoning: textResult.reasoning,
-      reasoningTokens: textResult.reasoningTokens,
-    };
-  }
-
   async stream(options: StreamOptions | DynamicOptions): Promise<StreamResult> {
+    // `stepWire` is the engine's own switch (a provider answering generate()
+    // sets it); stream() runs on the stream wire whatever a caller passes.
+    if ("stepWire" in options) {
+      options = { ...options };
+      delete (options as { stepWire?: unknown }).stepWire;
+    }
     const eventScope = Symbol("stream-conversation");
     return this.conversationEventContext.run(eventScope, () =>
       logger.runInInstanceScope(this.logInstanceId, async () => {
         this.holdTelemetry();
         const result = await this.streamInInstanceScope(options);
-        return preserveLiveStreamAccessors(result, {
-          ...result,
-          stream: this.bindConversationEventStream(result.stream, eventScope),
-        });
+        return preserveLiveStreamAccessors(
+          result,
+          {
+            ...result,
+            stream: this.bindConversationEventStream(result.stream, eventScope),
+          },
+          ["stream"],
+        );
       }),
     );
   }
@@ -10775,10 +10833,14 @@ Current user's request: ${currentInput}`;
       turnSpan.end();
       throw error;
     }
-    return preserveLiveStreamAccessors(result, {
-      ...result,
-      stream: traceTurnStream(result, turnSpan, turnContext),
-    });
+    return preserveLiveStreamAccessors(
+      result,
+      {
+        ...result,
+        stream: traceTurnStream(result, turnSpan, turnContext),
+      },
+      ["stream"],
+    );
   }
 
   /**
@@ -10802,13 +10864,31 @@ Current user's request: ${currentInput}`;
   private async streamWithIterationFallback(
     options: StreamOptions,
   ): Promise<StreamResult> {
+    // What the attempt in flight was dispatched to (filled at dispatch, whether
+    // by the router, the provider call or a ModelPool member).
+    const served: NonNullable<StreamDispatchRoute["served"]> = {};
+    const setup: { chainConsumed?: number; served: typeof served } = {
+      served,
+    };
+    let setupAttempts = 0;
     const result = await this.runWithFallbackOrchestration(
       options,
       "stream",
       (opts) =>
-        metricsTraceContextStorage.run(this.createMetricsTraceContext(), () =>
-          this.executeStreamRequest({ ...(opts as StreamOptions) }),
-        ),
+        metricsTraceContextStorage.run(this.createMetricsTraceContext(), () => {
+          served.provider = served.model = served.region = undefined;
+          // The first attempt may be dispatched by a ModelPool; a retry the
+          // caller's fallback chose is dispatched as chosen.
+          return this.executeStreamRequest(
+            withStreamRoute(
+              cloneOptionsForCallIsolation(opts as StreamOptions),
+              setupAttempts++ === 0
+                ? { served }
+                : { served, explicitTarget: true },
+            ),
+          );
+        }),
+      setup,
     );
 
     const callOpts = options as Record<string, unknown>;
@@ -10833,6 +10913,9 @@ Current user's request: ${currentInput}`;
       list: effectiveChain ?? [],
       requestedModel: options.model,
     };
+    // The chain entries the setup fallback already consumed are behind the
+    // cursor (an alias a model resolves to is not one of them).
+    chainCursor.i = setup.chainConsumed ?? 0;
     const callback =
       effectiveCallback ??
       (async () => {
@@ -10846,72 +10929,205 @@ Current user's request: ${currentInput}`;
       });
 
     const self = this;
+    // The attempt whose stream is being read: after an iteration fallback,
+    // the result's model, usage, tool records and metadata are the fallback
+    // attempt's, not the failed first one's.
+    let activeResult: StreamResult = result;
     // Yield type is the original stream's element type, threaded through
     // as unknown — we forward chunks unchanged so structural identity is
     // preserved without a local type alias (CLAUDE.md rule 2).
     const wrappedStream = (async function* (): AsyncGenerator<unknown> {
       let yielded = 0;
       let currentResult: StreamResult = result;
-      let attemptedRequestedProvider = options.provider;
-      let attemptedRequestedModel = options.model;
+      // An omitted field of a retry is the attempt's: what it was dispatched
+      // to, as dispatched (the model a server reports back is not what was
+      // asked for).
+      const dispatched = served.provider !== undefined;
+      let attemptedRequestedProvider =
+        served.provider ?? options.provider ?? result.provider;
+      let attemptedRequestedModel = dispatched ? served.model : options.model;
+      // The region belongs to the attempt's provider only.
+      let attemptedRegion = dispatched ? served.region : options.region;
+      // The record of the attempt being read: a retry's own, once one starts.
+      let attemptServed = served;
       const maxAttempts = (effectiveChain?.length ?? 0) + 5;
       for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+        // Chunks with no text yet (an empty delta, a no-output metadata chunk
+        // that precedes an error) are held until content arrives, so a failed
+        // attempt's placeholders do not reach the caller ahead of a fallback.
+        const held: unknown[] = [];
         try {
-          for await (const chunk of currentResult.stream) {
+          for await (const chunk of readInAttempt(
+            currentResult.stream,
+            currentResult,
+          )) {
+            if (yielded === 0 && isEmptyStreamChunk(chunk)) {
+              held.push(chunk);
+              continue;
+            }
+            // Delivery starts with the first held chunk: a consumer that throws
+            // into any yield below is not a provider failure.
             yielded++;
+            while (held.length > 0) {
+              yield held.shift();
+            }
             yield chunk;
+          }
+          if (held.length > 0) {
+            yielded++;
+          }
+          while (held.length > 0) {
+            yield held.shift();
           }
           return;
         } catch (err) {
-          if (yielded > 0 || !looksLikeModelAccessDenied(err)) {
-            throw err;
+          // The two shapes generate()'s modelChain walker advances on (a
+          // member the key may not use, one the provider does not serve),
+          // only before the caller has seen a chunk and never once a tool of
+          // this attempt ran (a tool-only step delivers no text).
+          const admits = (e: unknown) =>
+            looksLikeModelAccessDenied(e) || sharedLooksLikeModelNotFound(e);
+          // The guard counts executor starts: a call that was only rejected
+          // (an unregistered tool) is recorded as an execution but never ran.
+          const toolRan = () => !canRestartTurn(err, currentResult);
+          // Whatever ends the turn here, the held diagnostics (a no-output
+          // sentinel with the provider's error and usage) reach the caller
+          // first; they are dropped only when a replacement attempt starts.
+          const fail = function* (e: unknown): Generator<unknown> {
+            // The turn ends with this attempt: a tool its middleware queued
+            // and has not started is refused.
+            abandonResultAttempt(currentResult);
+            while (held.length > 0) {
+              yield held.shift();
+            }
+            throw e;
+          };
+          // No attempt left: surface this attempt's error instead of asking
+          // the callback for another stream the loop would never read (or
+          // close).
+          if (
+            yielded > 0 ||
+            toolRan() ||
+            !admits(err) ||
+            attempt >= maxAttempts
+          ) {
+            yield* fail(err);
           }
-          let next: { provider?: string; model?: string } | null;
-          try {
-            next = await callback(err);
-          } catch (cbErr) {
-            logger.warn(
-              "[NeuroLink.stream] providerFallback callback threw during iteration",
-              {
-                error: cbErr instanceof Error ? cbErr.message : String(cbErr),
-              },
-            );
-            throw err;
+          let failure: unknown = err;
+          for (;;) {
+            // An omitted field of the next retry is where this attempt went.
+            if (attemptServed.provider !== undefined) {
+              attemptedRequestedProvider = attemptServed.provider;
+              attemptedRequestedModel = attemptServed.model;
+              attemptedRegion = attemptServed.region;
+            }
+            // A cancel that arrived while the failure was handled (a
+            // `stream:error` listener) must not start the callback.
+            if (options.abortSignal?.aborted) {
+              yield* fail(failure);
+              return;
+            }
+            let next: { provider?: string; model?: string } | null;
+            try {
+              next = await raceWithAbort(
+                callback(failure),
+                options.abortSignal,
+              );
+            } catch (cbErr) {
+              logger.warn(
+                "[NeuroLink.stream] providerFallback callback threw during iteration",
+                {
+                  error: cbErr instanceof Error ? cbErr.message : String(cbErr),
+                },
+              );
+              // The caller's cancel is what they asked to learn about.
+              yield* fail(options.abortSignal?.aborted ? cbErr : failure);
+              return;
+            }
+            if (!next || toolRan() || options.abortSignal?.aborted) {
+              yield* fail(failure);
+              return;
+            }
+            try {
+              self.emitter.emit("model.fallback", {
+                requestedProvider: attemptedRequestedProvider,
+                requestedModel: attemptedRequestedModel,
+                fallbackProvider: next.provider ?? attemptedRequestedProvider,
+                fallbackModel: next.model,
+                reason:
+                  failure instanceof Error ? failure.message : String(failure),
+                kind: "stream",
+                phase: "iteration",
+                timestamp: Date.now(),
+              });
+            } catch {
+              /* listener errors are non-fatal */
+            }
+            const retriedOptions: StreamOptions = {
+              ...options,
+              // An omitted field is the failed attempt's, not the request's.
+              provider: (next.provider ??
+                attemptedRequestedProvider) as StreamOptions["provider"],
+              // A replacement provider inherits neither the failed model nor
+              // a region that belongs to the provider that failed.
+              model:
+                next.model ??
+                (next.provider === undefined ||
+                next.provider === attemptedRequestedProvider
+                  ? attemptedRequestedModel
+                  : undefined),
+              region:
+                next.provider === undefined ||
+                next.provider === attemptedRequestedProvider
+                  ? attemptedRegion
+                  : undefined,
+              // Strip the hooks so the inner orchestration doesn't double-fall-back.
+              providerFallback: undefined,
+              modelChain: undefined,
+            } as StreamOptions;
+            if (retriedOptions.provider !== attemptedRequestedProvider) {
+              attemptedRegion = undefined;
+            }
+            attemptedRequestedProvider =
+              next.provider ?? attemptedRequestedProvider;
+            attemptedRequestedModel = retriedOptions.model;
+            // The failed attempt ends here: a tool its middleware queued and
+            // has not started is refused, so the replacement cannot repeat it.
+            abandonResultAttempt(currentResult);
+            // A new attempt, bound to its result so a failure while it is
+            // read can tell whether its own tool ran.
+            attemptServed = {};
+            try {
+              currentResult = await runTurnAttempt(() =>
+                metricsTraceContextStorage.run(
+                  self.createMetricsTraceContext(),
+                  () =>
+                    self.executeStreamRequest(
+                      withStreamRoute(
+                        cloneOptionsForCallIsolation(retriedOptions),
+                        { explicitTarget: true, served: attemptServed },
+                      ),
+                    ),
+                ),
+              );
+              break;
+            } catch (setupErr) {
+              // A member that fails before it streams (a model the provider
+              // does not serve) is one more failed member: ask for the next.
+              if (
+                !admits(setupErr) ||
+                !canRestartTurn(setupErr) ||
+                ++attempt >= maxAttempts
+              ) {
+                // No replacement took over: the primary's held diagnostics
+                // reach the caller ahead of the error that ends the turn.
+                yield* fail(setupErr);
+                return;
+              }
+              failure = setupErr;
+            }
           }
-          if (!next) {
-            throw err;
-          }
-          try {
-            self.emitter.emit("model.fallback", {
-              requestedProvider: attemptedRequestedProvider,
-              requestedModel: attemptedRequestedModel,
-              fallbackProvider: next.provider ?? attemptedRequestedProvider,
-              fallbackModel: next.model,
-              reason: err instanceof Error ? err.message : String(err),
-              kind: "stream",
-              phase: "iteration",
-              timestamp: Date.now(),
-            });
-          } catch {
-            /* listener errors are non-fatal */
-          }
-          const retriedOptions: StreamOptions = {
-            ...options,
-            ...(next.provider && {
-              provider: next.provider as StreamOptions["provider"],
-            }),
-            ...(next.model && { model: next.model }),
-            // Strip the hooks so the inner orchestration doesn't double-fall-back.
-            providerFallback: undefined,
-            modelChain: undefined,
-          } as StreamOptions;
-          attemptedRequestedProvider =
-            next.provider ?? attemptedRequestedProvider;
-          attemptedRequestedModel = next.model ?? attemptedRequestedModel;
-          currentResult = await metricsTraceContextStorage.run(
-            self.createMetricsTraceContext(),
-            () => self.executeStreamRequest({ ...retriedOptions }),
-          );
+          activeResult = currentResult;
         }
       }
       // Exhausted attempts — re-throw the most recent error captured by
@@ -10921,17 +11137,77 @@ Current user's request: ${currentInput}`;
       );
     })();
 
-    // `result`'s toolsUsed/toolExecutions may be live getters (openai-compat
-    // providers back them with a getter over an array still being populated
-    // by a background loop) — a naked spread here would read them once, now,
-    // and freeze whatever they held at that instant. preserveLiveStreamAccessors
-    // re-applies the original getter descriptors onto the rebuilt object, the
-    // same fix already applied to withStreamModelFallback/
-    // wrapStreamWithLifecycleCallbacks in baseProvider.ts.
-    return preserveLiveStreamAccessors(result, {
-      ...result,
-      stream: wrappedStream as StreamResult["stream"],
+    // Every field but `stream` is read from the active attempt at access
+    // time: live getters stay live (a spread would freeze the array a
+    // background loop fills) and, after a fallback, the attempt that answered
+    // is reported. Every public field the active attempt has is exposed, the
+    // first result's or not, and the tool records and stop fields always are.
+    // Writes reach the active attempt too.
+    const alwaysForwarded = [
+      "toolsUsed",
+      "toolExecutions",
+      "stopReason",
+      "rawFinishReason",
+    ];
+    const viewKeys = (): Array<string | symbol> => [
+      ...new Set<string | symbol>([
+        ...Reflect.ownKeys(activeResult),
+        ...alwaysForwarded,
+        "stream",
+      ]),
+    ];
+    // The turn's own annotations (set once by runStreamTurn) belong to the
+    // view, not to whichever attempt is active when they are assigned.
+    const turnFields = ["knowledge", "agentModeVersion"];
+    const turnValues = new Map<string | symbol, unknown>();
+    let viewStream: unknown = wrappedStream;
+    const readField = (key: string | symbol): unknown =>
+      key === "stream"
+        ? viewStream
+        : turnValues.has(key)
+          ? turnValues.get(key)
+          : Reflect.get(activeResult, key, activeResult);
+    const writeField = (key: string | symbol, value: unknown): void => {
+      if (key === "stream") {
+        viewStream = value;
+      } else if (turnFields.includes(key as string)) {
+        turnValues.set(key, value);
+      } else {
+        Reflect.set(activeResult, key, value, activeResult);
+      }
+    };
+    const view = new Proxy({} as StreamResult, {
+      get: (_target, key) => readField(key),
+      set: (_target, key, value: unknown) => {
+        writeField(key, value);
+        return true;
+      },
+      has: (_target, key) =>
+        key === "stream" ||
+        turnValues.has(key) ||
+        alwaysForwarded.includes(key as string) ||
+        Reflect.has(activeResult, key),
+      ownKeys: () => [...new Set([...viewKeys(), ...turnValues.keys()])],
+      // Accessors, not values: a layer that copies the result (stream()'s
+      // own spread, preserveLiveStreamAccessors) keeps reading the active
+      // attempt instead of freezing the first attempt's fields.
+      getOwnPropertyDescriptor: (_target, key) => {
+        if (!viewKeys().includes(key) && !turnValues.has(key)) {
+          return undefined;
+        }
+        return {
+          configurable: true,
+          enumerable:
+            key === "stream" ||
+            turnValues.has(key) ||
+            (Reflect.getOwnPropertyDescriptor(activeResult, key)?.enumerable ??
+              true),
+          get: () => readField(key),
+          set: (value: unknown) => writeField(key, value),
+        };
+      },
     });
+    return view;
   }
 
   private async executeStreamRequest(
@@ -12115,6 +12391,10 @@ Current user's request: ${currentInput}`;
       sessionId: options.context?.sessionId,
     });
 
+    // The provider attempt behind this stream, kept for the error path: a tool
+    // that ran inside it (a fake stream runs its whole turn before the handle
+    // returns) means a later failure must not start the turn again.
+    let attemptResult: StreamResult | undefined;
     try {
       const { enhancedOptions, factoryResult } =
         await this.prepareStreamOptions(
@@ -12156,7 +12436,11 @@ Current user's request: ${currentInput}`;
       // descriptors can be re-applied onto the final StreamResult near the
       // bottom of this method, without ever reading — and thereby freezing —
       // a getter-based provider's value here.
-      const mcpStreamOutcome = await this.createMCPStream(enhancedOptions);
+      const mcpStreamOutcome = await this.createMCPStream(
+        enhancedOptions,
+        streamRouteOf(options),
+      );
+      attemptResult = mcpStreamOutcome;
       const { stream: mcpStream } = mcpStreamOutcome;
       const providerName = mcpStreamOutcome.provider ?? "unknown";
       const tts: { result?: TTSResult } = {};
@@ -12348,7 +12632,7 @@ Current user's request: ${currentInput}`;
         startTime,
         streamId,
         undefined,
-        undefined,
+        attemptResult,
       );
     }
   }
@@ -12479,27 +12763,63 @@ Current user's request: ${currentInput}`;
         yield chunk;
       }
 
+      const stepCapped = mcpStreamOutcome.metadata?.stopReason === "step-cap";
       const cappedByCallerBudget =
-        enhancedOptions.fallbackOnMaxSteps === false &&
-        mcpStreamOutcome.metadata?.stopReason === "step-cap";
+        enhancedOptions.fallbackOnMaxSteps === false && stepCapped;
+      // A tool ran if the restart guard counted a start (what a tool awaited
+      // from a hook does too). With no async context (the browser) the guard
+      // sees nothing, so the stream's own records stand in: a call it
+      // rejected before any executor started would count there too.
+      const toolRan =
+        turnAttemptRanTool(mcpStreamOutcome) ||
+        (!attemptContextAvailable() &&
+          ((mcpStreamOutcome.toolsUsed?.length ?? 0) > 0 ||
+            (mcpStreamOutcome.toolExecutions?.length ?? 0) > 0));
       if (
         realOutputChunks === 0 &&
         !cappedByCallerBudget &&
         !metadata.fallbackAttempted &&
         !enhancedOptions.disableInternalFallback &&
         currentToolCalls().length === 0 &&
-        currentToolResults().length === 0
+        currentToolResults().length === 0 &&
+        // A tool that ran blocks the fallback, except the capped tool-only
+        // turn (`fallbackOnMaxSteps: false` opts out), which answers with the
+        // tools off, where a middleware's tool start can be refused (not so
+        // with no async context, as in the browser).
+        (!toolRan || (stepCapped && attemptContextAvailable()))
       ) {
-        const fallbackStream = this.handleStreamFallback(
+        // The primary is replaced: a tool it queued and has not started must
+        // not start under the replacement.
+        abandonResultAttempt(mcpStreamOutcome);
+        const fallbackRun = this.handleStreamFallback(
           metadata,
           streamState,
           originalPrompt,
-          enhancedOptions,
+          toolRan
+            ? {
+                ...enhancedOptions,
+                disableTools: true,
+                // The tools the primary ran are not run again: the answer
+                // is asked for with what they returned.
+                input: {
+                  ...enhancedOptions.input,
+                  text: withToolResults(
+                    enhancedOptions.input.text,
+                    mcpStreamOutcome.toolExecutions,
+                  ),
+                },
+              }
+            : enhancedOptions,
           providerName,
           (content: string) => {
             accumulatedContent += content;
           },
         );
+        // A tool ran: the replacement answers in text, and a middleware of it
+        // that calls a tool itself is refused too.
+        const fallbackStream = toolRan
+          ? readWithToolStartsRefused(fallbackRun)
+          : fallbackRun;
         const { stream: incrementalFallback } =
           await this.createIncrementalTTSStream({
             stream: fallbackStream,
@@ -13281,6 +13601,7 @@ Current user's request: ${currentInput}`;
       reason: errorMsg,
     });
 
+    let fallbackAttempt: unknown;
     try {
       // Built with this instance, like the primary provider, so the
       // fallback's tools are confirmed by this instance's rule.
@@ -13324,6 +13645,7 @@ Current user's request: ${currentInput}`;
         model: fallbackRoute.model,
         conversationMessages,
       });
+      fallbackAttempt = fallbackResult;
       const fallbackToolCalls = fallbackResult.toolCalls ?? [];
       const fallbackToolResults = fallbackResult.toolResults ?? [];
       if (fallbackToolCalls.length > 0 || fallbackToolResults.length > 0) {
@@ -13413,7 +13735,10 @@ Current user's request: ${currentInput}`;
         fallbackProvider: fallbackRoute.provider,
         error: fallbackErrorMsg,
       });
-      throw fallbackError;
+      // A fallback whose tool ran ends the turn: nothing above may start it again.
+      throw turnAttemptRanTool(fallbackAttempt)
+        ? markTurnCommitted(fallbackError)
+        : fallbackError;
     }
   }
 
@@ -13642,7 +13967,10 @@ Current user's request: ${currentInput}`;
    * An explicit provider precedes a valid orchestration context preference;
    * absent either, getBestProvider retains its normal automatic selection.
    */
-  private async createMCPStream(options: StreamOptions): Promise<StreamResult> {
+  private async createMCPStream(
+    options: StreamOptions,
+    route?: StreamDispatchRoute,
+  ): Promise<StreamResult> {
     // Consume the validated orchestration choice after an explicit provider.
     const requestedProvider =
       options.provider && options.provider !== "auto"
@@ -13813,15 +14141,22 @@ Current user's request: ${currentInput}`;
     // window, the budget check would have already thrown before we get here).
     // On exhaustion, throws the last member error — does NOT fall through to
     // the static provider path below.
-    if (this.modelPool) {
+    if (this.modelPool && !route?.explicitTarget) {
       return this.streamViaModelPool(
         this.modelPool,
         options,
         enhancedSystemPrompt,
         conversationMessages,
+        route,
       );
     }
     // ─── End ModelPool stream path ────────────────────────────────────────────
+
+    if (route?.served) {
+      route.served.provider = providerName;
+      route.served.model = options.model;
+      route.served.region = options.region;
+    }
 
     // 🔧 FIX: Pass enhanced system prompt to real streaming
     // Tools will be accessed through the streamText call in executeStream
@@ -14018,6 +14353,7 @@ Current user's request: ${currentInput}`;
     options: StreamOptions,
     enhancedSystemPrompt: string,
     conversationMessages: ChatMessage[] | undefined,
+    route?: StreamDispatchRoute,
   ): Promise<StreamResult> {
     const maxStreamAttempts = streamPool.maxAttempts;
     const streamTriedKeys = new Set<string>();
@@ -14045,6 +14381,13 @@ Current user's request: ${currentInput}`;
         `[createMCPStream] ModelPool: attempting member ${poolStreamProviderName}`,
         { model: poolStreamModel, attempt },
       );
+      // Recorded before anything of the member can fail: a setup rejection
+      // keeps this target.
+      if (route?.served) {
+        route.served.provider = poolStreamProviderName;
+        route.served.model = poolStreamModel;
+        route.served.region = poolStreamRegion;
+      }
 
       try {
         const poolStreamProvider = await AIProviderFactory.createProvider(
@@ -14067,19 +14410,20 @@ Current user's request: ${currentInput}`;
         poolStreamProvider.setFileToolRootPolicy?.(
           this.fileToolRootsFor(options),
         );
-        const poolStreamResult = await poolStreamProvider.stream({
-          ...this.deferProviderStreamTTS(options),
-          provider: poolStreamProviderName as AIProviderName,
-          model: poolStreamModel,
-          region: poolStreamRegion,
-          systemPrompt: enhancedSystemPrompt,
-          conversationMessages,
-        });
+        const poolStreamResult = await runTurnAttempt(() =>
+          poolStreamProvider.stream({
+            ...this.deferProviderStreamTTS(options),
+            provider: poolStreamProviderName as AIProviderName,
+            model: poolStreamModel,
+            region: poolStreamRegion,
+            systemPrompt: enhancedSystemPrompt,
+            conversationMessages,
+          }),
+        );
 
         logger.debug("[createMCPStream] ModelPool stream handle obtained", {
           provider: poolStreamProviderName,
         });
-
         // Wrap the stream so we can record success/failure based on what
         // actually happens during consumption, not merely on obtaining the
         // handle.  Recording success at handle-acquisition time (before any
@@ -14113,15 +14457,19 @@ Current user's request: ${currentInput}`;
         if (isAbortError(poolStreamError)) {
           throw poolStreamError;
         }
+        streamPool.recordFailure(
+          streamMember,
+          classifyProviderError(poolStreamError),
+        );
+        // A member whose tool already ran is not replaced by the next one.
+        if (!canRestartTurn(poolStreamError)) {
+          throw poolStreamError;
+        }
         if (isNonRetryableForPool(poolStreamError)) {
           const poolStreamErrMsg =
             poolStreamError instanceof Error
               ? poolStreamError.message
               : String(poolStreamError);
-          streamPool.recordFailure(
-            streamMember,
-            classifyProviderError(poolStreamError),
-          );
           // Wrap in a plain Error so runWithFallbackOrchestration /
           // streamWithIterationFallback does not re-activate the modelChain
           // layer on top of an already-exhausted pool.
@@ -14129,10 +14477,6 @@ Current user's request: ${currentInput}`;
             cause: poolStreamError,
           });
         }
-        streamPool.recordFailure(
-          streamMember,
-          classifyProviderError(poolStreamError),
-        );
         streamLastError =
           poolStreamError instanceof Error
             ? poolStreamError
@@ -14360,7 +14704,7 @@ Current user's request: ${currentInput}`;
     startTime: number,
     streamId: string,
     enhancedOptions?: StreamOptions,
-    _factoryResult?: unknown,
+    attemptResult?: StreamResult,
   ): Promise<StreamResult> {
     // Curator P1-2: when the pre-dispatch hard cap or post-emergency
     // truncation budget check throws ContextBudgetExceededError, the
@@ -14376,6 +14720,11 @@ Current user's request: ${currentInput}`;
     // admitted must not be answered by a fallback provider that has none of
     // its history and stores nothing: fail closed, as generate() does.
     if (this.isStrictConversationAdmissionFailure(error)) {
+      throw error;
+    }
+
+    // A tool of the failed turn already ran: the fallback would run it again.
+    if (!canRestartTurn(error, attemptResult)) {
       throw error;
     }
 
@@ -14404,6 +14753,13 @@ Current user's request: ${currentInput}`;
     const originalPrompt = options.input.text;
     const responseTime = Date.now() - startTime;
     const providerName = await getBestProvider(options.provider);
+    // The replacement is where this attempt went from here on.
+    const replaced = streamRouteOf(options)?.served;
+    if (replaced) {
+      replaced.provider = providerName;
+      replaced.model = options.model;
+      replaced.region = undefined;
+    }
     // Built with this instance, like the primary provider, so the
     // fallback's tools are confirmed by this instance's rule. It follows the
     // call's tool options as the primary does: no tools when the call
@@ -15847,7 +16203,15 @@ Current user's request: ${currentInput}`;
       !this.toolRegistry.isToolUnbatchable(toolName) &&
       !this.callNeedsConfirmation(toolName, params)
     ) {
-      return this.mcpToolBatcher.execute(toolName, params) as Promise<T>;
+      // The batch runs it later, possibly from another request's flush: the
+      // call counts its start against the attempt that submitted it, when an
+      // executor actually runs.
+      return this.mcpToolBatcher.execute(
+        toolName,
+        params,
+        undefined,
+        captureTurnAttempt(),
+      ) as Promise<T>;
     }
 
     const executionContext = this.createToolExecutionContext(
@@ -17147,6 +17511,13 @@ Current user's request: ${currentInput}`;
 
       // Execute via tool registry (custom/built-in tools)
       try {
+        // A registered tool is about to run (past the cache, every middleware
+        // and the lookup): a turn restarted now would run it again. A cache
+        // hit, short-circuit, unknown name or refused call does not count; an
+        // external tool counts itself once approved and sent.
+        if (this.toolRegistry.hasTool(toolName)) {
+          noteToolExecutionStarted();
+        }
         const context = this.registryToolContext(toolName, options, hitlState);
         const result = (await this.toolRegistry.executeTool(
           toolName,
@@ -19498,6 +19869,7 @@ Current user's request: ${currentInput}`;
       timeout?: number;
       abortSignal?: AbortSignal;
       pauseDeadline?: PauseDeadline;
+      onToolStart?: () => void;
     },
   ): Promise<unknown> {
     // Falls back to the requested name so the catch block below still has
@@ -19569,6 +19941,7 @@ Current user's request: ${currentInput}`;
           timeout: options.timeout,
           signal: options.abortSignal,
           pauseDeadline: options.pauseDeadline,
+          onToolStart: options.onToolStart,
         },
       );
 

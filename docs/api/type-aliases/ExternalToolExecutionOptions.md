@@ -51,3 +51,15 @@ Whether to validate output
 
 Aborting it cancels the in-flight MCP request: the SDK rejects the call
 and sends `notifications/cancelled` to the server.
+
+---
+
+### onToolStart?
+
+> `optional` **onToolStart?**: () => `void`
+
+Called once the call is validated and about to be sent.
+
+#### Returns
+
+`void`

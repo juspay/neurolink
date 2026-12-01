@@ -692,7 +692,10 @@ export type GenerateOptions = {
   replayToolSteps?: ToolReplayMode;
 
   /**
-   * Optional callback that runs before each step in a multi-step generation.
+   * Optional callback that runs before each step in a multi-step generation
+   * whose request declares tools before model middleware runs; a step with no
+   * declared tools does not consult it. It runs even when a middleware then
+   * removes every tool from that step's request.
    *
    * Honoured field of the result: `toolChoice`, applied to that step only
    * and taking precedence over `toolChoice` / `toolChoiceSteps`. A named tool
@@ -1594,7 +1597,10 @@ export type TextGenerationOptions = {
   replayToolSteps?: ToolReplayMode;
 
   /**
-   * Optional callback that runs before each step in a multi-step generation.
+   * Optional callback that runs before each step that declares tools before
+   * model middleware runs, in a multi-step generation; a step with no
+   * declared tools does not consult it, and one whose tools a middleware
+   * then removes still has.
    * Only a returned `toolChoice` is honoured (for that step); `model` and
    * `experimental_activeTools` are accepted but ignored. See
    * GenerateOptions.prepareStep.

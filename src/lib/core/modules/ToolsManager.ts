@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  markExecutorCountsOwnStart,
+  noteToolExecutionStarted,
+  TOOL_START_HOOK,
+} from "../../utils/turnAttempt.js";
 import { createToolEventPayload } from "../toolEvents.js";
 import type {
   AIProviderName,
@@ -690,6 +695,9 @@ export class ToolsManager {
   private wrapExecuteWithEvents(
     toolName: string,
     execute: (params: unknown, execOptions?: unknown) => Promise<unknown>,
+    // Set when the wrapped execute counts its own start (it asks a human
+    // first, and a refused call runs nothing).
+    countsOwnStart = false,
   ): (params: unknown, execOptions?: unknown) => Promise<unknown> {
     if (this.eventWrappedExecutes.has(execute)) {
       return execute;
@@ -727,6 +735,13 @@ export class ToolsManager {
 
           let result: unknown;
           try {
+            // Counted before it runs: a turn restarted after this point would
+            // run the tool again, whether or not this call succeeds. A tool
+            // behind a confirmation counts itself once it is approved. An
+            // abandoned attempt refuses here, so the start gets its end.
+            if (!countsOwnStart) {
+              noteToolExecutionStarted(execOptions);
+            }
             result = await execute(params, execOptions);
           } catch (error) {
             const errorMsg =
@@ -758,7 +773,7 @@ export class ToolsManager {
       );
     };
     this.eventWrappedExecutes.add(wrapped);
-    return wrapped;
+    return countsOwnStart ? markExecutorCountsOwnStart(wrapped) : wrapped;
   }
 
   /**
@@ -991,7 +1006,11 @@ export class ToolsManager {
   ): (params: unknown, execOptions?: unknown) => Promise<unknown> {
     const neurolink = this.neurolink;
     if (typeof neurolink?.confirmBuiltInToolCall !== "function") {
-      return execute;
+      // No confirmation step (a standalone provider): the call starts now.
+      return async (params: unknown, execOptions?: unknown) => {
+        noteToolExecutionStarted(execOptions);
+        return execute(params, execOptions);
+      };
     }
     return async (params: unknown, execOptions?: unknown) => {
       const abortSignal = abortSignalOf(execOptions);
@@ -1006,6 +1025,9 @@ export class ToolsManager {
           error: action.error.message,
         });
       }
+      // Approved, or needing no approval: a turn restarted after this point
+      // would run the tool again. A refused call ran nothing.
+      noteToolExecutionStarted(execOptions);
       return execute(action.args, execOptions);
     };
   }
@@ -1047,7 +1069,7 @@ export class ToolsManager {
         );
         tools[toolName] = markEventWrapped({
           ...(directTool as Tool),
-          execute: this.wrapExecuteWithEvents(toolName, guardedExecute),
+          execute: this.wrapExecuteWithEvents(toolName, guardedExecute, true),
         } as Tool);
       } else {
         // Fallback: include tool as-is if it doesn't have execute function
@@ -1534,14 +1556,20 @@ export class ToolsManager {
           // loop's deadline pauses while that confirmation waits.
           const abortSignal = abortSignalOf(execOptions);
           const pauseDeadline = pauseDeadlineOf(execOptions);
+          // The loop hears the start through the call, as where there is no
+          // async context (the browser) the guard cannot tell it.
+          const onToolStart = (
+            execOptions as { [TOOL_START_HOOK]?: () => void } | undefined
+          )?.[TOOL_START_HOOK];
           return this.neurolink.executeExternalMCPTool(
             tool.serverId || "unknown",
             tool.name,
             params as JsonObject,
-            abortSignal || pauseDeadline
+            abortSignal || pauseDeadline || onToolStart
               ? {
                   ...(abortSignal && { abortSignal }),
                   ...(pauseDeadline && { pauseDeadline }),
+                  ...(onToolStart && { onToolStart }),
                 }
               : undefined,
           );
@@ -1577,7 +1605,12 @@ export class ToolsManager {
         createAISDKTool<unknown, unknown>({
           description: tool.description || `External MCP tool ${tool.name}`,
           inputSchema: finalSchema, // AI SDK v6 uses inputSchema (not parameters)
-          execute: this.wrapExecuteWithEvents(registeredName, loggedExecute),
+          // The manager counts the start once the call is approved.
+          execute: this.wrapExecuteWithEvents(
+            registeredName,
+            loggedExecute,
+            true,
+          ),
         }),
       );
     } catch (toolCreationError) {

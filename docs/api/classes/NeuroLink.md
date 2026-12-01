@@ -2538,6 +2538,10 @@ confirmation waits.
 
 [`PauseDeadline`](../type-aliases/PauseDeadline.md)
 
+###### onToolStart?
+
+() => `void`
+
 ##### Returns
 
 `Promise`\<`unknown`\>
