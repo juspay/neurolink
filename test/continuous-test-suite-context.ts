@@ -3370,44 +3370,80 @@ async function test_6_6_streamhandler_no_duplicate_sentinel(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-//   Test 6.7 — REGRESSION: Pipeline B preserves the enriched
-//   langfuse.status_message StreamHandler stamps (reviewer Finding #1 —
-//   instrumentation.ts previously overwrote it unconditionally).
+//   Test 6.7 — REGRESSION: a no-output stream's span keeps the enriched
+//   status message (reviewer Finding #1). The original check grepped the
+//   compiled instrumentation for `applyNonErrorLangfuseLevel`, which the
+//   single-OTEL-pipeline rewrite (PR #2002) deleted, so it reported a bug that
+//   no longer exists. This version checks the behavior instead: a real stream
+//   that produces no output, recorded by an in-memory OTEL exporter, must leave
+//   the stamped span at WARNING with the enriched message intact. It runs in
+//   a child process (test/helpers/noOutputSpanScenario.ts) because the tracer
+//   provider has to exist before NeuroLink is imported.
 // ---------------------------------------------------------------------------
 async function test_6_7_pipeline_b_preserves_status_message(): Promise<void> {
   const testName =
-    "6.7 — REGRESSION: Pipeline B applyNonErrorLangfuseLevel preserves enriched langfuse.status_message";
-  const fs = await import("node:fs/promises");
-  const path = "dist/services/server/ai/observability/instrumentation.js";
-  let src: string;
+    "6.7 — REGRESSION: a no-output stream's span keeps WARNING and the enriched status message";
+  const { execFileSync } = await import("node:child_process");
+  const scenario = path.join(__dirname, "helpers", "noOutputSpanScenario.ts");
+  let report: {
+    sentinelSeen: boolean;
+    spans: {
+      name: string;
+      noOutput: unknown;
+      level: unknown;
+      statusMessage: unknown;
+    }[];
+  };
   try {
-    src = await fs.readFile(path, "utf-8");
+    const out = execFileSync(process.execPath, ["--import", "tsx", scenario], {
+      cwd: path.join(__dirname, ".."),
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, NEUROLINK_SKIP_MCP: "true" },
+    });
+    report = JSON.parse(out.trim().split("\n").pop() ?? "{}");
   } catch (err) {
     return recordIssue06(
       testName,
-      "SKIP",
-      `cannot read ${path}: ${(err as Error).message}`,
+      "FAIL",
+      `scenario did not complete: ${(err as Error).message.slice(0, 160)}`,
     );
   }
-  // The fix gates the overwrite on the existing message being absent.
-  // Look for that gating pattern near the no_output branch.
-  const noOutputBranch =
-    /neurolink\.no_output[\s\S]{0,400}?typeof\s+attrs\["langfuse\.status_message"\]\s*!==\s*"string"/.test(
-      src,
-    );
-  if (noOutputBranch) {
-    recordIssue06(
-      testName,
-      "PASS",
-      `applyNonErrorLangfuseLevel gates the no_output overwrite on the existing message being absent`,
-    );
-  } else {
-    recordIssue06(
+  if (!report.sentinelSeen) {
+    return recordIssue06(
       testName,
       "FAIL",
-      `bug-confirmed: applyNonErrorLangfuseLevel still unconditionally overwrites langfuse.status_message — StreamHandler's enriched message is lost in Pipeline B`,
+      "precondition: the local no-output stream never yielded the sentinel chunk, so no span was stamped",
     );
   }
+  const stamped = report.spans.filter((span) => span.noOutput === true);
+  if (stamped.length === 0) {
+    return recordIssue06(
+      testName,
+      "FAIL",
+      `bug-confirmed: no span carries no_output=true; spans with a level: ${report.spans.map((span) => `${span.name}=${String(span.level)}`).join(", ")}`,
+    );
+  }
+  const enriched =
+    /^Stream produced no output \(NoOutputGeneratedError\): finishReason=[^,]+, inputTokens=\d+, outputTokens=\d+$/;
+  const wrong = stamped.filter(
+    (span) =>
+      span.level !== "WARNING" ||
+      typeof span.statusMessage !== "string" ||
+      !enriched.test(span.statusMessage),
+  );
+  if (wrong.length > 0) {
+    return recordIssue06(
+      testName,
+      "FAIL",
+      `bug-confirmed: the no_output span lost its WARNING level or enriched message: ${wrong.map((span) => `${span.name} level=${String(span.level)}`).join(", ")}`,
+    );
+  }
+  recordIssue06(
+    testName,
+    "PASS",
+    `${stamped.map((span) => span.name).join(", ")} keeps WARNING and the enriched status message`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -3488,44 +3524,78 @@ async function test_6_8_fullstream_providers_gate_on_content_yielded(): Promise<
 }
 
 // ---------------------------------------------------------------------------
-//   Test 6.9 — REGRESSION: every wired provider stamps the active OTel
-//   span via `stampNoOutputSpan` so Pipeline B sees the WARNING level
-//   (reviewer Finding #2: previously only StreamHandler stamped the span,
-//   so provider-specific paths yielded the sentinel to direct consumers
-//   but Pipeline B saw nothing).
+//   Test 6.9 — REGRESSION: every streaming path stamps the active OTel span
+//   via `stampNoOutputSpan` so Pipeline B sees the WARNING level (reviewer
+//   Finding #2). The original list named flat files (dist/providers/openAI.js,
+//   openaiCompatible.js, litellm.js, huggingFace.js, openRouter.js,
+//   anthropic.js) that no longer exist: those providers moved into folders,
+//   and the Chat Completions ones (HuggingFace now through the JSON catalog)
+//   inherit the stamp from the shared base class instead of calling it
+//   themselves. So the check now has two halves: the three places that call
+//   `stampNoOutputSpan`, and the providers that must keep inheriting it.
 // ---------------------------------------------------------------------------
 async function test_6_9_all_wired_sites_stamp_otel_span(): Promise<void> {
   const fs = await import("node:fs/promises");
-  const targets = [
-    "providers/openAI",
-    "providers/openaiCompatible",
-    "providers/litellm",
-    "providers/huggingFace",
-    "providers/openRouter",
-    "providers/anthropic",
+  const stampSites = [
     "core/modules/StreamHandler",
+    "providers/openaiChatCompletionsBase",
+    "providers/anthropic/client",
   ];
-  for (const t of targets) {
+  for (const t of stampSites) {
     const testName = `6.9 — ${t} stamps OTel span via stampNoOutputSpan`;
-    const path = `dist/${t}.js`;
+    const filePath = `dist/${t}.js`;
     let src: string;
     try {
-      src = await fs.readFile(path, "utf-8");
+      src = await fs.readFile(filePath, "utf-8");
     } catch (err) {
       recordIssue06(
         testName,
-        "SKIP",
-        `cannot read ${path}: ${(err as Error).message}`,
+        "FAIL",
+        `cannot read ${filePath}: ${(err as Error).message}`,
       );
       continue;
     }
-    if (/stampNoOutputSpan/.test(src)) {
+    if (/stampNoOutputSpan\(/.test(src)) {
       recordIssue06(testName, "PASS", `stampNoOutputSpan call present`);
     } else {
       recordIssue06(
         testName,
         "FAIL",
         `bug-confirmed: stampNoOutputSpan not called — Pipeline B will not see no_output for this site`,
+      );
+    }
+  }
+  const inheritingProviders = [
+    "providers/openAI/client",
+    "providers/openaiCompatible/client",
+    "providers/litellm/client",
+    "providers/openRouter/client",
+  ];
+  for (const t of inheritingProviders) {
+    const testName = `6.9 — ${t} inherits the stamp from OpenAIChatCompletionsProvider`;
+    const filePath = `dist/${t}.js`;
+    let src: string;
+    try {
+      src = await fs.readFile(filePath, "utf-8");
+    } catch (err) {
+      recordIssue06(
+        testName,
+        "FAIL",
+        `cannot read ${filePath}: ${(err as Error).message}`,
+      );
+      continue;
+    }
+    if (/extends\s+OpenAIChatCompletionsProvider/.test(src)) {
+      recordIssue06(
+        testName,
+        "PASS",
+        `extends OpenAIChatCompletionsProvider, whose stream path stamps the span`,
+      );
+    } else {
+      recordIssue06(
+        testName,
+        "FAIL",
+        `bug-confirmed: no longer extends OpenAIChatCompletionsProvider and does not inherit stampNoOutputSpan`,
       );
     }
   }
