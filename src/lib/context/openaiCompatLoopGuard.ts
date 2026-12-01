@@ -20,6 +20,7 @@
 import type {
   LoopGuardEntry,
   OpenAICompatChatMessage,
+  ToolOutputPreviewOptions,
 } from "../types/index.js";
 import {
   estimateTokens,
@@ -75,6 +76,7 @@ function messageTokens(
 function previewTokensFor(
   message: OpenAICompatChatMessage,
   provider?: string,
+  notice?: ToolOutputPreviewOptions["notice"],
 ): number | undefined {
   if (message.role !== "tool") {
     return undefined;
@@ -83,6 +85,7 @@ function previewTokensFor(
   const previewOptions = {
     maxBytes: OLD_TOOL_OUTPUT_PREVIEW_BYTES,
     maxLines: OLD_TOOL_OUTPUT_PREVIEW_LINES,
+    ...(notice !== undefined ? { notice } : {}),
   };
   if (!exceedsToolOutputPreviewBudget(text, previewOptions)) {
     return undefined;
@@ -95,11 +98,12 @@ function previewTokensFor(
 function toEntries(
   conversation: readonly OpenAICompatChatMessage[],
   provider?: string,
+  notice?: ToolOutputPreviewOptions["notice"],
 ): LoopGuardEntry[] {
   return conversation.map((message) => {
     const tokens = messageTokens(message, provider);
     if (message.role === "tool") {
-      const previewTokens = previewTokensFor(message, provider);
+      const previewTokens = previewTokensFor(message, provider, notice);
       return {
         kind: "toolResult" as const,
         tokens,
@@ -126,6 +130,9 @@ function toEntries(
  * produced `observedPromptTokens`. The two must describe the SAME request.
  * @param onSentEstimate receives the estimate for the request about to be sent,
  * so the caller can feed it back as the next step's `previousSentEstimate`.
+ * @param notice the omission notice spliced into a previewed tool output. The
+ * built-in default names `retrieve_context`, so a caller whose request does not
+ * declare that tool must pass a notice that does not name it.
  */
 export function guardOpenAICompatConversation(args: {
   conversation: OpenAICompatChatMessage[];
@@ -135,6 +142,7 @@ export function guardOpenAICompatConversation(args: {
   observedPromptTokens?: number;
   previousSentEstimate?: number;
   onSentEstimate?: (tokens: number) => void;
+  notice?: ToolOutputPreviewOptions["notice"];
 }): OpenAICompatChatMessage[] | undefined {
   const {
     conversation,
@@ -144,9 +152,10 @@ export function guardOpenAICompatConversation(args: {
     observedPromptTokens,
     previousSentEstimate,
     onSentEstimate,
+    notice,
   } = args;
 
-  const entries = toEntries(conversation, provider);
+  const entries = toEntries(conversation, provider, notice);
   const rawEstimate =
     fixedOverheadTokens + entries.reduce((sum, e) => sum + e.tokens, 0);
 
@@ -177,6 +186,11 @@ export function guardOpenAICompatConversation(args: {
     availableInputTokens,
     fixedOverheadTokens,
     calibration,
+    // The note inserted below where history was dropped is sent too.
+    elisionNoteTokens: messageTokens(
+      { role: "user", content: ELISION_NOTE },
+      provider,
+    ),
   });
 
   if (!plan.fire) {
@@ -199,6 +213,7 @@ export function guardOpenAICompatConversation(args: {
         {
           maxBytes: OLD_TOOL_OUTPUT_PREVIEW_BYTES,
           maxLines: OLD_TOOL_OUTPUT_PREVIEW_LINES,
+          ...(notice !== undefined ? { notice } : {}),
         },
       );
       result.push({ ...message, content: preview });

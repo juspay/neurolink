@@ -18,6 +18,7 @@ import type {
   ToolExecutionSummaryInternal,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { carryExecutorCountMark } from "../utils/turnAttempt.js";
 
 /** Default cap on serialized result characters kept per record (~8KB). */
 export const DEFAULT_TOOL_RESULT_CAPTURE_CHARS = 8192;
@@ -246,7 +247,10 @@ export class ToolExecutionRecorder {
         }
       };
       recordingExecute[RECORDER_WRAPPED] = true;
-      wrapped[name] = { ...tool, execute: recordingExecute } as Tool;
+      wrapped[name] = {
+        ...tool,
+        execute: carryExecutorCountMark(execute, recordingExecute),
+      } as Tool;
     }
     return wrapped;
   }

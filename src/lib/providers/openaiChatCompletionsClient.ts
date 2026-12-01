@@ -36,6 +36,7 @@ import type {
 } from "../types/index.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { NeuroLinkError } from "../utils/errorHandling.js";
+import { logger } from "../utils/logger.js";
 import {
   compileToolNameRules,
   getToolChoiceMap,
@@ -269,10 +270,13 @@ export const convertContentForOpenAI = (
         text: (part as { text?: string }).text ?? "",
       });
     } else if (p.type === "image" || p.type === "image_url") {
+      // A wire image part (`image_url.url`) converts to itself, so a
+      // conversation already in wire shape survives a second conversion.
       const data =
         (part as { image?: unknown; data?: unknown; url?: unknown }).image ??
         (part as { data?: unknown }).data ??
-        (part as { url?: unknown }).url;
+        (part as { url?: unknown }).url ??
+        (part as { image_url?: { url?: unknown } }).image_url?.url;
       // ImagePart carries the resolved format as `mediaType` (MessageBuilder
       // canonicalizes to it); `mimeType` is accepted for parts that bypass
       // that normalization. Without this, a raw base64 payload (as opposed to
@@ -307,6 +311,224 @@ export const convertContentForOpenAI = (
   }
   return out;
 };
+
+/**
+ * The inverse of `messageBuilderToOpenAI` for the messages the stream loop
+ * builds: wire messages back to the prompt shape model middleware reads
+ * (tool-call arguments stay the raw string, tool names return to their
+ * registry names, and a tool result carries the name of its call, as V3
+ * requires).
+ */
+export const openAIToMessageBuilder = (
+  messages: ReadonlyArray<OpenAICompatChatMessage>,
+  toolNameFromWire?: ReadonlyMap<string, string>,
+  // generate()'s middleware saw each tool's own return value on the native
+  // path, not the string the wire carries. When given, a tool message found
+  // here (by identity) is shown as that value; any other, such as a preview
+  // the context guard put in place of a large result, is shown as its text.
+  toolOutputs?: Pick<WeakMap<object, unknown>, "has" | "get">,
+): OpenAICompatMessage[] => {
+  const callNames = new Map<string, string>();
+  const userParts = (
+    content: string | OpenAICompatMessageContent[],
+  ): unknown =>
+    typeof content === "string"
+      ? content
+      : content.map((part) => {
+          if (part.type === "text") {
+            return { type: "text", text: part.text };
+          }
+          // A data: URL names its own media type; middleware that branches
+          // on an image's type reads it from `mediaType`, as it did on the
+          // pre-wire prompt. A remote URL carries none on the wire.
+          const url = part.image_url.url;
+          const mediaType = /^data:([^;,]+)[;,]/i.exec(url)?.[1];
+          return {
+            type: "image",
+            image: url,
+            ...(mediaType ? { mediaType } : {}),
+          };
+        });
+  const out: OpenAICompatMessage[] = [];
+  for (const msg of messages) {
+    switch (msg.role) {
+      case "system":
+        out.push({
+          role: "system",
+          content:
+            typeof msg.content === "string"
+              ? msg.content
+              : msg.content
+                  .map((part) => (part.type === "text" ? part.text : ""))
+                  .join(""),
+        });
+        break;
+      case "user":
+        out.push({ role: "user", content: userParts(msg.content) });
+        break;
+      case "assistant": {
+        const parts: unknown[] = [];
+        const reasoningText =
+          msg.reasoning_content ||
+          (msg as { [KEPT_REASONING]?: string })[KEPT_REASONING];
+        if (reasoningText) {
+          parts.push({ type: "reasoning", text: reasoningText });
+        }
+        if (typeof msg.content === "string") {
+          parts.push({ type: "text", text: msg.content });
+        } else if (Array.isArray(msg.content)) {
+          for (const part of msg.content) {
+            if (part.type === "text") {
+              parts.push({ type: "text", text: part.text });
+            }
+          }
+        }
+        for (const call of msg.tool_calls ?? []) {
+          const toolName =
+            toolNameFromWire?.get(call.function.name) ?? call.function.name;
+          callNames.set(call.id, toolName);
+          parts.push({
+            type: "tool-call",
+            toolCallId: call.id,
+            toolName,
+            input: call.function.arguments,
+          });
+        }
+        out.push({ role: "assistant", content: parts });
+        break;
+      }
+      case "tool":
+        out.push({
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: msg.tool_call_id,
+              toolName: callNames.get(msg.tool_call_id) ?? "",
+              // A copy of the tool's own output, in its own types (a Date
+              // stays a Date; `null` stays `null`), so an edit a middleware
+              // makes cannot reach the execution record; a value that cannot
+              // be copied keeps the wire text the provider was sent.
+              output: copyOutput(
+                toolOutputs?.get(msg),
+                toolOutputs?.has(msg) ?? false,
+                msg.content,
+              ),
+            },
+          ],
+        });
+        break;
+    }
+  }
+  return out;
+};
+
+/**
+ * Reasoning a history message keeps for generate() middleware when the
+ * provider does not take `reasoning_content` back: a symbol key, so it never
+ * reaches the wire body.
+ */
+export const KEPT_REASONING = Symbol("neurolink.keptReasoning");
+
+/**
+ * Whether structuredClone can copy the value faithfully: primitives, arrays,
+ * plain objects, dates, byte arrays and Maps and Sets of those. Shared memory,
+ * a function or a class instance below the top level is not one.
+ */
+function isPlainData(
+  value: unknown,
+  path = new Set<unknown>(),
+  plainNodes = new Set<unknown>(),
+): boolean {
+  if (value === null || typeof value !== "object") {
+    return typeof value !== "function" && typeof value !== "symbol";
+  }
+  if (value instanceof Date) {
+    return true;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return !(
+      typeof SharedArrayBuffer !== "undefined" &&
+      value.buffer instanceof SharedArrayBuffer
+    );
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (
+    !Array.isArray(value) &&
+    !(value instanceof Map) &&
+    !(value instanceof Set) &&
+    proto !== Object.prototype &&
+    proto !== null
+  ) {
+    return false;
+  }
+  // A node already found plain is not scanned again, so a graph that shares
+  // children costs its size, not the number of paths through it.
+  if (plainNodes.has(value)) {
+    return true;
+  }
+  if (path.has(value)) {
+    return false;
+  }
+  path.add(value);
+  const items =
+    value instanceof Map
+      ? [...value.keys(), ...value.values()]
+      : value instanceof Set
+        ? [...value]
+        : Object.values(value);
+  const plain = items.every((item) => isPlainData(item, path, plainNodes));
+  path.delete(value);
+  if (plain) {
+    plainNodes.add(value);
+  }
+  return plain;
+}
+
+/** JSON.stringify visits a shared child once per path: a copy that costs more stands no more. */
+export const MAX_COPY_VISITS = 200_000;
+
+function serializesWithinBudget(value: unknown): boolean {
+  let visits = 0;
+  return (
+    JSON.stringify(value, (_key, item) => {
+      if (++visits > MAX_COPY_VISITS) {
+        throw new RangeError("tool output copy over budget");
+      }
+      return item;
+    }) !== undefined
+  );
+}
+
+/**
+ * A copy of a tool's output, or its recorded wire text when it has no faithful
+ * copy to give: the copy stands only when it serialises to that text (a
+ * toJSON(), a getter, a bigint, a cycle, shared memory or a shared object a
+ * later tool changed keep the text). A class instance gets the text too, so a
+ * middleware cannot edit the recorded output. A recorded `undefined` stays one.
+ */
+function copyOutput(value: unknown, present: boolean, recorded: string) {
+  const wire = { type: "text", value: recorded };
+  if (!present) {
+    return wire;
+  }
+  try {
+    if (!isPlainData(value)) {
+      return wire;
+    }
+    // structuredClone turns a Buffer into a plain Uint8Array.
+    const copy =
+      typeof Buffer !== "undefined" && Buffer.isBuffer(value)
+        ? Buffer.from(value)
+        : structuredClone(value);
+    return (copy === undefined || serializesWithinBudget(copy)) &&
+      stringifyToolOutput(copy) === recorded
+      ? copy
+      : wire;
+  } catch {
+    return wire;
+  }
+}
 
 export const messageBuilderToOpenAI = (
   messages: ReadonlyArray<OpenAICompatMessage>,
@@ -375,12 +597,20 @@ export const messageBuilderToOpenAI = (
               ? text[0].text
               : text;
         const reasoningContent = replayReasoning ? reasoning.join("") : "";
-        out.push({
+        const assistant: OpenAICompatChatMessage = {
           role: "assistant",
           content: flat,
           ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
           ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
-        });
+        };
+        // Reasoning not replayed stays for middleware, off the wire.
+        if (!replayReasoning && reasoning.length > 0) {
+          Object.defineProperty(assistant, KEPT_REASONING, {
+            value: reasoning.join(""),
+            enumerable: true,
+          });
+        }
+        out.push(assistant);
         break;
       }
       case "tool": {
@@ -419,6 +649,10 @@ export const messageBuilderToOpenAI = (
   return out;
 };
 
+/** A tool schema's lazy (function) form, evaluated. */
+const resolveLazySchema = (schema: unknown): unknown =>
+  typeof schema === "function" ? resolveLazySchema(schema()) : schema;
+
 export const buildToolsForOpenAI = (
   tools: Record<string, Tool>,
   toolNameToWire?: Map<string, string>,
@@ -433,6 +667,7 @@ export const buildToolsForOpenAI = (
       description?: string;
       inputSchema?: unknown;
       parameters?: unknown;
+      strict?: boolean;
     };
     const rawSchema = t.inputSchema ?? t.parameters;
     // tool.inputSchema may be a Zod schema, an AI SDK jsonSchema() wrapper,
@@ -441,17 +676,28 @@ export const buildToolsForOpenAI = (
     // OpenAI-compatible endpoints. normalizeWireToolSchema then strips
     // $schema/$defs indirection that proxied backends render into chat
     // templates verbatim (degrading argument generation).
-    const parameters = rawSchema
-      ? (normalizeWireToolSchema(
-          convertZodToJsonSchema(rawSchema as never),
-        ) as never)
-      : ({ type: "object", properties: {} } as never);
+    // A lazy (function) schema is evaluated first, as generate() always did;
+    // a factory that throws declares the tool with no arguments.
+    let parameters = { type: "object", properties: {} } as never;
+    if (rawSchema) {
+      try {
+        parameters = normalizeWireToolSchema(
+          convertZodToJsonSchema(resolveLazySchema(rawSchema) as never),
+        ) as never;
+      } catch (error) {
+        logger.warn(
+          `[openaiChatCompletions] input schema of tool "${name}" could not be resolved; declaring it with an empty object schema`,
+          { error: error instanceof Error ? error.message : String(error) },
+        );
+      }
+    }
     out.push({
       type: "function",
       function: {
         name: toolNameToWire?.get(name) ?? name,
         ...(t.description ? { description: t.description } : {}),
         parameters,
+        ...(t.strict !== undefined ? { strict: t.strict } : {}),
       },
     });
   }
@@ -704,15 +950,13 @@ export const v3ResponseFormatToOpenAI = (rf: {
   };
 };
 
+/** The choice keeps its tool's registry name; the step loop maps it to the wire name. */
 export const mapNeuroLinkToolChoice = (
   choice: unknown,
-  toolNameToWire?: Map<string, string>,
 ): OpenAICompatToolChoiceWire | undefined =>
-  translateToolChoice(
-    CHAT_TOOL_CHOICE,
-    choice,
-    (name) => toolNameToWire?.get(name) ?? name,
-  ) as OpenAICompatToolChoiceWire | undefined;
+  translateToolChoice(CHAT_TOOL_CHOICE, choice, (name) => name) as
+    | OpenAICompatToolChoiceWire
+    | undefined;
 
 // OpenAI-compatible endpoints (OpenAI, DeepSeek, …) reject
 // `response_format: { type: "json_object" }` unless the literal word "json"
@@ -1044,7 +1288,7 @@ export const parseSSEStream = async (
   return result;
 };
 
-function streamFailure(
+export function streamFailure(
   code: string,
   message: string,
   context: Record<string, unknown>,

@@ -1,0 +1,1524 @@
+/**
+ * The Chat Completions engine's model-middleware adapter: each step of the
+ * loop as one call of a V3 model the caller's middleware wraps (see
+ * createChatCompletionsStepMiddleware).
+ */
+
+import { AsyncLocalStorage } from "async_hooks";
+import type {
+  LanguageModel,
+  LanguageModelV3StreamPart,
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  LanguageModelV3Content,
+  OpenAICompatChatTool,
+  OpenAICompatMessage,
+  OpenAICompatMiddlewareStep,
+  OpenAICompatResponseFormat,
+  OpenAICompatSSEResult,
+  OpenAICompatUsage,
+  OpenAICompatStepRewrite,
+  OpenAICompatStepRun,
+  OpenAICompatStreamChunk,
+  OpenAICompatToolChoiceWire,
+  StreamOptions,
+  Tool,
+} from "../types/index.js";
+import { logger } from "../utils/logger.js";
+import {
+  buildWireToolNameMaps,
+  MAX_COPY_VISITS,
+  mergeUsage,
+  messageBuilderToOpenAI,
+  openAIToMessageBuilder,
+  v3ResponseFormatToOpenAI,
+  v3ToolChoiceToOpenAI,
+  v3ToolsToOpenAI,
+} from "./openaiChatCompletionsClient.js";
+import { createStreamChannel } from "../core/streamChannel.js";
+import { readWireUsage, splitIncludedPart } from "./rules/wireUsage.js";
+import {
+  CHAT_USAGE,
+  STEP_AUXILIARY_USAGE,
+  TOOL_MESSAGE_OUTPUTS,
+  toUnifiedFinishReason,
+  withBoundedCacheRead,
+} from "./chatCompletionsStepLoop.js";
+
+// Pull one native chunk at a time and forward cancellation to its iterator.
+const chunksToV3Stream = (
+  source: AsyncIterable<OpenAICompatStreamChunk>,
+  completion: Promise<LanguageModelV3StreamPart>,
+  cancel: () => void,
+): ReadableStream<LanguageModelV3StreamPart> => {
+  const iterator = source[Symbol.asyncIterator]();
+  // A cancel after the provider settled (a middleware that stops reading
+  // before the finish part) closes only the reader: it is not the caller's
+  // cancel, and the step's completed tool calls still run.
+  let settled = false;
+  const markSettled = () => {
+    settled = true;
+  };
+  void completion.then(markSettled, markSettled);
+  return new ReadableStream<LanguageModelV3StreamPart>({
+    async pull(controller) {
+      try {
+        const next = await iterator.next();
+        if (next.done) {
+          controller.enqueue(await completion);
+          controller.close();
+        } else if (next.value.reasoning) {
+          controller.enqueue({
+            type: "reasoning-delta",
+            delta: next.value.reasoning,
+          });
+        } else {
+          controller.enqueue({ type: "text-delta", delta: next.value.content });
+        }
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      if (!settled) {
+        cancel();
+      }
+      await iterator.return?.();
+    },
+  });
+};
+
+/**
+ * Settle with `promise`, or reject with the signal's reason once it aborts:
+ * a middleware awaiting something of its own before (or while) it streams
+ * must not hold the turn past its deadline or the caller's cancel.
+ */
+function untilAborted<T>(
+  pending: PromiseLike<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  const promise = Promise.resolve(pending);
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => undefined);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function* v3StreamToChunks(
+  stream: ReadableStream<LanguageModelV3StreamPart>,
+  onFinish: (
+    part: Extract<LanguageModelV3StreamPart, { type: "finish" }>,
+  ) => void,
+  signal?: AbortSignal,
+): AsyncIterable<OpenAICompatStreamChunk> {
+  const reader = stream.getReader();
+  let done = false;
+  try {
+    while (true) {
+      const next = await untilAborted(reader.read(), signal);
+      if (next.done) {
+        done = true;
+        return;
+      }
+      const part = next.value;
+      if (part.type === "text-delta") {
+        yield { content: part.delta };
+      } else if (part.type === "reasoning-delta") {
+        yield { content: "", reasoning: part.delta };
+      } else if (part.type === "finish") {
+        onFinish(part);
+      } else if (part.type === "error") {
+        throw part.error;
+      }
+    }
+  } finally {
+    try {
+      if (!done) {
+        // Never waited for: a middleware stream whose cancel does not settle
+        // must not hold the abort, the deadline or the stream's own error. Its
+        // failure is observed, not raised.
+        void reader.cancel(signal?.reason).catch(() => undefined);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // A read still pending on an aborted stream: nothing left to release.
+      }
+    }
+  }
+}
+
+/** A number, or undefined for anything else (a cleared or absent field). */
+function numberOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+/**
+ * Whether `b` is still the reply a request produced: that very object, or a
+ * shallow copy sharing its content, with content and finish unchanged since
+ * it was handed to the middleware (an edit, or a finish the middleware chose,
+ * makes the answer the middleware's own).
+ */
+function sameReply(
+  run: { returned?: object; returnedPrint?: string },
+  b: object,
+): boolean {
+  const a = run.returned;
+  const { content, finishReason } = b as {
+    content?: unknown;
+    finishReason?: unknown;
+  };
+  return (
+    a !== undefined &&
+    (a === b || (a as { content?: unknown }).content === content) &&
+    promptPrint([content, finishReason]) === run.returnedPrint
+  );
+}
+
+/** A middleware's V3 usage as the chat wire spells it. */
+function wireUsageOfV3(
+  usage: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"],
+): OpenAICompatUsage {
+  const input = usage.inputTokens.total ?? 0;
+  const output = usage.outputTokens.total ?? 0;
+  // A cache count is part of its own request's prompt total: none without one.
+  const cacheRead = Math.min(usage.inputTokens.cacheRead ?? 0, input);
+  const reasoning = usage.outputTokens.reasoning ?? 0;
+  return {
+    prompt_tokens: input,
+    completion_tokens: output,
+    total_tokens: input + output,
+    ...(cacheRead > 0
+      ? { prompt_tokens_details: { cached_tokens: cacheRead } }
+      : {}),
+    ...(reasoning > 0
+      ? { completion_tokens_details: { reasoning_tokens: reasoning } }
+      : {}),
+  };
+}
+
+/** The sum of some requests' usage, or undefined when there were none. */
+function sumUsages(
+  usages: OpenAICompatUsage[] | undefined,
+): OpenAICompatUsage | undefined {
+  return usages?.reduce<OpenAICompatUsage | undefined>(
+    (sum, usage) => mergeUsage(sum, usage),
+    undefined,
+  );
+}
+
+/** The tool calls a reply carries, as one comparable string. */
+function replyToolCallIds(reply: object | undefined): string {
+  const content = (reply as { content?: unknown } | undefined)?.content;
+  return JSON.stringify(
+    (Array.isArray(content) ? content : [])
+      .filter((part) => part?.type === "tool-call")
+      .map((part) => part.toolCallId),
+  );
+}
+
+/**
+ * The request a generate() step's middleware answered with: the one whose
+ * reply it returned (by identity or a shallow copy), else the one whose tool
+ * calls it returned, else the latest that succeeded. Only the first match
+ * means the answer is that request's own reply.
+ */
+function chooseGenerateRun<
+  T extends {
+    settled?: { ok: boolean; order: number };
+    returned?: object;
+    returnedPrint?: string;
+  },
+>(
+  runs: T[],
+  returned: object | undefined,
+): { run: T; ownReply: boolean } | undefined {
+  const latestFirst = runs
+    .filter((run) => run.settled?.ok === true)
+    .sort((a, b) => (b.settled?.order ?? 0) - (a.settled?.order ?? 0));
+  const own = latestFirst.find(
+    (run) => returned !== undefined && sameReply(run, returned),
+  );
+  if (own) {
+    return { run: own, ownReply: true };
+  }
+  const calls = replyToolCallIds(returned);
+  const run =
+    (calls === "[]"
+      ? undefined
+      : latestFirst.find((r) => replyToolCallIds(r.returned) === calls)) ??
+    latestFirst[0];
+  return run ? { run, ownReply: false } : undefined;
+}
+
+let unprintable = 0;
+
+/**
+ * A prompt's or reply's fingerprint for edit detection: a bigint prints apart
+ * from the string of its digits, and a value that cannot print (a cycle, a
+ * throwing getter, a graph past the visit budget) gets a fingerprint nothing
+ * else equals, so it reads as edited.
+ */
+function promptPrint(prompt: unknown): string {
+  let visits = 0;
+  try {
+    return JSON.stringify(prompt, (_key, value) => {
+      if (++visits > MAX_COPY_VISITS) {
+        throw new RangeError("prompt fingerprint over budget");
+      }
+      return typeof value === "bigint" ? { bigint: `${value}` } : value;
+    });
+  } catch {
+    return `unprintable:${unprintable++}`;
+  }
+}
+
+/**
+ * A tool message rebuilt from an edited prompt keeps the structured output its
+ * original carried, unless a middleware changed its text. Results sharing a
+ * call id and wire text (`1` and `"1"`) are told apart only by order: when an
+ * edit dropped or added one, they keep the wire text.
+ */
+function carryToolOutputs<M extends object>(
+  rebuilt: M[],
+  from: ReadonlyArray<Record<string, unknown>>,
+): M[] {
+  const keyOf = (m: Record<string, unknown>): string =>
+    JSON.stringify([m.tool_call_id, m.content]);
+  const sources = new Map<string, Array<Record<string, unknown>>>();
+  for (const m of from) {
+    if (m.role === "tool" && TOOL_MESSAGE_OUTPUTS.has(m)) {
+      const key = keyOf(m);
+      sources.set(key, [...(sources.get(key) ?? []), m]);
+    }
+  }
+  const survivors = new Map<string, number>();
+  for (const message of rebuilt as Array<Record<string, unknown>>) {
+    if (message.role === "tool") {
+      const key = keyOf(message);
+      survivors.set(key, (survivors.get(key) ?? 0) + 1);
+    }
+  }
+  const used = new Map<string, number>();
+  for (const message of rebuilt as Array<Record<string, unknown>>) {
+    if (message.role !== "tool") {
+      continue;
+    }
+    const key = keyOf(message);
+    const candidates = sources.get(key);
+    // One source, or as many survivors as sources: each takes its own, in order.
+    if (
+      !candidates ||
+      (candidates.length > 1 && candidates.length !== survivors.get(key))
+    ) {
+      continue;
+    }
+    const index = used.get(key) ?? 0;
+    used.set(key, index + 1);
+    const source = candidates[index];
+    if (source) {
+      TOOL_MESSAGE_OUTPUTS.set(message, TOOL_MESSAGE_OUTPUTS.get(source));
+    }
+  }
+  return rebuilt;
+}
+
+/**
+ * A step's provider result with its tool calls replaced by those a
+ * `wrapGenerate` middleware returned; no calls left means the step did not
+ * stop for tools.
+ */
+function withMiddlewareToolCalls(
+  result: OpenAICompatSSEResult,
+  calls: Array<{ toolCallId: string; toolName: string; input: string }>,
+  toWire: Map<string, string> | undefined,
+  middlewareFinish?: string,
+): OpenAICompatSSEResult {
+  const toolCalls: OpenAICompatSSEResult["toolCalls"] = new Map();
+  calls.forEach((call, index) => {
+    toolCalls.set(index, {
+      id: call.toolCallId,
+      name: toWire?.get(call.toolName) ?? call.toolName,
+      argsBuffered: call.input,
+    });
+  });
+  // Tool calls the middleware returned end the step for them; otherwise the
+  // middleware's own finish is the step's (a content filter it applied must
+  // reach the caller), the provider's the fallback. It arrives unified; the
+  // step result holds the wire spelling every loop check reads, so an empty
+  // tool turn still gets its bounded re-ask.
+  const wireFinish =
+    middlewareFinish === undefined
+      ? undefined
+      : (middlewareFinish.replace(
+          /-/g,
+          "_",
+        ) as OpenAICompatSSEResult["finishReason"]);
+  // A middleware that took the calls out of a reply that had them (a refusal
+  // in their place) leaves the provider's "tool-calls" finish stale: nothing
+  // is left to run, so the step ends as an answer. A provider reply that was
+  // empty to begin with keeps its finish, for the loop's bounded re-ask.
+  const removedCalls = toolCalls.size === 0 && result.toolCalls.size > 0;
+  // A content filter ends the step, whoever reported it: the calls beside it
+  // do not run, as when a middleware's own filter replaces the reply.
+  if (
+    wireFinish === "content_filter" ||
+    result.finishReason === "content_filter"
+  ) {
+    return { ...result, toolCalls: new Map(), finishReason: "content_filter" };
+  }
+  const finishReason: OpenAICompatSSEResult["finishReason"] =
+    toolCalls.size > 0
+      ? wireFinish === "length"
+        ? "length"
+        : "tool_calls"
+      : removedCalls && wireFinish === "tool_calls"
+        ? "stop"
+        : (wireFinish ??
+          (result.finishReason === "tool_calls"
+            ? "stop"
+            : result.finishReason));
+  return { ...result, toolCalls, finishReason };
+}
+
+/**
+ * Runs each step of the Chat Completions loop through the caller's model
+ * middleware (generate() through wrapGenerate, stream() through wrapStream).
+ * The provider's result stays authoritative for the loop; what the middleware
+ * changed is carried into the request and the answer. Also owns the turn
+ * state that outlives a step: whether a middleware answered the last step,
+ * its raw finish reason, and the prompt a post-stream recovery builds on.
+ */
+export function createChatCompletionsStepMiddleware(ctx: {
+  options: StreamOptions;
+  modelId: string;
+  providerName: string;
+  toolsRecord: Record<string, Tool>;
+  wireNameMaps: ReturnType<typeof buildWireToolNameMaps>;
+  v3Sampling: Omit<LanguageModelV3CallOptions, "prompt">;
+  schemaJson: Record<string, unknown> | undefined;
+  responseFormatSuppressed: boolean;
+  schemaResponseFormat: OpenAICompatResponseFormat | undefined;
+  abortSignal: AbortSignal | undefined;
+  replayReasoning: boolean;
+  shownTimeoutMs: number | undefined;
+  pushStepFinish: (pushChunk: (chunk: OpenAICompatStreamChunk) => void) => void;
+  /** Stops the turn when a step's stream is cancelled by its reader. */
+  closeConsumer: () => void;
+  adjustResponseFormat: (
+    format: OpenAICompatResponseFormat | undefined,
+    modelId: string,
+  ) => OpenAICompatResponseFormat | undefined;
+  suppressResponseFormatWithTools: () => boolean;
+  getAISDKModel: () => Promise<LanguageModel>;
+}) {
+  const {
+    options,
+    modelId,
+    toolsRecord,
+    wireNameMaps,
+    v3Sampling,
+    schemaJson,
+    responseFormatSuppressed,
+    schemaResponseFormat,
+    abortSignal,
+    replayReasoning,
+    shownTimeoutMs,
+    pushStepFinish,
+    closeConsumer,
+    adjustResponseFormat,
+    suppressResponseFormatWithTools,
+    getAISDKModel,
+  } = ctx;
+  const providerNameForLoop = ctx.providerName;
+  // Whether a middleware answered the turn's last step itself, without
+  // calling `doStream` (guardrails' precall block): the post-drain
+  // structured-output re-ask must not ask the provider in its place.
+  let lastStepAnsweredByMiddleware = false;
+  // Set once the provider rejected the schema format and the turn went on
+  // with the schema in the prompt: no later request restores the format.
+  let schemaFormatRejected = false;
+  // Orders the settling of generate() requests a step's middleware started.
+  let generateSettleOrder = 0;
+  // Middleware steps started in this turn, to tell the first one apart.
+  let middlewareStepsStarted = 0;
+  // The verbatim finish reason a middleware gave for a step it answered
+  // itself (`raw`, e.g. "blocked"), reported as the turn's raw reason.
+  let middlewareRawFinish: string | undefined;
+  // The conversation the last provider step was sent when a middleware
+  // rewrote its prompt (a stream-only redaction): the post-drain re-ask builds
+  // on it, not on the loop's own, so removed text is not sent again. The
+  // messages the loop appended after that prompt (the step's tool call and
+  // results) are added from where the step's conversation stood.
+  let lastStepRewrite: OpenAICompatStepRewrite;
+  // Rewrites made by editing the step's own prompt in place (not by handing
+  // back a replacement): the native loop kept those in its conversation, so
+  // the chosen one becomes the history of every later step.
+  const inPlaceRewrites = new WeakSet<object>();
+  const setStepRewrite = (rewrite: OpenAICompatStepRewrite): void => {
+    lastStepRewrite = rewrite;
+  };
+  // Both of the above as they stood before the latest step, restored when
+  // the loop discards that step (a tools-off re-ask that produced nothing):
+  // the turn's answer is then the earlier step's, and so is its prompt.
+  let answeredByMiddlewareBeforeStep = false;
+  let rawFinishBeforeStep: string | undefined;
+  let rewriteBeforeStep: OpenAICompatStepRewrite;
+  // Puts back the loop conversation an in-place edit replaced in the latest
+  // step, for the same discard.
+  let restoreLoopBeforeStep: (() => void) | undefined;
+  let activeStep:
+    | {
+        prompt: LanguageModelV3CallOptions["prompt"];
+        // The prompt as handed to the middleware, serialized, so an edit
+        // made in place is told apart from no edit.
+        promptSnapshot: string;
+        // The loop's conversation this step's prompt was built from, and
+        // its length then: later appends are the step's own tool exchange.
+        loop: Array<Record<string, unknown>>;
+        loopLength: number;
+        // Whether this is the turn's first middleware step.
+        first: boolean;
+        // This step's own copy of the sampling options, so a middleware
+        // that edits an array in place (stopSequences) edits this step
+        // only, never the caller's options or the next step.
+        sampling: Omit<LanguageModelV3CallOptions, "prompt">;
+        // Registry → wire names for this step, tools hydrated mid-turn
+        // included, used to put a rewritten prompt back on the wire.
+        toWire: Map<string, string> | undefined;
+        // Wire → registry names, for the tool calls a generate-wire step
+        // hands the middleware.
+        fromWire: Map<string, string> | undefined;
+        run: OpenAICompatStepRun;
+        ran?: Promise<OpenAICompatSSEResult>;
+        // generate() only: the usage of every provider request this step's
+        // middleware completed, so a wrapGenerate that called the model
+        // more than once is billed for each call, not only the last.
+        completedUsages?: OpenAICompatUsage[];
+        // stream() only: the usage of each request a wrapStream made through
+        // `doGenerate` (an inspection of the reply), billed beside the step.
+        auxiliaryUsages?: OpenAICompatUsage[];
+        // generate() only: every provider request this step's middleware
+        // started, with its outcome once settled (in settle order) and the
+        // reply object handed back for it. The step completes with the
+        // middleware's fulfilled answer; a request still in flight then (a
+        // wrapper that raced two calls) is cancelled, not awaited.
+        generateRuns?: Array<{
+          settled?:
+            | { ok: true; value: OpenAICompatSSEResult; order: number }
+            | { ok: false; error: unknown; order: number };
+          returned?: object;
+          // Its content as handed over, to tell an edit from the reply.
+          returnedPrint?: string;
+          // The prompt rewrite this request was sent with.
+          rewrite: OpenAICompatStepRewrite;
+        }>;
+        // generate() only: cancels this step's requests still in flight.
+        outstanding?: AbortController;
+        // generate() only: the tool choice shown to the middleware,
+        // serialized, so a changed choice is told apart from none.
+        toolChoiceSnapshot?: string;
+        /** The request declares no tools, whatever a middleware adds. */
+        toolFree?: boolean;
+        // generate() only: the response format shown to the middleware as
+        // `responseFormat`, and the wire format it stands for.
+        shownFormat?: {
+          v3: NonNullable<LanguageModelV3CallOptions["responseFormat"]>;
+          snapshot: string;
+        };
+        // The tools as handed to the middleware, serialized, so an edit
+        // made in place counts as an edit.
+        toolsSnapshot: string | undefined;
+      }
+    | undefined;
+  // The step that started a middleware chain. A middleware may keep its inner
+  // model call and invoke it later (a timer, a retry); it still carries that
+  // step's async context, so a call from a step that already ended is refused.
+  const stepScope = new AsyncLocalStorage<object>();
+  // The prompts of steps that ended: a call that carries one (a saved inner
+  // call invoked from a later step's wrapper) belongs to that ended step
+  // whatever async context it runs in.
+  const endedStepPrompts = new WeakSet<object>();
+  const refuseEndedStepCall = (params?: LanguageModelV3CallOptions): void => {
+    const owner = stepScope.getStore();
+    if (
+      (owner !== undefined && owner !== activeStep) ||
+      (params?.prompt !== undefined && endedStepPrompts.has(params.prompt))
+    ) {
+      throw new Error(
+        `${providerNameForLoop}: a middleware called a step's model after that step ended`,
+      );
+    }
+  };
+  // What one step's model call sends, from the parameters the middleware
+  // chain handed down: the step's own conversation unless the middleware
+  // rewrote the prompt, and its own sampling unless it changed any.
+  const prepareStepCall = (
+    params: LanguageModelV3CallOptions | undefined,
+  ): {
+    step: NonNullable<typeof activeStep>;
+    conversation: ReturnType<typeof messageBuilderToOpenAI> | undefined;
+    rewrite: OpenAICompatStepRewrite;
+    sampled: StreamOptions | undefined;
+    responseFormatOverride: OpenAICompatResponseFormat | null | undefined;
+    toolsOverride: OpenAICompatChatTool[] | null | undefined;
+    toolChoiceOverride: OpenAICompatToolChoiceWire | null | undefined;
+    stepTimeoutMs: number | null | undefined;
+  } => {
+    refuseEndedStepCall(params);
+    const step = activeStep;
+    if (!step) {
+      throw new Error(
+        `${providerNameForLoop}: a stream step's model was called outside its step`,
+      );
+    }
+    // generate() declares the tools its middleware returned, as its native
+    // path built the request from them; tool calls still run against the
+    // registered tools, as they did there. stream() keeps its list.
+    let toolsOverride: OpenAICompatChatTool[] | null | undefined;
+    // By content: a copied but unchanged list is not an edit.
+    const toolsEdited = JSON.stringify(params?.tools) !== step.toolsSnapshot;
+    if (toolsEdited && options.stepWire === "generate") {
+      // A declaration the middleware added gets a wire-safe name of its
+      // own; tools already declared keep theirs, since the conversation
+      // may reference them. The step's maps carry it both ways, so a
+      // call the model makes to it is translated back.
+      const added = (params?.tools ?? [])
+        .filter((t) => t.type === "function")
+        .map((t) => t.name)
+        .filter((name) => !(name in toolsRecord));
+      if (added.length > 0) {
+        // Every name the declarations already use on the wire: the
+        // mapped ones, and the registered names that need no mapping and
+        // so go out literally (a discovery map lists only what it renamed).
+        const taken = new Set<string>([
+          ...(step.toWire?.values() ?? []),
+          ...Object.keys(toolsRecord).filter((name) => !step.toWire?.has(name)),
+        ]);
+        const extra = buildWireToolNameMaps(added, taken);
+        if (extra) {
+          step.toWire = new Map([...(step.toWire ?? []), ...extra.toWire]);
+          step.fromWire = new Map([
+            ...(step.fromWire ?? []),
+            ...extra.fromWire,
+          ]);
+        }
+      }
+      toolsOverride = v3ToolsToOpenAI(params?.tools, step.toWire) ?? null;
+    } else if (
+      params?.tools !== undefined &&
+      params.tools !== step.sampling.tools
+    ) {
+      logger.warn(
+        `${providerNameForLoop}: middleware rewrote 'tools' on the streaming path; tool rewrites are not applied to the wire request yet — the original tool list was sent.`,
+      );
+    }
+    // Untouched prompt: the loop's own conversation goes out byte for byte.
+    // An edit is a replaced array or one changed in place, so it is
+    // judged against the snapshot taken before the middleware ran.
+    const conversation =
+      Array.isArray(params?.prompt) &&
+      (params.prompt !== step.prompt ||
+        promptPrint(params.prompt) !== step.promptSnapshot)
+        ? carryToolOutputs(
+            messageBuilderToOpenAI(
+              params.prompt as OpenAICompatMessage[],
+              step.toWire,
+              replayReasoning,
+            ),
+            step.loop,
+          )
+        : undefined;
+    // Stop sequences are compared by content against the caller's
+    // untouched list: the step's copy may have been edited in place.
+    const samplingChanged =
+      params?.maxOutputTokens !== v3Sampling.maxOutputTokens ||
+      params?.temperature !== v3Sampling.temperature ||
+      params?.topP !== v3Sampling.topP ||
+      params?.seed !== v3Sampling.seed ||
+      params?.presencePenalty !== v3Sampling.presencePenalty ||
+      params?.frequencyPenalty !== v3Sampling.frequencyPenalty ||
+      JSON.stringify(params?.stopSequences) !==
+        JSON.stringify(v3Sampling.stopSequences);
+    // Every supported field is taken from the transformed parameters, so a
+    // middleware that clears one (`temperature: undefined`) leaves it to the
+    // provider's default. An empty stop-sequence list is kept, so a middleware
+    // can clear the caller's stop sequences as well as replace them.
+    const sampled: StreamOptions | undefined = samplingChanged
+      ? ({
+          ...options,
+          seed: numberOrUndefined(params?.seed),
+          presencePenalty:
+            typeof params?.presencePenalty === "number"
+              ? params.presencePenalty
+              : undefined,
+          frequencyPenalty:
+            typeof params?.frequencyPenalty === "number"
+              ? params.frequencyPenalty
+              : undefined,
+          maxTokens:
+            typeof params?.maxOutputTokens === "number"
+              ? params.maxOutputTokens
+              : undefined,
+          temperature:
+            typeof params?.temperature === "number"
+              ? params.temperature
+              : undefined,
+          topP: typeof params?.topP === "number" ? params.topP : undefined,
+          stopSequences: Array.isArray(params?.stopSequences)
+            ? [...params.stopSequences]
+            : undefined,
+        } as StreamOptions)
+      : undefined;
+    // stream(): a rewrite of the turn's first prompt is the loop's history from
+    // here on (as release's stream path ran), so text a transformParams removed
+    // is never sent again; later steps' edits stay per step, and there is no
+    // separate copy to recover from. generate(): each request keeps its own
+    // rewrite, and the step takes the one that goes with the returned reply.
+    const rewrite: OpenAICompatStepRewrite = conversation
+      ? {
+          conversation: conversation as Array<Record<string, unknown>>,
+          tail: { loop: step.loop, from: step.loopLength },
+        }
+      : undefined;
+    if (rewrite && params?.prompt === step.prompt) {
+      inPlaceRewrites.add(rewrite);
+    }
+    if (conversation && step.first && options.stepWire !== "generate") {
+      step.loop.splice(0, step.loopLength, ...conversation);
+      step.loopLength = conversation.length;
+      setStepRewrite(undefined);
+    } else if (options.stepWire !== "generate") {
+      setStepRewrite(rewrite);
+    }
+    // generate()'s middleware sees the step's response format and may
+    // clear or replace it, as on the native generate path, where the
+    // request was built from the transformed parameters. Unchanged, the
+    // step sends its own format.
+    let responseFormatOverride: OpenAICompatResponseFormat | null | undefined;
+    if (
+      !step.shownFormat &&
+      options.stepWire === "generate" &&
+      !schemaFormatRejected &&
+      params?.responseFormat !== undefined
+    ) {
+      // A format the middleware added where the caller set none, until the
+      // provider rejects a format: after that the turn runs on the schema in
+      // the prompt, and adding it back would send the rejected request on
+      // every step. An explicit text format goes out too, as the native
+      // generate path sent it (`response_format: { type: "text" }`).
+      responseFormatOverride = adjustResponseFormat(
+        v3ResponseFormatToOpenAI(params.responseFormat),
+        modelId,
+      );
+    } else if (step.shownFormat) {
+      const next = params?.responseFormat;
+      // Only an absent format clears it; a replacement, text included,
+      // is converted and sent.
+      if (next === undefined) {
+        responseFormatOverride = null;
+      } else if (JSON.stringify(next) !== step.shownFormat.snapshot) {
+        // Judged against the snapshot, so an in-place edit counts too.
+        responseFormatOverride = adjustResponseFormat(
+          v3ResponseFormatToOpenAI(next),
+          modelId,
+        );
+      }
+    }
+    // The provider's format-with-tools policy applies to the request as
+    // the middleware left it: a format it added, or the step's own, is
+    // not sent alongside tools on a backend that rejects the combination.
+    // With no tools left, a format the middleware set still goes out.
+    const effectiveHasTools =
+      !step.toolFree &&
+      (toolsOverride !== undefined
+        ? (toolsOverride?.length ?? 0) > 0
+        : (step.sampling.tools?.length ?? 0) > 0);
+    if (
+      options.stepWire === "generate" &&
+      effectiveHasTools &&
+      suppressResponseFormatWithTools() &&
+      (responseFormatOverride ?? step.shownFormat) !== undefined &&
+      responseFormatOverride !== null
+    ) {
+      responseFormatOverride = null;
+    }
+    // The turn's schema format was held back only because the step declared
+    // tools. A middleware that removed every tool (and left the format
+    // alone) leaves a tool-free request, which carries the schema format,
+    // as the native generate path decided it from the transformed tools.
+    if (
+      options.stepWire === "generate" &&
+      responseFormatSuppressed &&
+      !schemaFormatRejected &&
+      schemaResponseFormat !== undefined &&
+      toolsOverride !== undefined &&
+      !effectiveHasTools &&
+      // As handed to the middleware, which may clear the list in place.
+      (step.toolsSnapshot ?? "[]") !== "[]" &&
+      !step.shownFormat &&
+      responseFormatOverride === undefined
+    ) {
+      responseFormatOverride = schemaResponseFormat;
+    }
+    // generate()'s middleware may change the step's tool choice, as the native
+    // path built it from the transformed parameters. A choice added to a step
+    // that had none counts too (the snapshot is absent); the tools-off re-ask
+    // and the declared-name check still apply when the request is built.
+    let toolChoiceOverride: OpenAICompatToolChoiceWire | null | undefined;
+    const transformedToolChoice =
+      params?.toolChoice === undefined
+        ? undefined
+        : JSON.stringify(params.toolChoice);
+    if (transformedToolChoice !== step.toolChoiceSnapshot) {
+      toolChoiceOverride = params?.toolChoice
+        ? (v3ToolChoiceToOpenAI(params.toolChoice, step.toWire) ?? null)
+        : null;
+    }
+    // generate()'s per-request timeout, as its native path read it from the
+    // transformed parameters: a middleware that changed it sets this
+    // request's budget. The whole-turn deadline is not affected.
+    const transformedTimeoutMs = (
+      params?.providerOptions as
+        | { neurolink?: { timeoutMs?: unknown } }
+        | undefined
+    )?.neurolink?.timeoutMs;
+    // A middleware that removed the field asks for the provider's default.
+    const stepTimeoutMs =
+      options.stepWire !== "generate"
+        ? undefined
+        : // 0 turns the per-step timer off, as it does on the native path.
+          typeof transformedTimeoutMs === "number" &&
+            transformedTimeoutMs >= 0 &&
+            transformedTimeoutMs !== shownTimeoutMs
+          ? transformedTimeoutMs
+          : shownTimeoutMs !== undefined && transformedTimeoutMs === undefined
+            ? null
+            : undefined;
+    return {
+      step,
+      conversation,
+      rewrite,
+      sampled,
+      responseFormatOverride,
+      toolsOverride,
+      toolChoiceOverride,
+      stepTimeoutMs,
+    };
+  };
+  const stepBaseModel: LanguageModelV3 = {
+    specificationVersion: "v3" as const,
+    provider: providerNameForLoop,
+    modelId,
+    supportedUrls: {},
+    // generate() on this engine: the middleware chain runs through
+    // wrapGenerate, as on the native generate path, and `doGenerate` runs
+    // one step of the loop and hands its whole reply back at once.
+    doGenerate: async (params) => {
+      // A call from a step that already ended sends nothing.
+      refuseEndedStepCall(params);
+      // On stream(), doStream is the step: a wrapStream that calls doGenerate
+      // to inspect a reply is an auxiliary request, so it goes straight to
+      // the model and its tool calls never reach the loop.
+      if (!activeStep || options.stepWire !== "generate") {
+        // A middleware call that outlived its step (a delayed inner call
+        // after the turn ended) sends nothing once the turn was cancelled:
+        // the caller already has the abort.
+        abortSignal?.throwIfAborted();
+        // The step that asked, not whichever is active when the reply lands.
+        const owner = activeStep;
+        const model = await getAISDKModel();
+        if (typeof model === "string") {
+          throw new Error("Native model handle required");
+        }
+        // The turn may have been cancelled, or the step ended, while the
+        // model was looked up.
+        abortSignal?.throwIfAborted();
+        refuseEndedStepCall(params);
+        const auxiliary = await model.doGenerate(
+          abortSignal
+            ? {
+                ...params,
+                abortSignal: AbortSignal.any(
+                  [abortSignal, params?.abortSignal].filter(
+                    (signal) => signal !== undefined,
+                  ),
+                ),
+              }
+            : params,
+        );
+        // Its tokens were spent: they join the step they were made in, once.
+        if (owner && options.stepWire !== "generate") {
+          (owner.auxiliaryUsages ??= []).push(wireUsageOfV3(auxiliary.usage));
+        }
+        return auxiliary;
+      }
+      const {
+        step,
+        conversation,
+        rewrite,
+        sampled,
+        responseFormatOverride,
+        toolsOverride,
+        toolChoiceOverride,
+        stepTimeoutMs,
+      } = prepareStepCall(params);
+      const outstanding = (step.outstanding ??= new AbortController());
+      const runSignal = params?.abortSignal
+        ? AbortSignal.any([params.abortSignal, outstanding.signal])
+        : outstanding.signal;
+      const ran = step.run({
+        ...(conversation ? { conversation } : {}),
+        ...(sampled ? { options: sampled } : {}),
+        ...(responseFormatOverride !== undefined
+          ? { responseFormat: responseFormatOverride }
+          : {}),
+        ...(toolsOverride !== undefined ? { tools: toolsOverride } : {}),
+        ...(toolChoiceOverride !== undefined
+          ? { toolChoice: toolChoiceOverride }
+          : {}),
+        ...(stepTimeoutMs !== undefined ? { stepTimeoutMs } : {}),
+        abortSignal: runSignal,
+        // The reply reaches the caller through the middleware's result.
+        pushChunk: () => undefined,
+      });
+      step.ran = ran;
+      const entry: NonNullable<typeof step.generateRuns>[number] = {
+        rewrite,
+      };
+      (step.generateRuns ??= []).push(entry);
+      ran.then(
+        (value) => {
+          entry.settled = { ok: true, value, order: ++generateSettleOrder };
+        },
+        (error: unknown) => {
+          entry.settled = { ok: false, error, order: ++generateSettleOrder };
+        },
+      );
+      const result = await ran;
+      if (result.usage) {
+        (step.completedUsages ??= []).push(withBoundedCacheRead(result.usage));
+      }
+      const counts = readWireUsage(CHAT_USAGE, result.usage);
+      const content: LanguageModelV3Content[] = [];
+      if (result.reasoning) {
+        content.push({ type: "reasoning", text: result.reasoning });
+      }
+      if (result.text) {
+        content.push({ type: "text", text: result.text });
+      }
+      for (const call of result.toolCalls.values()) {
+        content.push({
+          type: "tool-call",
+          toolCallId: call.id,
+          toolName: step.fromWire?.get(call.name) ?? call.name,
+          input: call.argsBuffered,
+        });
+      }
+      const reply: Awaited<ReturnType<LanguageModelV3["doGenerate"]>> = {
+        content,
+        finishReason: {
+          unified: toUnifiedFinishReason(result.finishReason),
+          ...(result.finishReason ? { raw: result.finishReason } : {}),
+        },
+        // The same per-response split as the delegating adapter: cached
+        // and reasoning tokens are parts of their totals, clamped to them,
+        // with the remainders as noCache and text.
+        usage: (() => {
+          const cachedSplit = splitIncludedPart(counts.input, counts.cacheRead);
+          const reasoningSplit = splitIncludedPart(
+            counts.output,
+            counts.reasoning,
+          );
+          return {
+            inputTokens: {
+              total: counts.input,
+              noCache: cachedSplit.rest,
+              cacheRead: cachedSplit.part,
+              cacheWrite: undefined,
+            },
+            outputTokens: {
+              total: counts.output,
+              text: reasoningSplit.rest,
+              reasoning: reasoningSplit.part,
+            },
+          };
+        })(),
+        // The request body sent and, on the JSON wire, the response body, with the
+        // provider's response id and served model, for a middleware that records
+        // replies. A copy: a middleware's edit must not change the loop's own array.
+        ...(result.requestBody !== undefined
+          ? { request: { body: structuredClone(result.requestBody) } }
+          : {}),
+        ...(result.id !== undefined ||
+        result.model !== undefined ||
+        result.responseBody !== undefined
+          ? {
+              response: {
+                headers: {},
+                ...(result.id !== undefined ? { id: result.id } : {}),
+                ...(result.model !== undefined
+                  ? { modelId: result.model }
+                  : {}),
+                ...(result.responseBody !== undefined
+                  ? { body: structuredClone(result.responseBody) }
+                  : {}),
+              },
+            }
+          : {}),
+        warnings: [],
+      };
+      entry.returned = reply;
+      entry.returnedPrint = promptPrint([content, reply.finishReason]);
+      return reply;
+    },
+    doStream: async (params) => {
+      const { step, conversation, sampled } = prepareStepCall(params);
+      const stepChannel = createStreamChannel<OpenAICompatStreamChunk>();
+      const ran = step.run({
+        ...(conversation ? { conversation } : {}),
+        ...(sampled ? { options: sampled } : {}),
+        ...(params?.abortSignal ? { abortSignal: params.abortSignal } : {}),
+        pushChunk: stepChannel.push,
+      });
+      step.ran = ran;
+      const completion: Promise<LanguageModelV3StreamPart> = ran.then(
+        (result) => {
+          stepChannel.close();
+          const counts = readWireUsage(CHAT_USAGE, result.usage);
+          return {
+            type: "finish" as const,
+            finishReason: {
+              unified: toUnifiedFinishReason(result.finishReason),
+              ...(result.finishReason ? { raw: result.finishReason } : {}),
+            },
+            usage: {
+              inputTokens: {
+                total: counts.input,
+                cacheRead: counts.cacheRead,
+              },
+              outputTokens: {
+                total: counts.output,
+                reasoning: counts.reasoning,
+              },
+            },
+          };
+        },
+        (error: unknown) => {
+          stepChannel.close();
+          throw error;
+        },
+      );
+      // The step can reject before the middleware pulls its terminal event.
+      void completion.catch(() => undefined);
+      return {
+        stream: chunksToV3Stream(stepChannel.iterable, completion, () =>
+          closeConsumer(),
+        ),
+      };
+    },
+  };
+  // A wrapper that starts a request and never awaits it must not turn its
+  // later failure (its abort at the end of the step included) into an
+  // unhandled rejection; a wrapper that awaits it still receives it.
+  const generateOnce = stepBaseModel.doGenerate;
+  stepBaseModel.doGenerate = (params) => {
+    const reply = generateOnce(params);
+    void Promise.resolve(reply).catch(() => undefined);
+    return reply;
+  };
+
+  const stepFor =
+    (wrappedStepModel: LanguageModelV3): OpenAICompatMiddlewareStep =>
+    async ({
+      conversation,
+      tools,
+      toolNameFromWire,
+      pushChunk,
+      run,
+      responseFormat: stepResponseFormat,
+      toolChoice: stepToolChoiceWire,
+      toolFree,
+    }) => {
+      const fromWire = toolNameFromWire ?? wireNameMaps?.fromWire;
+      const prompt = openAIToMessageBuilder(
+        conversation,
+        fromWire,
+        options.stepWire === "generate" ? TOOL_MESSAGE_OUTPUTS : undefined,
+      ) as LanguageModelV3CallOptions["prompt"];
+      // The tools this step declares, read now: search_tools can hydrate
+      // more between steps. Registry names, as in the prompt.
+      const stepTools = tools?.map((t) => ({
+        type: "function" as const,
+        name: fromWire?.get(t.function.name) ?? t.function.name,
+        description: t.function.description,
+        ...(t.function.strict !== undefined
+          ? { strict: t.function.strict }
+          : {}),
+        // A copy per step, as above.
+        inputSchema: structuredClone(t.function.parameters),
+      }));
+      // Only this step's declarations: a request that declares no tools
+      // (the tool-free re-ask) shows the middleware none.
+      const sampling: Omit<LanguageModelV3CallOptions, "prompt"> = {
+        ...v3Sampling,
+        ...(stepTools ? { tools: stepTools } : {}),
+        ...(v3Sampling.stopSequences
+          ? { stopSequences: [...v3Sampling.stopSequences] }
+          : {}),
+      };
+      // generate() shows the middleware the format this step sends, as
+      // its native path did; stream() never showed one.
+      const shownFormat =
+        options.stepWire === "generate" &&
+        stepResponseFormat !== undefined &&
+        schemaJson !== undefined
+          ? (() => {
+              const v3 = {
+                type: "json" as const,
+                schema: structuredClone(schemaJson),
+              };
+              return { v3, snapshot: JSON.stringify(v3) };
+            })()
+          : undefined;
+      if (shownFormat) {
+        sampling.responseFormat = shownFormat.v3;
+      }
+      // generate() shows the middleware its per-request timeout, as its
+      // native path did, so a middleware can change it.
+      if (shownTimeoutMs !== undefined) {
+        sampling.providerOptions = {
+          neurolink: { timeoutMs: shownTimeoutMs },
+        };
+      }
+      // generate() shows the middleware the step's tool choice in V3
+      // form, with registry names, as its native path did.
+      if (
+        options.stepWire === "generate" &&
+        stepTools &&
+        stepToolChoiceWire !== undefined
+      ) {
+        sampling.toolChoice =
+          typeof stepToolChoiceWire === "string"
+            ? { type: stepToolChoiceWire }
+            : {
+                type: "tool",
+                toolName:
+                  fromWire?.get(stepToolChoiceWire.function.name) ??
+                  stepToolChoiceWire.function.name,
+              };
+      }
+      const step: NonNullable<typeof activeStep> = {
+        prompt,
+        promptSnapshot: promptPrint(prompt),
+        loop: conversation as Array<Record<string, unknown>>,
+        loopLength: conversation.length,
+        first: middlewareStepsStarted++ === 0,
+        sampling,
+        toolsSnapshot: JSON.stringify(sampling.tools),
+        ...(toolFree ? { toolFree } : {}),
+        ...(sampling.toolChoice
+          ? { toolChoiceSnapshot: JSON.stringify(sampling.toolChoice) }
+          : {}),
+        ...(shownFormat ? { shownFormat } : {}),
+        toWire: fromWire
+          ? new Map([...fromWire].map(([wire, registry]) => [registry, wire]))
+          : undefined,
+        fromWire,
+        run,
+      };
+      answeredByMiddlewareBeforeStep = lastStepAnsweredByMiddleware;
+      rewriteBeforeStep = lastStepRewrite;
+      restoreLoopBeforeStep = undefined;
+      rawFinishBeforeStep = middlewareRawFinish;
+      activeStep = step;
+      // The loop's conversation becomes a request's in-place rewrite; when
+      // the loop discards the step, the earlier conversation goes back.
+      const adoptRewrite = (rewrite: {
+        conversation: Array<Record<string, unknown>>;
+      }): void => {
+        const { loop } = step;
+        const before = loop.slice(0, step.loopLength);
+        restoreLoopBeforeStep = () =>
+          void loop.splice(0, rewrite.conversation.length, ...before);
+        loop.splice(0, step.loopLength, ...rewrite.conversation);
+        step.loopLength = rewrite.conversation.length;
+      };
+      let shortCircuitText = "";
+      let shortCircuitFinish:
+        | Extract<LanguageModelV3StreamPart, { type: "finish" }>
+        | undefined;
+      // generate()'s middleware result decides which tool calls run, as
+      // on the native generate path: a wrapGenerate that replaces a reply
+      // with a refusal runs no tool.
+      let generatedToolCalls:
+        | Array<{ toolCallId: string; toolName: string; input: string }>
+        | undefined;
+      // The reasoning the caller received (generate()'s middleware result,
+      // or the stream that came through wrapStream), which the next request
+      // replays (the native path appended the wrapped content).
+      let generatedReasoning: string | undefined;
+      // generate()'s middleware result, whole: the reply object it
+      // returned tells which of the step's requests it answered with.
+      let generated:
+        | Awaited<ReturnType<LanguageModelV3["doGenerate"]>>
+        | undefined;
+      try {
+        // The turn's merged signal (deadline, caller cancel, consumer
+        // close) bounds the middleware's own waits as well as the step. A turn
+        // that already ended starts no middleware work.
+        abortSignal?.throwIfAborted();
+        if (options.stepWire === "generate") {
+          // generate()'s chain: wrapGenerate, as on the native generate
+          // path, so a middleware written for generate() runs here too.
+          // Its result is the step's reply, whole.
+          generated = await untilAborted(
+            stepScope.run(step, () =>
+              wrappedStepModel.doGenerate({
+                ...sampling,
+                prompt,
+                ...(abortSignal ? { abortSignal } : {}),
+              }),
+            ),
+            abortSignal,
+          );
+          const reasoning = generated.content
+            .filter((part) => part.type === "reasoning")
+            .map((part) => part.text)
+            .join("");
+          generatedReasoning = reasoning;
+          shortCircuitText = generated.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("");
+          generatedToolCalls = generated.content.flatMap((part) =>
+            part.type === "tool-call"
+              ? [
+                  {
+                    toolCallId: part.toolCallId,
+                    toolName: part.toolName,
+                    input:
+                      typeof part.input === "string"
+                        ? part.input
+                        : JSON.stringify(part.input ?? {}),
+                  },
+                ]
+              : [],
+          );
+          if (reasoning || shortCircuitText) {
+            pushChunk({
+              content: shortCircuitText,
+              ...(reasoning ? { reasoning } : {}),
+            });
+          }
+          shortCircuitFinish = {
+            type: "finish",
+            finishReason: generated.finishReason,
+            usage: generated.usage,
+          } as Extract<LanguageModelV3StreamPart, { type: "finish" }>;
+        } else {
+          const { stream } = await untilAborted(
+            stepScope.run(step, () =>
+              wrappedStepModel.doStream({
+                ...sampling,
+                prompt,
+                ...(abortSignal ? { abortSignal } : {}),
+              }),
+            ),
+            abortSignal,
+          );
+          generatedReasoning = "";
+          for await (const chunk of v3StreamToChunks(
+            stream,
+            (part) => {
+              shortCircuitFinish = part;
+            },
+            abortSignal,
+          )) {
+            shortCircuitText += chunk.content;
+            generatedReasoning += chunk.reasoning ?? "";
+            pushChunk(chunk);
+          }
+        }
+      } catch (error) {
+        // Inspections that completed before the middleware threw were billed.
+        const spent = sumUsages(step.auxiliaryUsages);
+        if (spent && typeof error === "object" && error !== null) {
+          STEP_AUXILIARY_USAGE.set(error, spent);
+        }
+        // A request the provider rejected (a format it refuses) after the
+        // middleware edited its prompt in place: the loop's resend starts
+        // from that edit, so text the edit removed is not sent by a middleware
+        // that edits only once.
+        const sent = step.generateRuns?.at(-1);
+        if (
+          options.stepWire === "generate" &&
+          sent?.settled?.ok === false &&
+          sent.rewrite &&
+          inPlaceRewrites.has(sent.rewrite)
+        ) {
+          adoptRewrite(sent.rewrite);
+        }
+        throw error;
+      } finally {
+        activeStep = undefined;
+        endedStepPrompts.add(prompt);
+        // The step is over, answered or failed: a generate() request its
+        // middleware left in flight is cancelled rather than left running.
+        step.outstanding?.abort(
+          new Error("the step's middleware already settled"),
+        );
+      }
+      // A wrapGenerate that caught the provider's rejection and returned its own
+      // answer: the step is that answer, as on the native generate path (a
+      // stream()'s error stands). The request it returned, else the latest
+      // that succeeded, is the provider result; one still in flight is
+      // cancelled. An answer beside an unrelated successful request is not
+      // a provider answer.
+      let providerAnswered = true;
+      const providerSettled =
+        options.stepWire === "generate"
+          ? (() => {
+              const runs = step.generateRuns ?? [];
+              const chosen = chooseGenerateRun(runs, generated);
+              // The recovery prompt is the chosen request's; with none
+              // chosen (the middleware answered itself), the latest one's.
+              if (runs.length > 0) {
+                const used = (chosen?.run ?? runs[runs.length - 1]).rewrite;
+                if (chosen && used && inPlaceRewrites.has(used)) {
+                  adoptRewrite(used);
+                  setStepRewrite(undefined);
+                } else {
+                  setStepRewrite(used);
+                }
+              }
+              providerAnswered = chosen?.ownReply ?? true;
+              return chosen?.run.settled?.ok
+                ? { ok: true as const, value: chosen.run.settled.value }
+                : undefined;
+            })()
+          : step.ran
+            ? await untilAborted(
+                step.ran.then(
+                  (value) => ({ ok: true as const, value }),
+                  (error: unknown) => ({ ok: false as const, error }),
+                ),
+                abortSignal,
+              )
+            : undefined;
+      if (
+        providerSettled &&
+        !providerSettled.ok &&
+        options.stepWire !== "generate"
+      ) {
+        throw providerSettled.error;
+      }
+      if (providerSettled?.ok) {
+        // The step reached the provider: its own result is authoritative for the
+        // loop (tool calls, finish reason, usage). Every request the middleware
+        // completed was billed, whichever answer it returned: the step reports
+        // their sum.
+        const summed =
+          step.completedUsages && step.completedUsages.length > 1
+            ? step.completedUsages.reduce<OpenAICompatUsage | undefined>(
+                (sum, usage) => mergeUsage(sum, usage),
+                undefined,
+              )
+            : undefined;
+        const auxiliary = sumUsages(step.auxiliaryUsages);
+        const billedUsage = auxiliary
+          ? mergeUsage(summed ?? providerSettled.value.usage, auxiliary)
+          : summed;
+        const providerResult = billedUsage
+          ? {
+              ...providerSettled.value,
+              usage: billedUsage,
+              ...(auxiliary ? { auxiliaryUsage: auxiliary } : {}),
+            }
+          : providerSettled.value;
+        // A content filter a wrapStream set is final: the loop reads it, not
+        // the provider's empty `tool_calls`, so no re-ask follows it.
+        const streamFinish = (
+          shortCircuitFinish as
+            | Extract<LanguageModelV3StreamPart, { type: "finish" }>
+            | undefined
+        )?.finishReason;
+        // On generate(), the tool calls and finish are the middleware result's;
+        // the usage stays the provider's, so a rewrite never hides billed tokens.
+        const generatedFinish = generatedToolCalls
+          ? (
+              shortCircuitFinish as
+                | Extract<LanguageModelV3StreamPart, { type: "finish" }>
+                | undefined
+            )?.finishReason
+          : undefined;
+        const ranResult = generatedToolCalls
+          ? withMiddlewareToolCalls(
+              providerResult,
+              generatedToolCalls,
+              step.toWire,
+              generatedFinish?.unified,
+            )
+          : providerResult;
+        // A wrapStream that replaced the text answered for the provider, even
+        // though the request succeeded: no re-ask may undo its decision.
+        // A content filter the middleware set on the stream is its decision
+        // too, whatever the text: no separate request may answer for it.
+        const middlewareFiltered =
+          streamFinish?.unified === "content-filter" &&
+          toUnifiedFinishReason(providerResult.finishReason) !==
+            "content-filter";
+        lastStepAnsweredByMiddleware =
+          !providerAnswered ||
+          shortCircuitText !== ranResult.text ||
+          middlewareFiltered;
+        // A filter the stream middleware set keeps its own raw reason.
+        middlewareRawFinish = middlewareFiltered
+          ? (streamFinish?.raw ?? generatedFinish?.raw)
+          : generatedFinish?.raw;
+        pushStepFinish(pushChunk);
+        // What the caller received is the step's answer: a wrapStream
+        // that rewrote the text (a redaction) must not be bypassed by
+        // the turn's final answer on generate() or run().
+        // A content filter ends the step: the provider's tool calls do not run.
+        const stepResult = middlewareFiltered
+          ? {
+              ...ranResult,
+              finishReason: "content_filter" as const,
+              toolCalls: new Map(),
+            }
+          : ranResult;
+        const delivered =
+          shortCircuitText === ranResult.text
+            ? stepResult
+            : { ...stepResult, deliveredText: shortCircuitText };
+        return generatedReasoning !== undefined &&
+          generatedReasoning !== (ranResult.reasoning ?? "")
+          ? { ...delivered, deliveredReasoning: generatedReasoning }
+          : delivered;
+      }
+      // The caller cancelled while a middleware answered the step: the
+      // turn ends with the abort, as a provider request would.
+      abortSignal?.throwIfAborted();
+      // A middleware answered the step itself (guardrails' precall block,
+      // a synthetic stream): its stream is the step, with no tool calls,
+      // so the turn ends here without a request.
+      const finish = shortCircuitFinish as
+        | Extract<LanguageModelV3StreamPart, { type: "finish" }>
+        | undefined;
+      const middlewareAnswer: OpenAICompatSSEResult = {
+        text: shortCircuitText,
+        // Reasoning the middleware supplied stays with its step, so a
+        // provider that replays reasoning sends it with the tool exchange
+        // (the native loop appended it with the call). None supplied:
+        // empty.
+        reasoning: generatedReasoning ?? "",
+        toolCalls: new Map(),
+        // The middleware's own spelling is kept; toUnifiedFinishReason
+        // reads both.
+        finishReason: (finish?.finishReason.unified ??
+          "stop") as OpenAICompatSSEResult["finishReason"],
+        // The chat wire's usage has no cache-write field, so a middleware
+        // answer's cache writes are not carried (reads and reasoning are).
+        // Requests that spent tokens were recorded in doGenerate: that sum is
+        // the cost, however the answer spells its usage. The answer's own
+        // report counts only when none was recorded, or when it is another
+        // request's (different counts from the recorded ones).
+        ...(() => {
+          const recorded = sumUsages(step.auxiliaryUsages);
+          const own = finish ? wireUsageOfV3(finish.usage) : undefined;
+          const separate =
+            recorded !== undefined &&
+            own !== undefined &&
+            (own.prompt_tokens ?? 0) + (own.completion_tokens ?? 0) > 0 &&
+            (own.prompt_tokens !== recorded.prompt_tokens ||
+              own.completion_tokens !== recorded.completion_tokens);
+          const usage = separate
+            ? mergeUsage(recorded, own)
+            : (recorded ?? own);
+          return usage
+            ? { usage, ...(recorded ? { auxiliaryUsage: recorded } : {}) }
+            : {};
+        })(),
+      };
+      // A generate() middleware answer can carry tool calls (one that
+      // replaced a failed request); they run as the native path ran them.
+      // A content filter ends the step: its calls do not run.
+      const answered =
+        generatedToolCalls &&
+        generatedToolCalls.length > 0 &&
+        finish?.finishReason.unified !== "content-filter"
+          ? withMiddlewareToolCalls(
+              middlewareAnswer,
+              generatedToolCalls,
+              step.toWire,
+              finish?.finishReason.unified,
+            )
+          : middlewareAnswer;
+      lastStepAnsweredByMiddleware = answered.toolCalls.size === 0;
+      middlewareRawFinish = finish?.finishReason.raw;
+      pushStepFinish(pushChunk);
+      return answered;
+    };
+  return {
+    /** The model the middleware wraps: each call runs one step. */
+    stepBaseModel,
+    /** The loop's step runner through the wrapped model. */
+    stepFor,
+    /** Turn state the post-stream work reads. */
+    turn: {
+      answeredByMiddleware: (): boolean => lastStepAnsweredByMiddleware,
+      rawFinish: (): string | undefined => middlewareRawFinish,
+      setRawFinish: (raw: string | undefined): void => {
+        middlewareRawFinish = raw;
+      },
+      /**
+       * What a post-stream recovery builds on: the last step's rewritten
+       * prompt (so text a middleware removed is not sent again) plus the
+       * tool exchange completed after it, else the loop's own conversation.
+       */
+      recoveryConversation: (
+        loopConversation: Array<Record<string, unknown>>,
+      ): Array<Record<string, unknown>> =>
+        lastStepRewrite
+          ? [
+              ...lastStepRewrite.conversation,
+              ...lastStepRewrite.tail.loop.slice(lastStepRewrite.tail.from),
+            ]
+          : loopConversation,
+      /** The loop discarded the latest step: its state goes with it. */
+      rollBackStep: (): void => {
+        lastStepAnsweredByMiddleware = answeredByMiddlewareBeforeStep;
+        lastStepRewrite = rewriteBeforeStep;
+        middlewareRawFinish = rawFinishBeforeStep;
+        restoreLoopBeforeStep?.();
+        restoreLoopBeforeStep = undefined;
+      },
+      /** The provider rejected the schema format: never restore it. */
+      rejectSchemaFormat: (): void => {
+        schemaFormatRejected = true;
+      },
+    },
+  };
+}

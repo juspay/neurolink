@@ -1,0 +1,64 @@
+[**NeuroLink API Reference**](../README.md)
+
+---
+
+[NeuroLink API Reference](../README.md) / OpenAICompatMiddlewareStep
+
+# Type Alias: OpenAICompatMiddlewareStep
+
+> **OpenAICompatMiddlewareStep** = (`step`) => `Promise`\<[`OpenAICompatSSEResult`](OpenAICompatSSEResult.md)\>
+
+Runs one step of the stream loop through the caller's model middleware
+(transformParams, wrapStream, and the built-ins such as lifecycle and
+analytics), the way generate() applies them once per step. The step's
+deltas reach the turn through `pushChunk` after the middleware saw them.
+
+## Parameters
+
+### step
+
+#### conversation
+
+[`OpenAICompatChatMessage`](OpenAICompatChatMessage.md)[]
+
+#### tools
+
+[`OpenAICompatChatTool`](OpenAICompatChatTool.md)[] \| `undefined`
+
+The tools this step's request declares, including any hydrated mid-turn.
+
+#### toolNameFromWire
+
+`Map`\<`string`, `string`\> \| `undefined`
+
+Wire tool name → registry name, including tools hydrated mid-turn.
+
+#### pushChunk
+
+(`chunk`) => `void`
+
+#### run
+
+[`OpenAICompatStepRun`](OpenAICompatStepRun.md)
+
+#### responseFormat?
+
+[`OpenAICompatResponseFormat`](OpenAICompatResponseFormat.md)
+
+The response format this step sends, before any middleware.
+
+#### toolChoice?
+
+[`OpenAICompatToolChoiceWire`](OpenAICompatToolChoiceWire.md)
+
+The tool choice this step sends, before any middleware.
+
+#### toolFree?
+
+`boolean`
+
+True when this request declares no tools, whatever a middleware adds.
+
+## Returns
+
+`Promise`\<[`OpenAICompatSSEResult`](OpenAICompatSSEResult.md)\>

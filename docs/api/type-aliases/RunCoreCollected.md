@@ -130,8 +130,23 @@ One entry per tool run, in the shape toToolExecutionRecords reads.
 
 > `optional` **startedAt?**: `number`
 
+#### isError?
+
+> `optional` **isError?**: `boolean`
+
+Set when the call failed rather than ran to a result.
+
 ---
 
 ### toolsUsed
 
 > **toolsUsed**: `string`[]
+
+---
+
+### toolsRan?
+
+> `optional` **toolsRan?**: `boolean`
+
+True once a tool call ran to a result (`enhancedWithTools`). Absent reads
+as false.

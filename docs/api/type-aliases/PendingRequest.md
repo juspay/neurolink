@@ -42,6 +42,28 @@ Pending request in the batcher queue.
 
 ---
 
+### runInContext?
+
+> `optional` **runInContext?**: \<`R`\>(`fn`) => `R`
+
+#### Type Parameters
+
+##### R
+
+`R`
+
+#### Parameters
+
+##### fn
+
+() => `R`
+
+#### Returns
+
+`R`
+
+---
+
 ### resolve
 
 > **resolve**: (`value`) => `void`

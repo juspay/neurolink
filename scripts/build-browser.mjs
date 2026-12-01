@@ -113,7 +113,13 @@ export const EventEmitter = class EventEmitter {
   setMaxListeners(){ return this; }
   getMaxListeners(){ return 10; }
 };
-export const AsyncLocalStorage = class { getStore(){} run(s,fn,...a){return fn(...a)} enterWith(){} disable(){} };
+// A browser has no async context, and one shared slot cannot tell overlapping
+// turns apart: a turn that failed would be an ancestor of, and would refuse the
+// tools of, an unrelated turn that was running beside it. So no store is kept:
+// the turn restart guard is a Node feature, as it was on release. A loop still
+// hears of its own tools' starts through the execute options, and the capped
+// continuation (which needs to refuse a middleware's tool start) is skipped.
+export const AsyncLocalStorage = class { getStore(){} run(s,fn,...a){return fn(...a)} exit(fn,...a){return fn(...a)} enterWith(){} disable(){} };
 export const Readable = class { pipe(){return this} on(){return this} read(){return null} push(){} destroy(){} };
 export const Writable = class { write(){return true} end(){} on(){return this} destroy(){} };
 export const Transform = class { push(){} on(){return this} };

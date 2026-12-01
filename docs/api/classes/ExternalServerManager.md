@@ -477,6 +477,12 @@ fired, the call is not sent to the server.
 
 Pauses the caller's deadline while an inline confirmation waits
 
+###### onToolStart?
+
+() => `void`
+
+Called once the call is about to be sent (a loop with no async context hears it here)
+
 #### Returns
 
 `Promise`\<`unknown`\>

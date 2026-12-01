@@ -2605,6 +2605,8 @@ export class ExternalServerManager extends EventEmitter {
       signal?: AbortSignal;
       /** Pauses the caller's deadline while an inline confirmation waits */
       pauseDeadline?: PauseDeadline;
+      /** Called once the call is about to be sent (a loop with no async context hears it here) */
+      onToolStart?: () => void;
     },
   ): Promise<unknown> {
     const instance = this.servers.get(serverId);
@@ -2665,6 +2667,7 @@ export class ExternalServerManager extends EventEmitter {
               instance.config.timeout ||
               this.config.defaultTimeout,
             signal: options?.signal,
+            onToolStart: options?.onToolStart,
           },
         );
       } finally {

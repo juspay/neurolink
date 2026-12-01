@@ -47,6 +47,13 @@ export type RunToolResultEvent = {
   durationMs?: number;
   /** When the tool started, epoch milliseconds, when the provider path recorded it. */
   startedAt?: number;
+  /**
+   * Set when the call did not run to a result: an unregistered tool, input
+   * the tool's schema rejected, or a tool that threw. `output` then carries
+   * the recorded failure; the step cap can end the turn before the model is
+   * asked again, so it may never have seen it.
+   */
+  isError?: boolean;
 };
 
 /** The parsed object of a turn that asked for a schema. */
@@ -71,10 +78,19 @@ export type RunFinishEvent = {
   /** Model calls the turn made. */
   stepsUsed?: number;
   /**
-   * The answer of a multi-step turn: the last step's text. The text events
-   * carry every step's text, as stream() does; generate() returns only this.
+   * The answer of a multi-step turn (the last step's text) or one that
+   * schema recovery replaced, even a single-step turn. The text events carry
+   * every step's text, as stream() does; generate() returns only this. Use it
+   * whenever defined, an empty string included.
    */
   answerText?: string;
+  /**
+   * The reasoning that goes with an answer the engine settled itself (a
+   * replaced answer, or reasoning restored after a discarded tools-off re-ask).
+   * It replaces the reasoning the `reasoning` events carried; use it whenever
+   * defined, an empty string included.
+   */
+  answerReasoning?: string;
 };
 
 /** A failure. The run ends after it. */
@@ -123,8 +139,15 @@ export type RunCoreCollected = {
     output: unknown;
     duration: number;
     startedAt?: number;
+    /** Set when the call failed rather than ran to a result. */
+    isError?: boolean;
   }>;
   toolsUsed: string[];
+  /**
+   * True once a tool call ran to a result (`enhancedWithTools`). Absent reads
+   * as false.
+   */
+  toolsRan?: boolean;
 };
 
 /**
@@ -140,13 +163,32 @@ export type RunCoreStreamDetails = {
   toolStartTimes: number[];
   /** The last step's text, which is generate()'s answer for a tool turn. */
   finalStepText: string;
+  /**
+   * Whether each tool execution failed, in execution order. Absent reads as
+   * no failures.
+   */
+  toolErrors?: boolean[];
+  /**
+   * The turn's answer when generate()'s schema recovery replaced it, on a turn
+   * answered through the stream engine. The streamed text deltas are the
+   * replaced attempt's; this is what generate() returns as `content`.
+   */
+  answerText?: string;
+  /**
+   * The replacing attempt's reasoning, which goes with `answerText`. It can
+   * be set without `answerText`: a discarded empty re-ask restores the
+   * original reasoning and leaves the answer alone.
+   */
+  answerReasoning?: string;
 };
 
 /** What `run()` takes: the same options as `stream()`. */
 export type RunOptions = StreamOptions;
 
 /**
- * Looks up a provider's request format (its descriptor's `wire`); the runCore
- * collect path covers the providers that answer `"openai-chat"`.
+ * Looks up a provider's request format (its descriptor's `wire`). Kept for
+ * callers that imported it: the shared Chat Completions providers always
+ * answer generate() through their stream engine, so nothing in the package
+ * calls one.
  */
 export type RunCoreWireLookup = (provider: string) => string | undefined;

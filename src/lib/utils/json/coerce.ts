@@ -31,9 +31,55 @@ function hasSafeParse(schema: ValidationSchema): boolean {
 }
 
 /**
- * Does `value` satisfy `schema`? A schema we cannot validate with (absent, or
- * without a Zod-style `safeParse`) accepts everything — callers use this as a
- * gate, not as proof, so an unknown schema must never block a value.
+ * The one verdict every schema check reads. A synchronous validator decides,
+ * a throwing one `rejects`, and a schema we cannot validate accepts. A promise
+ * is not awaited (release never read `validate()`): it is `unknown`, which a
+ * gate lets through and ranking does not count, and its rejection is observed.
+ */
+function schemaVerdict(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+): "accepts" | "rejects" | "unknown" {
+  try {
+    if (schema && hasSafeParse(schema)) {
+      return (
+        schema as { safeParse: (v: unknown) => { success: boolean } }
+      ).safeParse(value).success
+        ? "accepts"
+        : "rejects";
+    }
+    const validate = (schema as { validate?: unknown } | undefined)?.validate;
+    if (typeof validate !== "function") {
+      return "accepts";
+    }
+    const verdict = (validate as (v: unknown) => unknown).call(schema, value);
+    // A verdict that is not a recognised `{ success }` (a callback that
+    // forgot to return one) is not a yes: unknown, which a gate lets through.
+    if (
+      verdict === null ||
+      (typeof verdict !== "object" && typeof verdict !== "function")
+    ) {
+      return "unknown";
+    }
+    if (typeof (verdict as { then?: unknown }).then === "function") {
+      void Promise.resolve(verdict).then(undefined, () => undefined);
+      return "unknown";
+    }
+    const success = (verdict as { success?: unknown }).success;
+    return success === false
+      ? "rejects"
+      : success === true
+        ? "accepts"
+        : "unknown";
+  } catch {
+    return "rejects";
+  }
+}
+
+/**
+ * Does `value` satisfy `schema`? An absent schema and one we cannot validate
+ * with accept: callers use this as a gate, not as proof, so an unknown schema
+ * must never block a value.
  *
  * Exists so the consumers of coerceJsonToSchema can refuse to publish a
  * recovered value as `structuredData` when the caller's schema rejects it —
@@ -44,12 +90,32 @@ export function schemaAccepts(
   schema: ValidationSchema | undefined,
   value: unknown,
 ): boolean {
-  if (!schema || !hasSafeParse(schema)) {
-    return true;
+  return schemaVerdict(schema, value) !== "rejects";
+}
+
+/**
+ * Did the schema itself say yes, right now? Unlike `schemaAccepts`, nothing is
+ * a yes by default (no schema, no validator, or a promise all fail), for a
+ * value only the schema's own approval may publish, such as `null`.
+ */
+export function schemaConfirms(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+): boolean {
+  return canValidate(schema) && schemaVerdict(schema, value) === "accepts";
+}
+
+/** Whether the schema can be asked for a verdict; a throwing `validate` getter cannot. */
+function canValidate(schema: ValidationSchema | undefined): boolean {
+  try {
+    return (
+      schema !== undefined &&
+      (hasSafeParse(schema) ||
+        typeof (schema as { validate?: unknown }).validate === "function")
+    );
+  } catch {
+    return false;
   }
-  return (
-    schema as { safeParse: (v: unknown) => { success: boolean } }
-  ).safeParse(value).success;
 }
 
 /**
@@ -357,7 +423,7 @@ export function coerceJsonToSchema(
     truncated: boolean;
     rootAligned: boolean;
   }> = [];
-  const hasSchema = !!(schema && hasSafeParse(schema));
+  const hasSchema = canValidate(schema);
   const seen = new Set<string>();
   for (const candidate of ordered) {
     if (seen.has(candidate.text)) {
@@ -385,10 +451,7 @@ export function coerceJsonToSchema(
       // No Zod schema to discriminate — first parseable object wins.
       break;
     }
-    const safeParseable = schema as {
-      safeParse: (v: unknown) => { success: boolean };
-    };
-    if (safeParseable.safeParse(outcome.value).success) {
+    if (schemaVerdict(schema, outcome.value) === "accepts") {
       schemaValid.push(record);
     } else {
       // The model may have double-encoded a NESTED field as a JSON string
@@ -401,7 +464,7 @@ export function coerceJsonToSchema(
         unwrapped.changed &&
         unwrapped.value !== null &&
         typeof unwrapped.value === "object" &&
-        safeParseable.safeParse(unwrapped.value).success
+        schemaVerdict(schema, unwrapped.value) === "accepts"
       ) {
         schemaValid.push({
           value: unwrapped.value,
@@ -420,7 +483,7 @@ export function coerceJsonToSchema(
         outcome.value[0] !== null &&
         typeof outcome.value[0] === "object" &&
         !Array.isArray(outcome.value[0]) &&
-        safeParseable.safeParse(outcome.value[0]).success
+        schemaVerdict(schema, outcome.value[0]) === "accepts"
       ) {
         schemaValid.push({
           value: outcome.value[0],

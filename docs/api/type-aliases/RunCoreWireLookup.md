@@ -8,8 +8,10 @@
 
 > **RunCoreWireLookup** = (`provider`) => `string` \| `undefined`
 
-Looks up a provider's request format (its descriptor's `wire`); the runCore
-collect path covers the providers that answer `"openai-chat"`.
+Looks up a provider's request format (its descriptor's `wire`). Kept for
+callers that imported it: the shared Chat Completions providers always
+answer generate() through their stream engine, so nothing in the package
+calls one.
 
 ## Parameters
 

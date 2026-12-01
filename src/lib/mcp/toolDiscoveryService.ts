@@ -34,6 +34,10 @@ import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { tracers } from "../telemetry/tracers.js";
 import { withSpan } from "../telemetry/withSpan.js";
 import type { McpOutputNormalizer } from "./mcpOutputNormalizer.js";
+import {
+  assertCurrentAttemptLive,
+  noteToolExecutionStarted,
+} from "../utils/turnAttempt.js";
 
 const mcpTracer = tracers.mcp;
 
@@ -605,6 +609,10 @@ export class ToolDiscoveryService extends EventEmitter {
         },
       );
 
+      // A call from an attempt that already ended is refused here, outside
+      // the breaker: it says nothing about this tool's health.
+      assertCurrentAttemptLive();
+
       // Create circuit breaker for tool execution
       const effectiveTimeout = options.timeout || DEFAULT_TOOL_TIMEOUT;
       const circuitBreaker = globalCircuitBreakerManager.getBreaker(
@@ -645,6 +653,10 @@ export class ToolDiscoveryService extends EventEmitter {
             async (callSpan) => {
               try {
                 const timeout = effectiveTimeout;
+                // Validated and about to be sent: a turn restarted after
+                // this point would send the call again.
+                noteToolExecutionStarted();
+                options.onToolStart?.();
                 // Pass the timeout as MCP RequestOptions too: without it the
                 // SDK applies its own DEFAULT_REQUEST_TIMEOUT_MSEC (60s), so a
                 // configured server timeout above 60s never took effect — the

@@ -69,6 +69,13 @@ export function looksLikeModelNotFound(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
   }
+  // A typed credential error stays a credential error whatever its text says.
+  if (
+    error instanceof AuthenticationError ||
+    error instanceof AuthorizationError
+  ) {
+    return false;
+  }
   const msg = error.message;
   if (
     msg.includes("PERMISSION_DENIED") ||
@@ -83,12 +90,22 @@ export function looksLikeModelNotFound(error: unknown): boolean {
     (lower.includes("model not found") ||
       lower.includes("not_found_error") ||
       msg.includes("NOT_FOUND") ||
-      lower.includes("does not exist") ||
+      // "The model `x` does not exist": the model comes first. A message that
+      // only mentions a model somewhere else is not a missing model.
+      lower.split("\n").some((line) => {
+        const at = line.search(/\bmodel\b/);
+        return at >= 0 && /\bdoes not exist\b/.test(line.slice(at));
+      }) ||
       lower.includes("unknown model") ||
       // LiteLLM's phrasing for a model id its router doesn't serve — a 400,
       // not a 404: "Invalid model name passed in model=... Call `/v1/models`
       // to view available models for your key."
-      lower.includes("invalid model name")) &&
+      lower.includes("invalid model name") ||
+      // OpenRouter's phrasing for a model id it does not serve:
+      // "openai/gpt-x is not a valid model ID".
+      // Only "not a valid model ID": "not a valid model endpoint" and "not a
+      // valid model parameter" are not a missing model.
+      /not a valid model id\b/.test(lower)) &&
     namesAModel
   );
 }
