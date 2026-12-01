@@ -87,7 +87,18 @@ type AcceptedRiskEntry = {
   readonly fixBlockedBy?: string;
 };
 
-const ACCEPTED_RISK_ADVISORIES: readonly AcceptedRiskEntry[] = [];
+const ACCEPTED_RISK_ADVISORIES: readonly AcceptedRiskEntry[] = [
+  {
+    ghsa: "GHSA-ghv9-86vm-4v8m",
+    package: "cross-spawn",
+    path: ".>@modelcontextprotocol/sdk>cross-spawn",
+    expires: "2026-12-03",
+    reason:
+      "Temporary, accepted on 2026-12-01: the flaw is command injection on Windows when cross-spawn spawns a batch file, reached here only through the MCP SDK's stdio transport starting a server command. Remove this entry and add the cross-spawn override once the fix can be installed.",
+    fixBlockedBy:
+      "cross-spawn 7.1.0 (the first fixed 7.x) was published 2026-11-28T18:48Z and is held back by minimumReleaseAge (3 days) in pnpm-workspace.yaml until 2026-12-01T18:49Z.",
+  },
+];
 
 /** GitHub advisory ids use a fixed alphabet; a typo here would accept nothing and warn forever. */
 const GHSA_ID_PATTERN =
