@@ -1554,6 +1554,50 @@ const thinkingTurn = (id: string, text: string): string[] => [
   sse("message_stop", {}),
 ];
 
+/**
+ * A tool turn as the API sends it while thinking is on: a signed thinking
+ * block first, then the tool call. Anthropic requires that opening thinking
+ * block, and without it the next step must drop thinking (see the case after
+ * the one that uses this fixture).
+ */
+const thinkingToolTurn = (id: string, toolUseId: string): string[] => [
+  sse("message_start", {
+    message: { id, usage: { input_tokens: 5, output_tokens: 0 } },
+  }),
+  sse("content_block_start", {
+    index: 0,
+    content_block: { type: "thinking", thinking: "" },
+  }),
+  sse("content_block_delta", {
+    index: 0,
+    delta: { type: "thinking_delta", thinking: "I should look it up" },
+  }),
+  sse("content_block_delta", {
+    index: 0,
+    delta: { type: "signature_delta", signature: "sig-tool" },
+  }),
+  sse("content_block_stop", { index: 0 }),
+  sse("content_block_start", {
+    index: 1,
+    content_block: {
+      type: "tool_use",
+      id: toolUseId,
+      name: "lookup",
+      input: {},
+    },
+  }),
+  sse("content_block_delta", {
+    index: 1,
+    delta: { type: "input_json_delta", partial_json: "{}" },
+  }),
+  sse("content_block_stop", { index: 1 }),
+  sse("message_delta", {
+    delta: { stop_reason: "tool_use" },
+    usage: { output_tokens: 6 },
+  }),
+  sse("message_stop", {}),
+];
+
 const thinkingOn = {
   thinkingConfig: { enabled: true, type: "enabled", budgetTokens: 1024 },
   maxTokens: 4096,
@@ -1562,7 +1606,9 @@ const thinkingOn = {
 await test("thinking: an extended-thinking tool turn sends a thread, keeps thinking fixed, and completes", async () => {
   const server = await startStandIn((i) => ({
     frames:
-      i === 0 ? toolTurn("msg_0", "toolu_0") : thinkingTurn(`msg_${i}`, "done"),
+      i === 0
+        ? thinkingToolTurn("msg_0", "toolu_0")
+        : thinkingTurn(`msg_${i}`, "done"),
   }));
   try {
     const text = await runTurn(server.port, {
@@ -1574,11 +1620,48 @@ await test("thinking: an extended-thinking tool turn sends a thread, keeps think
     assertEqual(threadOf(server.calls[0]), '{"type":"create"}', "step 1");
     assert(server.calls[0].body.thinking !== undefined, "step 1 lost thinking");
     assertEqual(
+      JSON.stringify(server.calls[1].body.thinking),
+      JSON.stringify(server.calls[0].body.thinking),
+      "step 2 changed thinking",
+    );
+    assertEqual(
       threadOf(server.calls[1]),
       '{"type":"continue","previous_message_id":"msg_0"}',
       "step 2 continues",
     );
     assert(!("tools" in server.calls[1].body), "a continue sends no tools");
+  } finally {
+    await server.close();
+  }
+});
+
+// A tool turn that does not open with a thinking block cannot be continued
+// with thinking on (PR #2064, continuesToolTurnWithoutThinking): Anthropic
+// rejects thinking that starts mid-turn, so step 2 drops thinking. The
+// request is then no longer the same shape as step 1, so it starts a fresh
+// thread instead of continuing msg_0.
+await test("thinking: a tool turn without a thinking block drops thinking on the next step and starts a new thread", async () => {
+  const server = await startStandIn((i) => ({
+    frames:
+      i === 0 ? toolTurn("msg_0", "toolu_0") : textTurn("done", `msg_${i}`),
+  }));
+  try {
+    const text = await runTurn(server.port, {
+      messageThreads: true,
+      ...thinkingOn,
+    });
+    assert(text.includes("done"), "the turn did not finish");
+    assertEqual(server.calls.length, 2, "request count");
+    assert(server.calls[0].body.thinking !== undefined, "step 1 lost thinking");
+    assert(
+      !("thinking" in server.calls[1].body),
+      "step 2 kept thinking after a tool call made without it",
+    );
+    assertEqual(
+      threadOf(server.calls[1]),
+      '{"type":"create"}',
+      "step 2 starts a new thread",
+    );
   } finally {
     await server.close();
   }
