@@ -311,6 +311,18 @@ async function* v3StreamToChunks(
   }
 }
 
+/**
+ * Reasoning tokens of two billed generate passes, summed, as an optional field:
+ * absent when neither pass reported any.
+ */
+function sumReasoningTokens(
+  a: { reasoningTokens?: number },
+  b: { reasoningTokens?: number },
+): { reasoningTokens?: number } {
+  const total = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
+  return total > 0 ? { reasoningTokens: total } : {};
+}
+
 export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
   protected config: { baseURL: string; apiKey: string };
   protected resolvedModel?: string;
@@ -1150,7 +1162,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             outputTokens: {
               total: counts.output,
               text: reasoningSplit.rest,
-              reasoning: counts.reasoning,
+              // Clamped to completion_tokens, as the stream path reports it:
+              // a gateway can send a reasoning count above the output total.
+              reasoning: reasoningSplit.part,
             },
           },
           warnings: [],
@@ -1342,7 +1356,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           conversation: conv,
           ...(passTools ? { tools: passTools } : {}),
           toolsRecord,
-          ...(withTools && hasTools && options.toolChoice
+          // The same tool_choice the stream path sends (resolveToolChoice:
+          // the caller's choice, else "auto" whenever tools are declared), so
+          // generate() and stream() put one request on the wire. "auto" is the
+          // Chat Completions default when tools are present, so this changes
+          // the bytes, not the vendor's behavior.
+          ...(withTools && hasTools
             ? { toolChoice: resolveToolChoice(options, toolsRecord, true) }
             : {}),
           ...(options.toolChoiceSteps !== undefined
@@ -1467,6 +1486,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           (rejected.cacheReadTokens ?? 0) + (retried.cacheReadTokens ?? 0),
         cacheWriteTokens:
           (rejected.cacheWriteTokens ?? 0) + (retried.cacheWriteTokens ?? 0),
+        ...sumReasoningTokens(rejected, retried),
       };
     }
 
@@ -1540,9 +1560,17 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         ...(loop.cacheWriteTokens
           ? { cacheCreationTokens: loop.cacheWriteTokens }
           : {}),
+        // Reasoning tokens are a subset of `output`, reported as the stream
+        // path reports them (TokenUsage.reasoning); generate() dropped them.
+        ...(loop.reasoningTokens ? { reasoning: loop.reasoningTokens } : {}),
       },
       responseTime: Date.now() - startTime,
       ...(loop.reasoning ? { reasoning: loop.reasoning } : {}),
+      // Also as the top-level count generate() forwards (neurolink.ts reads
+      // result.reasoningTokens), matching what the collect path reports.
+      ...(loop.reasoningTokens
+        ? { reasoningTokens: loop.reasoningTokens }
+        : {}),
       toolsUsed,
       toolCalls: toolCallsFromSummaries(toolExecutionSummaries),
       toolExecutions: resolveToolExecutionRecords(
@@ -1654,6 +1682,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        reasoningTokens: 0,
       };
       const bill = (
         billed: Awaited<ReturnType<typeof runNativeGenerateLoop>>,
@@ -1662,6 +1691,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         billedReask.outputTokens += billed.outputTokens;
         billedReask.cacheReadTokens += billed.cacheReadTokens ?? 0;
         billedReask.cacheWriteTokens += billed.cacheWriteTokens ?? 0;
+        billedReask.reasoningTokens += billed.reasoningTokens ?? 0;
       };
       try {
         // `conversation` is load-bearing here, and its contents are not
@@ -1787,6 +1817,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             (toolPhase.cacheReadTokens ?? 0) + billedReask.cacheReadTokens,
           cacheWriteTokens:
             (toolPhase.cacheWriteTokens ?? 0) + billedReask.cacheWriteTokens,
+          ...sumReasoningTokens(toolPhase, billedReask),
           // NOT summed. `steps` is the agentic-loop budget that `maxSteps`
           // bounds, and the reformat is not a tool step — it runs after the
           // loop, with no tools. Adding it lets `stepsUsed` exceed the very
@@ -1858,6 +1889,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             (loop.cacheReadTokens ?? 0) + billedReask.cacheReadTokens,
           cacheWriteTokens:
             (loop.cacheWriteTokens ?? 0) + billedReask.cacheWriteTokens,
+          ...sumReasoningTokens(loop, billedReask),
         };
       }
     }

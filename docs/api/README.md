@@ -3012,6 +3012,7 @@ console.log(result.content);
 - [RunCoreCollected](type-aliases/RunCoreCollected.md)
 - [RunCoreStreamDetails](type-aliases/RunCoreStreamDetails.md)
 - [RunOptions](type-aliases/RunOptions.md)
+- [RunCoreWireLookup](type-aliases/RunCoreWireLookup.md)
 - [PinnedAddress](type-aliases/PinnedAddress.md)
 - [SafeDownloadOptions](type-aliases/SafeDownloadOptions.md)
 - [SafeDownloadResult](type-aliases/SafeDownloadResult.md)

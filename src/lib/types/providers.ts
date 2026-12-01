@@ -2539,6 +2539,15 @@ export type ProviderDescriptor = {
    */
   defaultModel: string;
   toolSupport: "native" | "prompt-only" | "none" | "model-dependent";
+  /**
+   * The request format this provider's text calls use. `openai-chat` marks
+   * the providers built on the shared Chat Completions base (every catalog
+   * provider plus OpenAI, OpenAI-Compatible, OpenRouter, Azure, Ollama,
+   * LiteLLM, NVIDIA NIM, LM Studio, llama.cpp and Cohere). The runCore collect
+   * path reads it to decide which providers it covers. Absent for every
+   * provider with its own wire.
+   */
+  wire?: "openai-chat";
   /** True only for providers that run entirely on the caller's machine with no cloud account (Ollama, LM Studio, llama.cpp). LiteLLM is a local proxy but commonly points at cloud models, so it is deliberately false. */
   localRuntime: boolean;
   /** How ProviderHealthChecker should verify this provider is reachable. */

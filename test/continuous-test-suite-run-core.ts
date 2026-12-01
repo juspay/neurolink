@@ -263,10 +263,10 @@ await test("switch on, timeout set: generate keeps today's path", async () => {
   assert(tookGeneratePath(result), "a timeout request left today's path");
 });
 
-await test("reasoning: same reasoning text; collect also keeps the token count", async () => {
-  // The generate path drops completion_tokens_details.reasoning_tokens for
-  // Chat Completions (an existing gap); collect keeps it. Everything else,
-  // the reasoning text included, must match.
+await test("reasoning: same reasoning text and token count on both paths", async () => {
+  // The generate path used to drop completion_tokens_details.reasoning_tokens
+  // for Chat Completions; it now reports them as the stream path does, so the
+  // whole result must match.
   const reply = {
     ...chatCompletion({ content: "42" }),
     choices: [
@@ -290,19 +290,218 @@ await test("reasoning: same reasoning text; collect also keeps the token count",
   const options = { input: { text: "6 x 7" }, disableTools: true };
   const today = await generateWith(false, [reply], options);
   const collected = await generateWith(true, [reply], options, true);
-  const withoutReasoningTokens = (result: GenerateResult): string => {
-    const usage = result.usage ? { ...result.usage } : undefined;
-    if (usage) {
-      delete usage.reasoning;
-    }
-    return comparable({ ...result, usage, reasoningTokens: undefined });
-  };
   assert(
-    withoutReasoningTokens(today) === withoutReasoningTokens(collected),
+    comparable(today) === comparable(collected),
     "generate() with runCore on differs from the generate path",
   );
+  assert(
+    today.usage?.reasoning === 4,
+    "generate path lost the reasoning tokens",
+  );
   assert(collected.reasoning === "six times seven", "reasoning not carried");
-  assert(collected.reasoningTokens === 4, "reasoning token count lost");
+});
+
+await test("reasoning count above the output count is clamped the same way on both paths", async () => {
+  // A gateway can report more reasoning tokens than completion tokens; both
+  // paths cap the count at completion_tokens.
+  const reply = {
+    ...chatCompletion({ content: "42" }),
+    usage: {
+      prompt_tokens: 3,
+      completion_tokens: 5,
+      total_tokens: 8,
+      completion_tokens_details: { reasoning_tokens: 9 },
+    },
+  };
+  const options = { input: { text: "6 x 7" }, disableTools: true };
+  const today = await generateWith(false, [reply], options);
+  const collected = await generateWith(true, [reply], options, true);
+  assert(today.usage?.reasoning === 5, "generate path did not clamp");
+  assert(
+    comparable(today) === comparable(collected),
+    "generate() with runCore on differs from the generate path",
+  );
+});
+
+await test("reasoning counts over a multi-response tool turn add up the same on both paths", async () => {
+  // Each response's reasoning is capped at its own completion count before
+  // the turn total is summed: 5/9 then 5/1 is 5 + 1 = 6 on both paths.
+  const withUsage = (
+    reply: Record<string, unknown>,
+    completion: number,
+    reasoning: number,
+  ): Record<string, unknown> => ({
+    ...reply,
+    usage: {
+      prompt_tokens: 3,
+      completion_tokens: completion,
+      total_tokens: 3 + completion,
+      completion_tokens_details: { reasoning_tokens: reasoning },
+    },
+  });
+  const script = [
+    withUsage(TOOL_SCRIPT[0] as Record<string, unknown>, 5, 9),
+    withUsage(TOOL_SCRIPT[1] as Record<string, unknown>, 5, 1),
+  ];
+  const options = { input: { text: "add 2 and 3" }, tools: { add } };
+  const today = await generateWith(false, script, options);
+  const collected = await generateWith(true, script, options, true);
+  assert(today.usage?.reasoning === 6, "generate path total is not 6");
+  assert(collected.usage?.reasoning === 6, "collect path total is not 6");
+});
+
+await test("one request: generate and stream send the same body for a tool turn", async () => {
+  // Bodies of the first request each path sends for the same tool request,
+  // minus the fields that only say how the reply is framed.
+  // Key order is not meaningful, so every object's keys are sorted, at every
+  // depth; nothing below the root is dropped.
+  const sortedDeep = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sortedDeep)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.keys(value as Record<string, unknown>)
+              .sort()
+              .map((key) => [
+                key,
+                sortedDeep((value as Record<string, unknown>)[key]),
+              ]),
+          )
+        : value;
+  const unframed = (body: string | undefined): string => {
+    const parsed = JSON.parse(body ?? "{}") as Record<string, unknown>;
+    delete parsed.stream;
+    delete parsed.stream_options;
+    return JSON.stringify(sortedDeep(parsed));
+  };
+  const options = {
+    input: { text: "add 2 and 3" },
+    tools: { add },
+    maxSteps: 3,
+  };
+  const generateServer = await startScriptedChatServer(TOOL_SCRIPT);
+  let generateBody: string | undefined;
+  try {
+    const neurolink = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: generateServer.baseURL },
+      },
+    });
+    await neurolink.generate({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      ...options,
+    });
+    generateBody = generateServer.getAllRequestBodies()[0];
+  } finally {
+    await generateServer.close();
+  }
+  const streamServer = await startScriptedStreamingChatServer(TOOL_SCRIPT);
+  let streamBody: string | undefined;
+  try {
+    const neurolink = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: streamServer.baseURL },
+      },
+    });
+    const result = await neurolink.stream({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      ...options,
+    });
+    for await (const _chunk of result.stream) {
+      // drain
+    }
+    streamBody = streamServer.getAllRequestBodies()[0];
+  } finally {
+    await streamServer.close();
+  }
+  const generateParsed = JSON.parse(generateBody ?? "{}") as Record<
+    string,
+    unknown
+  >;
+  assert(
+    generateParsed.tool_choice === "auto",
+    "generate() does not send tool_choice auto with tools declared",
+  );
+  if (unframed(generateBody) !== unframed(streamBody)) {
+    console.log("generate body:", unframed(generateBody));
+    console.log("stream body:  ", unframed(streamBody));
+  }
+  assert(
+    unframed(generateBody) === unframed(streamBody),
+    "generate() and stream() sent different request bodies",
+  );
+});
+
+await test("switch on, provider given as a callback: generate keeps today's path", async () => {
+  // The callback is resolved inside generate(); the collect check must not
+  // try to look it up as a provider name first.
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "pong" }),
+  ]);
+  try {
+    const neurolink = new NeuroLink({
+      conversationMemory: { enabled: false },
+      runCore: true,
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    const result = await neurolink.generate({
+      provider: async () => "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ping" },
+    } as Parameters<typeof neurolink.generate>[0]);
+    assert(result.content === "pong", "wrong content");
+    assert(tookGeneratePath(result), "a callback provider left today's path");
+  } finally {
+    await server.close();
+  }
+});
+
+await test("the collect path covers every provider on the openai-chat wire", async () => {
+  // OpenAI and a catalog provider (deepseek) both run on the Chat
+  // Completions base; their descriptors say so (wire: "openai-chat"), and
+  // that, not a list in code, is what lets runCore answer them.
+  for (const [provider, credentials] of [
+    [
+      "openai",
+      (url: string) => ({ openai: { apiKey: "sk-mock", baseURL: url } }),
+    ],
+    [
+      "deepseek",
+      (url: string) => ({ deepseek: { apiKey: "mock", baseURL: url } }),
+    ],
+  ] as const) {
+    const server = await startScriptedStreamingChatServer([
+      chatCompletion({ content: "pong" }),
+    ]);
+    try {
+      const neurolink = new NeuroLink({
+        conversationMemory: { enabled: false },
+        runCore: true,
+        credentials: credentials(server.baseURL),
+      });
+      const result = await neurolink.generate({
+        provider,
+        model: MODEL,
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "ping" },
+      });
+      assert(result.content === "pong", `${provider}: wrong content`);
+      assert(!tookGeneratePath(result), `${provider}: left the collect path`);
+    } finally {
+      await server.close();
+    }
+  }
 });
 
 await test("run(): a schema re-ask yields the object and counts its tokens", async () => {

@@ -940,6 +940,7 @@ async function runGenerateSteps(
   let outputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
+  let reasoningTokens = 0;
   let steps = 0;
   // One bounded recovery re-ask per turn; see the empty-tool-calls branch.
   let reasked = false;
@@ -1135,6 +1136,8 @@ async function runGenerateSteps(
         : readTotal(usage?.inputTokens);
     cacheReadTokens += inShaped?.cacheRead ?? 0;
     cacheWriteTokens += inShaped?.cacheWrite ?? 0;
+    const outShaped = usage?.outputTokens as { reasoning?: number } | undefined;
+    reasoningTokens += Math.max(0, outShaped?.reasoning ?? 0);
 
     const calls = parts.filter((p) => p.type === "tool-call");
     const stepInputTokens =
@@ -1285,6 +1288,7 @@ async function runGenerateSteps(
     outputTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
     toolsUsed,
     steps,
   };

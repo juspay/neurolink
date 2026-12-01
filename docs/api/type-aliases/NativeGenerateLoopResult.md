@@ -64,6 +64,16 @@ that happened after its last tool call.
 
 ---
 
+### reasoningTokens?
+
+> `optional` **reasoningTokens?**: `number`
+
+Reasoning tokens summed over every step, when the vendor reports them
+(`completion_tokens_details.reasoning_tokens` on Chat Completions). A
+subset of `outputTokens`, as on the stream path; absent when zero.
+
+---
+
 ### toolsUsed
 
 > **toolsUsed**: `string`[]

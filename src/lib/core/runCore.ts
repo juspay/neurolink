@@ -13,6 +13,7 @@
  */
 import type {
   GenerateOptions,
+  RunCoreWireLookup,
   GenerateStopReason,
   RunCoreCollected,
   RunCoreStreamDetails,
@@ -30,15 +31,15 @@ export const RUN_CORE_STREAM_DETAILS: unique symbol = Symbol.for(
   "neurolink.runCore.streamDetails",
 );
 
-/**
- * Providers whose `generate()` may be answered by collecting `run()` events.
- * One, on purpose: openai-compatible goes through the shared Chat Completions
- * base, whose stream path already resolves structured output, tool calls,
- * usage and the finish reason itself.
+/*
+ * Which providers the collect path covers is data, not a list here: a
+ * provider qualifies when its descriptor declares `wire: "openai-chat"`, i.e.
+ * it runs on the shared Chat Completions base, whose stream path resolves
+ * structured output, tool calls, usage and the finish reason itself and
+ * records the step details collect needs (RUN_CORE_STREAM_DETAILS). The
+ * caller passes that lookup in (RunCoreWireLookup), so this module stays free
+ * of the factory.
  */
-export const RUN_CORE_PROVIDERS: ReadonlySet<string> = new Set([
-  "openai-compatible",
-]);
 
 /**
  * The generate options the collect path handles the same way generate does.
@@ -84,11 +85,19 @@ export function isRunCoreEnabled(instanceFlag: boolean | undefined): boolean {
 
 /**
  * Whether a generate request can be answered by collecting `run()` events.
- * Text-only input, a provider in RUN_CORE_PROVIDERS, and only option keys the
+ * Text-only input, a provider on the openai-chat wire, and only option keys the
  * collect path covers.
  */
-export function runCoreSupports(options: GenerateOptions): boolean {
-  if (!options.provider || !RUN_CORE_PROVIDERS.has(options.provider)) {
+export function runCoreSupports(
+  options: GenerateOptions,
+  wireOf: RunCoreWireLookup,
+): boolean {
+  // A provider given as a callback is resolved later in generate(); until
+  // then it names nothing to look up, so the request keeps today's path.
+  if (
+    typeof options.provider !== "string" ||
+    wireOf(options.provider) !== "openai-chat"
+  ) {
     return false;
   }
   for (const key of Object.keys(options)) {

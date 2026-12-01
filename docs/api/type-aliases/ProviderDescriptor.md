@@ -146,6 +146,19 @@ LM Studio, llama.cpp, matching how providerRegistry.ts already passes
 
 ---
 
+### wire?
+
+> `optional` **wire?**: `"openai-chat"`
+
+The request format this provider's text calls use. `openai-chat` marks
+the providers built on the shared Chat Completions base (every catalog
+provider plus OpenAI, OpenAI-Compatible, OpenRouter, Azure, Ollama,
+LiteLLM, NVIDIA NIM, LM Studio, llama.cpp and Cohere). The runCore collect
+path reads it to decide which providers it covers. Absent for every
+provider with its own wire.
+
+---
+
 ### localRuntime
 
 > **localRuntime**: `boolean`

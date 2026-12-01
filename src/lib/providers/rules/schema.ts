@@ -36,6 +36,7 @@ const descriptorSchema = z.strictObject({
   defaultModel: z.string().optional(),
   defaultModelFrom: z.string().min(1).optional(),
   toolSupport: z.enum(["native", "prompt-only", "none", "model-dependent"]),
+  wire: z.literal("openai-chat").optional(),
   localRuntime: z.boolean(),
   healthCheck: z.enum(["env-only", "models-probe", "live-generate"]),
   defaultHealthSweepPriority: z.number().int().optional(),
