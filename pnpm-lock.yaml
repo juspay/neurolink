@@ -14,7 +14,7 @@ overrides:
   handlebars@<=4.7.9: '>=4.7.10'
   glob@>=9.0.0 <14.0.6: '>=14.0.6'
   archiver-utils>glob: 14.0.6
-  readdir-glob>minimatch: 11.0.2
+  readdir-glob>minimatch: 11.0.8
   glob@7>minimatch: 3.1.5
   '@semantic-release/npm': ^13.1.4
   '@opentelemetry/sdk-trace-base@<2.8.0': 2.8.0
@@ -28,8 +28,9 @@ overrides:
   minimatch@>=10.0.0 <10.2.3: '>=10.2.3'
   minimatch@>=9.0.0 <9.0.7: '>=9.0.7'
   typedoc>minimatch: 10.2.4
-  eslint>minimatch: 11.0.2
-  '@eslint/config-array>minimatch': 11.0.2
+  eslint>minimatch: 11.0.8
+  '@eslint/config-array>minimatch': 11.0.8
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.8
   minimatch@>=5.0.0 <5.1.8: '>=5.1.8'
   minimatch@>=3.0.0 <3.1.4: '>=3.1.4'
   fast-xml-parser@<5.12.0: '>=5.12.0'
@@ -72,6 +73,11 @@ overrides:
   '@vitest/mocker@<4.1.12': '>=4.1.12'
   vitest@>=2.1.0 <4.1.12: '>=4.1.12 <5'
   markdown-it@<15.0.3: '>=15.0.3 <16'
+  cross-spawn@<6.0.7: '>=6.0.7 <7'
+  cross-spawn@>=7.0.0 <7.1.0: '>=7.1.0 <8'
+  minimatch@>=11.0.0 <11.0.8: '>=11.0.8 <12'
+  ws@>=8.0.0 <8.23.0: '>=8.23.0 <9'
+  ws@>=7.0.0 <7.5.14: '>=7.5.14 <8'
 
 pnpmfileChecksum: sha256-IOuJacdJrM1DaVu4E0VUU8po5yGx2L7t74wmXJARo8U=
 
@@ -229,8 +235,8 @@ importers:
         specifier: 7.30.1
         version: 7.30.1
       ws:
-        specifier: 8.21.0
-        version: 8.21.0
+        specifier: 8.23.0
+        version: 8.23.0
       yargs:
         specifier: 18.0.0
         version: 18.0.0
@@ -454,7 +460,7 @@ importers:
         version: 1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)
       '@livekit/agents-plugin-google':
         specifier: 1.9.3
-        version: 1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7))(ws@8.21.0)(zod@4.6.7)
+        version: 1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7))(ws@8.23.0)(zod@4.6.7)
       '@livekit/agents-plugin-livekit':
         specifier: 1.9.3
         version: 1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@types/node@22.20.1)
@@ -1415,9 +1421,6 @@ packages:
 
   '@ioredis/commands@1.10.0':
     resolution: {integrity: sha512-UmeW7z4LfctwoQ5wkhVzgq8tXkreED2xZGpX+Bg+zA+WJFZCT6c062AfCK/Dfk81xZnnwdhJCUMkitihRaoC2Q==}
-
-  '@isaacs/nonrecursive-glob-match@1.0.2':
-    resolution: {integrity: sha512-GJPHIgPPtFl+nLhFHyF0zZoFcOFLsZWbHFFzo+Zr+PWDXJbl9hHxb2w+9SiF2fHmLgKaXIpUzQo3SbBBZ9WObw==}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -3367,8 +3370,8 @@ packages:
     resolution: {integrity: sha512-p9nwwR4qyT5W996vBZhdvBCnMhicY5ytZkR4D1Xj0wuTDEiMnjwR57Q3RXYY/s0EpX6Ay3vgIcfaR+ewGHsi+g==}
     engines: {node: '>=18.0'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.0:
+    resolution: {integrity: sha512-/PHUIV1x/hZLpJN8KmyV2aYkT8pll4RjQ59TmhwkL/9B4HdOtlBQ2pos6iB2cfVRzpGHk3HXlRa8sdVYrPjIYw==}
     engines: {node: '>= 8'}
 
   crypto-random-string@4.0.0:
@@ -4745,9 +4748,9 @@ packages:
     resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
     engines: {node: 20 || >=22}
 
-  minimatch@11.0.2:
-    resolution: {integrity: sha512-pWTgz5CN3tjqyZNSK2tePlSmu9IwM41q8yn8Usdqqwe9TIHh+9dEpLLjF4uApsfPEAZY71qtSiA2B2APEr+1Yw==}
-    engines: {node: 18 || 20 || >=22}
+  minimatch@11.0.8:
+    resolution: {integrity: sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==}
+    engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
     resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==}
@@ -5021,7 +5024,7 @@ packages:
   openai@6.42.0:
     resolution: {integrity: sha512-1WFEt/uXMXOLhYRNkgJWo08Y2YNvNwpVU72K7ibrWgWpNOXd4VojXLbe6SQ4bLiUQ3Y8jz4IiyVkylJCL1DtZg==}
     peerDependencies:
-      ws: ^8.18.0
+      ws: '>=8.23.0 <9'
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       ws:
@@ -6290,8 +6293,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.0:
+    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -7275,7 +7278,7 @@ snapshots:
     dependencies:
       '@eslint/object-schema': 3.0.3
       debug: 4.4.3
-      minimatch: 11.0.2
+      minimatch: 11.0.8
     transitivePeerDependencies:
       - supports-color
 
@@ -7381,7 +7384,7 @@ snapshots:
       google-auth-library: 10.6.2
       p-retry: 4.6.2
       protobufjs: 8.7.1
-      ws: 8.21.0
+      ws: 8.23.0
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7)
     transitivePeerDependencies:
@@ -7687,8 +7690,6 @@ snapshots:
   '@ioredis/commands@1.10.0':
     optional: true
 
-  '@isaacs/nonrecursive-glob-match@1.0.2': {}
-
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
   '@jridgewell/gen-mapping@0.3.13':
@@ -7751,7 +7752,7 @@ snapshots:
     dependencies:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
-      ws: 8.21.0
+      ws: 8.23.0
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -7762,7 +7763,7 @@ snapshots:
     dependencies:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
-      ws: 8.21.0
+      ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7773,13 +7774,13 @@ snapshots:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/mutex': 1.1.1
       '@livekit/rtc-node': 0.13.35
-      ws: 8.21.0
+      ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
     optional: true
 
-  '@livekit/agents-plugin-google@1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7))(ws@8.21.0)(zod@4.6.7)':
+  '@livekit/agents-plugin-google@1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7))(ws@8.23.0)(zod@4.6.7)':
     dependencies:
       '@google/genai': 2.31.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7))
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
@@ -7788,7 +7789,7 @@ snapshots:
       '@types/json-schema': 7.0.15
       google-auth-library: 10.6.2
       json-schema: 0.4.0
-      openai: 6.42.0(ws@8.21.0)(zod@4.6.7)
+      openai: 6.42.0(ws@8.23.0)(zod@4.6.7)
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - bufferutil
@@ -7812,8 +7813,8 @@ snapshots:
     dependencies:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
-      openai: 6.42.0(ws@8.21.0)(zod@4.6.7)
-      ws: 8.21.0
+      openai: 6.42.0(ws@8.23.0)(zod@4.6.7)
+      ws: 8.23.0
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
@@ -7825,7 +7826,7 @@ snapshots:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
       onnxruntime-node: 1.24.3
-      ws: 8.21.0
+      ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7835,7 +7836,7 @@ snapshots:
     dependencies:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
-      ws: 8.21.0
+      ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7846,8 +7847,8 @@ snapshots:
       '@livekit/agents': 1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7)
       '@livekit/agents-plugin-openai': 1.9.3(@livekit/agents@1.9.3(@livekit/rtc-node@0.13.35)(@types/node@22.20.1)(typescript@6.0.3)(zod@4.6.7))(@livekit/rtc-node@0.13.35)(zod@4.6.7)
       '@livekit/rtc-node': 0.13.35
-      openai: 6.42.0(ws@8.21.0)(zod@4.6.7)
-      ws: 8.21.0
+      openai: 6.42.0(ws@8.23.0)(zod@4.6.7)
+      ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7887,12 +7888,12 @@ snapshots:
       jsonrepair: 3.14.0
       livekit-server-sdk: 2.19.2
       ofetch: 1.5.1
-      openai: 6.42.0(ws@8.21.0)(zod@4.6.7)
+      openai: 6.42.0(ws@8.23.0)(zod@4.6.7)
       pidusage: 4.0.1
       pino: 8.21.0
       pino-pretty: 11.3.0
       sharp: 0.35.5(@types/node@22.20.1)
-      ws: 8.21.0
+      ws: 8.23.0
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
@@ -8037,7 +8038,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       eventsource: 3.0.7
       eventsource-parser: 3.0.8
       express: 5.2.1
@@ -9302,7 +9303,7 @@ snapshots:
       '@typescript-eslint/types': 8.72.1
       '@typescript-eslint/visitor-keys': 8.72.1
       debug: 4.4.3
-      minimatch: 11.0.10
+      minimatch: 11.0.8
       semver: 7.8.5
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@6.0.3)
@@ -9947,7 +9948,7 @@ snapshots:
 
   croner@9.1.0: {}
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.0:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -10198,7 +10199,7 @@ snapshots:
       '@humanwhocodes/retry': 0.4.3
       '@types/estree': 1.0.9
       ajv: 6.14.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       debug: 4.4.3
       escape-string-regexp: 4.0.0
       eslint-scope: 9.1.2
@@ -10214,7 +10215,7 @@ snapshots:
       imurmurhash: 0.1.4
       is-glob: 4.0.3
       json-stable-stringify-without-jsonify: 1.0.1
-      minimatch: 11.0.2
+      minimatch: 11.0.8
       natural-compare: 1.4.0
       optionator: 0.9.4
     transitivePeerDependencies:
@@ -10285,7 +10286,7 @@ snapshots:
 
   execa@8.0.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       get-stream: 8.0.1
       human-signals: 5.0.0
       is-stream: 3.0.0
@@ -10298,7 +10299,7 @@ snapshots:
   execa@9.6.1:
     dependencies:
       '@sindresorhus/merge-streams': 4.0.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       figures: 6.1.0
       get-stream: 9.0.1
       human-signals: 8.0.1
@@ -11501,9 +11502,9 @@ snapshots:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.1.2
 
-  minimatch@11.0.2:
+  minimatch@11.0.8:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.0.2
+      '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
 
   minimatch@3.1.5:
@@ -11719,9 +11720,9 @@ snapshots:
       protobufjs: 8.7.1
     optional: true
 
-  openai@6.42.0(ws@8.21.0)(zod@4.6.7):
+  openai@6.42.0(ws@8.23.0)(zod@4.6.7):
     optionalDependencies:
-      ws: 8.21.0
+      ws: 8.23.0
       zod: 4.6.7
     optional: true
 
@@ -12207,7 +12208,7 @@ snapshots:
 
   readdir-glob@1.1.3:
     dependencies:
-      minimatch: 11.0.2
+      minimatch: 11.0.8
     optional: true
 
   readdirp@4.1.2: {}
@@ -12570,7 +12571,7 @@ snapshots:
 
   spawndamnit@3.0.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       signal-exit: 4.1.0
 
   spdx-correct@3.2.0:
@@ -13129,7 +13130,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.21.0: {}
+  ws@8.23.0: {}
 
   xml-naming@0.3.0: {}
 

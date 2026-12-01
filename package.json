@@ -593,7 +593,7 @@
     "tar-stream": "3.1.8",
     "type-decoder": "2.3.1",
     "undici": "7.30.1",
-    "ws": "8.21.0",
+    "ws": "8.23.0",
     "yargs": "18.0.0",
     "zod": "4.6.7",
     "zod-to-json-schema": "3.25.2"
@@ -808,7 +808,7 @@
       "handlebars@<=4.7.9": ">=4.7.10",
       "glob@>=9.0.0 <14.0.6": ">=14.0.6",
       "archiver-utils>glob": "14.0.6",
-      "readdir-glob>minimatch": "11.0.2",
+      "readdir-glob>minimatch": "11.0.8",
       "glob@7>minimatch": "3.1.5",
       "@semantic-release/npm": "^13.1.4",
       "@opentelemetry/sdk-trace-base@<2.8.0": "2.8.0",
@@ -822,8 +822,9 @@
       "minimatch@>=10.0.0 <10.2.3": ">=10.2.3",
       "minimatch@>=9.0.0 <9.0.7": ">=9.0.7",
       "typedoc>minimatch": "10.2.4",
-      "eslint>minimatch": "11.0.2",
-      "@eslint/config-array>minimatch": "11.0.2",
+      "eslint>minimatch": "11.0.8",
+      "@eslint/config-array>minimatch": "11.0.8",
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.8",
       "minimatch@>=5.0.0 <5.1.8": ">=5.1.8",
       "minimatch@>=3.0.0 <3.1.4": ">=3.1.4",
       "fast-xml-parser@<5.12.0": ">=5.12.0",
@@ -865,7 +866,12 @@
       "vite@>=8.2.0 <8.2.4": ">=8.2.4",
       "@vitest/mocker@<4.1.12": ">=4.1.12",
       "vitest@>=2.1.0 <4.1.12": ">=4.1.12 <5",
-      "markdown-it@<15.0.3": ">=15.0.3 <16"
+      "markdown-it@<15.0.3": ">=15.0.3 <16",
+      "cross-spawn@<6.0.7": ">=6.0.7 <7",
+      "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8",
+      "minimatch@>=11.0.0 <11.0.8": ">=11.0.8 <12",
+      "ws@>=8.0.0 <8.23.0": ">=8.23.0 <9",
+      "ws@>=7.0.0 <7.5.14": ">=7.5.14 <8"
     },
     "patchedDependencies": {
       "hono@4.13.16": "patches/hono@4.13.16.patch",
