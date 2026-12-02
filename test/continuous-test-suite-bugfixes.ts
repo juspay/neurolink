@@ -10361,6 +10361,60 @@ exit 127
     },
   },
 
+  {
+    // An explicit `new ImageCache({ maxSize, ttlMs })` wins over the
+    // NEUROLINK_IMAGE_CACHE_* environment variables; a cache built with no
+    // config (the shared getImageCache() one) still takes them from the
+    // environment. Before this, the variables silently overrode explicit values.
+    name: "ImageCache: explicit maxSize/ttlMs beat NEUROLINK_IMAGE_CACHE_* env; env still applies without config",
+    category: "image-processor",
+    fn: async () => {
+      const keys = [
+        "NEUROLINK_IMAGE_CACHE_ENABLED",
+        "NEUROLINK_IMAGE_CACHE_SIZE",
+        "NEUROLINK_IMAGE_CACHE_TTL_MS",
+      ] as const;
+      const saved = keys.map((k) => [k, process.env[k]] as const);
+      try {
+        process.env.NEUROLINK_IMAGE_CACHE_ENABLED = "true";
+        process.env.NEUROLINK_IMAGE_CACHE_SIZE = "100";
+        process.env.NEUROLINK_IMAGE_CACHE_TTL_MS = "1800000";
+
+        const explicit = new ImageCache({ maxSize: 1, ttlMs: 5000 });
+        explicit.set(
+          "https://example.com/precedence-a.png",
+          "data:image/png;base64,AAAA",
+          "image/png",
+          Buffer.from("precedence-a"),
+        );
+        explicit.set(
+          "https://example.com/precedence-b.png",
+          "data:image/png;base64,BBBB",
+          "image/png",
+          Buffer.from("precedence-b"),
+        );
+        const fromEnv = new ImageCache();
+        return (
+          explicit.getConfig().maxSize === 1 &&
+          explicit.getConfig().ttlMs === 5000 &&
+          explicit.get("https://example.com/precedence-a.png") === null && // evicted at maxSize 1
+          explicit.get("https://example.com/precedence-b.png") !== null &&
+          fromEnv.getConfig().maxSize === 100 &&
+          fromEnv.getConfig().ttlMs === 1800000
+        );
+      } finally {
+        for (const [k, v] of saved) {
+          if (v === undefined) {
+            delete process.env[k];
+          } else {
+            process.env[k] = v;
+          }
+        }
+        resetImageCache();
+      }
+    },
+  },
+
   // ---------- #1264: updater activation state reported truthfully ----------
   {
     // Before this, recordUpdateInstalled() set only pendingRestartVersion, so
