@@ -464,6 +464,35 @@ export function runAgenticLoop<TConversation>(
     // step-boundary callback may renew it mid-turn. With no callback nothing
     // ever writes to it, so the loop is the same loop it was.
     let stepCap = adapter.maxSteps;
+    // Prose the model writes before a tool call and prose it writes once the
+    // results are back are separate thoughts, but they reach the consumer as
+    // one run of deltas: "…with the selected rules.Now I'll generate…". The
+    // first text after a tool round starts a new paragraph, unless either
+    // side already carries its own white space. Done here, on the way to the
+    // consumer, so the live stream and any text a provider aggregates from it
+    // agree; per-step `text` is left exactly as the model wrote it.
+    let lastDeliveredChar = "";
+    let toolRoundSinceText = false;
+    const turnChannel = {
+      push: (chunk: AgenticLoopChunk) => {
+        if (!chunk.content) {
+          channel.push(chunk);
+          return;
+        }
+        const startsParagraph =
+          toolRoundSinceText &&
+          lastDeliveredChar !== "" &&
+          !/\s/.test(lastDeliveredChar) &&
+          !/^\s/.test(chunk.content);
+        toolRoundSinceText = false;
+        lastDeliveredChar = chunk.content.slice(-1);
+        channel.push(
+          startsParagraph
+            ? { ...chunk, content: `\n\n${chunk.content}` }
+            : chunk,
+        );
+      },
+    };
     const turnStartedAt = Date.now();
     const stepSpans = new StepSpans(options.operation);
 
@@ -502,7 +531,7 @@ export function runAgenticLoop<TConversation>(
           executeObservedStep(
             adapter,
             request,
-            channel,
+            turnChannel,
             internalAbort.signal,
             options.span,
           ),
@@ -567,6 +596,7 @@ export function runAgenticLoop<TConversation>(
           toolResults,
           step,
         );
+        toolRoundSinceText = true;
 
         // THE step boundary. Everything this step did has settled — tools ran,
         // their results are in the conversation — and the cap has not yet been

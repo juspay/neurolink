@@ -380,6 +380,110 @@ await test("runAgenticLoop: tool-call round trip across two steps", async () => 
   );
 });
 
+// A model that narrates around its tool calls ("I'll read X." → tool → "Now
+// I'll write Y." → tool → "Done.") used to reach the consumer as one run of
+// text: "…read X.Now I'll write Y.Done." — every stream consumer and every
+// provider that aggregates the stream showed and saved it glued.
+function narratedSteps(texts: string[]): Array<AgenticLoopStepResult<unknown>> {
+  return texts.map((text, index) => ({
+    text,
+    toolCalls:
+      index < texts.length - 1
+        ? [{ id: `call_${index}`, name: "noop", args: {} }]
+        : [],
+    usage: { inputTokens: 1, outputTokens: 1 },
+    rawStopReason: index < texts.length - 1 ? "tool_use" : "end_turn",
+    raw: undefined,
+  }));
+}
+const noopTools = {
+  noop: { description: "does nothing", execute: async () => "ok" },
+};
+
+await test("runAgenticLoop: text after a tool round starts a new paragraph", async () => {
+  const adapter = fakeAdapter(
+    narratedSteps([
+      "I'll read the brand first.",
+      "Now I'll write the draft.",
+      "Done! The draft is saved.",
+    ]),
+  );
+  const { stream, resultPromise } = runAgenticLoop(
+    adapter,
+    { turns: [] },
+    { tools: noopTools },
+  );
+  const text = await drainChunks(stream);
+  const result = await resultPromise;
+  assertEqual(
+    text,
+    "I'll read the brand first.\n\nNow I'll write the draft.\n\nDone! The draft is saved.",
+    "each tool round separates the prose around it with a paragraph break",
+  );
+  assertEqual(
+    result.text,
+    "Done! The draft is saved.",
+    "the final step's own text is left exactly as the model wrote it",
+  );
+});
+
+await test("runAgenticLoop: white space the model already wrote around a tool round is not doubled", async () => {
+  const trailing = fakeAdapter(
+    narratedSteps(["Reading the brand.\n", "Done."]),
+  );
+  const first = runAgenticLoop(trailing, { turns: [] }, { tools: noopTools });
+  assertEqual(
+    await drainChunks(first.stream),
+    "Reading the brand.\nDone.",
+    "a step that ends in white space gets no extra break",
+  );
+  await first.resultPromise;
+  const leading = fakeAdapter(narratedSteps(["Reading the brand.", " Done."]));
+  const second = runAgenticLoop(leading, { turns: [] }, { tools: noopTools });
+  assertEqual(
+    await drainChunks(second.stream),
+    "Reading the brand. Done.",
+    "a step that starts with white space gets no extra break",
+  );
+  await second.resultPromise;
+});
+
+await test("runAgenticLoop: deltas inside one step and a tool round before any text are left alone", async () => {
+  const deltas: AgenticLoopAdapter<FakeConversation> = {
+    ...fakeAdapter([]),
+    executeStep: async (_request, channel) => {
+      channel.push({ content: "One sent" });
+      channel.push({ content: "ence.Next" });
+      return {
+        text: "One sentence.Next",
+        toolCalls: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        rawStopReason: "end_turn",
+        raw: undefined,
+      };
+    },
+  };
+  const within = runAgenticLoop(deltas, { turns: [] }, {});
+  assertEqual(
+    await drainChunks(within.stream),
+    "One sentence.Next",
+    "text with no tool round in between is never rewritten",
+  );
+  await within.resultPromise;
+  const silentFirst = fakeAdapter(narratedSteps(["", "Here is the result."]));
+  const after = runAgenticLoop(
+    silentFirst,
+    { turns: [] },
+    { tools: noopTools },
+  );
+  assertEqual(
+    await drainChunks(after.stream),
+    "Here is the result.",
+    "an answer that starts after a tool round does not open with blank lines",
+  );
+  await after.resultPromise;
+});
+
 await test("runAgenticLoop: TOOL_NOT_FOUND without a breaker produces one error result and continues (Anthropic/Bedrock semantics)", async () => {
   const adapter = fakeAdapter([
     {
