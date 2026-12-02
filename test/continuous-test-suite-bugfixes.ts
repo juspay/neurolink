@@ -6996,6 +6996,29 @@ exit 127
       );
     },
   },
+  {
+    name: "CSVProcessor: a TSV row with a trailing empty field keeps its header",
+    category: "csv-processor",
+    fn: async () => {
+      // `bob\t` has a trailing empty field; trimming the row before the shape
+      // check dropped it, the tab candidate failed, and the real header was
+      // stripped as a title line.
+      const tsv = "name\tnote\nalice\thello, world\nbob\t\ncarol\tok";
+      const res = await CSVProcessor.process(Buffer.from(tsv), {
+        formatStyle: "json",
+      });
+      if (typeof res.content !== "string") {
+        return false;
+      }
+      const rows = JSON.parse(res.content) as Array<Record<string, string>>;
+      return (
+        rows.length === 3 &&
+        rows[0].name === "alice" &&
+        rows[1].name === "bob" &&
+        rows[1].note === ""
+      );
+    },
+  },
   // ---------- #361 follow-up: `sep=` metadata line vs. delimiter detection ----------
   {
     name: "CSVProcessor: explicit sep=; metadata line wins over frequency-based tie-break (Excel semantics)",

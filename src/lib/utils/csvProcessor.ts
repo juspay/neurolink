@@ -864,12 +864,13 @@ function isMetadataLine(lines: string[]): boolean {
   // preamble. Line 1 is a row of that table when it and the next few rows all
   // split into the same number of fields (>1) on one candidate delimiter; a
   // stray semicolon in a title can match the header, but not the rows below.
+  // Rows go to splitCSVFields untrimmed: trimming strips a trailing tab and
+  // with it a trailing empty field (`bob\t`), which breaks the field count.
   const tableRows = lines
     .slice(1, 6)
-    .map((line) => line.trim())
     .filter((line) => !isDelimiterOnlyOrBlankLine(line));
   for (const delimiter of CANDIDATE_DELIMITERS) {
-    const firstFields = splitCSVFields(firstLine, delimiter).length;
+    const firstFields = splitCSVFields(lines[0], delimiter).length;
     if (
       firstFields > 1 &&
       tableRows.every(
