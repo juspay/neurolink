@@ -48,7 +48,7 @@ export class ImageCache {
   };
 
   constructor(config: ImageCacheConfig = {}) {
-    // Parse configuration with environment variable overrides
+    // Explicit config wins; environment variables fill in what it leaves out
     const envEnabled = process.env.NEUROLINK_IMAGE_CACHE_ENABLED;
     const envMaxSize = process.env.NEUROLINK_IMAGE_CACHE_SIZE;
     const envTtlMs = process.env.NEUROLINK_IMAGE_CACHE_TTL_MS;
@@ -100,11 +100,13 @@ export class ImageCache {
   ): number {
     let value: number;
 
-    if (envValue !== undefined) {
+    // An explicit constructor value wins over the environment, which is the
+    // default for callers that pass none (the shared getImageCache() cache).
+    if (configValue !== undefined) {
+      value = configValue;
+    } else if (envValue !== undefined) {
       const parsed = parseInt(envValue, 10);
       value = isNaN(parsed) ? defaultValue : parsed;
-    } else if (configValue !== undefined) {
-      value = configValue;
     } else {
       value = defaultValue;
     }
