@@ -320,6 +320,15 @@ Language hint, e.g. "en". Improves accuracy on non-English speech.
 OpenAI/Whisper-only context prompt to bias transcription (proper nouns,
 jargon). Ignored by Google and Azure.
 
+#### transcribe?
+
+> `optional` **transcribe?**: `boolean`
+
+Set to `false` to skip the separate speech-to-text step for attached
+audio. Nothing is sent to a transcription backend; the model gets the
+file's metadata, and the recording itself where the provider can listen.
+Default: transcribe when a backend is configured.
+
 #### Example
 
 ```typescript

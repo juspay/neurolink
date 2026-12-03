@@ -1568,6 +1568,7 @@ async function detectFileForUnifiedArray(
           transcriptionModel: options.audioOptions.transcriptionModel,
           language: options.audioOptions.language,
           prompt: options.audioOptions.prompt,
+          transcribe: options.audioOptions.transcribe,
         }
       : undefined,
     provider: provider,
@@ -1600,6 +1601,33 @@ const AUDIO_TRANSCRIPTION_INSTRUCTIONS = `
 - Any audio file has ALREADY BEEN PROCESSED for you: its metadata, and its transcript when one could be produced, are inlined above under "## Audio File: ..." — you do not need to, and cannot, listen to the recording yourself.
 - Treat the text under "--- Transcript ---" as the verbatim spoken content of that recording, and answer from it directly. Do NOT reply that you are unable to process audio.
 - If an audio file shows no transcript, transcription was skipped and the stated reason is inlined with it. Say so rather than inventing what the audio might contain.`;
+
+/**
+ * The same guidance for a provider that is handed the recording itself.
+ *
+ * `AUDIO_TRANSCRIPTION_INSTRUCTIONS` tells the model it "cannot listen", which
+ * is true only where the transcript is all it gets. Gemini is given the bytes
+ * as well, and told that, it obeyed the text: with the transcript step skipped
+ * or failed it returned the inlined reason ("Transcription Skipped — format is
+ * not one Whisper accepts", "Transcription failed: API Key not found") as the
+ * content of a recording it had in hand. The reason describes the separate
+ * transcript, never the recording, and has to be read that way here.
+ */
+const AUDIO_NATIVE_INSTRUCTIONS = `
+- The recording of an attached audio file is delivered to you with this message whenever its format allows, and you CAN listen to it. Its metadata, and a separate transcript when one was produced, are inlined above under "## Audio File: ...".
+- When a transcript is inlined under "--- Transcript ---", use it together with the recording. Do NOT reply that you are unable to process audio.
+- A "--- Transcription Skipped ---" note, or a transcription error inlined with a file, is about that separate transcript only. It does not mean the recording is missing: listen to the recording and answer from it. Never give the note itself as what the recording says.
+- Only when you have neither a recording you can hear nor a transcript, say so rather than inventing what the audio might contain.`;
+
+/**
+ * Audio guidance for the system prompt, chosen by whether `provider`/`model`
+ * receives the recording itself or only its transcript.
+ */
+export function audioInstructionsFor(provider: string, model?: string): string {
+  return supportsNativeAudio(provider, model)
+    ? AUDIO_NATIVE_INSTRUCTIONS
+    : AUDIO_TRANSCRIPTION_INSTRUCTIONS;
+}
 
 export async function processUnifiedFilesArray(
   options: GenerateOptions,
@@ -1831,7 +1859,9 @@ export async function processUnifiedFilesArray(
 - TREAT THE INLINED CONTENT AS IF IT WERE AN ATTACHMENT. Do NOT respond with "no files attached" or ask the user to re-upload — the data is already here.
 - DO NOT use GitHub tools (get_file_contents, search_code, etc.) for local files - they only work for remote repository files.
 - Analyze the inlined file content directly without attempting to fetch or read files using tools.${
-          audioIncludedCount > 0 ? AUDIO_TRANSCRIPTION_INSTRUCTIONS : ""
+          audioIncludedCount > 0
+            ? audioInstructionsFor(provider, options.model)
+            : ""
         }`;
         const existingSystem = (options.systemPrompt || "").trim();
         options.systemPrompt = existingSystem
@@ -2170,6 +2200,7 @@ async function processExplicitPdfFiles(
 function buildMultimodalSystemPrompt(
   options: GenerateOptions,
   hasPDFFiles: boolean,
+  audioInstructions: string,
 ): string {
   options.input ??= {};
   let systemPrompt = options.systemPrompt?.trim() || "";
@@ -2222,7 +2253,7 @@ function buildMultimodalSystemPrompt(
       // attached, not that transcription actually produced anything — a file
       // with no backend configured, an unavailable pinned backend, or a
       // format/size the backend rejects still arrives here with metadata
-      // only. AUDIO_TRANSCRIPTION_INSTRUCTIONS covers the per-file case; this
+      // only. The audio instructions cover the per-file case; this
       // list must not assert the opposite of what it says.
       fileTypes.push("audio files (transcript may be unavailable)");
     }
@@ -2234,7 +2265,7 @@ function buildMultimodalSystemPrompt(
 - Analyze the provided file content directly without attempting to fetch or read files using tools
 - GitHub MCP tools are ONLY for remote repository operations, not local filesystem access
 - Use the file content shown in this message for your analysis${
-      hasAudioFiles ? AUDIO_TRANSCRIPTION_INSTRUCTIONS : ""
+      hasAudioFiles ? audioInstructions : ""
     }`;
   }
 
@@ -2404,7 +2435,11 @@ export async function buildMultimodalModelMessages(
   // for routing above — a PDF supplied only via input.content (no explicit
   // input.pdfFiles) must still get the "treat inlined content as an
   // attachment" instruction, or the model can claim no files were attached.
-  const systemPrompt = buildMultimodalSystemPrompt(options, hasPDFs);
+  const systemPrompt = buildMultimodalSystemPrompt(
+    options,
+    hasPDFs,
+    audioInstructionsFor(provider, model),
+  );
 
   if (systemPrompt.trim()) {
     messages.push({

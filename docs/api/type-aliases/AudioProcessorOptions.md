@@ -57,3 +57,14 @@ Maximum audio duration in seconds (default: 600)
 > `optional` **maxSizeMB?**: `number`
 
 Maximum file size in megabytes
+
+---
+
+### transcribe?
+
+> `optional` **transcribe?**: `boolean`
+
+Set to `false` to skip the separate speech-to-text step. Nothing is sent
+to a transcription backend and no skip note is written; the model gets
+the file's metadata, and the recording itself where the provider can
+listen. Default: transcribe when a backend is configured.
