@@ -341,12 +341,25 @@ export class AudioProcessor extends BaseFileProcessor<ProcessedAudio> {
 
       // Step 7: Attempt transcription if a backend is configured
       const filename = this.getFilename(fileInfo);
-      const transcriptionResult = await this.attemptTranscription(
-        buffer,
-        filename,
-        fileInfo.mimetype,
-        options,
-      );
+      // A caller that will hand the recording to a model able to listen can
+      // switch the separate transcript off; then no backend is contacted and
+      // no skip note is written, because nothing was skipped by accident.
+      const transcriptionResult: AudioTranscriptionOutcome =
+        options?.transcribe === false
+          ? {
+              transcript: undefined,
+              hasTranscript: false,
+              transcriptionProvider: undefined,
+              transcriptionLanguage: undefined,
+              transcriptionDuration: undefined,
+              transcriptionSkippedReason: undefined,
+            }
+          : await this.attemptTranscription(
+              buffer,
+              filename,
+              fileInfo.mimetype,
+              options,
+            );
 
       // Step 8: Build LLM-friendly text content (includes transcript if
       // available, or the skip reason when it is not — #471)

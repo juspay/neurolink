@@ -491,6 +491,13 @@ export type StreamOptions = {
     language?: string;
     /** OpenAI/Whisper-only context prompt to bias transcription; ignored by Google and Azure. */
     prompt?: string;
+    /**
+     * Set to `false` to skip the separate speech-to-text step for attached
+     * audio. Nothing is sent to a transcription backend; the model gets the
+     * file's metadata, and the recording itself where the provider can listen.
+     * Default: transcribe when a backend is configured.
+     */
+    transcribe?: boolean;
   };
 
   /**

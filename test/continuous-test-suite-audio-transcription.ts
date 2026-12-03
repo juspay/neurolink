@@ -214,7 +214,7 @@ function transcriptionCalls(calls: { url: string }[]): { url: string }[] {
 
 async function generateWithAudio(
   handleCalls: () => void,
-  audioOptions?: Record<string, string>,
+  audioOptions?: Record<string, string | boolean>,
 ): Promise<void> {
   handleCalls();
   const nl = new NeuroLink();
@@ -309,6 +309,12 @@ await test("generate() with an attached WAV transcribes it and inlines the trans
     assert(
       chatText.includes("unable to process audio"),
       "the system prompt must tell the model not to claim it cannot process audio",
+    );
+    // A provider that only gets the transcript must not be told it can
+    // listen; that wording is for providers handed the recording itself.
+    assert(
+      !chatText.includes("you CAN listen"),
+      "a provider that cannot listen must keep the transcript-only guidance",
     );
   } finally {
     handle.unset();
@@ -1203,6 +1209,162 @@ await test("processAudio()'s declared type accepts the transcription options it 
     );
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A provider that is handed the recording itself must not be told it "cannot
+// listen". Gemini obeyed that sentence: with the transcript step skipped or
+// failed it returned the inlined reason ("Transcription Skipped — format is
+// not one Whisper accepts", "Transcription failed: API Key not found") as the
+// content of a recording it had been given.
+// ---------------------------------------------------------------------------
+
+const GEMINI_HOST = "mock-google-audio.test";
+
+function geminiResponse(text: string): unknown {
+  return {
+    candidates: [
+      {
+        content: { role: "model", parts: [{ text }] },
+        finishReason: "STOP",
+        index: 0,
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 12,
+      candidatesTokenCount: 3,
+      totalTokenCount: 15,
+    },
+  };
+}
+
+await test("Gemini is handed the recording and is told it can listen, not that it cannot", async () => {
+  clearTranscriptionEnv();
+  const handle = installMockFetch([
+    {
+      method: "POST",
+      url: /mock-google-audio\.test.*streamGenerateContent/,
+      respond: {
+        status: 200,
+        text: `data: ${JSON.stringify(geminiResponse("answered"))}\n\n`,
+        contentType: "text/event-stream",
+      },
+    },
+    {
+      method: "POST",
+      url: GEMINI_HOST,
+      respond: { status: 200, json: geminiResponse("answered") },
+    },
+  ]);
+  try {
+    const nl = new NeuroLink();
+    const result = await nl.generate({
+      input: {
+        text: "What access phrase is spoken in this recording?",
+        files: [wavPath],
+      },
+      provider: "google-ai",
+      model: "gemini-2.5-flash",
+      disableTools: true,
+      disableInternalFallback: true,
+      audioOptions: { transcribe: false },
+      credentials: {
+        googleAiStudio: {
+          apiKey: "mock-google-ai-key",
+          baseURL: `https://${GEMINI_HOST}`,
+        },
+      },
+    });
+
+    const sent = handle.calls
+      .filter((call) => call.url.includes(GEMINI_HOST))
+      .map((call) => call.bodyText)
+      .join("\n");
+    assert(sent.length > 0, "a request must have reached the Gemini endpoint");
+    assert(
+      String(result.content).includes("answered"),
+      "generate() must return the mocked provider response",
+    );
+
+    // Precondition: the recording itself went out. Without it the guidance
+    // below would be describing something that did not happen.
+    assert(
+      sent.includes("audio/wav") || sent.includes("audio/x-wav"),
+      "the recording must be attached to the Gemini request as audio",
+    );
+
+    assert(
+      sent.includes("you CAN listen"),
+      "a provider that receives the recording must be told it can listen",
+    );
+    assert(
+      !sent.includes("cannot, listen"),
+      "a provider that receives the recording must not be told it cannot listen",
+    );
+    assert(
+      sent.includes("Never give the note itself as what the recording says"),
+      "a skip or failure note must be scoped to the separate transcript",
+    );
+  } finally {
+    handle.unset();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// `audioOptions.transcribe: false` — a caller that gives the recording to a
+// model able to listen can keep it away from a second service. The default
+// (transcribe when a backend is configured) is the first test in this file.
+// ---------------------------------------------------------------------------
+
+await test("audioOptions.transcribe false contacts no transcription backend and writes no skip note", async () => {
+  clearTranscriptionEnv();
+  process.env.OPENAI_API_KEY = "sk-openai-test-mock";
+  process.env.OPENAI_BASE_URL = `https://${WHISPER_HOST}/v1`;
+
+  const handle = installMockFetch([
+    {
+      method: "POST",
+      url: `${WHISPER_HOST}/v1/audio/transcriptions`,
+      respond: { status: 200, json: whisperVerboseResponse() },
+    },
+    {
+      method: "POST",
+      url: CHAT_HOST,
+      respond: {
+        status: 200,
+        json: openAIChatResponse("answered", "openai/gpt-4o-mini"),
+      },
+    },
+  ]);
+  try {
+    await generateWithAudio(() => undefined, { transcribe: false });
+
+    assertEqual(
+      transcriptionCalls(handle.calls).length,
+      0,
+      "with transcribe false no request may reach the transcription backend, even with a key configured",
+    );
+    const chatText = chatRequestText(handle.calls);
+    assert(
+      chatText.length > 0,
+      "a chat-completions request must have been sent",
+    );
+    assert(
+      chatText.includes("## Audio File:"),
+      "the file's metadata summary must still be inlined",
+    );
+    assert(
+      !chatText.includes(TRANSCRIPT_TOKEN),
+      "no transcript can be present when the step was switched off",
+    );
+    assert(
+      !chatText.includes("Transcription Skipped"),
+      "a step the caller switched off must not be reported as skipped",
+    );
+  } finally {
+    handle.unset();
+    clearTranscriptionEnv();
   }
 });
 
