@@ -19,6 +19,13 @@ import {
 } from "./dictionary.js";
 import { DEFAULT_DECIDE_TIMEOUT_MS, decideCandidates } from "./guard.js";
 import {
+  composeDictation,
+  correctFormatted,
+  documentNeedsCompose,
+  formatDictationText,
+  joinFormatted,
+} from "./format.js";
+import {
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
   reconcilePairs,
@@ -36,6 +43,11 @@ import type {
 } from "../../types/index.js";
 
 export {
+  joinFormatted,
+  composeDictation,
+  documentNeedsCompose,
+  correctFormatted,
+  formatDictationText,
   applyDictionary,
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
@@ -61,6 +73,7 @@ export function isCorrectionEnabled(
   // `rewrite: false` without a dictionary leaves nothing to do.
   return (
     Boolean(dictionary?.length) ||
+    Boolean(options?.format) ||
     (options !== undefined && options.rewrite !== false)
   );
 }
@@ -223,6 +236,11 @@ export async function correctTranscript(
       case "added":
         steps.push("rewrite added words that were not said · kept text");
         break;
+      case "replaced":
+        steps.push(
+          "rewrite replaced what was said with its own words · kept text",
+        );
+        break;
     }
   }
 
@@ -382,6 +400,44 @@ export async function correctTranscriptLines(
   const started = Date.now();
   if (!isCorrectionEnabled(dictionary, options) || lines.length === 0) {
     return { lines: [...lines], decisions: [], steps: [], timings: {} };
+  }
+
+  // A meeting recording: the dictionary first (so a failed rewrite still
+  // leaves the dictionary's result), then the batched meeting pass on top.
+  if (options?.cleanup === "meeting" && options.rewrite === false) {
+    const guarded = await correctTranscriptLines(
+      lines,
+      dictionary,
+      { ...options, cleanup: undefined },
+      deps,
+      language,
+    );
+    const outcome = await rewriteLines(guarded.lines, deps.rewrite, {
+      dictionary,
+      correction: options,
+      language,
+    });
+    return {
+      lines: outcome.lines,
+      decisions: guarded.decisions,
+      steps: [
+        ...guarded.steps,
+        `meeting cleanup ${outcome.batchesOk}/${outcome.batches} batches (${outcome.ms} ms)`,
+        ...(outcome.batchesOk < outcome.batches
+          ? [
+              `${outcome.batches - outcome.batchesOk} batch(es) failed · kept their lines`,
+            ]
+          : []),
+        ...(outcome.linesKept > 0
+          ? [`${outcome.linesKept} line(s) changed too much · kept their text`]
+          : []),
+      ],
+      timings: {
+        ...guarded.timings,
+        rewriteMs: outcome.ms,
+        correctionMs: Date.now() - started,
+      },
+    };
   }
 
   if (options?.rewrite !== false) {

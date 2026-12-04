@@ -308,6 +308,18 @@ function validateSTTEndpoints(
       ...(typeof c.vocabularyPrompt === "boolean"
         ? { vocabularyPrompt: c.vocabularyPrompt }
         : {}),
+      ...(typeof c.languagePreferences === "boolean"
+        ? { languagePreferences: c.languagePreferences }
+        : {}),
+      // Only the operator's map sets the engine's concurrency: the limit is
+      // shared by everyone using that server, so a per-call endpoint on the
+      // same base URL must not change it.
+      ...(source === "NEUROLINK_STT_ENDPOINTS" &&
+      typeof c.maxConcurrent === "number" &&
+      Number.isInteger(c.maxConcurrent) &&
+      c.maxConcurrent >= 1
+        ? { maxConcurrent: c.maxConcurrent }
+        : {}),
     };
   }
   return out;

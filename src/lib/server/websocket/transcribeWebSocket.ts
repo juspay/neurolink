@@ -50,7 +50,10 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import type { NeuroLink } from "../../neurolink.js";
 import type {
+  ServerSTTPreferenceRequest,
+  ServerTranscribeOpenSockets,
   ServerTranscribeWebSocketOptions,
+  ServerUpgradeIdentity,
   TranscribeStreamEvent,
   TranscribeStreamOptions,
   TranscriptionSessionEvent,
@@ -58,7 +61,11 @@ import type {
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
 import { timingSafeEqualString } from "../voice/tokenCompare.js";
-import { canonicalAddress, isLoopbackAddress } from "../utils/clientAddress.js";
+import {
+  canonicalAddress,
+  isLoopbackAddress,
+  resolveClientAddress,
+} from "../utils/clientAddress.js";
 import {
   TranscribeOutputControlSchema,
   TranscribeStreamConfigSchema,
@@ -66,12 +73,15 @@ import {
 } from "../utils/validation.js";
 import { fileModeStreamOptions } from "../../voice/transcribe.js";
 import { TranscriptionSession } from "../../voice/session/transcriptionSession.js";
+import { resolvePreferences } from "../utils/sttPreferences.js";
 import { FrameQueue, totalQueuedFrameBytes } from "./frameQueue.js";
 import {
   resolveRealtimeProfiles,
   serveRealtimeTranscription,
 } from "./realtimeTranscription.js";
 
+/** A stream that took audio this recently counts as someone speaking. */
+const ACTIVE_STREAM_MS = 30_000;
 const DEFAULT_PATH = "/v1/audio/transcriptions/stream";
 const DEFAULT_REALTIME_PATH = "/v1/realtime";
 /** Audio waiting for the engine beyond this (about 8.5 min at 16 kHz) closes the socket. */
@@ -236,7 +246,11 @@ export async function attachTranscribeWebSocket(
   server: HttpServer,
   neurolink: NeuroLink,
   options: ServerTranscribeWebSocketOptions = {},
-): Promise<{ close: () => void }> {
+): Promise<{
+  close: () => void;
+  /** Sockets open right now, by kind: live transcription streams, caption listeners, realtime sessions. */
+  openSockets: () => ServerTranscribeOpenSockets;
+}> {
   // Loaded on use so `ws` stays off the package's static import graph.
   const { WebSocketServer, WebSocket } = await import("ws");
   const path = options.path ?? DEFAULT_PATH;
@@ -341,6 +355,9 @@ export async function attachTranscribeWebSocket(
     );
   };
 
+  /** Who each admitted upgrade belongs to, when `authorizeUpgrade` named them. */
+  const upgradeIdentity = new WeakMap<IncomingMessage, ServerUpgradeIdentity>();
+
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const requested = pathOf(req);
     if (
@@ -354,21 +371,69 @@ export async function attachTranscribeWebSocket(
       refuseUpgrade(socket, 403, "Forbidden");
       return;
     }
+    // With no key configured the stream is open, unless an `authorizeUpgrade`
+    // gate is given (the dashboard's sessions and app tokens): then it decides.
     if (
-      !isAuthorized(req, tokens, {
+      (tokens.length > 0 || !options.authorizeUpgrade) &&
+      isAuthorized(req, tokens, {
         allowQueryToken,
         allowOpenAISubprotocolKey: requested === realtimePath,
       })
     ) {
+      admitUpgrade(req, socket, head);
+      return;
+    }
+    const refuseUnauthorized = (): void => {
       if (tokens.length > 0 && !allowQueryToken && carriesQueryToken(req)) {
         logger.warn(
           "[TranscribeWebSocket] refused an upgrade that carried the key in ?token= (allowQueryToken is off)",
         );
       }
       refuseUpgrade(socket, 401, "Unauthorized");
+    };
+    if (!options.authorizeUpgrade) {
+      refuseUnauthorized();
       return;
     }
-    const peer = canonicalAddress(req.socket.remoteAddress ?? "") ?? "unknown";
+    options.authorizeUpgrade(req.headers).then(
+      (admitted) => {
+        if (socket.destroyed) {
+          return;
+        }
+        if (admitted) {
+          if (typeof admitted === "object") {
+            upgradeIdentity.set(req, admitted);
+          }
+          admitUpgrade(req, socket, head);
+        } else {
+          refuseUnauthorized();
+        }
+      },
+      () => {
+        if (!socket.destroyed) {
+          refuseUnauthorized();
+        }
+      },
+    );
+  };
+
+  const admitUpgrade = (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): void => {
+    const forwardedFor = req.headers["x-forwarded-for"];
+    const peer =
+      resolveClientAddress({
+        remoteAddress: req.socket.remoteAddress,
+        forwardedFor: Array.isArray(forwardedFor)
+          ? forwardedFor.join(",")
+          : forwardedFor,
+        trustProxy: options.trustProxy === true,
+        trustedProxies: options.trustedProxies ?? [],
+      }) ??
+      canonicalAddress(req.socket.remoteAddress ?? "") ??
+      "unknown";
     const fromPeer = perAddress.get(peer) ?? 0;
     if (openConnections >= maxConnections || fromPeer >= maxPerAddress) {
       logger.warn("[TranscribeWebSocket] refused an upgrade: connection cap", {
@@ -478,9 +543,27 @@ export async function attachTranscribeWebSocket(
     client.on("error", leave);
   };
 
+  // Open sockets by kind, so an operator (or a deploy) can tell whether
+  // anyone is mid-dictation or mid-meeting before restarting the server.
+  const open = { streams: 0, listeners: 0, realtime: 0 };
+  // Apps keep a stream connected between dictations to start faster, so an
+  // open stream is not a person speaking. A stream that took audio in the
+  // last ACTIVE_STREAM_MS is: that is what a deploy waits for.
+  const lastAudioAt = new Map<object, number>();
   wss.on(
     "connection",
     (client: InstanceType<typeof WebSocket>, req: IncomingMessage) => {
+      const kind: "streams" | "listeners" | "realtime" =
+        subscribePath && pathOf(req) === subscribePath
+          ? "listeners"
+          : realtimePath && pathOf(req) === realtimePath
+            ? "realtime"
+            : "streams";
+      open[kind] += 1;
+      client.once("close", () => {
+        open[kind] = Math.max(0, open[kind] - 1);
+        lastAudioAt.delete(client);
+      });
       if (subscribePath && pathOf(req) === subscribePath) {
         onListener(client, req);
         return;
@@ -552,11 +635,22 @@ export async function attachTranscribeWebSocket(
         return true;
       };
 
+      const identity = upgradeIdentity.get(req);
       const events = (
         config: Omit<TranscribeStreamOptions, "audio">,
       ): AsyncIterable<TranscribeStreamEvent> => {
         const options: TranscribeStreamOptions = {
           ...config,
+          ...(identity
+            ? {
+                telemetryAttributes: {
+                  "enduser.id": identity.id,
+                  ...(identity.email
+                    ? { "enduser.email": identity.email }
+                    : {}),
+                },
+              }
+            : {}),
           audio: queue,
           output: {
             ...config.output,
@@ -618,9 +712,53 @@ export async function attachTranscribeWebSocket(
         };
       };
 
-      const run = async (config: Omit<TranscribeStreamOptions, "audio">) => {
+      const run = async (
+        config: Omit<TranscribeStreamOptions, "audio">,
+        preferenceRequest: ServerSTTPreferenceRequest,
+      ) => {
         try {
-          for await (const event of events(config)) {
+          const hook = options.languagePreferences;
+          const decision = hook
+            ? await resolvePreferences(hook, preferenceRequest)
+            : undefined;
+          const tuned: Omit<TranscribeStreamOptions, "audio"> = decision
+            ? {
+                ...config,
+                languagePreferences: decision.preferences,
+                ...(decision.shadow
+                  ? { languagePreferencesShadow: true }
+                  : {
+                      // Applied preferences: the stream's own language
+                      // settles unsure utterances, and a call's (never a
+                      // dictation's) earlier ones are read again.
+                      streaming: {
+                        ...config.streaming,
+                        languageHistory: true,
+                        ...(preferenceRequest.dictation
+                          ? {}
+                          : { reviseLanguages: true }),
+                      },
+                    }),
+              }
+            : config;
+          for await (const event of events(tuned)) {
+            if (event.type === "final" && hook?.observe) {
+              try {
+                hook.observe(preferenceRequest, {
+                  text: event.text,
+                  seconds: event.seconds,
+                  ...(event.language ? { language: event.language } : {}),
+                  ...(event.languageDetected !== undefined
+                    ? { languageDetected: event.languageDetected }
+                    : {}),
+                  ...(event.speechSeconds !== undefined
+                    ? { speechSeconds: event.speechSeconds }
+                    : {}),
+                });
+              } catch {
+                // Learning never affects the stream.
+              }
+            }
             if (!send(event)) {
               break; // The client is gone; stop pulling.
             }
@@ -682,7 +820,23 @@ export async function attachTranscribeWebSocket(
               return;
             }
             started = true;
-            const { mode, ...rest } = config.data;
+            const { mode, channel, languages, ...rest } = config.data;
+            // Whose voice this is: the client says so, or (older clients) a
+            // dictation is recognised by its config: no `mode`, and the
+            // writing pass on "auto", which calls never ask for.
+            const dictation =
+              channel === "dictation" ||
+              (channel === undefined &&
+                mode === undefined &&
+                rest.correction?.rewrite === "auto");
+            const ownVoice = dictation || channel === "you";
+            const preferenceRequest: ServerSTTPreferenceRequest = {
+              ...(identity ? { userId: identity.id } : {}),
+              kind: "stream",
+              ownVoice,
+              dictation,
+              ...(languages?.length ? { languages } : {}),
+            };
             fileMode = mode === "file";
             // File mode buffers a whole recording (up to 512 MiB) for a
             // caller; on a listener the network can reach, only a caller the
@@ -690,6 +844,7 @@ export async function attachTranscribeWebSocket(
             if (
               fileMode &&
               tokens.length === 0 &&
+              !options.authorizeUpgrade &&
               options.allowUnauthenticatedFileMode !== true &&
               !serverIsLoopback()
             ) {
@@ -704,7 +859,10 @@ export async function attachTranscribeWebSocket(
             }
             liveLanguages = rest.output?.languages ?? [];
             record("config.json", JSON.stringify(config.data, null, 1), false);
-            void run(fileMode ? fileModeStreamOptions(rest) : rest);
+            void run(
+              fileMode ? fileModeStreamOptions(rest) : rest,
+              preferenceRequest,
+            );
             return;
           }
           if (isBinary) {
@@ -722,6 +880,7 @@ export async function attachTranscribeWebSocket(
               return;
             }
             record("audio.pcm", frame);
+            lastAudioAt.set(client, Date.now());
             queue.push(frame);
             if (
               queue.queuedBytes >
@@ -756,6 +915,16 @@ export async function attachTranscribeWebSocket(
   );
 
   return {
+    openSockets: () => {
+      const since = Date.now() - ACTIVE_STREAM_MS;
+      let activeStreams = 0;
+      for (const at of lastAudioAt.values()) {
+        if (at >= since) {
+          activeStreams += 1;
+        }
+      }
+      return { ...open, activeStreams };
+    },
     close: () => {
       server.off("upgrade", onUpgrade);
       for (const client of wss.clients) {

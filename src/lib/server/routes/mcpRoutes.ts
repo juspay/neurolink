@@ -6,6 +6,7 @@
 import { SpanStatusCode } from "@opentelemetry/api";
 import { z } from "zod";
 import type {
+  MCPServerInfo,
   MCPServerStatusResponse,
   RouteGroup,
   ServerContext,
@@ -14,9 +15,18 @@ import type {
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
 import { shapeRouteError } from "../utils/clientError.js";
-import { refuseUnauthenticatedExecution } from "./toolRoutes.js";
+import {
+  checkDashboardMcpManagement,
+  checkDashboardMcpPolicy,
+} from "../dashboard/mcpPolicy.js";
+import { checkUserBaseUrl } from "../dashboard/urlSafety.js";
+import {
+  refuseToolExecutionForNonOperator,
+  refuseUnauthenticatedExecution,
+} from "./toolRoutes.js";
 import {
   createErrorResponse,
+  MCPServerRegisterSchema,
   ServerNameParamSchema,
   ToolArgumentsSchema,
   validateParams,
@@ -196,6 +206,119 @@ async function handleGetServer(ctx: ServerContext) {
       requestId: ctx.requestId,
     },
   };
+}
+
+/**
+ * Handler: Register an MCP server. A dashboard person who is not an operator
+ * never gets here (`checkDashboardMcpManagement`); `checkDashboardMcpPolicy`
+ * decides who may add a stdio server. A remote server's URL named by a person
+ * (so an operator) must still be a well-formed http(s) or ws(s) URL; an
+ * operator may name an address on the server's own network.
+ */
+async function handleRegisterServer(ctx: ServerContext) {
+  const bodyValidation = validateRequest(
+    MCPServerRegisterSchema,
+    ctx.body ?? {},
+    ctx.requestId,
+  );
+  if (!bodyValidation.success) {
+    return bodyValidation.error;
+  }
+  const body = bodyValidation.data;
+
+  const policy = checkDashboardMcpPolicy(ctx.user, body);
+  if (!policy.allowed) {
+    return createErrorResponse(
+      "DASHBOARD_FORBIDDEN",
+      policy.message,
+      undefined,
+      ctx.requestId,
+      403,
+    );
+  }
+
+  if (body.url && ctx.user && ctx.user.shared !== true) {
+    const check = await checkUserBaseUrl(
+      body.url.replace(/^ws(s?):/i, "http$1:"),
+      {
+        operator: ctx.user.operator === true,
+      },
+    );
+    if (!check.ok) {
+      return createErrorResponse(
+        "DASHBOARD_ENDPOINT_REFUSED",
+        `The MCP server URL cannot be used: ${check.reason}.`,
+        undefined,
+        ctx.requestId,
+        400,
+      );
+    }
+  }
+
+  const manager = ctx.externalServerManager;
+  if (!manager) {
+    return createErrorResponse(
+      "MCP_UNAVAILABLE",
+      "External server manager not available",
+      undefined,
+      ctx.requestId,
+    );
+  }
+  if (manager.listServers().some((server) => server.name === body.name)) {
+    return createErrorResponse(
+      "SERVER_EXISTS",
+      `MCP server '${body.name}' is already registered`,
+      undefined,
+      ctx.requestId,
+      409,
+    );
+  }
+
+  const serverInfo: MCPServerInfo = {
+    id: body.name,
+    name: body.name,
+    description: body.description ?? "",
+    transport: body.transport,
+    status: "disconnected",
+    tools: [],
+    ...(body.command ? { command: body.command } : {}),
+    ...(body.args ? { args: body.args } : {}),
+    ...(body.env ? { env: body.env } : {}),
+    ...(body.url ? { url: body.url } : {}),
+    ...(body.headers ? { headers: body.headers } : {}),
+    ...(body.timeout ? { timeout: body.timeout } : {}),
+  };
+
+  try {
+    const result = await manager.addServer(body.name, serverInfo);
+    if (!result.success) {
+      return createErrorResponse(
+        "REGISTER_FAILED",
+        result.error || "Failed to register server",
+        undefined,
+        ctx.requestId,
+        502,
+      );
+    }
+    const status = manager
+      .getServerStatuses()
+      .find((entry) => entry.serverId === body.name);
+    return {
+      success: true,
+      server: {
+        serverId: body.name,
+        name: body.name,
+        status: status?.status || "connecting",
+        toolCount: status?.toolCount || 0,
+      },
+      metadata: {
+        timestamp: new Date().toISOString(),
+        requestId: ctx.requestId,
+      },
+    };
+  } catch (error) {
+    return mcpFailure("REGISTER_FAILED", ctx, error);
+  }
 }
 
 /**
@@ -493,6 +616,27 @@ export function createMCPRoutes(
     ) => Promise<T | ReturnType<typeof createErrorResponse>>) =>
     async (ctx) =>
       refuseUnauthenticatedExecution(ctx, options) ?? (await handler(ctx));
+  // Adding, removing or reconnecting a server changes what every caller's
+  // chats can reach: a dashboard person who is not an operator is refused.
+  const managed =
+    <T>(
+      handler: (ctx: ServerContext) => Promise<T>,
+    ): ((
+      ctx: ServerContext,
+    ) => Promise<T | ReturnType<typeof createErrorResponse>>) =>
+    async (ctx) => {
+      const decision = checkDashboardMcpManagement(ctx);
+      if (!decision.allowed) {
+        return createErrorResponse(
+          "DASHBOARD_FORBIDDEN",
+          decision.message,
+          undefined,
+          ctx.requestId,
+          403,
+        );
+      }
+      return handler(ctx);
+    };
   return {
     prefix: `${basePath}/mcp`,
     routes: [
@@ -505,6 +649,18 @@ export function createMCPRoutes(
           handleListServers,
         ),
         description: "List all MCP servers",
+        tags: ["mcp"],
+      },
+      {
+        method: "POST",
+        path: `${basePath}/mcp/servers`,
+        handler: tracedMcpHandler(
+          "http.mcp.registerServer",
+          `${basePath}/mcp/servers`,
+          guarded(managed(handleRegisterServer)),
+        ),
+        description:
+          "Register an MCP server (a dashboard person must be an operator; stdio needs an operator or a shared key with NEUROLINK_SERVER_ALLOW_STDIO_MCP=1)",
         tags: ["mcp"],
       },
       {
@@ -524,7 +680,7 @@ export function createMCPRoutes(
         handler: tracedMcpHandler(
           "http.mcp.reconnectServer",
           `${basePath}/mcp/servers/:name/reconnect`,
-          guarded(handleReconnectServer),
+          guarded(managed(handleReconnectServer)),
         ),
         description: "Reconnect to an MCP server",
         tags: ["mcp"],
@@ -535,7 +691,7 @@ export function createMCPRoutes(
         handler: tracedMcpHandler(
           "http.mcp.removeServer",
           `${basePath}/mcp/servers/:name`,
-          guarded(handleRemoveServer),
+          guarded(managed(handleRemoveServer)),
         ),
         description: "Remove an MCP server",
         tags: ["mcp"],
@@ -557,7 +713,11 @@ export function createMCPRoutes(
         handler: tracedMcpHandler(
           "http.mcp.executeTool",
           `${basePath}/mcp/servers/:name/tools/:toolName/execute`,
-          guarded(handleExecuteTool),
+          guarded(
+            async (ctx: ServerContext) =>
+              refuseToolExecutionForNonOperator(ctx) ??
+              (await handleExecuteTool(ctx)),
+          ),
         ),
         description: "Execute a tool from a specific MCP server",
         tags: ["mcp", "tools"],

@@ -116,12 +116,18 @@ Add punctuation and capitalization in the rewrite. Default true.
 
 ### cleanup?
 
-> `optional` **cleanup?**: `"verbatim"` \| `"clean"`
+> `optional` **cleanup?**: `"verbatim"` \| `"clean"` \| `"meeting"`
 
 `"verbatim"` (the default) keeps every word, fillers and stutters
 included. `"clean"` lets the rewrite remove fillers ("um", "like" as a
 filler) and stutters ("they they they"), never content, and allows the
-rewrite to drop up to half the words to do so.
+rewrite to drop up to half the words to do so. `"meeting"` is for a
+finished meeting recording: every word is kept and only what the
+recognizer misheard is fixed (names of people, products and teams from
+the dictionary, words that make no sense as heard), each line in the
+script it was written in. On a recording it runs as one batched pass
+over the transcript's lines even when `rewrite` is `false`; a live
+stream never runs it (it applies only to a rewrite the stream asked for).
 
 ---
 
@@ -141,7 +147,7 @@ gets both readings without naming a provider twice.
 
 > `optional` **context?**: `string`
 
-One sentence about who is talking and about what; sent to the engines and the guard.
+One sentence about who is talking and about what; sent to the engines, the guard and the rewrite.
 
 ---
 
@@ -162,3 +168,14 @@ context, so names, spellings and script stay consistent across a
 conversation. Streaming and `chunking: "utterances"` only. Default 0
 (off): a rewrite may copy context into its answer, which the added-words
 guard rejects, so it is opt-in until measured.
+
+---
+
+### format?
+
+> `optional` **format?**: [`STTFormatOptions`](STTFormatOptions.md)
+
+Dictation formatting for the app the text is typed into: spoken
+commands ("new line", "bullet point", "dot slash") become formatting,
+enumerated points become a list, and the text takes the target's style.
+Results carry `formatted` (see `STTFormattedText`).

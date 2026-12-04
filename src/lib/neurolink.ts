@@ -261,6 +261,7 @@ import {
   listConfiguredSTTProviders,
   resolveCallSTTEndpoints,
   resolveDefaultSTTProvider,
+  resolveSTTEndpoints,
   resolveSTTProviderName,
 } from "./factories/sttDescriptors.js";
 import {
@@ -1098,6 +1099,74 @@ function drainInContext<T>(
 /** Monotonic source for {@link NeuroLink.logInstanceId}. Process-local by design. */
 let neuroLinkInstanceCounter = 0;
 
+/**
+ * `NEUROLINK_STT_FALLBACK_PROVIDER` names the engine a transcription that
+ * asks for no fallback hands over to (when the primary is unsure or comes
+ * back empty, the transcriber's defaults). A request's own `fallback` always
+ * wins; a name that is neither a shipped provider nor a named endpoint, or
+ * the request's own primary, is ignored.
+ */
+function serverFallbackEngine(
+  options: Pick<TranscribeOptions, "provider">,
+): string | undefined {
+  const raw = process.env.NEUROLINK_STT_FALLBACK_PROVIDER?.trim();
+  if (!raw || raw.toLowerCase() === "none") {
+    return undefined;
+  }
+  const name =
+    resolveSTTProviderName(raw) ??
+    (Object.hasOwn(resolveSTTEndpoints(), raw.toLowerCase())
+      ? raw.toLowerCase()
+      : undefined);
+  if (!name) {
+    return undefined;
+  }
+  const primary = options.provider?.trim();
+  return primary &&
+    (resolveSTTProviderName(primary) ?? primary.toLowerCase()) === name
+    ? undefined
+    : name;
+}
+
+/**
+ * The server-wide STT policy, read from the environment on every call, so a
+ * change to it applies from the next call:
+ *
+ * - `NEUROLINK_STT_REWRITE_PROVIDER=none` turns every writing pass of the
+ *   correction layer off, whatever the request asks for: no LLM rewrite and
+ *   no meaning-based formatting (`format.smart`). Spoken commands, target
+ *   rules, the dictionary and the decision model's guard still run.
+ * - `NEUROLINK_STT_FALLBACK_PROVIDER` fills `fallback` when the request
+ *   names none (see `serverFallbackEngine`).
+ */
+function withServerRewritePolicy<
+  T extends Pick<TranscribeOptions, "correction" | "fallback" | "provider">,
+>(options: T): T {
+  const fallback = options.fallback ? undefined : serverFallbackEngine(options);
+  const withFallback: T = fallback
+    ? { ...options, fallback: { provider: fallback } }
+    : options;
+  if (
+    process.env.NEUROLINK_STT_REWRITE_PROVIDER?.trim().toLowerCase() !== "none"
+  ) {
+    return withFallback;
+  }
+  const correction = withFallback.correction;
+  if (!correction) {
+    return withFallback;
+  }
+  return {
+    ...withFallback,
+    correction: {
+      ...correction,
+      rewrite: false,
+      ...(correction.format
+        ? { format: { ...correction.format, smart: false } }
+        : {}),
+    },
+  };
+}
+
 export class NeuroLink {
   /** @internal Brand for cross-module identification — see {@link isNeuroLink}. */
   readonly [NEUROLINK_BRAND] = true as const;
@@ -1537,6 +1606,45 @@ export class NeuroLink {
       traceId: crypto.randomUUID().replace(/-/g, ""),
       parentSpanId: crypto.randomUUID().replace(/-/g, "").substring(0, 16),
     };
+  }
+
+  /**
+   * `createMetricsTraceContext()` plus the call's end user (`context.userId`),
+   * so the span listeners can attribute a span whose emit did not carry the
+   * id — a native provider's own `generation:end`, say — to the person.
+   */
+  private createMetricsTraceContextFor(options: unknown): MetricsTraceContext {
+    const userId = this.endUserIdOf(options);
+    return {
+      ...this.createMetricsTraceContext(),
+      ...(userId !== undefined ? { userId } : {}),
+    };
+  }
+
+  /** `options.context.userId` when the call named an end user, else undefined. */
+  private endUserIdOf(options: unknown): string | undefined {
+    if (typeof options !== "object" || options === null) {
+      return undefined;
+    }
+    const callContext = (options as { context?: unknown }).context;
+    if (typeof callContext !== "object" || callContext === null) {
+      return undefined;
+    }
+    const userId = (callContext as { userId?: unknown }).userId;
+    return typeof userId === "string" && userId.length > 0 ? userId : undefined;
+  }
+
+  /**
+   * The end user a span is recorded for: the emit's own `userId`, else the
+   * one the surrounding call registered on the metrics trace context.
+   */
+  private endUserIdOfEmit(
+    data: Record<string, unknown>,
+    traceCtx: MetricsTraceContext | null,
+  ): string | undefined {
+    return typeof data.userId === "string" && data.userId.length > 0
+      ? data.userId
+      : traceCtx?.userId;
   }
 
   private enforceSessionBudget(maxBudgetUsd?: number): void {
@@ -4979,6 +5087,12 @@ Current user's request: ${currentInput}`;
         if (data.retryCount !== undefined) {
           span.attributes["gen_ai.retry_count"] = data.retryCount as number;
         }
+        // The end user, when known, so a reader of `getTraces()` can
+        // attribute the generation to a person.
+        const endUserId = this.endUserIdOfEmit(data, traceCtx);
+        if (endUserId !== undefined) {
+          span.attributes[ATTR.USER_ID] = endUserId;
+        }
 
         if (usage) {
           span = SpanSerializer.enrichWithTokenUsage(span, {
@@ -5060,6 +5174,12 @@ Current user's request: ${currentInput}`;
       span.durationMs = durationMs;
       span.attributes["stream.chunk_count"] = chunkCount;
       span.attributes["stream.content_length"] = totalLength;
+      // The end user, so a reader of `getTraces()` can attribute the
+      // streamed generation to a person.
+      const endUserId = this.endUserIdOfEmit(data, traceCtx);
+      if (endUserId !== undefined) {
+        span.attributes[ATTR.USER_ID] = endUserId;
+      }
 
       const streamFinishReason =
         (metadata?.finishReason as string | undefined) ??
@@ -5199,6 +5319,10 @@ Current user's request: ${currentInput}`;
       span = SpanSerializer.endSpan(span, SpanStatus.ERROR);
       span.durationMs = durationMs;
       span.statusMessage = `${errorName}: ${errorMessage}`;
+      const endUserId = this.endUserIdOfEmit(data, traceCtx);
+      if (endUserId !== undefined) {
+        span.attributes[ATTR.USER_ID] = endUserId;
+      }
       span.attributes["stream.chunk_count"] = chunkCount;
 
       const isAbort =
@@ -5778,7 +5902,7 @@ Current user's request: ${currentInput}`;
     generateSpan: ReturnType<typeof tracers.sdk.startSpan>,
   ): Promise<GenerateResult> {
     return metricsTraceContextStorage.run(
-      this.createMetricsTraceContext(),
+      this.createMetricsTraceContextFor(optionsOrPrompt),
       () => this.executeGenerateRequest(optionsOrPrompt, generateSpan),
     );
   }
@@ -6969,6 +7093,7 @@ Current user's request: ${currentInput}`;
     if (!nativeAlreadyEmitted) {
       this.emitter.emit("generation:end", {
         provider: textResult.provider,
+        userId: this.endUserIdOf(options),
         responseTime: Date.now() - startTime,
         toolsUsed: textResult.toolsUsed,
         timestamp: Date.now(),
@@ -7177,6 +7302,7 @@ Current user's request: ${currentInput}`;
       this.emitter.emit("generation:end", {
         provider: errProvider,
         model: errModel,
+        userId: this.endUserIdOf(optionsOrPrompt),
         responseTime: 0,
         error: error instanceof Error ? error.message : String(error),
         success: false,
@@ -10797,8 +10923,9 @@ Current user's request: ${currentInput}`;
       options,
       "stream",
       (opts) =>
-        metricsTraceContextStorage.run(this.createMetricsTraceContext(), () =>
-          this.executeStreamRequest({ ...(opts as StreamOptions) }),
+        metricsTraceContextStorage.run(
+          this.createMetricsTraceContextFor(opts),
+          () => this.executeStreamRequest({ ...(opts as StreamOptions) }),
         ),
     );
 
@@ -10900,7 +11027,7 @@ Current user's request: ${currentInput}`;
             next.provider ?? attemptedRequestedProvider;
           attemptedRequestedModel = next.model ?? attemptedRequestedModel;
           currentResult = await metricsTraceContextStorage.run(
-            self.createMetricsTraceContext(),
+            self.createMetricsTraceContextFor(retriedOptions),
             () => self.executeStreamRequest({ ...retriedOptions }),
           );
         }
@@ -12535,6 +12662,7 @@ Current user's request: ${currentInput}`;
       this.emitter.emit("stream:complete", {
         type: "stream:complete",
         content: accumulatedContent,
+        userId: this.endUserIdOf(enhancedOptions),
         provider: metadata.fallbackProvider ?? providerName,
         model:
           metadata.fallbackModel ??
@@ -12574,6 +12702,7 @@ Current user's request: ${currentInput}`;
       this.emitter.emit("stream:error", {
         type: "stream:error",
         content: error instanceof Error ? error.message : String(error),
+        userId: this.endUserIdOf(enhancedOptions),
         provider: providerName,
         model: enhancedOptions.model,
         metadata: {
@@ -12652,6 +12781,7 @@ Current user's request: ${currentInput}`;
         this.emitter.emit("generation:end", {
           provider: finalProvider,
           model: finalModel,
+          userId: this.endUserIdOf(enhancedOptions),
           responseTime: Date.now() - streamStartTime,
           toolsUsed: currentToolCalls().map((t) => t.toolName),
           timestamp: Date.now(),
@@ -14387,6 +14517,7 @@ Current user's request: ${currentInput}`;
         },
         provider: options.provider || "unknown",
         model: options.model || "unknown",
+        userId: this.endUserIdOf(options),
       });
     } catch {
       /* non-blocking */
@@ -14495,6 +14626,7 @@ Current user's request: ${currentInput}`;
             self.emitter.emit("generation:end", {
               provider: providerName,
               model: fallbackModel,
+              userId: self.endUserIdOf(options),
               responseTime: fallbackDuration,
               timestamp: Date.now(),
               result: {
@@ -20927,6 +21059,13 @@ Current user's request: ${currentInput}`;
           "decision.host_question_count": hostQuestionCount,
         }
       : {};
+    // The end user on the in-process span, so a reader of `getTraces()` can
+    // show a person their own decisions. The OTEL span gets the same id through the Langfuse context.
+    const userSpanAttributes =
+      typeof options.context?.userId === "string" &&
+      options.context.userId.length > 0
+        ? { [ATTR.USER_ID]: options.context.userId }
+        : {};
 
     // Observability parity with generate()/stream(): an OTEL span for the
     // trace view, a serialized span for the in-process metrics aggregator,
@@ -20982,6 +21121,7 @@ Current user's request: ${currentInput}`;
             "decision.images.count": options.images?.length ?? 0,
             "decision.audio.count": options.audio === undefined ? 0 : 1,
             ...siteSpanAttributes,
+            ...userSpanAttributes,
           },
           parentSpanId,
           traceId,
@@ -21165,7 +21305,7 @@ Current user's request: ${currentInput}`;
       import("./voice/transcribe.js"),
     ]);
     try {
-      return await runTranscribe(options, deps);
+      return await runTranscribe(withServerRewritePolicy(options), deps);
     } finally {
       await deps.release?.();
     }
@@ -21194,7 +21334,7 @@ Current user's request: ${currentInput}`;
       import("./voice/transcribeStream.js"),
     ]);
     try {
-      yield* runTranscribeStream(options, deps);
+      yield* runTranscribeStream(withServerRewritePolicy(options), deps);
     } finally {
       await deps.release?.();
     }

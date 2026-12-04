@@ -30,6 +30,7 @@ import {
   getRuntimeContextWindow,
   getRuntimeOutputCeiling,
   registerRuntimeContextWindow,
+  runtimeLimitScopeFor,
 } from "../constants/contextWindows.js";
 import { guardOpenAICompatConversation } from "../context/openaiCompatLoopGuard.js";
 import {
@@ -512,7 +513,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     messages: ReadonlyArray<OpenAICompatChatMessage>,
     tools: OpenAICompatChatTool[] | undefined,
   ): number | undefined {
-    const ceiling = getRuntimeOutputCeiling(this.providerName, modelId);
+    const limitScope = runtimeLimitScopeFor(this.config.baseURL);
+    const ceiling = getRuntimeOutputCeiling(
+      this.providerName,
+      modelId,
+      limitScope,
+    );
     let effective = requested;
     if (
       ceiling !== undefined &&
@@ -525,7 +531,11 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       }
       effective = ceiling;
     }
-    const window = getRuntimeContextWindow(this.providerName, modelId);
+    const window = getRuntimeContextWindow(
+      this.providerName,
+      modelId,
+      limitScope,
+    );
     if (window !== undefined) {
       const estimatedInput = estimateWireTokens(
         messages,
@@ -594,10 +604,13 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     if (!details || details.budgetTokens <= 0) {
       return undefined;
     }
+    // Scoped to this endpoint unless it is the operator's: a window a user's
+    // own endpoint reports never limits calls to anyone else's.
     registerRuntimeContextWindow(
       this.providerName,
       body.model,
       details.budgetTokens,
+      runtimeLimitScopeFor(this.config.baseURL),
     );
     const budgetFields = getOutputBudgetFields("openai-chat");
     const fields: Record<string, unknown> = body;

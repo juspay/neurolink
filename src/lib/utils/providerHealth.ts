@@ -1509,6 +1509,21 @@ export class ProviderHealthChecker {
    * Ollama revision/generation changes invalidate cached status; reading the
    * snapshot may apply timed expiry but never records a probe outcome.
    */
+  /**
+   * The cached health of a provider, if a check ran within the default cache
+   * window; never probes. For callers that must answer quickly and on every
+   * request (the dashboard catalog) and can show "unknown" instead of waiting.
+   */
+  static peekCachedHealth(
+    providerName: AIProviderName,
+  ): ProviderHealthStatusOptions | null {
+    const cached = this.healthCache.get(providerName);
+    if (!cached || Date.now() - cached.timestamp > this.DEFAULT_CACHE_AGE) {
+      return null;
+    }
+    return cached.status;
+  }
+
   private static getCachedHealth(
     providerName: AIProviderName,
     maxAge: number,

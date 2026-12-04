@@ -8,8 +8,6 @@
 
 > **ServerTranscribeWebSocketOptions** = `object`
 
-Options for `attachTranscribeWebSocket()`.
-
 ## Properties
 
 ### path?
@@ -59,6 +57,44 @@ handshake, so it costs no transcription engine.
 > `optional` **maxConnectionsPerAddress?**: `number`
 
 Most sockets open at once from one remote address (default 16); the next is answered 503.
+
+---
+
+### trustProxy?
+
+> `optional` **trustProxy?**: `boolean`
+
+Count `maxConnectionsPerAddress` by the client a trusted reverse proxy names in
+`X-Forwarded-For`, as the HTTP rate limiter does (default: the TCP peer). Behind a
+tunnel every socket otherwise shares the tunnel's address and one cap.
+
+---
+
+### trustedProxies?
+
+> `optional` **trustedProxies?**: readonly `string`[]
+
+Proxies whose `X-Forwarded-For` hops are skipped from the right; used with `trustProxy`.
+
+---
+
+### authorizeUpgrade?
+
+> `optional` **authorizeUpgrade?**: (`headers`) => `Promise`\<`boolean` \| [`ServerUpgradeIdentity`](ServerUpgradeIdentity.md)\>
+
+Admit an upgrade that carries no valid `authToken` when this resolves `true` (the
+dashboard's session cookie). Consulted only after the token check fails; a rejection
+or `false` refuses the upgrade with 401.
+
+#### Parameters
+
+##### headers
+
+`Record`\<`string`, `string` \| `string`[] \| `undefined`\>
+
+#### Returns
+
+`Promise`\<`boolean` \| [`ServerUpgradeIdentity`](ServerUpgradeIdentity.md)\>
 
 ---
 
@@ -157,3 +193,11 @@ turns it off.
 Profiles a realtime client selects with its `model` name. Merged over
 `NEUROLINK_STT_REALTIME_PROFILES` (a JSON object of the same shape);
 these win on a name in both.
+
+---
+
+### languagePreferences?
+
+> `optional` **languagePreferences?**: [`ServerSTTLanguagePreferences`](ServerSTTLanguagePreferences.md)
+
+Per-user language preferences for streams; see `ServerSTTLanguagePreferences`.

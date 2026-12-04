@@ -205,4 +205,5 @@ export const tracers = {
   autoresearch: scrubbedTracer("autoresearch"),
   auth: scrubbedTracer("auth"),
   workflow: scrubbedTracer("workflow"),
+  stt: scrubbedTracer("stt"),
 } as const;

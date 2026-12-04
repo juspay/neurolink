@@ -1,0 +1,9 @@
+[**NeuroLink API Reference**](../README.md)
+
+---
+
+[NeuroLink API Reference](../README.md) / DashboardApiErrorCode
+
+# Type Alias: DashboardApiErrorCode
+
+> **DashboardApiErrorCode** = `"DASHBOARD_UNAUTHENTICATED"` \| `"DASHBOARD_FORBIDDEN"` \| `"DASHBOARD_NOT_ALLOWLISTED"` \| `"DASHBOARD_BUDGET_EXCEEDED"` \| `"DASHBOARD_VALIDATION"` \| `"DASHBOARD_NOT_FOUND"` \| `"DASHBOARD_PROVIDER_UNAVAILABLE"` \| `"DASHBOARD_ENDPOINT_REFUSED"` \| `"DASHBOARD_CSRF"` \| `"DASHBOARD_USER_DISABLED"`

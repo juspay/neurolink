@@ -54,6 +54,18 @@ See `STTEndpointConfig.lidModel`. Env: `OPENAI_STT_LID_MODEL`.
 
 See `STTEndpointConfig.vocabularyPrompt`. Env: `OPENAI_STT_VOCABULARY_PROMPT`.
 
+#### languagePreferences?
+
+> `optional` **languagePreferences?**: `boolean`
+
+See `STTEndpointConfig.languagePreferences`.
+
+#### maxConcurrent?
+
+> `optional` **maxConcurrent?**: `number`
+
+See `STTEndpointConfig.maxConcurrent`; set from `NEUROLINK_STT_ENDPOINTS` only.
+
 ---
 
 ### endpoints?

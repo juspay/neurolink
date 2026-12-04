@@ -75,3 +75,19 @@ Corrected utterances before this one, oldest first: read-only context for the re
 #### Returns
 
 `void`
+
+---
+
+### formatState?
+
+> `optional` **formatState?**: [`STTFormatStreamState`](STTFormatStreamState.md)
+
+Streaming with `options.format`: whether anything was typed before this utterance. Omitted: this is the first text.
+
+---
+
+### formatTurn?
+
+> `optional` **formatTurn?**: `Promise`\<`void`\>
+
+Resolves once every earlier utterance has been formatted, so `formatState` is read in order.

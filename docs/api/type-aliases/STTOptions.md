@@ -20,6 +20,16 @@ Enable STT processing
 
 ---
 
+### priority?
+
+> `optional` **priority?**: `"live"` \| `"batch"`
+
+`"live"`: a pass someone is waiting on (a caption, a dictation); an
+engine with a concurrency limit serves it before `"batch"` work (whole
+files), the default.
+
+---
+
 ### provider?
 
 > `optional` **provider?**: `string`
@@ -142,6 +152,37 @@ The language a previous utterance was confidently detected as. Engines
 that take a prior (the IndicConformer wrapper, through its
 `priorLanguageForm`) keep it unless the audio clearly says otherwise;
 every other engine ignores it. Only sent when no `language` is pinned.
+
+---
+
+### languagePreferences?
+
+> `optional` **languagePreferences?**: `Readonly`\<`Record`\<`string`, `number`\>\>
+
+The speaker's likely languages, code → weight in (0, 1] (`{ en: 1, hi: 1,
+kn: 0.8 }`). They raise a language's odds and never forbid one. Sent only
+to an endpoint that declares `languagePreferences`; every other engine
+ignores it. Ignored when `language` is pinned.
+
+---
+
+### languagePreferencesShadow?
+
+> `optional` **languagePreferencesShadow?**: `boolean`
+
+With `languagePreferences`: the engine works out and logs what the
+preferences would choose but answers as it would without them.
+
+---
+
+### languageHistory?
+
+> `optional` **languageHistory?**: `string`
+
+With `languagePreferences`: the language this stream's speaker has been
+confidently heard speaking lately. The engine uses it only to settle an
+utterance it is unsure about, and only when the language is among what
+it heard; a confident reading of another language still wins.
 
 ---
 

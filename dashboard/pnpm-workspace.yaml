@@ -1,0 +1,5 @@
+packages: []
+# The prerender step imports `cookie` from the build output; hoist SvelteKit's
+# copy so Node finds it here instead of in a parent directory's node_modules.
+publicHoistPattern:
+  - cookie

@@ -210,6 +210,7 @@ const sidebars: SidebarsConfig = {
       label: "Features",
       items: [
         "features/index",
+        "features/dashboard",
         {
           type: "category",
           label: "Input & Output",

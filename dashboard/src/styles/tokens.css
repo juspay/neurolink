@@ -1,0 +1,477 @@
+/* ==========================================================================
+   NeuroLink Dashboard — design tokens
+   --------------------------------------------------------------------------
+   The one file to restyle the app. Every colour, size, radius, shadow, motion
+   curve and z-index the UI uses is declared here as a CSS custom property, and
+   the component library (@juspay/svelte-ui-components) is bridged to the same
+   properties in section 10, so a change here propagates to its components too.
+
+   Rules of the file
+   - Components and routes consume `--nl-*` tokens only; no literal colours,
+     sizes or shadows outside this file.
+   - Section 2 is the light theme; section 3 redeclares only what changes in
+     dark. Switching is `data-theme="light|dark"` on <html> (set in app.html
+     before first paint and by the ThemeSwitcher afterwards).
+   - Density: `data-density="compact"` on <html> is Developer mode. It changes
+     the space unit and the text scale, nothing else needs to know.
+
+   Sections
+   1  Brand palette      6  Radii
+   2  Light theme        7  Elevation
+   3  Dark theme         8  Motion
+   4  Typography         9  Layers (z-index)
+   5  Space & layout    10  Component bridge
+   ========================================================================== */
+
+/* 1. Brand palette — raw values from the NeuroLink mark; referenced, never used directly in components. */
+:root {
+  --nl-brand-marine: #0190e0;
+  --nl-brand-marine-deep: #016fb9;
+  --nl-brand-graphite: #353531;
+  --nl-brand-orange: #ff9505;
+  --nl-brand-flame: #ec4e20;
+}
+
+/* 2. Light theme — semantic roles. */
+:root {
+  color-scheme: light;
+
+  /* Grounds */
+  --nl-bg: #f6f8fa;
+  --nl-surface: #ffffff;
+  --nl-surface-2: #f1f4f8;
+  --nl-surface-3: #e9eef3;
+  --nl-overlay: rgb(22 32 43 / 0.45);
+
+  /* Lines */
+  --nl-line: #e3e8ee;
+  --nl-line-strong: #cdd5de;
+
+  /* Ink */
+  --nl-ink: #16202b;
+  --nl-ink-2: #5d6b7a;
+  --nl-ink-3: #6b7a89;
+  --nl-ink-inverse: #ffffff;
+
+  /* Accent — the one brand colour in the UI */
+  --nl-accent: var(--nl-brand-marine-deep);
+  --nl-accent-hover: #015d9c;
+  --nl-accent-active: #014c80;
+  --nl-accent-ink: #ffffff;
+  --nl-accent-soft: #e8f3fc;
+  --nl-accent-soft-ink: #065f97;
+  --nl-accent-line: #cfe6f8;
+  --nl-focus-ring: var(--nl-brand-marine);
+
+  /* Status */
+  --nl-ok: #14866d;
+  --nl-ok-soft: #ddf3ec;
+  --nl-ok-ink: #0f6b57;
+  --nl-warn: #d97706;
+  --nl-warn-soft: #fff6e6;
+  --nl-warn-line: #fbd38d;
+  --nl-warn-ink: #8a4b06;
+  --nl-err: #d93d1a;
+  --nl-err-soft: #fde6df;
+  --nl-err-ink: #a32a0e;
+  --nl-live: var(--nl-brand-marine);
+  --nl-live-soft: #e8f3fc;
+  --nl-live-ink: #065f97;
+  --nl-neutral-soft: var(--nl-surface-2);
+  --nl-neutral-ink: var(--nl-ink-2);
+
+  /* Rail */
+  --nl-rail-bg: var(--nl-surface);
+  --nl-rail-line: var(--nl-line);
+  --nl-rail-ink: var(--nl-ink);
+  --nl-rail-ink-2: var(--nl-ink-2);
+  --nl-rail-active-bg: var(--nl-accent-soft);
+  --nl-rail-active-ink: var(--nl-accent-soft-ink);
+  --nl-rail-hover-bg: var(--nl-surface-2);
+
+  /* Data series (charts), ordered; grey last. */
+  --nl-series-1: var(--nl-brand-marine-deep);
+  --nl-series-2: #0e8f85;
+  --nl-series-3: #7a5af5;
+  --nl-series-4: #c2410c;
+  --nl-series-5: #a16207;
+  --nl-series-6: #6b7a89;
+}
+
+/* 3. Dark theme — only the roles that change. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --nl-bg: #0f151c;
+  --nl-surface: #161e27;
+  --nl-surface-2: #1c2632;
+  --nl-surface-3: #223040;
+  --nl-overlay: rgb(0 0 0 / 0.6);
+
+  --nl-line: #27333f;
+  --nl-line-strong: #36434f;
+
+  --nl-ink: #e8edf3;
+  --nl-ink-2: #9aa9b8;
+  --nl-ink-3: #8595a6;
+  --nl-ink-inverse: #0b1a26;
+
+  --nl-accent: #3fb0f0;
+  --nl-accent-hover: #5cc0f5;
+  --nl-accent-active: #2a9fe3;
+  --nl-accent-ink: #06192a;
+  --nl-accent-soft: #10304a;
+  --nl-accent-soft-ink: #8fd0fa;
+  --nl-accent-line: #1d4a6b;
+  --nl-focus-ring: #5cc0f5;
+
+  --nl-ok: #41d1a7;
+  --nl-ok-soft: #0f342a;
+  --nl-ok-ink: #7fe3c6;
+  --nl-warn: #f2b65a;
+  --nl-warn-soft: #2a2314;
+  --nl-warn-line: #4a3a18;
+  --nl-warn-ink: #f6cf8a;
+  --nl-err: #ff7a57;
+  --nl-err-soft: #3e1d14;
+  --nl-err-ink: #ffa48c;
+  --nl-live: #5cc0f5;
+  --nl-live-soft: #10304a;
+  --nl-live-ink: #8fd0fa;
+
+  --nl-rail-bg: var(--nl-bg);
+  --nl-rail-line: var(--nl-line);
+  --nl-rail-ink: var(--nl-ink);
+  --nl-rail-ink-2: var(--nl-ink-2);
+  --nl-rail-active-bg: var(--nl-accent-soft);
+  --nl-rail-active-ink: var(--nl-accent-soft-ink);
+  --nl-rail-hover-bg: var(--nl-surface-2);
+
+  --nl-series-1: #3fb0f0;
+  --nl-series-2: #3ad6c6;
+  --nl-series-3: #a594ff;
+  --nl-series-4: #ff9f6e;
+  --nl-series-5: #f2b65a;
+  --nl-series-6: #8595a6;
+}
+
+/* 4. Typography */
+:root {
+  --nl-font-sans:
+    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    "Noto Sans", "Noto Sans Devanagari", sans-serif;
+  --nl-font-mono:
+    ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Noto Sans Mono", monospace;
+
+  --nl-text-2xs: 0.6875rem; /* 11 — version chips, initials */
+  --nl-text-xs: 0.75rem; /* 12 */
+  --nl-text-sm: 0.8125rem; /* 13 */
+  --nl-text-base: 0.875rem; /* 14 */
+  --nl-text-md: 0.9375rem; /* 15 */
+  --nl-text-lg: 1.0625rem; /* 17 */
+  --nl-text-xl: 1.25rem; /* 20 */
+  --nl-text-2xl: 1.5rem; /* 24 */
+  --nl-text-3xl: 2rem; /* 32 */
+  --nl-text-display: 2.75rem; /* 44 — the one monumental figure per view */
+  --nl-text-code: 0.92em; /* inline code relative to its text */
+
+  --nl-leading-tight: 1.2;
+  --nl-leading-snug: 1.35;
+  --nl-leading-normal: 1.5;
+
+  --nl-weight-regular: 400;
+  --nl-weight-medium: 500;
+  --nl-weight-semibold: 600;
+
+  --nl-tracking-tight: -0.02em;
+  --nl-tracking-display: -0.03em;
+  --nl-tracking-caps: 0.04em;
+}
+
+/* 5. Space & layout — a 4px unit; Developer mode tightens the unit and the base text size. */
+:root {
+  --nl-su: 4px;
+  --nl-space-1: calc(var(--nl-su) * 1);
+  --nl-space-2: calc(var(--nl-su) * 2);
+  --nl-space-3: calc(var(--nl-su) * 3);
+  --nl-space-4: calc(var(--nl-su) * 4);
+  --nl-space-5: calc(var(--nl-su) * 5);
+  --nl-space-6: calc(var(--nl-su) * 6);
+  --nl-space-8: calc(var(--nl-su) * 8);
+  --nl-space-10: calc(var(--nl-su) * 10);
+  --nl-space-12: calc(var(--nl-su) * 12);
+  --nl-space-16: calc(var(--nl-su) * 16);
+
+  --nl-control-h: 36px;
+  --nl-control-h-sm: 30px;
+  --nl-row-h: 44px;
+  --nl-rail-w: 240px;
+  --nl-rail-w-collapsed: 64px;
+  --nl-topbar-h: 56px;
+  --nl-content-max: 1440px;
+  --nl-gutter: clamp(16px, 2.5vw, 32px);
+  --nl-measure: 68ch;
+  --nl-bp-sm: 640px;
+  --nl-bp-md: 900px;
+  --nl-bp-lg: 1200px;
+}
+
+:root[data-density="compact"] {
+  --nl-su: 3.5px;
+  --nl-text-base: 0.8125rem;
+  --nl-text-md: 0.875rem;
+  --nl-control-h: 32px;
+  --nl-control-h-sm: 28px;
+  --nl-row-h: 38px;
+  --nl-topbar-h: 48px;
+  --nl-rail-w: 220px;
+}
+
+/* 6. Radii */
+:root {
+  --nl-radius-xs: 4px;
+  --nl-radius-sm: 6px;
+  --nl-radius-md: 8px;
+  --nl-radius-lg: 12px;
+  --nl-radius-xl: 16px;
+  --nl-radius-pill: 999px;
+}
+
+/* 7. Elevation — offset + soft blur, tinted from the ink. */
+:root {
+  --nl-shadow-1: 0 1px 2px rgb(22 32 43 / 0.05);
+  --nl-shadow-2: 0 2px 8px -2px rgb(22 32 43 / 0.12), 0 1px 2px rgb(22 32 43 / 0.06);
+  --nl-shadow-3: 0 12px 32px -12px rgb(22 32 43 / 0.28), 0 2px 6px rgb(22 32 43 / 0.08);
+}
+:root[data-theme="dark"] {
+  --nl-shadow-1: 0 1px 2px rgb(0 0 0 / 0.35);
+  --nl-shadow-2: 0 2px 10px -2px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+  --nl-shadow-3: 0 16px 40px -12px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.5);
+}
+
+/* 8. Motion — one ease, three durations; reduced motion collapses them. */
+:root {
+  --nl-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --nl-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --nl-dur-fast: 120ms;
+  --nl-dur: 200ms;
+  --nl-dur-slow: 320ms;
+  --nl-dur-ambient: 1.6s; /* looping state motion: pulse, shimmer, breathe */
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --nl-dur-fast: 0ms;
+    --nl-dur: 0ms;
+    --nl-dur-slow: 0ms;
+    --nl-dur-ambient: 0ms;
+  }
+}
+
+/* 9. Layers */
+:root {
+  --nl-z-rail: 20;
+  --nl-z-topbar: 30;
+  --nl-z-dropdown: 40;
+  --nl-z-sheet: 50;
+  --nl-z-modal: 60;
+  --nl-z-toast: 70;
+}
+
+/* 10. Component bridge — @juspay/svelte-ui-components custom properties expressed in our tokens.
+      The library names a property per component element (`--{component}-{element}-{property}`);
+      declaring them here means its components follow this file, light and dark, with no per-component
+      styling anywhere else. Properties marked "shorthand" take a full `1px solid …`, not a bare colour. */
+:root {
+  /* Button — the fill colours are scoped per variant below: the library resolves
+     var(--button-color, <variant default>), so a global value would paint every variant. */
+  --button-border-radius: var(--nl-radius-md);
+  --button-font-family: var(--nl-font-sans);
+  --button-font-size: var(--nl-text-base);
+  --button-font-weight: var(--nl-weight-medium);
+  --button-height: var(--nl-control-h);
+  --button-padding: 0 var(--nl-space-4);
+  --button-transition:
+    background-color var(--nl-dur-fast) var(--nl-ease-out),
+    box-shadow var(--nl-dur-fast) var(--nl-ease-out);
+  --button-hover-transform: none;
+  --button-active-transform: none;
+  --button-hover-box-shadow: none;
+  --button-focus-visible-box-shadow: 0 0 0 2px var(--nl-surface), 0 0 0 4px var(--nl-focus-ring);
+  --button-secondary-text-color: var(--nl-ink);
+  --button-secondary-border-color: var(--nl-line-strong);
+  --button-secondary-hover-background: var(--nl-surface-2);
+  --button-ghost-text-color: var(--nl-ink-2);
+  --button-ghost-hover-background: var(--nl-surface-2);
+  --button-neutral-text-color: var(--nl-ink-2);
+
+  /* Input */
+  --input-background: var(--nl-surface);
+  --input-text-color: var(--nl-ink);
+  --input-placeholder-color: var(--nl-ink-3);
+  --input-border: 1px solid var(--nl-line-strong); /* shorthand */
+  --input-focus-border: 1px solid var(--nl-accent); /* shorthand */
+  --input-radius: var(--nl-radius-md);
+  --input-font-family: var(--nl-font-sans);
+  --input-font-size: var(--nl-text-base);
+
+  /* Table */
+  --table-content-background: var(--nl-surface);
+  --table-content-color: var(--nl-ink);
+  --table-header-background: var(--nl-surface);
+  --table-header-color: var(--nl-ink-2);
+  --table-border: 1px solid var(--nl-line); /* shorthand */
+  --table-row-border: 1px solid var(--nl-line); /* shorthand */
+  --table-row-hover-background: var(--nl-surface-2);
+  --table-row-alt-background: var(--nl-surface);
+  --table-row-selected-background: var(--nl-accent-soft);
+  --table-search-background: var(--nl-surface-2);
+  --table-search-color: var(--nl-ink);
+  --table-search-placeholder-color: var(--nl-ink-3);
+
+  /* Modal */
+  --modal-border-radius: var(--nl-radius-xl);
+  --modal-content-background-color: var(--nl-surface);
+  --background-color: var(--nl-overlay);
+
+  /* Toast */
+  --toast-border-radius: var(--nl-radius-lg);
+  --toast-font-family: var(--nl-font-sans);
+  --toast-success-background-color: var(--nl-ok);
+  --toast-error-background-color: var(--nl-err);
+  --toast-warning-background-color: var(--nl-warn);
+  --toast-info-background-color: var(--nl-accent);
+
+  /* Icon */
+  --icon-container-paddding: 0;
+  --icon-padding: 0;
+  --icon-height: 18px;
+  --icon-width: 18px;
+
+  /* Select */
+  --select-font-family: var(--nl-font-sans);
+  --select-font-size: var(--nl-text-base);
+  --select-color: var(--nl-ink);
+  --select-trigger-min-height: var(--nl-control-h);
+  --select-trigger-background: var(--nl-surface);
+  --select-trigger-border: 1px solid var(--nl-line-strong); /* shorthand */
+  --select-trigger-border-radius: var(--nl-radius-md);
+  --select-trigger-hover-border-color: var(--nl-ink-3);
+  --select-trigger-focus-border-color: var(--nl-accent);
+  --select-trigger-focus-shadow: 0 0 0 3px var(--nl-accent-soft); /* shorthand */
+  --select-placeholder-color: var(--nl-ink-3);
+  --select-arrow-color: var(--nl-ink-2);
+  --select-dropdown-background: var(--nl-surface);
+  --select-dropdown-border: 1px solid var(--nl-line); /* shorthand */
+  --select-dropdown-border-radius: var(--nl-radius-lg);
+  --select-dropdown-shadow: var(--nl-shadow-3); /* shorthand */
+  --select-dropdown-z-index: var(--nl-z-dropdown);
+
+  /* Toggle (its track colours share the --slider-* namespace with Slider) */
+  --toggle-text-font-size: var(--nl-text-sm);
+  --toggle-text-color: var(--nl-ink-2);
+  --toggle-focus-ring: 0 0 0 2px var(--nl-surface), 0 0 0 4px var(--nl-focus-ring); /* shorthand */
+  --slider-checked-color: var(--nl-accent);
+  --slider-unchecked-color: var(--nl-line-strong);
+
+  /* ThemeSwitcher */
+  --theme-switcher-bg: transparent;
+  --theme-switcher-bg-hover: var(--nl-surface-2);
+  --theme-switcher-bg-pressed: var(--nl-surface-3);
+  --theme-switcher-border-radius: var(--nl-radius-md);
+  --theme-switcher-icon-color: var(--nl-ink-2);
+  --theme-switcher-icon-color-active: var(--nl-ink);
+  --theme-switcher-segment-bg: var(--nl-surface-2);
+  --theme-switcher-segment-border-radius: var(--nl-radius-md);
+  --theme-switcher-segment-active-bg: var(--nl-surface);
+  --theme-switcher-segment-shadow: var(--nl-shadow-1); /* shorthand */
+
+  /* KeyValue */
+  --keyvalue-label-color: var(--nl-ink-2);
+  --keyvalue-label-size: var(--nl-text-xs);
+  --keyvalue-label-weight: var(--nl-weight-medium);
+  --keyvalue-value-color: var(--nl-ink);
+  --keyvalue-value-size: var(--nl-text-base);
+  --keyvalue-value-weight: var(--nl-weight-regular);
+  --keyvalue-row-gap: var(--nl-space-4);
+  --keyvalue-column-gap: var(--nl-space-6);
+
+  /* StatCard */
+  --statcard-background: var(--nl-surface);
+  --statcard-border: 1px solid var(--nl-line); /* shorthand */
+  --statcard-border-radius: var(--nl-radius-lg);
+  --statcard-box-shadow: var(--nl-shadow-1); /* shorthand */
+  --statcard-color: var(--nl-ink);
+  --statcard-title-color: var(--nl-ink-2);
+  --statcard-title-font-size: var(--nl-text-xs);
+  --statcard-value-color: var(--nl-ink);
+  --statcard-subtitle-color: var(--nl-ink-3);
+  --statcard-row-heading-color: var(--nl-ink-2);
+  --statcard-row-value-color: var(--nl-ink);
+  --statcard-row-divider-color: var(--nl-line);
+  --statcard-delta-positive-color: var(--nl-ok);
+  --statcard-delta-negative-color: var(--nl-err);
+
+  /* Table (continued) */
+  --table-header-font-size: var(--nl-text-xs);
+  --table-header-font-weight: var(--nl-weight-medium);
+  --table-header-text-transform: none;
+  --table-header-letter-spacing: 0;
+  --table-content-font-size: var(--nl-text-sm);
+  --table-content-font-family: var(--nl-font-sans);
+  --table-header-font-family: var(--nl-font-sans);
+  --table-border-radius: var(--nl-radius-md);
+
+  /* Snippet */
+  --snippet-background: var(--nl-surface-2);
+  --snippet-border: 1px solid var(--nl-line); /* shorthand */
+  --snippet-border-radius: var(--nl-radius-md);
+  --snippet-font-family: var(--nl-font-mono);
+  --snippet-font-size: var(--nl-text-xs);
+  --snippet-color: var(--nl-ink);
+  --snippet-text-color: var(--nl-ink);
+  --snippet-prompt-color: var(--nl-ink-3);
+  --snippet-copy-color: var(--nl-ink-2);
+  --snippet-copy-background: var(--nl-surface);
+  --snippet-copy-border: 1px solid var(--nl-line); /* shorthand */
+  --snippet-copy-hover-background: var(--nl-surface-3);
+  --snippet-copied-color: var(--nl-ok);
+
+  /* ChipInput — the draft field is sized by --chip-input-draft-width (library default 90px), the flex only sizes its wrapper. */
+  --chip-input-width: 100%;
+  --chip-input-draft-flex: 1 1 160px;
+  --chip-input-draft-width: 100%;
+  --chip-input-edit-width: 100%;
+  --chip-input-draft-height: var(--nl-control-h-sm);
+  --chip-input-draft-border: 1px solid var(--nl-line-strong);
+  --chip-input-draft-focus-border: 1px solid var(--nl-accent);
+  --chip-input-draft-radius: var(--nl-radius-md);
+  --chip-input-draft-padding: 0 var(--nl-space-3);
+  --chip-input-draft-font-size: var(--nl-text-base);
+  --chip-input-pill-background: var(--nl-accent-soft);
+  --chip-input-pill-color: var(--nl-accent-soft-ink);
+  --chip-input-pill-border-radius: var(--nl-radius-pill);
+  --chip-input-pill-font-size: var(--nl-text-sm);
+
+  /* Tabs */
+  --tabs-item-font-family: var(--nl-font-sans);
+  --tabs-item-font-size: var(--nl-text-sm);
+  --tabs-item-color: var(--nl-ink-2);
+  --tabs-active-color: var(--nl-ink);
+  --tabs-active-font-weight: var(--nl-weight-medium);
+  --tabs-indicator-color: var(--nl-accent);
+  --tabs-hover-color: var(--nl-ink);
+  --tabs-bar-border-bottom: 1px solid var(--nl-line); /* shorthand */
+}
+
+/* Button fills, per variant (the library's root element carries `variant-<name>`). Secondary and ghost keep the
+   library's transparent fill and take their text/border/hover colours from the bridge above. */
+.variant-primary {
+  --button-color: var(--nl-accent);
+  --button-text-color: var(--nl-accent-ink);
+  --button-hover-color: var(--nl-accent-hover);
+}
+.variant-destructive {
+  --button-color: var(--nl-err);
+  --button-text-color: var(--nl-ink-inverse);
+  --button-hover-color: var(--nl-err-ink);
+}

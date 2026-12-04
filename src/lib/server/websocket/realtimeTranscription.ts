@@ -29,7 +29,10 @@
  *
  * Everything NeuroLink-specific (engine, fallback, dictionary, correction,
  * output languages) comes from the profile the client's `model` names; a
- * realtime client cannot send it.
+ * realtime client cannot send it. The one exception is where the dictation
+ * is typed: `session.neurolink.format` (`{ target, app }`) formats the
+ * text (with the profile's rewrite, or by rule alone), and `neurolink.corrected`
+ * carries `formatted` (what to type, and how it joins the text before).
  *
  * @module server/websocket/realtimeTranscription
  */
@@ -42,6 +45,7 @@ import type {
   ServerRealtimeSessionConfig,
   ServerRealtimeSocket,
   ServerSTTRealtimeProfile,
+  STTFormatOptions,
   TranscribeStreamEvent,
   TranscribeStreamOptions,
 } from "../../types/index.js";
@@ -51,8 +55,14 @@ import {
 } from "../../factories/sttDescriptors.js";
 import { STTProcessor } from "../../utils/sttProcessor.js";
 import { logger } from "../../utils/logger.js";
-import { isCorrectionEnabled } from "../../voice/correction/index.js";
-import { STTRealtimeProfilesSchema } from "../utils/validation.js";
+import {
+  formatDictationText,
+  isCorrectionEnabled,
+} from "../../voice/correction/index.js";
+import {
+  STTRealtimeProfilesSchema,
+  TranscribeFormatSchema,
+} from "../utils/validation.js";
 import { FrameQueue } from "./frameQueue.js";
 
 const OPEN = 1;
@@ -129,6 +139,50 @@ function asString(value: unknown): string | undefined {
 }
 
 /**
+ * The stream's correction with what the client may add. The client's prompt
+ * is context for the correction, not text for the engine (an engine prompted
+ * with it can echo it into the transcript), and only where the profile
+ * corrects at all: a prompt must not switch correction on by itself. The
+ * client's dictation format needs no model, so it always applies; on a
+ * profile with no correction it comes with `rewrite: false`, so it never
+ * starts a model call the operator did not configure.
+ */
+function correctionFor(
+  stream: Omit<TranscribeStreamOptions, "audio">,
+  session: ServerRealtimeSessionConfig,
+): Pick<TranscribeStreamOptions, "correction"> {
+  const correction = stream.correction;
+  const corrects =
+    !!correction && isCorrectionEnabled(stream.dictionary, correction);
+  const context =
+    corrects && session.prompt && !correction?.context
+      ? { context: session.prompt }
+      : {};
+  if (session.format) {
+    return {
+      correction: {
+        ...(corrects ? correction : { ...correction, rewrite: false }),
+        ...context,
+        format: session.format,
+      },
+    };
+  }
+  return Object.keys(context).length
+    ? { correction: { ...correction, ...context } }
+    : {};
+}
+
+/** `session.neurolink.format`, when it is a valid dictation target; ignored otherwise. */
+function formatOf(session: Record<string, unknown>): {
+  format?: STTFormatOptions;
+} {
+  const parsed = TranscribeFormatSchema.safeParse(
+    asRecord(session.neurolink)?.format,
+  );
+  return parsed.success ? { format: parsed.data } : {};
+}
+
+/**
  * The session a client asked for, in either dialect, or the reason it cannot
  * be served. Only PCM16 is accepted.
  */
@@ -149,6 +203,7 @@ function readSession(
     const transcription = asRecord(input.transcription) ?? {};
     const turn = asRecord(input.turn_detection) ?? {};
     return {
+      ...formatOf(session),
       dialect: "ga",
       rate,
       model: asString(transcription.model),
@@ -169,6 +224,7 @@ function readSession(
   const transcription = asRecord(session.input_audio_transcription) ?? {};
   const turn = asRecord(session.turn_detection) ?? {};
   return {
+    ...formatOf(session),
     dialect: "beta",
     rate: DEFAULT_RATE,
     model: asString(transcription.model),
@@ -390,13 +446,15 @@ export function serveRealtimeTranscription(
       isCorrectionEnabled(options.dictionary, options.correction);
     try {
       for await (const event of neurolink.transcribeStream(options)) {
-        handle(event, correcting, waitMs);
+        handle(event, correcting, waitMs, options.correction?.format);
       }
       // The stream is over: whatever still waits for a correction goes now.
+      const format = options.correction?.format;
       for (const utterance of [...order]) {
         const item = items.get(utterance);
         if (item) {
-          settle(item, item.finalText ?? "");
+          const text = item.finalText ?? "";
+          settle(item, format ? formatDictationText(text, format).text : text);
         }
       }
       if (client.readyState === OPEN) {
@@ -423,7 +481,12 @@ export function serveRealtimeTranscription(
     event: TranscribeStreamEvent,
     correcting: boolean,
     waitMs: number,
+    format: STTFormatOptions | undefined,
   ): void => {
+    // Formatting by rule alone, for a final whose correction did not arrive
+    // in time: "new line" must not reach the client as words.
+    const byRule = (text: string): string =>
+      format ? formatDictationText(text, format).text : text;
     switch (event.type) {
       case "interim": {
         const item = itemFor(event.utterance);
@@ -482,7 +545,7 @@ export function serveRealtimeTranscription(
           return;
         }
         item.timer = setTimeout(
-          () => settle(item, item.finalText ?? ""),
+          () => settle(item, byRule(item.finalText ?? "")),
           waitMs,
         );
         return;
@@ -490,17 +553,21 @@ export function serveRealtimeTranscription(
       case "corrected": {
         const item = items.get(event.utterance);
         if (!item) {
+          // Arrived after its item completed (past correctionWaitMs).
           send("neurolink.corrected", {
             item_id: `item_${connection}_${event.utterance}`,
             text: event.text,
+            ...(event.formatted ? { formatted: event.formatted } : {}),
           });
           return;
         }
         emit(item, "neurolink.corrected", {
           item_id: item.itemId,
           text: event.text,
+          ...(event.formatted ? { formatted: event.formatted } : {}),
         });
-        item.corrected = event.text.trim().length > 0;
+        // A formatted utterance that was only commands is empty on purpose.
+        item.corrected = event.text.trim().length > 0 || !!event.formatted;
         settle(item, item.corrected ? event.text : (item.finalText ?? ""));
         return;
       }
@@ -532,6 +599,18 @@ export function serveRealtimeTranscription(
         } else {
           send("neurolink.output", body);
         }
+        return;
+      }
+      case "document": {
+        // After every item has completed: the whole dictation by its meaning.
+        send("neurolink.document", {
+          text: event.text,
+          target: event.target,
+          changed: event.changed,
+          item_ids: event.utterances.map(
+            (u) => items.get(u)?.itemId ?? `item_${connection}_${u}`,
+          ),
+        });
         return;
       }
       case "error": {
@@ -579,16 +658,10 @@ export function serveRealtimeTranscription(
       ...(clientLanguage !== false && session.language && !stream.language
         ? { language: session.language }
         : {}),
-      // The client's prompt is context for the correction, not text for the
-      // engine: an engine prompted with it can echo it into the transcript.
-      // Only where the profile corrects at all: a prompt must not switch
-      // correction on by itself.
-      ...(session.prompt &&
-      stream.correction &&
-      !stream.correction.context &&
-      isCorrectionEnabled(stream.dictionary, stream.correction)
-        ? { correction: { ...stream.correction, context: session.prompt } }
-        : {}),
+      ...correctionFor(
+        stream as Omit<TranscribeStreamOptions, "audio">,
+        session,
+      ),
     };
     void run(options, profile);
   };

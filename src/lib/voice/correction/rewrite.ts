@@ -27,10 +27,12 @@ import {
 } from "../languages.js";
 import { analyzeCodeMix } from "../codeMix.js";
 import { dictionaryBlock } from "./dictionary.js";
+import { keepsNegations, keepsNumbers } from "./meaningGuards.js";
 import type {
   STTCorrectionDeps,
   STTCorrectionOptions,
   STTDictionaryEntry,
+  STTFormatOptions,
   STTRewriteLinesOutcome,
   STTRewriteOutcome,
   STTWordPair,
@@ -88,7 +90,7 @@ export function rewriteWanted(
   if (transliterate === "latin" && needsRomanising(trimmed, signals.language)) {
     return { wanted: true, reason: "romanise" };
   }
-  if (options?.punctuate !== false) {
+  if (resolvePunctuate(options)) {
     const words = trimmed.split(/\s+/u).length;
     if (words >= 4 && !TERMINAL_PUNCTUATION.test(trimmed)) {
       return { wanted: true, reason: "punctuate" };
@@ -155,6 +157,54 @@ function indicPrompt(language: string | undefined): boolean {
 /** Ends with a sentence mark, the danda, or a closing quote/bracket after one. */
 const TERMINAL_PUNCTUATION = /[.!?\u0964\u0965\u2026][\s"'\u201D\u2019)\]]*$/u;
 
+/** Punctuation is added unless asked not to, or the text is typed into a terminal or code. */
+export function resolvePunctuate(
+  options: Pick<STTCorrectionOptions, "punctuate" | "format"> | undefined,
+): boolean {
+  if (options?.punctuate !== undefined) {
+    return options.punctuate;
+  }
+  const target = options?.format?.target;
+  return target !== "terminal" && target !== "code";
+}
+
+/** Where the text goes, as one prompt rule; and the caller's own context, as another. */
+function destinationRules(
+  format: STTFormatOptions | undefined,
+  context: string | undefined,
+): string[] {
+  const rules: string[] = [];
+  const about = context?.trim();
+  if (about) {
+    rules.push(
+      `- About this speech (context only, never copy it into the output): ${about}`,
+    );
+  }
+  if (!format) {
+    return rules;
+  }
+  const into = format.app?.trim()
+    ? `${format.app.trim()} (${format.target})`
+    : `a ${format.target} app`;
+  const style: Record<STTFormatOptions["target"], string> = {
+    terminal:
+      "a terminal: it is a shell command line. Do not capitalize the first word, do not add a full stop, " +
+      "and keep every symbol (. / - -- | ~ _ * > < = &) exactly where it is; never turn symbols into words " +
+      "or words into symbols, and never quote anything.",
+    code:
+      "a code editor: keep every symbol exactly where it is, keep identifiers as spoken, and never add a " +
+      "full stop after code.",
+    chat:
+      "a chat message: keep the speaker's casual wording and tone; no full stop at the very end, " +
+      "but keep a closing question mark or exclamation mark.",
+    email: "an email: complete sentences with standard punctuation.",
+    notes: "a notes app: complete sentences with standard punctuation.",
+    prose: "a document: complete sentences with standard punctuation.",
+  };
+  rules.push(`- The text is dictated into ${into}, ${style[format.target]}`);
+  return rules;
+}
+
 const DEFAULT_REWRITE_TIMEOUT_MS = 12000;
 /** Default per-batch timeout for `rewriteLines`: a batch carries up to 25 lines. */
 export const DEFAULT_REWRITE_LINES_TIMEOUT_MS = 60000;
@@ -167,16 +217,30 @@ const REWRITE_LINES_CONCURRENCY = 4;
 /** Ceiling on `maxTokens` for any one rewrite request. */
 const MAX_REWRITE_TOKENS = 4096;
 
+/** Room for a model that thinks before it answers (the Claude 5 family always may). */
+export const REWRITE_THINKING_TOKENS = 1024;
+
 /**
  * Output budget: ~1.5 tokens per input character plus a fixed allowance,
- * capped. Generous on purpose — transliterated Indic text takes more tokens
- * than its source script — and rounded, because a float is a 400 on at least
- * one OpenAI-compatible server.
+ * plus room to think, capped. Generous on purpose — transliterated Indic text
+ * takes more tokens than its source script, and a thinking model given only
+ * the answer's size spends it all thinking and returns nothing (Claude Haiku
+ * 5.5 on "Um.": 65 tokens, `finishReason: length`, empty text) — and
+ * rounded, because a float is a 400 on at least one OpenAI-compatible
+ * server. Unused tokens cost nothing.
  */
-export function rewriteMaxTokens(inputChars: number): number {
+export function rewriteMaxTokens(
+  inputChars: number,
+  thinkingTokens: number = REWRITE_THINKING_TOKENS,
+): number {
   return Math.min(
     MAX_REWRITE_TOKENS,
-    Math.max(1, Math.ceil(60 + 1.5 * Math.max(0, inputChars))),
+    Math.max(
+      1,
+      Math.ceil(
+        60 + 1.5 * Math.max(0, inputChars) + Math.max(0, thinkingTokens),
+      ),
+    ),
   );
 }
 
@@ -213,14 +277,39 @@ function scriptRule(transliterate: "latin" | "native"): string {
  * System prompt for the rewrite. `lines: true` is the batched variant for long
  * transcripts: numbered lines in, the same numbered lines out.
  */
+/** `cleanup: "meeting"`: each line keeps its own script (live captions already chose it). */
+const MEETING_SCRIPT_RULE =
+  "- Keep each line in the script it is written in; never transliterate a line into another script.";
+
+/** `cleanup: "meeting"`: correct what was misheard, never edit what was said. */
+const MEETING_RULE =
+  "- This is a meeting transcript, several people speaking. Correct only what the recognizer misheard: " +
+  "names of people, products, teams and tools (the dictionary lists the people on the call and the " +
+  "speaker's own terms), and words that make no sense as heard where the intended word is obvious. " +
+  "Do not rephrase, shorten or change word order, and keep the speaker's grammar as spoken: never " +
+  "change a plural, a verb form, a tense or capitalization. An Indian-language word written in Latin " +
+  "letters (aur, hai, kya, toh, haan) stays exactly as it is; never turn it into an English word. " +
+  "Splitting a broken contraction (it s → it's) is allowed. A line with nothing misheard is returned " +
+  "exactly as it is.";
+
+/** `cleanup: "meeting"` lines per request: small batches run in parallel, so a long call is fast. */
+const MEETING_LINES_BATCH = 8;
+
+/** `cleanup: "meeting"`: a rewritten line must keep at least this share of its words. */
+export const MEETING_MIN_KEPT_SHARE = 0.7;
+
 export function buildRewriteSystemPrompt(options?: {
   transliterate?: "latin" | "native";
   punctuate?: boolean;
   dictionary?: readonly STTDictionaryEntry[];
   lines?: boolean;
-  cleanup?: "verbatim" | "clean";
+  cleanup?: "verbatim" | "clean" | "meeting";
   /** Detected language of the speech; a known language outside India gets the general prompt. */
   language?: string;
+  /** Where the text is typed (dictation formatting). */
+  format?: STTFormatOptions;
+  /** The caller's sentence about the speech (`correction.context`). */
+  context?: string;
 }): string {
   if (!indicPrompt(options?.language)) {
     return buildGeneralRewriteSystemPrompt(options ?? {});
@@ -229,10 +318,11 @@ export function buildRewriteSystemPrompt(options?: {
   const punctuate = options?.punctuate ?? true;
   const lines = options?.lines ?? false;
   const clean = options?.cleanup === "clean";
+  const meeting = options?.cleanup === "meeting";
   const table = dictionaryBlock(options?.dictionary);
 
   const rules = [
-    scriptRule(transliterate),
+    meeting ? MEETING_SCRIPT_RULE : scriptRule(transliterate),
     "- NEVER translate. An Indian-language word stays in its language and an English word stays English.",
     "- English words get their correct English spelling (please, before, client, deployment, meeting). " +
       "Never leave an English word spelled phonetically, in any script.",
@@ -282,6 +372,10 @@ export function buildRewriteSystemPrompt(options?: {
       "- Never merge or reorder lines. Keep any speaker label at the start of a line unchanged.",
     );
   }
+  if (meeting) {
+    rules.push(MEETING_RULE);
+  }
+  rules.push(...destinationRules(options?.format, options?.context));
 
   const head = [
     "You are a post-editor for speech-recognition (ASR) transcripts. The speaker talks English, " +
@@ -312,19 +406,24 @@ function buildGeneralRewriteSystemPrompt(options: {
   punctuate?: boolean;
   dictionary?: readonly STTDictionaryEntry[];
   lines?: boolean;
-  cleanup?: "verbatim" | "clean";
+  cleanup?: "verbatim" | "clean" | "meeting";
   language?: string;
+  format?: STTFormatOptions;
+  context?: string;
 }): string {
   const code = normalizeLanguageCode(options.language) ?? "und";
   const name = describeOutputTag(code);
   const punctuate = options.punctuate ?? true;
   const lines = options.lines ?? false;
   const clean = options.cleanup === "clean";
+  const meeting = options.cleanup === "meeting";
   const table = dictionaryBlock(options.dictionary);
   const rules = [
-    options.transliterate === "latin"
-      ? `- Write ${name} in Latin letters using its standard romanization; keep the words in ${name}.`
-      : `- Keep the text in ${name} and in its own writing system; never transliterate it.`,
+    meeting
+      ? MEETING_SCRIPT_RULE
+      : options.transliterate === "latin"
+        ? `- Write ${name} in Latin letters using its standard romanization; keep the words in ${name}.`
+        : `- Keep the text in ${name} and in its own writing system; never transliterate it.`,
     `- NEVER translate. A ${name} word stays ${name} and an English word stays English.`,
     "- Fix words the recognizer mis-heard when the intended word is obvious from context; " +
       "English words get their correct English spelling.",
@@ -351,6 +450,10 @@ function buildGeneralRewriteSystemPrompt(options: {
         : "- Keep every word: never summarize, add, drop or reorder. With two transcripts, take each word " +
           "from the one that wrote it correctly; elsewhere prefer Transcript 1.",
   );
+  if (meeting) {
+    rules.push(MEETING_RULE);
+  }
+  rules.push(...destinationRules(options.format, options.context));
   const head = [
     `You are a post-editor for speech-recognition (ASR) transcripts. The speaker talks ${name}, ` +
       "possibly mixed with English.",
@@ -502,7 +605,7 @@ const CLEAN_MAX_DROP_RATIO = 0.5;
 
 function resolveDropRatio(
   value: number | undefined,
-  cleanup?: "verbatim" | "clean",
+  cleanup?: "verbatim" | "clean" | "meeting",
 ): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.min(1, Math.max(0, value))
@@ -579,10 +682,12 @@ export async function rewriteTranscript(
       rewrite({
         system: buildRewriteSystemPrompt({
           transliterate: resolveTransliterate(options, input.language),
-          punctuate: options?.punctuate,
+          punctuate: resolvePunctuate(options),
           cleanup: options?.cleanup,
           dictionary: input.dictionary,
           language: input.language,
+          ...(options?.format ? { format: options.format } : {}),
+          ...(options?.context ? { context: options.context } : {}),
         }),
         user: buildRewriteUserPrompt(primary, secondOpinion, {
           labels: input.labels,
@@ -622,7 +727,194 @@ export async function rewriteTranscript(
   if (addedWords(primary, secondOpinion, text, input.previous)) {
     return keep("added");
   }
+  if (replacedWords(primary, secondOpinion, text)) {
+    return keep("replaced");
+  }
   return { text, status: "ok", ms: Date.now() - started };
+}
+
+/** Below this share of the words said, a rewrite is not an edit of them. */
+const MIN_KEPT_SHARE = 0.4;
+
+/** A word's letters and digits, lower-cased: what two spellings of one word share. */
+function wordCore(token: string): string {
+  return (token.normalize("NFC").match(/[\p{L}\p{M}\p{N}']+/gu) ?? [])
+    .join("")
+    .toLowerCase();
+}
+
+/** True when `a` and `b` are the same word in another form: a plural, a verb ending. */
+function sameWordInflected(a: string, b: string): boolean {
+  if (a === b || a.length < 2 || b.length < 2) {
+    return false;
+  }
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  const tail = long.slice(short.length);
+  return long.startsWith(short) && ["s", "es", "d", "ed", "ing"].includes(tail);
+}
+
+/**
+ * A meeting rewrite keeps the speaker's own forms: a word the model only
+ * re-cased or inflected (application → applications, take → takes, for →
+ * For) is put back as heard, unless the new spelling is a dictionary term.
+ * Everything else the model changed (a misheard name, a split contraction,
+ * punctuation) is kept.
+ */
+export function restoreSpokenForms(
+  before: string,
+  after: string,
+  terms: readonly string[] = [],
+): string {
+  const was = before.split(/\s+/).filter(Boolean);
+  const now = after.split(/\s+/).filter(Boolean);
+  if (was.length === 0 || now.length === 0) {
+    return after;
+  }
+  const TRAIL = /[^\p{L}\p{M}\p{N}']+$/u;
+  const body = (token: string): string => token.replace(TRAIL, "");
+  const trail = (token: string): string => token.match(TRAIL)?.[0] ?? "";
+  const termSpellings = new Set(terms.flatMap((t) => t.split(/\s+/)));
+  // The speaker's word with the punctuation the model gave it.
+  const asHeard = (old: string, next: string): string =>
+    termSpellings.has(body(next)) ? next : body(old) + trail(next);
+
+  const a = was.map(wordCore);
+  const b = now.map(wordCore);
+  // Longest common subsequence over word cores pairs each kept word.
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
+    new Array<number>(b.length + 1).fill(0),
+  );
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i][j] =
+        a[i] === b[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out: string[] = [];
+  let oldRun: string[] = [];
+  let newRun: string[] = [];
+  const flush = (): void => {
+    if (oldRun.length === newRun.length) {
+      newRun.forEach((token, k) =>
+        out.push(
+          sameWordInflected(wordCore(oldRun[k]), wordCore(token))
+            ? asHeard(oldRun[k], token)
+            : token,
+        ),
+      );
+    } else {
+      out.push(...newRun);
+    }
+    oldRun = [];
+    newRun = [];
+  };
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      flush();
+      out.push(asHeard(was[i], now[j]));
+      i++;
+      j++;
+    } else if (
+      j < b.length &&
+      (i >= a.length || dp[i][j + 1] >= dp[i + 1][j])
+    ) {
+      newRun.push(now[j++]);
+    } else {
+      oldRun.push(was[i++]);
+    }
+  }
+  flush();
+  return out.join(" ");
+}
+
+/**
+ * A meeting line may change only a few words (a misheard name or term): one
+ * word on a line of up to three, otherwise 30% of its words and at least two
+ * may be missing from the corrected line, and it may gain at most two words
+ * for each one it lost (a word nobody said is never added). Case and
+ * punctuation do not count. Whatever the counts, a negation may not be
+ * dropped and no number may change (`keepsNegations`, `keepsNumbers`).
+ */
+export function meetingEditAllowed(before: string, after: string): boolean {
+  if (!keepsNegations(before, after) || !keepsNumbers(before, after)) {
+    return false;
+  }
+  const words = (t: string): string[] =>
+    t
+      .normalize("NFC")
+      .toLowerCase()
+      .match(/\p{L}[\p{L}\p{M}']*|\p{N}+/gu) ?? [];
+  const said = words(before);
+  if (said.length === 0) {
+    return true;
+  }
+  const written = new Map<string, number>();
+  for (const w of words(after)) {
+    written.set(w, (written.get(w) ?? 0) + 1);
+  }
+  let missing = 0;
+  for (const w of said) {
+    const n = written.get(w) ?? 0;
+    if (n > 0) {
+      written.set(w, n - 1);
+    } else {
+      missing += 1;
+    }
+  }
+  const allowed =
+    said.length <= 3
+      ? 1
+      : Math.max(2, Math.floor(said.length * (1 - MEETING_MIN_KEPT_SHARE)));
+  // Words the model added that replace nothing: a name or word nobody said.
+  const added = [...written.values()].reduce((sum, n) => sum + n, 0);
+  if (added > 2 * missing) {
+    return false;
+  }
+  return missing <= allowed;
+}
+
+/**
+ * Whether a rewrite kept too little of what was said to be an edit of it. A
+ * model that answers the speaker ("what software engineering task can I help
+ * you with today?") returns about as many words as it was given, so the word
+ * counts above cannot see it; only the words can. Latin-script words of three
+ * letters or more are compared, against the closer of the two readings: an
+ * Indic-script word shares no letters with its Latin rewrite, and a short
+ * input has too few words to judge.
+ */
+function replacedWords(
+  primary: string,
+  secondOpinion: string | undefined,
+  output: string,
+): boolean {
+  const words = (t: string): string[] =>
+    (
+      t
+        .normalize("NFC")
+        .toLowerCase()
+        .match(/\p{L}[\p{L}\p{M}']*/gu) ?? []
+    ).filter((w) => w.length >= 3 && /^[\p{Script=Latin}']+$/u.test(w));
+  const written = words(output);
+  const writtenSet = new Set(written);
+  const writtenJoined = written.join(" ");
+  const kept = (reading: string): number | undefined => {
+    const said = [...new Set(words(reading))];
+    if (said.length < 3) {
+      return undefined;
+    }
+    const found = said.filter(
+      (w) => writtenSet.has(w) || writtenJoined.includes(w),
+    ).length;
+    return found / said.length;
+  };
+  const shares = [kept(primary), kept(secondOpinion ?? "")].filter(
+    (v): v is number => v !== undefined,
+  );
+  return shares.length > 0 && Math.max(...shares) < MIN_KEPT_SHARE;
 }
 
 /**
@@ -692,8 +984,9 @@ const NUMBERED_LINE_RE = /^\s*(\d+)[.)]\s?(.*)$/gmu;
 /**
  * Batched rewrite for long transcripts (file transcription, diarized turns):
  * 25 numbered lines per request, the same numbers back. A failed or timed-out
- * batch keeps its lines; a line missing from the output, empty, or shorter by
- * more than `maxDropRatio` of its words keeps its input. Blank input lines
+ * batch keeps its lines; a line missing from the output, empty, shorter by
+ * more than `maxDropRatio` of its words, or keeping too few of them to be an
+ * edit of the line, keeps its input. Blank input lines
  * are never sent and come back as they were. Never throws.
  */
 export async function rewriteLines(
@@ -719,19 +1012,26 @@ export async function rewriteLines(
   );
   const system = buildRewriteSystemPrompt({
     transliterate: resolveTransliterate(options?.correction, options?.language),
-    punctuate: options?.correction?.punctuate,
+    punctuate: resolvePunctuate(options?.correction),
     cleanup: options?.correction?.cleanup,
     dictionary: options?.dictionary,
     lines: true,
     language: options?.language,
+    ...(options?.correction?.context
+      ? { context: options.correction.context }
+      : {}),
   });
 
   const indices = lines
     .map((line, index) => (line.trim() ? index : -1))
     .filter((index) => index >= 0);
+  const batchSize =
+    options?.correction?.cleanup === "meeting"
+      ? MEETING_LINES_BATCH
+      : REWRITE_LINES_BATCH;
   const batches: number[][] = [];
-  for (let i = 0; i < indices.length; i += REWRITE_LINES_BATCH) {
-    batches.push(indices.slice(i, i + REWRITE_LINES_BATCH));
+  for (let i = 0; i < indices.length; i += batchSize) {
+    batches.push(indices.slice(i, i + batchSize));
   }
 
   let linesKept = 0;
@@ -767,11 +1067,24 @@ export async function rewriteLines(
         }
       }
       batch.forEach((index, k) => {
-        const text = answers.get(k);
-        if (!text) {
+        const answered = answers.get(k);
+        if (!answered) {
           return;
         }
-        if (dropRatio(lines[index], text) > maxDrop) {
+        const text =
+          options?.correction?.cleanup === "meeting"
+            ? restoreSpokenForms(
+                lines[index].trim(),
+                answered,
+                (options.dictionary ?? []).map((entry) => entry.term),
+              )
+            : answered;
+        if (
+          dropRatio(lines[index], text) > maxDrop ||
+          replacedWords(lines[index], undefined, text) ||
+          (options?.correction?.cleanup === "meeting" &&
+            !meetingEditAllowed(lines[index], text))
+        ) {
           linesKept += 1;
           return;
         }

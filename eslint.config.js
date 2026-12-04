@@ -943,6 +943,8 @@ export default [
       "memory-bank/**",
       "archive/**",
       "examples/**",
+      // The dashboard is its own SvelteKit project with its own ESLint/prettier/svelte-check (dashboard/package.json).
+      "dashboard/**",
       "*.config.js",
       "*.config.ts",
       ".changeset/**",

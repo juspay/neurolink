@@ -40,6 +40,7 @@ import type {
   TranscribeOptions,
   TranscribeResult,
   TranscribeStreamCorrectedEvent,
+  TranscribeStreamEvent,
   TranscribeStreamFinalEvent,
   TranscribeStreamOutputEvent,
   STTOutputRendering,
@@ -48,6 +49,8 @@ import type {
   TTSAudioFormat,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { tracers } from "../telemetry/tracers.js";
+import { withSpan } from "../telemetry/withSpan.js";
 import {
   SpanSerializer,
   SpanStatus,
@@ -56,10 +59,14 @@ import {
 } from "../observability/index.js";
 import { detectAudioFormat } from "./audio-utils.js";
 import {
+  correctFormatted,
   correctTranscript,
   correctTranscriptLines,
   correctTranscriptSentences,
+  formatDictationText,
   isCorrectionEnabled,
+  joinFormatted,
+  rewriteLines,
 } from "./correction/index.js";
 import { STTError } from "./errors.js";
 
@@ -455,27 +462,73 @@ export async function runTranscribe(
     "stt.format": options.format,
   });
 
-  try {
-    const result = await transcribeLayers(options, deps, startedAt);
-    const endedSpan = SpanSerializer.endSpan(
-      SpanSerializer.updateAttributes(span, {
-        "stt.provider": result.engine.provider,
-        "stt.fallback_used": result.engine.fallbackUsed === true,
-        "stt.corrected": result.corrected !== undefined,
-      }),
-      SpanStatus.OK,
-    );
-    getMetricsAggregator().recordSpan(endedSpan);
-    return result;
-  } catch (error) {
-    const endedSpan = SpanSerializer.endSpan(
-      span,
-      SpanStatus.ERROR,
-      errorMessage(error),
-    );
-    getMetricsAggregator().recordSpan(endedSpan);
-    throw error;
-  }
+  // The exported OpenTelemetry span: engine, model, language, audio length,
+  // latency and outcome. Never the transcript, the dictionary or the prompt.
+  return withSpan(
+    {
+      name: "stt.transcribe",
+      tracer: tracers.stt,
+      attributes: {
+        "stt.operation": "transcribe",
+        "stt.provider.requested": options.provider ?? "default",
+        "stt.model.requested": options.model ?? "default",
+        "stt.language.requested": options.language,
+        "stt.audio.format": options.format,
+        "stt.audio.bytes": Buffer.isBuffer(options.audio)
+          ? options.audio.length
+          : undefined,
+        "stt.correction.enabled": options.correction?.enabled === true,
+        ...options.telemetryAttributes,
+      },
+    },
+    async (otelSpan) => {
+      try {
+        const result = await transcribeLayers(options, deps, startedAt);
+        otelSpan.setAttributes({
+          "stt.provider": result.engine.provider,
+          ...(result.engine.model ? { "stt.model": result.engine.model } : {}),
+          ...(result.language ? { "stt.language": result.language } : {}),
+          ...(typeof result.duration === "number"
+            ? { "stt.audio.duration_s": result.duration }
+            : {}),
+          "stt.latency_ms": result.timings.totalMs,
+          "stt.engine_ms": result.timings.transcribeMs,
+          ...(result.timings.correctionMs !== undefined
+            ? { "stt.correction_ms": result.timings.correctionMs }
+            : {}),
+          "stt.fallback_used": result.engine.fallbackUsed === true,
+          "stt.corrected": result.corrected !== undefined,
+          "stt.formatted": result.formatted !== undefined,
+          "stt.outcome": result.text.trim().length > 0 ? "ok" : "empty",
+        });
+        const endedSpan = SpanSerializer.endSpan(
+          SpanSerializer.updateAttributes(span, {
+            "stt.provider": result.engine.provider,
+            "stt.fallback_used": result.engine.fallbackUsed === true,
+            "stt.corrected": result.corrected !== undefined,
+          }),
+          SpanStatus.OK,
+        );
+        getMetricsAggregator().recordSpan(endedSpan);
+        return result;
+      } catch (error) {
+        otelSpan.setAttributes({
+          "stt.latency_ms": Date.now() - startedAt,
+          "stt.outcome": "error",
+          ...(error instanceof STTError
+            ? { "stt.error_code": String(error.code) }
+            : {}),
+        });
+        const endedSpan = SpanSerializer.endSpan(
+          span,
+          SpanStatus.ERROR,
+          errorMessage(error),
+        );
+        getMetricsAggregator().recordSpan(endedSpan);
+        throw error;
+      }
+    },
+  );
 }
 
 /** 100 ms of 16 kHz PCM16 per frame when a recording is replayed through the live pipeline. */
@@ -555,7 +608,12 @@ async function transcribeUtterances(
     ...rest
   } = options;
   const provider = deps.resolveProvider(options.provider);
-  const fileOptions = fileModeStreamOptions(rest);
+  const meeting = meetingCleanupWanted(options);
+  const fileOptions = fileModeStreamOptions(
+    meeting && rest.correction
+      ? { ...rest, correction: { ...rest.correction, rewrite: false as const } }
+      : rest,
+  );
   const events = runTranscribeStream(
     {
       ...fileOptions,
@@ -581,6 +639,9 @@ async function transcribeUtterances(
   let lastFinalAt = startedAt;
   let lastCorrectedAt = startedAt;
   let fatal: string | undefined;
+  let document:
+    | Extract<TranscribeStreamEvent, { type: "document" }>
+    | undefined;
   for await (const ev of events) {
     if (ev.type === "final") {
       finals.set(ev.utterance, ev);
@@ -593,6 +654,8 @@ async function transcribeUtterances(
       byUtterance.set(ev.utterance, ev);
       outputEvents.set(ev.language, byUtterance);
       lastOutputAt = Date.now();
+    } else if (ev.type === "document") {
+      document = ev;
     } else if (ev.type === "silence") {
       silences.push({ utterance: ev.utterance, seconds: ev.seconds });
     } else if (ev.type === "error") {
@@ -614,25 +677,68 @@ async function transcribeUtterances(
   }
 
   const ids = [...finals.keys()].sort((a, b) => a - b);
-  const segments: TranscriptionSegment[] = ids.map((id, index) => {
+  let segments: TranscriptionSegment[] = ids.map((id, index) => {
     const f = finals.get(id) as TranscribeStreamFinalEvent;
     const c = corrections.get(id);
+    // A revision read the utterance again in another language: its words and
+    // timings belong to the reading it replaced.
+    const { words: _words, ...segment } = f.segment;
+    const language = (c?.revision ? c.language : undefined) ?? f.language;
     return {
-      ...f.segment,
+      ...(c?.revision ? segment : f.segment),
       index,
       text: c?.text.trim() ? c.text : f.text,
       isFinal: true,
-      ...(f.language ? { language: f.language } : {}),
+      ...(language ? { language } : {}),
     };
   });
+  const meetingPass = meeting
+    ? await cleanMeetingSegments(segments, options, deps)
+    : undefined;
+  if (meetingPass) {
+    segments = meetingPass.segments;
+  }
   const raw = ids
     .map((id) => finals.get(id)?.text ?? "")
     .filter(Boolean)
     .join(" ");
-  const text = segments
-    .map((seg) => seg.text)
-    .filter(Boolean)
-    .join(" ");
+  // An utterance the formatter never reached (correction off, or its pass
+  // failed) joins as its plain text, so formatting never drops its words.
+  const formatTarget = options.correction?.format?.target;
+  const joined = formatTarget
+    ? joinFormatted(
+        formatTarget,
+        ids.map((id) => {
+          const formattedPart = corrections.get(id)?.formatted;
+          if (formattedPart) {
+            return formattedPart;
+          }
+          const corrected = corrections.get(id)?.text;
+          const plain = corrected?.trim()
+            ? corrected
+            : (finals.get(id)?.text ?? "");
+          return {
+            target: formatTarget,
+            text: plain,
+            join: "space",
+            insert: plain,
+            endsInList: false,
+            commands: [],
+          };
+        }),
+      )
+    : undefined;
+  // The whole recording by its meaning, when the stream composed one.
+  const formatted =
+    joined && document?.changed
+      ? { ...joined, text: document.text, insert: document.text }
+      : joined;
+  const text = formatted
+    ? formatted.text
+    : segments
+        .map((seg) => seg.text)
+        .filter(Boolean)
+        .join(" ");
   const decisions = ids.flatMap((id) => corrections.get(id)?.decisions ?? []);
   const handedOver = ids.filter((id) => finals.get(id)?.fallbackUsed).length;
   const fallbackProvider = handedOver
@@ -640,7 +746,10 @@ async function transcribeUtterances(
       options.fallback?.provider)
     : undefined;
   const languages = ids
-    .map((id) => finals.get(id)?.language)
+    .map((id) => {
+      const c = corrections.get(id);
+      return (c?.revision ? c.language : undefined) ?? finals.get(id)?.language;
+    })
     .filter((l): l is string => !!l && l !== "und");
   const language = languages.length
     ? [...new Set(languages)].sort(
@@ -669,8 +778,17 @@ async function transcribeUtterances(
       : []),
     ...(errors.length ? [`${errors.length} recoverable error(s)`] : []),
   ];
+  if (document) {
+    steps.push(...document.steps);
+  }
+  if (meetingPass) {
+    steps.push(...meetingPass.steps);
+  }
   const decideMs = sumTimings(corrections, "decideMs");
-  const rewriteMs = sumTimings(corrections, "rewriteMs");
+  const rewriteMs =
+    meetingPass?.ms !== undefined
+      ? (sumTimings(corrections, "rewriteMs") ?? 0) + meetingPass.ms
+      : sumTimings(corrections, "rewriteMs");
   const outputs = collectUtteranceOutputs(
     outputLanguagesOf(options.output),
     ids,
@@ -687,6 +805,7 @@ async function transcribeUtterances(
     segments,
     raw,
     ...(text !== raw ? { corrected: text } : {}),
+    ...(formatted ? { formatted } : {}),
     ...(anyDetected ? { languageDetected: !unsure } : {}),
     ...(decisions.length ? { decisions } : {}),
     engine: {
@@ -709,6 +828,77 @@ async function transcribeUtterances(
     ...(outputs ? { outputs } : {}),
   };
   return result;
+}
+
+/** `cleanup: "meeting"` on a recording that is not dictation. */
+function meetingCleanupWanted(options: TranscribeOptions): boolean {
+  return (
+    options.correction?.cleanup === "meeting" &&
+    !options.correction.format &&
+    options.correction.enabled !== false
+  );
+}
+
+/**
+ * The after-call meeting pass: every segment's text in one batched rewrite
+ * that may only fix misheard names and words (see `meetingEditAllowed`).
+ * Fails open: a failed batch or a rejected line keeps its text.
+ */
+async function cleanMeetingSegments(
+  segments: readonly TranscriptionSegment[],
+  options: TranscribeOptions,
+  deps: TranscribeDeps,
+): Promise<
+  { segments: TranscriptionSegment[]; steps: string[]; ms: number } | undefined
+> {
+  if (segments.length === 0 || correctionLinesDisabled()) {
+    return undefined;
+  }
+  try {
+    const outcome = await rewriteLines(
+      segments.map((seg) => seg.text),
+      deps.rewrite,
+      {
+        dictionary: options.dictionary,
+        correction: options.correction,
+        language: segments.find((seg) => seg.language)?.language,
+      },
+    );
+    const changed = outcome.lines.filter(
+      (line, i) => line.trim() && line !== segments[i].text,
+    ).length;
+    const out = segments.map((seg, i) => {
+      const text = outcome.lines[i]?.trim() || seg.text;
+      if (text === seg.text) {
+        return seg;
+      }
+      if (!seg.words?.length) {
+        return { ...seg, text };
+      }
+      const words = alignWordsToText(seg.words, text);
+      return words.length
+        ? { ...seg, text, words }
+        : { ...seg, text, words: undefined };
+    });
+    const steps = [
+      `meeting cleanup ${changed}/${segments.length} line(s) changed, ${outcome.batchesOk}/${outcome.batches} batches (${outcome.ms} ms)`,
+      ...(outcome.linesKept
+        ? [`${outcome.linesKept} line(s) changed too much · kept their text`]
+        : []),
+    ];
+    return { segments: out, steps, ms: outcome.ms };
+  } catch (error) {
+    if (logger.shouldLog("debug")) {
+      logger.debug(
+        `[transcribe] meeting cleanup failed: ${errorMessage(error)}`,
+      );
+    }
+    return {
+      segments: [...segments],
+      steps: ["meeting cleanup failed · kept text"],
+      ms: 0,
+    };
+  }
 }
 
 /** One rendering per language from the per-utterance `output` events, in utterance order. */
@@ -1083,8 +1273,13 @@ async function transcribeLayers(
   // segment by segment so speakers and timings stay aligned with the text;
   // a second opinion is whole-transcript and keeps the single-text path.
   const segmentTexts = chosen.segments?.map((seg) => seg.text) ?? [];
+  // Dictation is formatted as one text: its breaks come from the speech.
   const perSegment =
-    segmentTexts.length > 1 && !secondText && !correctionLinesDisabled();
+    segmentTexts.length > 1 &&
+    !secondText &&
+    !options.correction?.format &&
+    !correctionLinesDisabled();
+  let formatted: TranscribeResult["formatted"];
   let correctedSegments: typeof chosen.segments | undefined;
 
   if (correctionWanted(options) && perSegment && chosen.segments) {
@@ -1131,7 +1326,7 @@ async function transcribeLayers(
         options.correction?.perSentence === false
           ? correctTranscript
           : correctTranscriptSentences;
-      const corrected = await correctFn(
+      const corrected = await correctFormatted(
         {
           text: engineText,
           ...(secondText ? { secondOpinion: secondText } : {}),
@@ -1143,17 +1338,23 @@ async function transcribeLayers(
             : {}),
         },
         deps,
+        correctFn,
       );
       decisions = corrected.decisions;
       steps.push(...corrected.steps);
       Object.assign(correctionTimings, corrected.timings);
-      if (corrected.text.trim()) {
+      formatted = corrected.formatted;
+      if (corrected.text.trim() || formatted) {
         finalText = corrected.text;
       } else {
         steps.push("correction returned nothing · kept text");
       }
     } catch (error) {
       steps.push("correction failed · kept text");
+      if (options.correction?.format) {
+        formatted = formatDictationText(raw, options.correction.format);
+        finalText = formatted.text;
+      }
       if (logger.shouldLog("debug")) {
         logger.debug(`[transcribe] correction failed: ${errorMessage(error)}`);
       }
@@ -1201,7 +1402,7 @@ async function transcribeLayers(
   // Word timings follow the corrected text.
   const words =
     finalText !== raw && chosen.words?.length && !correctedSegments
-      ? alignWordsToText(chosen.words, finalText)
+      ? alignWordsToText(chosen.words, finalText.replace(/\s+/gu, " "))
       : chosen.words;
 
   // 8. Result.
@@ -1216,6 +1417,7 @@ async function transcribeLayers(
     ...(languageDetected !== undefined ? { languageDetected } : {}),
     ...(languageScores ? { languageScores } : {}),
     ...(decisions && decisions.length > 0 ? { decisions } : {}),
+    ...(formatted ? { formatted } : {}),
     engine: {
       provider: chosenProvider,
       ...(reportedModel(chosen, chosenModel)

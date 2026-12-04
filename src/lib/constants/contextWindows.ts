@@ -180,20 +180,66 @@ function normalizeProviderForLookup(provider: string): string {
 const RUNTIME_CONTEXT_WINDOWS = new Map<string, number>();
 
 /**
+ * The registry key for a provider/model pair. A `scope` (an endpoint origin)
+ * keeps a value that one caller's endpoint reported away from every other
+ * call: a user's own endpoint must not shrink the window the operator's
+ * endpoint is held to. Unscoped keys are the process-wide values.
+ */
+function runtimeLimitKey(
+  provider: string,
+  model: string,
+  scope: string | undefined,
+): string {
+  return scope ? `${provider}@${scope}:${model}` : `${provider}:${model}`;
+}
+
+function originOf(value: string): string | undefined {
+  if (!/^https?:\/\//iu.test(value.trim())) {
+    return undefined;
+  }
+  try {
+    return new URL(value.trim()).origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The scope for limits an endpoint reports: `undefined` (process-wide) when
+ * `baseURL` is the operator's own endpoint, which is any origin an
+ * environment variable names; otherwise the endpoint's origin, so a base URL
+ * that arrived with a call's credentials only ever limits calls to itself.
+ */
+export function runtimeLimitScopeFor(baseURL: string): string | undefined {
+  const origin = originOf(baseURL) ?? baseURL.trim().toLowerCase();
+  for (const value of Object.values(process.env)) {
+    if (value && originOf(value) === origin) {
+      return undefined;
+    }
+  }
+  return origin;
+}
+
+/**
  * Register a runtime-discovered context window for a provider/model pair.
  * Later registrations overwrite earlier ones (rediscovery refreshes values).
  * Non-positive/non-finite windows are ignored so a malformed discovery source
- * can never shrink a budget to zero.
+ * can never shrink a budget to zero. With `scope`, the value is seen only by
+ * lookups that pass the same scope.
  */
 export function registerRuntimeContextWindow(
   provider: string,
   model: string,
   contextWindow: number,
+  scope?: string,
 ): void {
   if (!Number.isFinite(contextWindow) || contextWindow <= 0) {
     return;
   }
-  RUNTIME_CONTEXT_WINDOWS.set(`${provider}:${model}`, contextWindow);
+  RUNTIME_CONTEXT_WINDOWS.set(
+    runtimeLimitKey(provider, model, scope),
+    contextWindow,
+  );
 }
 
 /** Test hook: clear runtime-discovered windows (state is module-global). */
@@ -213,11 +259,12 @@ export function clearRuntimeContextWindows(): void {
 export function getRuntimeContextWindow(
   provider: string,
   model?: string,
+  scope?: string,
 ): number | undefined {
   if (!model) {
     return undefined;
   }
-  return RUNTIME_CONTEXT_WINDOWS.get(`${provider}:${model}`);
+  return RUNTIME_CONTEXT_WINDOWS.get(runtimeLimitKey(provider, model, scope));
 }
 
 /**
@@ -240,11 +287,15 @@ export function registerRuntimeOutputCeiling(
   provider: string,
   model: string,
   maxOutputTokens: number,
+  scope?: string,
 ): void {
   if (!Number.isFinite(maxOutputTokens) || maxOutputTokens <= 0) {
     return;
   }
-  RUNTIME_OUTPUT_CEILINGS.set(`${provider}:${model}`, maxOutputTokens);
+  RUNTIME_OUTPUT_CEILINGS.set(
+    runtimeLimitKey(provider, model, scope),
+    maxOutputTokens,
+  );
 }
 
 /**
@@ -254,19 +305,21 @@ export function registerRuntimeOutputCeiling(
 export function getRuntimeOutputCeiling(
   provider: string,
   model?: string,
+  scope?: string,
 ): number | undefined {
   if (!model) {
     return undefined;
   }
-  return RUNTIME_OUTPUT_CEILINGS.get(`${provider}:${model}`);
+  return RUNTIME_OUTPUT_CEILINGS.get(runtimeLimitKey(provider, model, scope));
 }
 
 /** Remove a model ceiling that discovery no longer advertises as valid. */
 export function clearRuntimeOutputCeiling(
   provider: string,
   model: string,
+  scope?: string,
 ): void {
-  RUNTIME_OUTPUT_CEILINGS.delete(`${provider}:${model}`);
+  RUNTIME_OUTPUT_CEILINGS.delete(runtimeLimitKey(provider, model, scope));
 }
 
 /** Test hook: clear runtime-discovered output ceilings (state is module-global). */

@@ -1,0 +1,4 @@
+# Copied from ../../models/whistle by scripts/copy-whistle.mjs on every build; only the worker is authored here.
+needle.js
+needle.wasm
+whistle.cact

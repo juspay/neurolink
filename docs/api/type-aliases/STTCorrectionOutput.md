@@ -31,3 +31,11 @@
 ### timings
 
 > **timings**: `Pick`\<[`TranscribeTimings`](TranscribeTimings.md), `"decideMs"` \| `"rewriteMs"` \| `"correctionMs"`\>
+
+---
+
+### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+Present when `options.format` was given; `text` then equals `formatted.text`.

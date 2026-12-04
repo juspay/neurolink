@@ -115,9 +115,15 @@ export type STTCorrectionOptions = {
    * `"verbatim"` (the default) keeps every word, fillers and stutters
    * included. `"clean"` lets the rewrite remove fillers ("um", "like" as a
    * filler) and stutters ("they they they"), never content, and allows the
-   * rewrite to drop up to half the words to do so.
+   * rewrite to drop up to half the words to do so. `"meeting"` is for a
+   * finished meeting recording: every word is kept and only what the
+   * recognizer misheard is fixed (names of people, products and teams from
+   * the dictionary, words that make no sense as heard), each line in the
+   * script it was written in. On a recording it runs as one batched pass
+   * over the transcript's lines even when `rewrite` is `false`; a live
+   * stream never runs it (it applies only to a rewrite the stream asked for).
    */
-  cleanup?: "verbatim" | "clean";
+  cleanup?: "verbatim" | "clean" | "meeting";
   /**
    * A second engine run on the same audio; the rewrite reconciles both
    * transcripts (Indian-language words from an Indic engine, English words
@@ -126,7 +132,7 @@ export type STTCorrectionOptions = {
    * gets both readings without naming a provider twice.
    */
   secondOpinion?: { provider: string; model?: string } | "auto";
-  /** One sentence about who is talking and about what; sent to the engines and the guard. */
+  /** One sentence about who is talking and about what; sent to the engines, the guard and the rewrite. */
   context?: string;
   /** A rewrite that drops more than this share of the words is discarded. Default 0.25. */
   maxDropRatio?: number;
@@ -138,6 +144,99 @@ export type STTCorrectionOptions = {
    * guard rejects, so it is opt-in until measured.
    */
   contextUtterances?: number;
+  /**
+   * Dictation formatting for the app the text is typed into: spoken
+   * commands ("new line", "bullet point", "dot slash") become formatting,
+   * enumerated points become a list, and the text takes the target's style.
+   * Results carry `formatted` (see `STTFormattedText`).
+   */
+  format?: STTFormatOptions;
+};
+
+/**
+ * Where dictated text goes. `terminal` never gets a line break and keeps
+ * spoken symbols exact; `code` keeps symbols and allows line breaks; `chat`
+ * is casual with no closing full stop; `email`, `notes` and `prose` are
+ * full sentences laid out by meaning (lists, steps, paragraphs).
+ */
+export type STTFormatTarget =
+  | "prose"
+  | "notes"
+  | "email"
+  | "chat"
+  | "code"
+  | "terminal";
+
+/**
+ * What a dictation is, read from its own words rather than from the app:
+ * `message` is written for someone to read (sentences, a question, a prompt
+ * to an AI assistant in a terminal), `command` is typed exactly (a shell
+ * line, code, a path). The app supplies only the default when the words do
+ * not say.
+ */
+export type STTFormatContent = "message" | "command";
+
+/** How a composed text is written: its target's style, or for text the target does not usually hold (a prompt in a terminal), its content's. */
+export type STTFormatComposeStyle =
+  | STTFormatTarget
+  | "terminal-message"
+  | "code-message";
+
+export type STTFormatOptions = {
+  target: STTFormatTarget;
+  /** The app in focus ("Slack", "iTerm2"); told to the rewrite so it matches the app's conventions. */
+  app?: string;
+  /** Spoken commands become formatting. Default true. */
+  commands?: boolean;
+  /**
+   * What the dictation is. `"auto"` (default) reads it from the words: a
+   * question or a sentence keeps its punctuation in a terminal, a command
+   * keeps its exact symbols in a chat. Unclear text is asked of the decision
+   * model; without an answer, `terminal` and `code` mean `command` and every
+   * other target `message`.
+   */
+  content?: "auto" | STTFormatContent;
+  /**
+   * Write the text by its meaning, with one model call per utterance (and
+   * one for the whole dictation at the end of a stream): numbers, money,
+   * dates, versions, web and email addresses, file names and technical terms
+   * in written form, and the destination's layout (lists for named items,
+   * numbered steps, paragraphs by topic, greeting lines in an email). Kept
+   * only when every word said survives. Default true; off when the rewrite
+   * is off.
+   */
+  smart?: boolean;
+};
+
+/** One spoken command the formatter applied, or kept as words. */
+export type STTFormatCommand = {
+  /** The words as heard ("next point"). */
+  heard: string;
+  /** What they became ("\n- ", "./"), or the words themselves when kept literal. */
+  wrote: string;
+  applied: boolean;
+  /** Why an ambiguous command was applied or kept ("at start", "decision 0.91", "mid-sentence"). */
+  reason?: string;
+};
+
+/** Dictated text ready to type: the result's `formatted`. */
+export type STTFormattedText = {
+  target: STTFormatTarget;
+  /** This text, formatted; it may hold line breaks and `- ` list items (never a break in `terminal`). */
+  text: string;
+  /**
+   * How it attaches to the text before it: `"none"` at the start of a
+   * stream, `"space"` within a paragraph or list item, `"line"` and
+   * `"paragraph"` after a spoken break, `"item"` when it starts a list item.
+   */
+  join: "none" | "space" | "line" | "paragraph" | "item";
+  /** `join` written out, then `text`: exactly what to type at the cursor. */
+  insert: string;
+  /** Whether the text ends inside a list item, so following plain speech continues that item. */
+  endsInList: boolean;
+  commands: STTFormatCommand[];
+  /** What the text was read as, which decided its punctuation, case and symbols. */
+  content?: STTFormatContent;
 };
 
 /**
@@ -184,6 +283,19 @@ export type STTRoutingOptions = {
 export type STTStreamingOptions = {
   /** `"auto"` uses the handler's native stream when it has one, else the chunked adapter. */
   mode?: "auto" | "native" | "chunked";
+  /**
+   * Chunked adapter, with `languagePreferences`: tell the engine the language
+   * this stream has been confidently heard in lately (`languageHistory`), so
+   * a short unsure utterance follows the speaker instead of a guess.
+   */
+  languageHistory?: boolean;
+  /**
+   * With `languageHistory`: once the stream's language is clear, read again
+   * the recent unsure utterances that went another way and send each as a
+   * `corrected` event (with `language` and `revision: true`). Meant for
+   * calls and files; a dictation's `corrected` events drive typing.
+   */
+  reviseLanguages?: boolean;
   /** Sample rate of the incoming PCM16LE frames. Default 16000. */
   sampleRate?: number;
   /** Silence that ends an utterance. Default 750. */
@@ -312,6 +424,12 @@ export type TranscribeOptions = Omit<
   format?: TTSAudioFormat;
   /** Context prompt for engines that bias on one (Whisper, Qwen3-ASR …). Dictionary terms are appended. */
   prompt?: string;
+  /**
+   * Extra attributes for this call's OpenTelemetry span (the server sets
+   * `enduser.id` / `enduser.email` here). Never put audio, transcript or
+   * dictionary content in them.
+   */
+  telemetryAttributes?: Record<string, string | number | boolean>;
   dictionary?: STTDictionaryEntry[];
   correction?: STTCorrectionOptions;
   fallback?: STTFallbackOptions;
@@ -327,7 +445,11 @@ export type TranscribeOptions = Omit<
    * language and engine. Needs WAV, or ffmpeg for other containers.
    */
   chunking?: "engine" | "utterances";
-  /** Whole-call timeout. */
+  /**
+   * Timeout for each engine request (and for fetching a URL). Time a request
+   * spends queued behind others on an endpoint with `maxConcurrent` is not
+   * counted: the clock starts when the engine receives it.
+   */
   timeoutMs?: number;
   /** Per-call credentials; the `stt` slice reaches the handlers. */
   credentials?: STTCredentialsCarrier;
@@ -573,6 +695,8 @@ export type TranscribeResult = STTResult & {
   steps: string[];
   /** One rendering per `output.languages` entry, keyed by the tag as given. */
   outputs?: Record<string, STTOutputRendering>;
+  /** With `correction.format`: the text as it should be typed; `text` then holds `formatted.text`. */
+  formatted?: STTFormattedText;
 };
 
 // ============================================================================
@@ -636,6 +760,12 @@ export type TranscribeStreamEvent =
       decisions: STTDecisionRecord[];
       steps: string[];
       timings: TranscribeTimings;
+      /** With `correction.format`: what to type at the cursor (`insert`) and how it joins the text before it. */
+      formatted?: STTFormattedText;
+      /** The utterance's language, when this correction changed it (`revision`). */
+      language?: string;
+      /** The utterance was read again in the stream's language (`streaming.reviseLanguages`); replaces earlier text. */
+      revision?: true;
     }
   | {
       /**
@@ -650,6 +780,31 @@ export type TranscribeStreamEvent =
       basedOn: "final" | "corrected";
       ms: number;
       reason?: string;
+    }
+  | {
+      /**
+       * With `correction.format` (and `smart` on): the whole dictation,
+       * written by its meaning once the audio has ended, so a list or a
+       * paragraph spread over several utterances is laid out too. Sent once,
+       * after the last `corrected`, when two or more utterances had text.
+       * `changed: false` means the utterances as typed already read right.
+       *
+       * Client contract: when `changed` is true, replace the text this stream
+       * inserted (the `corrected` events' `formatted.insert`, joined in
+       * utterance order, which is `typed`) with `text`. When the client's own
+       * buffer no longer equals `typed` (the user edited it meanwhile), keep
+       * the user's text. When `changed` is false, do nothing.
+       */
+      type: "document";
+      text: string;
+      /** The utterances as they were typed, joined: what `text` replaces. */
+      typed: string;
+      target: STTFormatTarget;
+      changed: boolean;
+      /** The utterances it covers, in order. */
+      utterances: number[];
+      steps: string[];
+      ms: number;
     }
   | {
       /** An utterance no engine could read; its audio length is reported so nothing disappears silently. */
@@ -714,6 +869,22 @@ export type STTEndpointConfig = {
    * for a server that echoes it.
    */
   vocabularyPrompt?: boolean;
+  /**
+   * Whether this server weighs language identification by the speaker's
+   * likely languages, sent as a `preferences` form field
+   * (`en:1,hi:1,kn:0.8,…`). Unset, the
+   * field is never sent: a server that does not know it might refuse it.
+   */
+  languagePreferences?: boolean;
+  /**
+   * At most this many requests in flight to this server (shared by every
+   * endpoint on the same base URL), live passes let through before batch
+   * work. Set it to how many requests the engine can really serve at once
+   * (its model copies). Above `1`, batch work never takes the last slot, so a
+   * live pass does not wait behind whole files. Unset: no limit. Read from
+   * `NEUROLINK_STT_ENDPOINTS` only, never from per-call credentials.
+   */
+  maxConcurrent?: number;
 };
 
 /** Credential slices for STT handlers; `credentials.stt.<key>` beats the env var. */
@@ -731,6 +902,10 @@ export type STTCredentials = {
     lidModel?: string;
     /** See `STTEndpointConfig.vocabularyPrompt`. Env: `OPENAI_STT_VOCABULARY_PROMPT`. */
     vocabularyPrompt?: boolean;
+    /** See `STTEndpointConfig.languagePreferences`. */
+    languagePreferences?: boolean;
+    /** See `STTEndpointConfig.maxConcurrent`; set from `NEUROLINK_STT_ENDPOINTS` only. */
+    maxConcurrent?: number;
   };
   /**
    * Extra OpenAI-compatible endpoints, each registered as a provider under
@@ -830,6 +1005,10 @@ export type STTCorrectionInput = {
   /** Corrected utterances before this one, oldest first: read-only context for the rewrite. */
   previous?: readonly string[];
   onPartial?: (text: string) => void;
+  /** Streaming with `options.format`: whether anything was typed before this utterance. Omitted: this is the first text. */
+  formatState?: STTFormatStreamState;
+  /** Resolves once every earlier utterance has been formatted, so `formatState` is read in order. */
+  formatTurn?: Promise<void>;
 };
 
 /** A dictionary alias found in a transcript: a candidate substitution for the guard to judge. */
@@ -842,7 +1021,15 @@ export type STTDictionaryCandidate = {
 /** What one rewrite call did; `text` is always usable (the input when the rewrite was not kept). */
 export type STTRewriteOutcome = {
   text: string;
-  status: "ok" | "timeout" | "error" | "empty" | "dropped" | "added";
+  /** `replaced`: the rewrite kept too few of the words said to be an edit of them (a model answering the speaker). */
+  status:
+    | "ok"
+    | "timeout"
+    | "error"
+    | "empty"
+    | "dropped"
+    | "added"
+    | "replaced";
   ms: number;
   /** Share of words the rewrite dropped, when `status` is `"dropped"`. */
   dropRatio?: number;
@@ -866,6 +1053,18 @@ export type STTCorrectionOutput = {
   decisions: STTDecisionRecord[];
   steps: string[];
   timings: Pick<TranscribeTimings, "decideMs" | "rewriteMs" | "correctionMs">;
+  /** Present when `options.format` was given; `text` then equals `formatted.text`. */
+  formatted?: STTFormattedText;
+};
+
+/** Where a stream's formatted text stands between utterances (for `join`). */
+export type STTFormatStreamState = {
+  /** Nothing has been typed yet in this stream. */
+  atStart: boolean;
+  /** The last text ended inside a list item. */
+  endsInList?: boolean;
+  /** A break spoken at the end of the last utterance ("… new line"), owed to the next text. */
+  pending?: "line" | "paragraph" | "item";
 };
 
 /**
@@ -985,6 +1184,8 @@ export type STTChunkedPassOptions = {
   seconds: number;
   /** The last confidently detected language of this stream, for engines that take a prior. */
   languagePrior?: string;
+  /** The stream's settled language of late (`streaming.languageHistory`), for the primary. */
+  languageHistory?: string;
   /**
    * Transcribe in this language rather than detecting one: set on the
    * fallback role once the utterance (or the stream) is settled as that
@@ -1022,4 +1223,45 @@ export type STTChunkedStreamOptions = STTStreamingOptions & {
     utterance: number,
     engine: STTStreamEngineRole,
   ) => void;
+};
+
+// ============================================================================
+// DICTATION FORMATTING (internal shapes of voice/correction/format.ts)
+// ============================================================================
+
+/** A spoken break: the block it opens. */
+export type STTFormatLead = "none" | "line" | "paragraph" | "item";
+/** How a written symbol binds its neighbours (`dot`: "." "/" "\\" bind by position). */
+export type STTFormatAttach = "none" | "left" | "right" | "both" | "dot";
+/** One spoken command the formatter knows. */
+export type STTFormatCommandSpec = {
+  words: readonly string[];
+  kind: "break" | "punct" | "symbol";
+  /** For `break`: the break; for the others: the characters written. */
+  write: string;
+  attach?: STTFormatAttach;
+  /** Also an ordinary phrase: needs the decision model, or a position that makes it a command. */
+  ambiguous?: boolean;
+};
+export type STTFormatToken = { raw: string; norm: string };
+/** A command found in the token stream. */
+export type STTFormatMatch = {
+  start: number;
+  end: number;
+  spec: STTFormatCommandSpec;
+  heard: string;
+};
+export type STTFormatPiece = { text: string; attach: STTFormatAttach };
+export type STTFormatBlock = {
+  lead: STTFormatLead;
+  blankBefore: boolean;
+  pieces: STTFormatPiece[];
+};
+export type STTFormatFinishedBlock = STTFormatBlock & { text: string };
+/** What the decision model judged about one text: each ambiguous command, and whether the text is ready as typed. */
+export type STTFormatDecisions = {
+  verdicts: Map<STTFormatMatch, { command: boolean; reason: string }>;
+  /** `true` when the gate said "ready" with enough confidence; absent when it was not asked or did not answer. */
+  ready?: boolean;
+  readyReason?: string;
 };
