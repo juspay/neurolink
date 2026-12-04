@@ -1256,6 +1256,16 @@ export class AnthropicProvider extends BaseProvider {
           betas.push("context-1m-2025-08-07");
         }
         headers["anthropic-beta"] = betas.join(",");
+      } else if (this.authMethod === "api_key") {
+        // `claude-code-20250219` is Claude Code's subscription beta. With a
+        // plain API key, sent straight to Anthropic, it turns a request that
+        // otherwise succeeds into HTTP 400 "Your credit balance is too low to
+        // access the Anthropic API" (the same body answers 200 without it,
+        // and with fine-grained-tool-streaming alone).
+        headers["anthropic-beta"] = ANTHROPIC_BETA_HEADERS["anthropic-beta"]
+          .split(",")
+          .filter((beta) => beta !== "claude-code-20250219")
+          .join(",");
       } else {
         headers["anthropic-beta"] = ANTHROPIC_BETA_HEADERS["anthropic-beta"];
       }

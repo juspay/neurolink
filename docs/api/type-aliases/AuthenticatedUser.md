@@ -58,3 +58,13 @@ everyone holding a key should set this; per-person middleware should not.
 ### metadata?
 
 > `optional` **metadata?**: `Record`\<`string`, `unknown`\>
+
+---
+
+### operator?
+
+> `optional` **operator?**: `boolean`
+
+`true` for a dashboard user listed in `NEUROLINK_DASHBOARD_OPERATORS`:
+may register stdio MCP servers (which run a command on this host). Set by
+the dashboard authentication middleware; read by `checkDashboardMcpPolicy`.

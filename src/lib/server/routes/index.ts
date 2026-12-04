@@ -9,7 +9,9 @@ import type {
   RouteDefinition,
   RouteGroup,
   ServerSensitiveRouteOptions,
+  ServerSTTEvalReaderSlot,
 } from "../../types/index.js";
+import { createDashboardAgentCallResolver } from "../dashboard/agentCalls.js";
 import { createAgentRoutes } from "./agentRoutes.js";
 import { createClaudeProxyRoutes } from "./claudeProxyRoutes.js";
 // ClaudeProxyDeps removed
@@ -17,11 +19,22 @@ import { createGeminiProxyRoutes } from "./geminiProxyRoutes.js";
 import { createHealthRoutes } from "./healthRoutes.js";
 import { createOpenAIProxyRoutes } from "./openaiProxyRoutes.js";
 import { createCodexProxyRoutes } from "./codexProxyRoutes.js";
+import {
+  createDashboardRoutes,
+  createDashboardVoiceRoutes,
+} from "./dashboardRoutes.js";
 import { createMCPRoutes } from "./mcpRoutes.js";
 import { createMemoryRoutes } from "./memoryRoutes.js";
 import { createOpenApiRoutes } from "./openApiRoutes.js";
 import { createToolRoutes } from "./toolRoutes.js";
+import { createTelemetryRoutes } from "./telemetryRoutes.js";
 import { createTranscribeRoutes } from "./transcribeRoutes.js";
+import { createDashboardAdminRoutes } from "./dashboardAdminRoutes.js";
+import { createDashboardServerSettingsRoutes } from "./dashboardServerSettingsRoutes.js";
+import { createDashboardAnalyticsRoutes } from "./dashboardAnalyticsRoutes.js";
+import { createDashboardAppRoutes } from "./dashboardAppRoutes.js";
+import { createDashboardDownloadRoutes } from "./dashboardDownloadRoutes.js";
+import { createDashboardMonitorRoutes } from "./dashboardMonitorRoutes.js";
 
 // Re-export route builders from individual files
 export { createAgentRoutes } from "./agentRoutes.js";
@@ -30,12 +43,23 @@ export { createClaudeProxyRoutes } from "./claudeProxyRoutes.js";
 export { createHealthRoutes } from "./healthRoutes.js";
 export { createOpenAIProxyRoutes } from "./openaiProxyRoutes.js";
 export { createCodexProxyRoutes } from "./codexProxyRoutes.js";
+export {
+  createDashboardRoutes,
+  createDashboardVoiceRoutes,
+} from "./dashboardRoutes.js";
 export { createGeminiProxyRoutes } from "./geminiProxyRoutes.js";
 export { createMCPRoutes } from "./mcpRoutes.js";
 export { createMemoryRoutes } from "./memoryRoutes.js";
 export { createOpenApiRoutes } from "./openApiRoutes.js";
 export { createToolRoutes } from "./toolRoutes.js";
 export { createTranscribeRoutes } from "./transcribeRoutes.js";
+export { createTelemetryRoutes } from "./telemetryRoutes.js";
+export { createDashboardAppRoutes } from "./dashboardAppRoutes.js";
+export { createDashboardDownloadRoutes } from "./dashboardDownloadRoutes.js";
+export { createDashboardMonitorRoutes } from "./dashboardMonitorRoutes.js";
+export { createDashboardAdminRoutes } from "./dashboardAdminRoutes.js";
+export { createDashboardServerSettingsRoutes } from "./dashboardServerSettingsRoutes.js";
+export { createDashboardAnalyticsRoutes } from "./dashboardAnalyticsRoutes.js";
 
 /**
  * Create all standard routes
@@ -51,8 +75,12 @@ export { createTranscribeRoutes } from "./transcribeRoutes.js";
  */
 export function createAllRoutes(
   basePath: string = "/api",
-  options?: CreateRoutesOptions,
+  rawOptions?: CreateRoutesOptions,
 ): RouteGroup[] {
+  const options = withDashboardDefaults(rawOptions);
+  // The STT evaluation collector's operator read side, for the analytics routes.
+  const evalReaderSlot: ServerSTTEvalReaderSlot =
+    options?.transcribe?.evalReaderSlot ?? {};
   // The tool and MCP execution routes act on the host. They refuse callers
   // the server has not authenticated, when they can tell: registerAllRoutes()
   // tells them through `hasAuthentication`; an explicit opt-out, by option or
@@ -74,6 +102,13 @@ export function createAllRoutes(
     createAgentRoutes(basePath, {
       ...options?.agent,
       perUserAuth: options?.perUserAuth,
+      // A dashboard session's chat runs on the person's own key or saved
+      // endpoint, or on the house key behind the daily budget.
+      ...(options?.dashboard
+        ? {
+            resolveCall: createDashboardAgentCallResolver(options.dashboard),
+          }
+        : {}),
     }),
     ...(options?.tools === false
       ? []
@@ -84,8 +119,39 @@ export function createAllRoutes(
       perUserAuth: options?.perUserAuth,
     }),
     createHealthRoutes(basePath),
-    createTranscribeRoutes(basePath, options?.transcribe),
+    createTranscribeRoutes(basePath, {
+      ...transcribeOptionsOf(options),
+      evalReaderSlot,
+    }),
+    createTelemetryRoutes(options?.telemetry),
   ];
+
+  // The dashboard's login flow and per-user data. Its routes read the user the
+  // dashboard authentication middleware set, which is why `perUserAuth` is
+  // forced on above: without it the agent and memory routes would serve every
+  // signed-in person one shared history.
+  if (options?.dashboard) {
+    routes.push(
+      createDashboardRoutes(basePath, options.dashboard),
+      // App sign-in for native apps, and the operator's admin views.
+      createDashboardAppRoutes(basePath, options.dashboard),
+      createDashboardDownloadRoutes(basePath, options.dashboard),
+      createDashboardAdminRoutes(basePath, options.dashboard),
+      // The summary an external monitor polls (monitor token on a direct connection, or an operator).
+      createDashboardMonitorRoutes(basePath, options.dashboard),
+      // The operators' control panel for the voice server's settings.
+      createDashboardServerSettingsRoutes(basePath, options.dashboard),
+      // The operator's analytics: aggregates over the telemetry store, the ledger and the evaluations.
+      createDashboardAnalyticsRoutes(
+        basePath,
+        options.dashboard,
+        evalReaderSlot,
+      ),
+      // The Speak tab's `/v1/audio/*` routes: their own group, with no prefix,
+      // because a path outside `/api` would otherwise be mounted under it.
+      createDashboardVoiceRoutes(options.dashboard),
+    );
+  }
 
   // Conditionally add OpenAPI/Swagger routes
   if (options?.enableSwagger) {
@@ -159,8 +225,9 @@ export function registerAllRoutes(
     }) => void;
   },
   basePath: string = "/api",
-  options?: CreateRoutesOptions,
+  rawOptions?: CreateRoutesOptions,
 ): void {
+  const options = withDashboardDefaults(rawOptions);
   if (options?.perUserAuth) {
     adapter.enableMiddlewareStateCarry?.();
   }
@@ -185,6 +252,49 @@ export function registerAllRoutes(
   for (const group of routeGroups) {
     adapter.registerRouteGroup(group);
   }
+}
+
+/**
+ * With the dashboard, app events go to its pglite store and every HTTP
+ * transcription counts as a request on the caller's ledger (provider
+ * `stt:<engine>`, no cost), which is what the admin page's dictation counts read.
+ */
+function transcribeOptionsOf(
+  options: CreateRoutesOptions | undefined,
+): CreateRoutesOptions["transcribe"] {
+  const dashboard = options?.dashboard;
+  if (!dashboard) {
+    return options?.transcribe;
+  }
+  return {
+    ...options?.transcribe,
+    eventStore: options?.transcribe?.eventStore ?? dashboard.store.appEvents,
+    languagePreferences:
+      options?.transcribe?.languagePreferences ?? dashboard.languages,
+    onTranscribed: (ctx, info) => {
+      options?.transcribe?.onTranscribed?.(ctx, info);
+      const user = ctx.user;
+      if (user && user.shared !== true && typeof user.id === "string") {
+        void dashboard.budget
+          .record(
+            user.id,
+            `stt:${info.provider}`,
+            info.model ?? "default",
+            undefined,
+            false,
+            0,
+          )
+          .catch(() => undefined);
+      }
+    },
+  };
+}
+
+/** Mounting the dashboard implies per-user scoping of the agent and memory routes. */
+function withDashboardDefaults(
+  options: CreateRoutesOptions | undefined,
+): CreateRoutesOptions | undefined {
+  return options?.dashboard ? { ...options, perUserAuth: true } : options;
 }
 
 /** `NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED=1`: the operator's opt-out, read when routes are built. */

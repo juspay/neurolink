@@ -449,6 +449,96 @@ await test("a short click the engine did hear words in is finalized, never dropp
   );
 });
 
+await test("a short reply labelled an Indian language the call has not spoken is read again pinned to Hindi", async () => {
+  // A long English sentence first, then a 0.2 s "haan" that language detection calls Santali.
+  const engine = scripted((p) => {
+    if (p.utterance === 1) {
+      return {
+        text: "this is a long english sentence about the plan",
+        language: "en",
+      };
+    }
+    if (p.languageHint === "hi") {
+      return { text: "Haan", language: "hi" };
+    }
+    if (p.languageHint === "en") {
+      return { text: "Okay Sir Thank you Sir", language: "en" };
+    }
+    return { text: "Heeoschar", language: "sat" };
+  });
+  const events = await collect(
+    chunkedTranscribeStream(frames(signal([3, 0.2])), engine.run),
+  );
+  const finals = finalsOf(events);
+  assertEqual(
+    finals[0]?.text,
+    "this is a long english sentence about the plan",
+    "the long line is untouched",
+  );
+  assert(
+    engine.passes.some((p) => p.utterance === 2 && p.languageHint === "hi"),
+    "the short off-language reply must be read again pinned to Hindi",
+  );
+  assertEqual(
+    finals[1]?.text,
+    "Haan",
+    "the Hindi reading must replace the wrong-language decode",
+  );
+});
+
+await test("when the Hindi reading is empty, the shortest reading in the call's languages replaces the wrong-language decode", async () => {
+  const engine = scripted((p) => {
+    if (p.utterance === 1) {
+      return {
+        text: "this is a long english sentence about the plan",
+        language: "en",
+      };
+    }
+    if (p.languageHint === "hi") {
+      return { text: "", language: "hi" };
+    }
+    if (p.languageHint === "en") {
+      return { text: "Okay", language: "en" };
+    }
+    return { text: "Heeoschar", language: "sat" };
+  });
+  const events = await collect(
+    chunkedTranscribeStream(frames(signal([3, 0.2])), engine.run),
+  );
+  assertEqual(
+    finalsOf(events)[1]?.text,
+    "Okay",
+    "the call's language must read the reply when Hindi reads nothing",
+  );
+});
+
+await test("a short reply in the call's own language, or before the call has a language, is not read again", async () => {
+  const engine = scripted((p) =>
+    p.utterance === 1
+      ? { text: "Okay", language: "mr" }
+      : p.utterance === 2
+        ? {
+            text: "this is a long english sentence about the plan",
+            language: "en",
+          }
+        : { text: "Okay", language: "en" },
+  );
+  const events = await collect(
+    chunkedTranscribeStream(frames(signal([0.3, 3, 0.3])), engine.run),
+  );
+  assert(
+    !engine.passes.some((p) => p.languageHint !== undefined),
+    "no pass may be pinned: the first reply came before any language, the last is in the call's language",
+  );
+  assertEqual(
+    finalsOf(events)
+      .map((f) => f.text)
+      .join(" | "),
+    "Okay | this is a long english sentence about the plan | Okay",
+    "both short replies must keep their words",
+  );
+});
+
 await test("language takeover (probe off): two unsure passes after 3 s hand the utterance to the fallback for good", async () => {
   const engine = scripted((p) =>
     p.engine === "fallback"
@@ -855,7 +945,7 @@ await test('secondOpinion "auto": on an utterance the engines disagreed about, t
           languageScores: [{ language: "hi", score: -0.15 }],
         },
       }),
-      spark: () => ({
+      backup: () => ({
         text: "Call meeting here at three p.m. Please report page dinner",
         language: "en",
       }),
@@ -866,7 +956,7 @@ await test('secondOpinion "auto": on an utterance the engines disagreed about, t
     runTranscribeStream(
       {
         audio: frames(signal([4])),
-        fallback: { provider: "spark" },
+        fallback: { provider: "backup" },
         correction: { secondOpinion: "auto", rewrite: { mode: "always" } },
       },
       d,
@@ -1881,13 +1971,13 @@ await test('correction.secondOpinion "auto" runs the fallback engine as the seco
       text: `primary ${wordsFor(1, s)}`,
       metadata: { languageDetected: true },
     }),
-    spark: (s) => ({ text: `spark ${wordsFor(1, s)}` }),
+    backup: (s) => ({ text: `backup ${wordsFor(1, s)}` }),
   });
   await collect(
     runTranscribeStream(
       {
         audio: frames(signal([3])),
-        fallback: { provider: "spark" },
+        fallback: { provider: "backup" },
         routing: { probe: false },
         correction: { rewrite: false, secondOpinion: "auto" },
         dictionary: [{ term: "Zed" }],
@@ -1896,7 +1986,7 @@ await test('correction.secondOpinion "auto" runs the fallback engine as the seco
     ),
   );
   assert(
-    d.calls.some((c) => c.provider === "spark"),
+    d.calls.some((c) => c.provider === "backup"),
     "the fallback must have read the utterance as a second opinion",
   );
 });

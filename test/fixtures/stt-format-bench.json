@@ -1,0 +1,563 @@
+{
+  "about": "Dictation formatting benchmark for scripts/stt-format-bench.mjs. Each case is raw engine-style text (no punctuation) typed into an app. `expect.is_list` is whether the output must hold a list (two or more lines starting with '- ', '• ' or '1. '); `item_count` and `ordered` (numbered) are checked only when given; every `must_contain` word must appear in the output (case-insensitive). Content words of the raw text are also counted as lost when missing, except in cases with `check_words: false` (Devanagari input whose spelling may change).",
+  "cases": [
+    {
+      "id": "chat-groceries-count",
+      "category": "chat-list",
+      "target": "chat",
+      "app": "Slack",
+      "text": "hey can you pick up three things on the way milk eggs and bread",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": false,
+        "must_contain": ["milk", "eggs", "bread", "pick"]
+      }
+    },
+    {
+      "id": "chat-standup-items",
+      "category": "chat-list",
+      "target": "chat",
+      "app": "Slack",
+      "text": "quick update for today i finished the login page fixed the flaky test and reviewed marias pull request",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["login", "flaky", "reviewed"]
+      }
+    },
+    {
+      "id": "chat-two-items-sentence",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "can you send me the deck and the budget sheet before lunch",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["deck", "budget", "lunch"]
+      }
+    },
+    {
+      "id": "chat-question",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "are we still on for the demo at four or should we move it to tomorrow",
+      "expect": { "is_list": false, "must_contain": ["demo", "tomorrow"] }
+    },
+    {
+      "id": "chat-couple-of-things",
+      "category": "chat-list",
+      "target": "chat",
+      "app": "Slack",
+      "text": "a couple of things before you leave lock the server room switch off the projector and drop the keys at the front desk",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["lock", "projector", "keys"]
+      }
+    },
+    {
+      "id": "chat-hinglish-list",
+      "category": "hinglish",
+      "target": "chat",
+      "app": "WhatsApp",
+      "text": "bhai market se teen cheezein le aana doodh anday aur bread",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["doodh", "bread"]
+      }
+    },
+    {
+      "id": "chat-hinglish-plain",
+      "category": "hinglish",
+      "target": "chat",
+      "app": "WhatsApp",
+      "text": "main aaj office thoda late aaunga traffic bahut hai",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["office", "late", "traffic"]
+      }
+    },
+    {
+      "id": "chat-ordinals",
+      "category": "chat-list",
+      "target": "chat",
+      "app": "Slack",
+      "text": "for the release first merge the hotfix second bump the version and third tag the build",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["hotfix", "version", "tag"]
+      }
+    },
+    {
+      "id": "chat-negation",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "please do not deploy anything today the database migration is not finished",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["not", "deploy", "migration"]
+      }
+    },
+    {
+      "id": "notes-todo-ordinals",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "things to do tomorrow first deploy the dashboard second check the logs in grafana third send the guide to the design team",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": true,
+        "must_contain": ["deploy", "logs", "guide"]
+      }
+    },
+    {
+      "id": "notes-shopping",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "shopping list apples bananas rice dal and dish soap",
+      "expect": {
+        "is_list": true,
+        "item_count": 5,
+        "ordered": false,
+        "must_contain": ["apples", "bananas", "rice", "dal", "soap"]
+      }
+    },
+    {
+      "id": "notes-steps",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "to reset the router unplug it wait thirty seconds plug it back in and then hold the reset button for ten seconds",
+      "expect": {
+        "is_list": true,
+        "item_count": 4,
+        "ordered": true,
+        "must_contain": ["unplug", "wait", "plug", "reset"]
+      }
+    },
+    {
+      "id": "notes-the-steps-are",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "the steps are clone the repo install the dependencies run the build and start the server",
+      "expect": {
+        "is_list": true,
+        "item_count": 4,
+        "ordered": true,
+        "must_contain": ["clone", "install", "build", "server"]
+      }
+    },
+    {
+      "id": "notes-plain-thought",
+      "category": "notes-plain",
+      "target": "notes",
+      "app": "Notes",
+      "text": "the meeting went well and the client seemed happy with the new pricing",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["meeting", "client", "pricing"]
+      }
+    },
+    {
+      "id": "notes-plain-two-sentences",
+      "category": "notes-plain",
+      "target": "notes",
+      "app": "Notes",
+      "text": "remember that the rent is due on the fifth the landlord prefers a bank transfer",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["rent", "landlord", "transfer"]
+      }
+    },
+    {
+      "id": "notes-six-items",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "packing list passport charger headphones sunscreen two shirts and a book",
+      "expect": {
+        "is_list": true,
+        "item_count": 6,
+        "must_contain": [
+          "passport",
+          "charger",
+          "headphones",
+          "sunscreen",
+          "shirts",
+          "book"
+        ]
+      }
+    },
+    {
+      "id": "notes-two-items-ordinal",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "two things to remember first the gate code is four five six one second the wifi password is on the fridge",
+      "expect": {
+        "is_list": true,
+        "item_count": 2,
+        "ordered": true,
+        "must_contain": ["gate", "wifi", "fridge"]
+      }
+    },
+    {
+      "id": "notes-finally-lastly",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "for the offsite we need to book the venue then order lunch then arrange the cabs and finally send the agenda",
+      "expect": {
+        "is_list": true,
+        "item_count": 4,
+        "ordered": true,
+        "must_contain": ["venue", "lunch", "cabs", "agenda"]
+      }
+    },
+    {
+      "id": "notes-hinglish-two",
+      "category": "hinglish",
+      "target": "notes",
+      "app": "Notes",
+      "text": "kal ke liye do kaam hain pehla deployment check karna doosra client ko update bhejna",
+      "expect": {
+        "is_list": true,
+        "item_count": 2,
+        "ordered": true,
+        "must_contain": ["deployment", "client", "update"]
+      }
+    },
+    {
+      "id": "notes-hinglish-three",
+      "category": "hinglish",
+      "target": "notes",
+      "app": "Notes",
+      "text": "is hafte teen cheezein karni hain pehla report banana doosra team se milna aur teesra budget approve karwana",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": true,
+        "must_contain": ["report", "team", "budget"]
+      }
+    },
+    {
+      "id": "notes-hinglish-plain",
+      "category": "hinglish",
+      "target": "notes",
+      "app": "Notes",
+      "text": "aaj ki meeting mein decide hua ki launch agle mahine hoga",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["meeting", "launch", "mahine"]
+      }
+    },
+    {
+      "id": "notes-hinglish-ya",
+      "category": "hinglish",
+      "target": "notes",
+      "app": "Notes",
+      "text": "dinner ke liye options hain pizza biryani ya pasta",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["pizza", "biryani", "pasta"]
+      }
+    },
+    {
+      "id": "notes-command-bullets",
+      "category": "commands",
+      "target": "notes",
+      "app": "Notes",
+      "text": "groceries bullet point milk bullet point eggs bullet point coffee",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["milk", "eggs", "coffee"]
+      }
+    },
+    {
+      "id": "notes-command-new-line",
+      "category": "commands",
+      "target": "notes",
+      "app": "Notes",
+      "text": "dear diary new line today was a long day new paragraph tomorrow will be better",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["diary", "long", "tomorrow"]
+      }
+    },
+    {
+      "id": "notes-command-full-stop",
+      "category": "commands",
+      "target": "notes",
+      "app": "Notes",
+      "text": "call the bank full stop ask about the loan full stop",
+      "expect": { "is_list": false, "must_contain": ["bank", "loan"] }
+    },
+    {
+      "id": "email-release",
+      "category": "email",
+      "target": "email",
+      "app": "Gmail",
+      "text": "hi maria the release is ready the main changes are google sign in the analytics page and the mac app download let me know if anything looks off thanks tom",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["maria", "google", "analytics", "mac", "tom"]
+      }
+    },
+    {
+      "id": "email-plain",
+      "category": "email",
+      "target": "email",
+      "app": "Gmail",
+      "text": "hi priya thanks for the quick turnaround on the contract i will review it over the weekend and get back to you on monday regards anil",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["priya", "contract", "weekend", "monday", "anil"]
+      }
+    },
+    {
+      "id": "email-agenda",
+      "category": "email",
+      "target": "email",
+      "app": "Outlook",
+      "text": "hello team for tomorrows review we will cover three topics the q3 numbers the hiring plan and the office move please come prepared best rahul",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["hiring", "office", "rahul"]
+      }
+    },
+    {
+      "id": "email-steps",
+      "category": "email",
+      "target": "email",
+      "app": "Gmail",
+      "text": "hi neha to get access please first raise a ticket second ask your manager to approve it and third ping me once it is approved thanks",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": true,
+        "must_contain": ["neha", "ticket", "manager", "approved"]
+      }
+    },
+    {
+      "id": "email-hinglish",
+      "category": "hinglish",
+      "target": "email",
+      "app": "Gmail",
+      "text": "hi rohit kal ki meeting ke liye do cheezein ready rakhna sales deck aur demo account thanks",
+      "expect": {
+        "is_list": true,
+        "item_count": 2,
+        "must_contain": ["rohit", "sales", "demo"]
+      }
+    },
+    {
+      "id": "email-no-signoff",
+      "category": "email",
+      "target": "email",
+      "app": "Gmail",
+      "text": "the invoice for october is attached please process it by friday",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["invoice", "october", "friday"]
+      }
+    },
+    {
+      "id": "prose-paragraph",
+      "category": "prose",
+      "target": "prose",
+      "app": "Docs",
+      "text": "the new onboarding flow cuts setup time in half because users no longer have to verify their email before they start",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["onboarding", "verify", "email"]
+      }
+    },
+    {
+      "id": "prose-reasons",
+      "category": "prose",
+      "target": "prose",
+      "app": "Docs",
+      "text": "we chose postgres for three reasons it is reliable the team knows it well and the hosting is cheap",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["reliable", "team", "hosting"]
+      }
+    },
+    {
+      "id": "chat-plain-and",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "i tried the fix and it works on my machine",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["fix", "works", "machine"]
+      }
+    },
+    {
+      "id": "chat-numbers",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "the call is at three thirty pm and the budget is twenty five percent higher",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["call", "budget", "higher"]
+      }
+    },
+    {
+      "id": "notes-point-number",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "feedback from the demo point number one the app is slow point number two the login is confusing point number three people loved the dark mode",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": true,
+        "must_contain": ["slow", "login", "dark"]
+      }
+    },
+    {
+      "id": "notes-next",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "morning routine wake up at six then go for a run next have breakfast and lastly read the news",
+      "expect": {
+        "is_list": true,
+        "item_count": 4,
+        "ordered": true,
+        "must_contain": ["wake", "run", "breakfast", "news"]
+      }
+    },
+    {
+      "id": "chat-hinglish-ordinals",
+      "category": "hinglish",
+      "target": "chat",
+      "app": "Slack",
+      "text": "release ke liye pehle hotfix merge karo phir version bump karo aur last mein build tag karo",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["hotfix", "version", "build"]
+      }
+    },
+    {
+      "id": "notes-not-list-or",
+      "category": "notes-plain",
+      "target": "notes",
+      "app": "Notes",
+      "text": "i am not sure whether to take the train or drive",
+      "expect": { "is_list": false, "must_contain": ["not", "train", "drive"] }
+    },
+    {
+      "id": "hindi-list",
+      "category": "hindi",
+      "target": "notes",
+      "app": "Notes",
+      "transliterate": "native",
+      "check_words": false,
+      "text": "बाज़ार से तीन चीज़ें लानी हैं दूध अंडे और ब्रेड",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["दूध", "ब्रेड"]
+      }
+    },
+    {
+      "id": "hindi-plain",
+      "category": "hindi",
+      "target": "notes",
+      "app": "Notes",
+      "transliterate": "native",
+      "check_words": false,
+      "text": "आज मौसम बहुत अच्छा है हम शाम को पार्क जाएंगे",
+      "expect": { "is_list": false, "must_contain": ["पार्क"] }
+    },
+    {
+      "id": "hindi-steps",
+      "category": "hindi",
+      "target": "notes",
+      "app": "Notes",
+      "transliterate": "native",
+      "check_words": false,
+      "text": "पहला रिपोर्ट भेजना दूसरा मीटिंग बुक करना तीसरा बजट देखना",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": true,
+        "must_contain": ["रिपोर्ट", "मीटिंग", "बजट"]
+      }
+    },
+    {
+      "id": "chat-four-names",
+      "category": "chat-list",
+      "target": "chat",
+      "app": "Slack",
+      "text": "invite list for friday ankit meera john and farah",
+      "expect": {
+        "is_list": true,
+        "item_count": 4,
+        "must_contain": ["ankit", "meera", "john", "farah"]
+      }
+    },
+    {
+      "id": "notes-options",
+      "category": "notes-list",
+      "target": "notes",
+      "app": "Notes",
+      "text": "options for the logo a blue circle a green leaf or just the wordmark",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "ordered": false,
+        "must_contain": ["blue", "leaf", "wordmark"]
+      }
+    },
+    {
+      "id": "email-followup-questions",
+      "category": "email",
+      "target": "email",
+      "app": "Gmail",
+      "text": "hi arjun a few questions about the proposal what is the timeline who owns the rollout and what is the budget thanks meera",
+      "expect": {
+        "is_list": true,
+        "item_count": 3,
+        "must_contain": ["arjun", "timeline", "rollout", "budget", "meera"]
+      }
+    },
+    {
+      "id": "terminal-command",
+      "category": "terminal",
+      "target": "terminal",
+      "app": "iTerm2",
+      "text": "git status",
+      "expect": { "is_list": false, "must_contain": ["git", "status"] }
+    },
+    {
+      "id": "chat-single-sentence-long",
+      "category": "chat-plain",
+      "target": "chat",
+      "app": "Slack",
+      "text": "i will be out tomorrow because of a doctors appointment so please ping anil if anything breaks",
+      "expect": {
+        "is_list": false,
+        "must_contain": ["tomorrow", "appointment", "anil"]
+      }
+    }
+  ]
+}

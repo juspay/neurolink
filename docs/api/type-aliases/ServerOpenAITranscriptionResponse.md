@@ -100,3 +100,11 @@ Present when the correction changed the text.
 > `optional` **outputs?**: `Record`\<`string`, [`STTOutputRendering`](STTOutputRendering.md)\>
 
 NeuroLink extension: one rendering per requested output language.
+
+---
+
+### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+NeuroLink extension: dictation ready to type (`format_target`).

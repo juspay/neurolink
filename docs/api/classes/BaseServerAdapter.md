@@ -329,6 +329,48 @@ there is nothing to attach to.
 
 ---
 
+### registerReverseProxy()
+
+> **registerReverseProxy**(`options`): `void`
+
+Forward a path prefix to another HTTP service on this host, body and
+headers untouched, after `options.authorize` admits the request. Only
+the Hono adapter implements it; every other adapter throws at setup.
+
+#### Parameters
+
+##### options
+
+[`ServerReverseProxyOptions`](../type-aliases/ServerReverseProxyOptions.md)
+
+#### Returns
+
+`void`
+
+---
+
+### registerStaticDirectory()
+
+> **registerStaticDirectory**(`options`): `void`
+
+Serve a directory of files, with a single-page-app fallback, next to the
+API (the dashboard SPA at `/`). The Hono adapter implements it; every
+other adapter throws, so a server that needs it fails at setup rather
+than answering 404 for every page. `options.excludePrefixes` keeps the
+API's own paths out of the static handler.
+
+#### Parameters
+
+##### options
+
+[`ServerStaticDirectoryOptions`](../type-aliases/ServerStaticDirectoryOptions.md)
+
+#### Returns
+
+`void`
+
+---
+
 ### stopAcceptingConnections()
 
 > `abstract` `protected` **stopAcceptingConnections**(): `Promise`\<`void`\>

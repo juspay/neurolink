@@ -15,6 +15,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  DashboardSttEventInput,
+  DashboardSttEventsPage,
+  DashboardSttEventOwner,
+  DashboardSttEventRecord,
   RouteGroup,
   ServerClientFacingError,
   ServerContext,
@@ -22,11 +26,16 @@ import type {
   ServerSTTEvalBatchRequest,
   ServerTranscribeCapabilities,
   ServerTranscribeRequest,
+  ServerSTTEventStore,
+  ServerSTTEventsParse,
   ServerTranscribeRouteOptions,
   ServerTranscribeStreamConfig,
+  ServerUserRateLimitConfig,
   TranscribeOptions,
   TranscribeResult,
   TTSAudioFormat,
+  ServerSTTLanguagePreferences,
+  ServerSTTPreferenceRequest,
 } from "../../types/index.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
@@ -38,6 +47,7 @@ import {
   PROVIDER_NOT_CONFIGURED_MESSAGE,
 } from "../utils/clientError.js";
 import { RawBodyTooLargeError } from "../utils/rawBody.js";
+import { resolvePreferences } from "../utils/sttPreferences.js";
 import {
   getSTTProviderDescriptor,
   listConfiguredSTTProviders,
@@ -45,7 +55,21 @@ import {
   resolveSTTEndpoints,
 } from "../../factories/sttDescriptors.js";
 import { STTProcessor } from "../../utils/sttProcessor.js";
+import { STTEvalEventStore } from "../../voice/eval/sttEvalEvents.js";
 import { STTEvalStore } from "../../voice/eval/sttEvalStore.js";
+import { decodeCursor, encodeCursor } from "../dashboard/pagination.js";
+import {
+  appEventsAsOtlpLogs,
+  forwardOtlp,
+  telemetryForwardConfigFromEnv,
+} from "../utils/otlpIngest.js";
+import {
+  positiveIntFromEnv,
+  rateLimitedResponse,
+  rateLimitHeaders,
+  rateLimitKeyOf,
+  ServerUserRateLimiter,
+} from "../utils/userRateLimit.js";
 import {
   createErrorResponse,
   STTEvalBatchSchema,
@@ -369,7 +393,103 @@ function classifyAndLog(
   return classified;
 }
 
+/**
+ * Whose voice a file transcription carries, for language learning: the
+ * `channel` the client names, else (older clients) a dictation by its shape,
+ * a formatting target or a context that says so.
+ */
+function preferenceRequestOf(
+  ctx: ServerContext,
+  config: {
+    correction?: { context?: string; format?: unknown };
+  },
+  channel?: string,
+  languages?: string[],
+): ServerSTTPreferenceRequest {
+  const dictation =
+    channel === "dictation" ||
+    (channel === undefined &&
+      (config.correction?.format !== undefined ||
+        /^\s*dictation\b/i.test(config.correction?.context ?? "")));
+  const ownVoice = dictation || channel === "you";
+  return {
+    ...(typeof ctx.user?.id === "string" && ctx.user.shared !== true
+      ? { userId: ctx.user.id }
+      : {}),
+    kind: "file",
+    ownVoice,
+    dictation,
+    ...(languages?.length ? { languages } : {}),
+  };
+}
+
 async function runTranscription(
+  ctx: ServerContext,
+  route: string,
+  baseOptions: TranscribeOptions,
+  onTranscribed?: ServerTranscribeRouteOptions["onTranscribed"],
+  preference?: {
+    hook: ServerSTTLanguagePreferences | undefined;
+    request: ServerSTTPreferenceRequest;
+  },
+): Promise<TranscribeResult> {
+  const hook = preference?.hook;
+  const decision =
+    hook && preference
+      ? await resolvePreferences(hook, preference.request)
+      : undefined;
+  const options: TranscribeOptions = decision
+    ? {
+        ...baseOptions,
+        languagePreferences: decision.preferences,
+        ...(decision.shadow
+          ? { languagePreferencesShadow: true }
+          : {
+              // Applied preferences on a recording cut into utterances: the
+              // recording's own language settles unsure utterances, and (not
+              // for a dictation) earlier ones are read again.
+              streaming: {
+                ...baseOptions.streaming,
+                languageHistory: true,
+                ...(preference?.request.dictation
+                  ? {}
+                  : { reviseLanguages: true }),
+              },
+            }),
+      }
+    : baseOptions;
+  const result = await runTranscriptionSpan(ctx, route, options);
+  if (hook?.observe && preference) {
+    try {
+      hook.observe(preference.request, {
+        text: result.text,
+        seconds: result.duration ?? 0,
+        ...(result.language ? { language: result.language } : {}),
+        ...(result.languageDetected !== undefined
+          ? { languageDetected: result.languageDetected }
+          : {}),
+      });
+    } catch {
+      // Learning never affects the response.
+    }
+  }
+  if (onTranscribed) {
+    try {
+      onTranscribed(ctx, {
+        provider: result.engine.provider,
+        ...(result.engine.model ? { model: result.engine.model } : {}),
+        route,
+      });
+    } catch (error) {
+      logger.debug("[transcribe] onTranscribed hook failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return result;
+}
+
+function runTranscriptionSpan(
   ctx: ServerContext,
   route: string,
   options: TranscribeOptions,
@@ -387,7 +507,21 @@ async function runTranscription(
           : undefined,
       },
     },
-    () => ctx.neurolink.transcribe(options),
+    () =>
+      ctx.neurolink.transcribe(
+        typeof ctx.user?.id === "string"
+          ? {
+              ...options,
+              telemetryAttributes: {
+                ...options.telemetryAttributes,
+                "enduser.id": ctx.user.id,
+                ...(typeof ctx.user.email === "string"
+                  ? { "enduser.email": ctx.user.email }
+                  : {}),
+              },
+            }
+          : options,
+      ),
   );
 }
 
@@ -413,6 +547,122 @@ function openAIError(
   );
 }
 
+/** `te-IN`, `TE`, `te_Latn` → `te`: the language part of a client's tag. */
+function languageCodeOf(tag: string): string {
+  return tag.trim().toLowerCase().split(/[-_]/)[0] ?? "";
+}
+
+/** Longest single name accepted from `names` / `user_name`. */
+const MEETING_NAME_MAX = 60;
+/** Most names a meeting request adds to the dictionary. */
+const MEETING_NAMES_MAX = 30;
+
+/**
+ * Who and what a meeting recording is about, from the optional multipart
+ * fields `user_name`, `names` (a JSON array or a comma-separated list),
+ * `call_title` and `call_app`. Malformed values are dropped, never rejected,
+ * so an app can send them to any server version.
+ */
+function meetingCallDetails(form: FormData): {
+  userName?: string;
+  names: string[];
+  title?: string;
+  app?: string;
+} {
+  const clean = (
+    value: string | undefined,
+    max: number,
+  ): string | undefined => {
+    const text = value?.replace(/\s+/g, " ").trim();
+    return text ? text.slice(0, max).trim() : undefined;
+  };
+  const isName = (value: string): boolean =>
+    value.length >= 2 &&
+    value.length <= MEETING_NAME_MAX &&
+    /^[\p{L}\p{M}][\p{L}\p{M}\p{N} .'’-]*$/u.test(value);
+  // A name is never cut short: one that is too long is dropped.
+  const userName = textField(form, "user_name")?.replace(/\s+/g, " ").trim();
+  const raw = textField(form, "names") ?? "";
+  let listed: unknown[];
+  if (raw.trim().startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      listed = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      listed = [];
+    }
+  } else {
+    listed = raw.split(",");
+  }
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const value of [userName, ...listed]) {
+    const name =
+      typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+    if (!isName(name) || seen.has(name.toLowerCase())) {
+      continue;
+    }
+    seen.add(name.toLowerCase());
+    names.push(name);
+    if (names.length >= MEETING_NAMES_MAX) {
+      break;
+    }
+  }
+  return {
+    ...(userName && isName(userName) ? { userName } : {}),
+    names,
+    ...(clean(textField(form, "call_title"), 200)
+      ? { title: clean(textField(form, "call_title"), 200) }
+      : {}),
+    ...(clean(textField(form, "call_app"), 60)
+      ? { app: clean(textField(form, "call_app"), 60) }
+      : {}),
+  };
+}
+
+/** The caller's dictionary with each call participant added as a term (existing terms win). */
+function withMeetingNames(
+  dictionary: unknown,
+  names: readonly string[],
+): unknown {
+  if (dictionary !== undefined && !Array.isArray(dictionary)) {
+    return dictionary;
+  }
+  const entries: unknown[] = Array.isArray(dictionary) ? [...dictionary] : [];
+  const known = new Set(
+    entries
+      .map((entry) =>
+        entry && typeof entry === "object" && "term" in entry
+          ? String((entry as { term: unknown }).term).toLowerCase()
+          : "",
+      )
+      .filter(Boolean),
+  );
+  for (const name of names) {
+    if (entries.length >= 500 || known.has(name.toLowerCase())) {
+      continue;
+    }
+    entries.push({ term: name, meaning: "A person on this call (a name)." });
+    known.add(name.toLowerCase());
+  }
+  return entries;
+}
+
+/** One sentence about the meeting, added to the caller's own context. */
+function meetingContext(
+  context: string | undefined,
+  call: { userName?: string; names: string[]; title?: string; app?: string },
+): string | undefined {
+  const about = [
+    `A meeting recording${call.app ? ` from ${call.app}` : ""}${call.title ? `, titled "${call.title}"` : ""}.`,
+    call.userName ? `"You" in this transcript is ${call.userName}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const joined = context?.trim() ? `${context.trim()} ${about}` : about;
+  return joined.slice(0, 1000);
+}
+
 function isTruthyField(value: FormDataEntryValue | null): boolean {
   return (
     typeof value === "string" &&
@@ -420,10 +670,20 @@ function isTruthyField(value: FormDataEntryValue | null): boolean {
   );
 }
 
+function isFalseField(value: FormDataEntryValue | null): boolean {
+  return (
+    typeof value === "string" &&
+    ["false", "0", "no", "off"].includes(value.trim().toLowerCase())
+  );
+}
+
 function textField(form: FormData, name: string): string | undefined {
   const value = form.get(name);
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
+
+/** The correction schema's `context` limit; a longer field is cut, not refused. */
+const CORRECTION_CONTEXT_MAX = 1000;
 
 /**
  * OpenAI's `model` field names the engine here: `"<provider>"` or
@@ -490,6 +750,7 @@ function toVerboseJson(
     steps: result.steps,
     timings: result.timings,
     ...(result.outputs ? { outputs: result.outputs } : {}),
+    ...(result.formatted ? { formatted: result.formatted } : {}),
   };
 }
 
@@ -558,6 +819,10 @@ async function handleOpenAITranscription(
     .concat(form.getAll("timestamp_granularities"));
   const secondOpinion = textField(form, "second_opinion");
   const correct = isTruthyField(form.get("correct"));
+  // `rewrite=0`: correct with the dictionary only. No model rewrite and no
+  // formatting, so the text keeps the speaker's words (meeting transcripts).
+  // Without it, `correct=1` or a dictionary also turns the rewrite on.
+  const rewriteOff = isFalseField(form.get("rewrite"));
   const fallback = textField(form, "fallback");
   const language = textField(form, "language");
   const prompt = textField(form, "prompt");
@@ -566,6 +831,31 @@ async function handleOpenAITranscription(
     .split(",")
     .map((tag) => tag.trim())
     .filter(Boolean);
+  // Dictation formatting: `format_target` (terminal, code, chat, email,
+  // notes, prose), the app in focus, `format_app`, and what the dictation
+  // is, `format_content` (auto, message, command; default auto).
+  const formatTarget = rewriteOff
+    ? undefined
+    : textField(form, "format_target");
+  const formatApp = textField(form, "format_app");
+  const formatContent = textField(form, "format_content");
+  const cleanupField = textField(form, "cleanup")?.toLowerCase();
+  const cleanup =
+    cleanupField === "verbatim" ||
+    cleanupField === "clean" ||
+    cleanupField === "meeting"
+      ? cleanupField
+      : undefined;
+  const meeting = cleanup === "meeting" && !formatTarget;
+  const call = meeting ? meetingCallDetails(form) : undefined;
+  if (call && call.names.length > 0) {
+    dictionary = withMeetingNames(dictionary, call.names);
+  }
+  const context = (
+    call
+      ? meetingContext(textField(form, "context"), call)
+      : textField(form, "context")
+  )?.slice(0, CORRECTION_CONTEXT_MAX);
 
   const candidate = {
     provider: textField(form, "provider") ?? engine.provider,
@@ -573,10 +863,29 @@ async function handleOpenAITranscription(
     language,
     prompt,
     dictionary,
-    ...(correct || secondOpinion
+    ...(correct || secondOpinion || formatTarget || rewriteOff || cleanup
       ? {
           correction: {
-            enabled: true,
+            enabled: rewriteOff
+              ? correct ||
+                meeting ||
+                (Array.isArray(dictionary) && dictionary.length > 0) ||
+                Boolean(secondOpinion)
+              : true,
+            ...(rewriteOff ? { rewrite: false as const } : {}),
+            ...(cleanup && (cleanup !== "meeting" || meeting)
+              ? { cleanup }
+              : {}),
+            ...(formatTarget
+              ? {
+                  format: {
+                    target: formatTarget,
+                    ...(formatApp ? { app: formatApp } : {}),
+                    ...(formatContent ? { content: formatContent } : {}),
+                  },
+                }
+              : {}),
+            ...(context ? { context } : {}),
             ...(secondOpinion
               ? {
                   secondOpinion:
@@ -615,6 +924,20 @@ async function handleOpenAITranscription(
       ctx,
       route,
       toTranscribeOptions(parsed.data, audio, format, limit),
+      options.onTranscribed,
+      {
+        hook: options.languagePreferences,
+        request: preferenceRequestOf(
+          ctx,
+          parsed.data,
+          textField(form, "channel")?.toLowerCase(),
+          (textField(form, "languages") ?? "")
+            .split(",")
+            .map((code) => languageCodeOf(code))
+            .filter((code) => /^[a-z]{2,3}$/.test(code))
+            .slice(0, 7),
+        ),
+      },
     );
   } catch (error) {
     const classified = classifyAndLog(ctx, route, error);
@@ -666,7 +989,11 @@ const TRANSCRIBE_REQUEST_JSON_SCHEMA = {
         required: ["term"],
       },
     },
-    correction: { type: "object" },
+    correction: {
+      type: "object",
+      description:
+        "Dictionary guard and rewrite settings; format: { target: terminal | code | chat | email | notes | prose, app } returns dictation ready to type",
+    },
     fallback: { type: "object" },
     routing: { type: "object" },
     chunking: { type: "string", enum: ["engine", "utterances"] },
@@ -742,6 +1069,10 @@ function describeTranscription(
   };
 }
 
+/** Calls one `?details=true` listing returns by default, and at most. */
+const DEFAULT_EVAL_DETAILS = 200;
+const MAX_EVAL_DETAILS = 1000;
+
 export function createTranscribeRoutes(
   basePath: string = "/api",
   options: ServerTranscribeRouteOptions = {},
@@ -762,6 +1093,9 @@ export function createTranscribeRoutes(
         : process.env.NEUROLINK_STT_EVAL_ENABLED?.trim() === "1"
           ? new STTEvalStore()
           : undefined;
+  if (evalStore && options.evalReaderSlot) {
+    options.evalReaderSlot.reader = evalStore;
+  }
 
   return {
     // Empty prefix: the two routes live under different roots, and every
@@ -791,6 +1125,11 @@ export function createTranscribeRoutes(
               ctx,
               nativePath,
               toTranscribeOptions(request, audio, format, limit),
+              options.onTranscribed,
+              {
+                hook: options.languagePreferences,
+                request: preferenceRequestOf(ctx, request),
+              },
             );
           } catch (error) {
             const classified = classifyAndLog(ctx, nativePath, error);
@@ -822,10 +1161,32 @@ export function createTranscribeRoutes(
         handler: (ctx: ServerContext) =>
           handleOpenAITranscription(ctx, options, limit, openaiPath),
         description:
-          "OpenAI-compatible transcription (multipart/form-data: file, model, language, prompt, response_format; extensions: provider, diarize, dictionary, correct, fallback, second_opinion, chunking, output_languages)",
+          "OpenAI-compatible transcription (multipart/form-data: file, model, language, prompt, response_format; extensions: provider, diarize, dictionary, correct, rewrite (0: dictionary only, no rewrite or formatting), fallback, second_opinion, chunking, output_languages, format_target, format_app, format_content, context)",
         tags: ["transcribe", "openai-compatible"],
       },
-      ...(evalStore ? createEvalRoutes(evalPath, evalStore) : []),
+      ...(evalStore
+        ? createEvalRoutes(
+            evalPath,
+            evalStore,
+            createEventRoutes(
+              `${evalPath}/events`,
+              evalStore,
+              options.eventStore ??
+                new STTEvalEventStore(
+                  options.evals && options.evals.dir
+                    ? { dir: options.evals.dir }
+                    : {},
+                ),
+              options.eventsRateLimit ?? {
+                maxRequests: positiveIntFromEnv(
+                  "NEUROLINK_STT_EVENTS_RATE_LIMIT",
+                  DEFAULT_EVENTS_MAX_REQUESTS,
+                ),
+                windowMs: EVENTS_WINDOW_MS,
+              },
+            ),
+          )
+        : []),
     ],
   };
 }
@@ -838,6 +1199,7 @@ export function createTranscribeRoutes(
 function createEvalRoutes(
   evalPath: string,
   store: STTEvalStore,
+  eventRoutes: RouteGroup["routes"],
 ): RouteGroup["routes"] {
   // A person the server identified owns the calls they post and sees only
   // those; a shared key names no person, so its calls are visible to every
@@ -878,12 +1240,29 @@ function createEvalRoutes(
     {
       method: "GET",
       path: evalPath,
-      handler: async (ctx: ServerContext) => ({
-        calls: await store.list(ownerOf(ctx)),
-      }),
-      description: "Calls collected for STT evaluation, most recent first",
+      handler: async (ctx: ServerContext) => {
+        // ?details=true: each call's full comparison (and, with
+        // segments=true, both transcripts), for a comparison screen.
+        if (ctx.query.details === "true") {
+          const limit = Number.parseInt(String(ctx.query.limit ?? ""), 10);
+          return {
+            calls: await store.reports(
+              ownerOf(ctx),
+              Number.isFinite(limit) && limit > 0
+                ? Math.min(limit, MAX_EVAL_DETAILS)
+                : DEFAULT_EVAL_DETAILS,
+              ctx.query.segments === "true",
+            ),
+          };
+        }
+        return { calls: await store.list(ownerOf(ctx)) };
+      },
+      description:
+        "Calls collected for STT evaluation, most recent first (?details=true&segments=true&limit=N: full comparisons, at most 1000)",
       tags: ["transcribe", "evaluation"],
     },
+    // Before `/:callId`, which would otherwise take `GET …/events`.
+    ...eventRoutes,
     {
       method: "GET",
       path: `${evalPath}/:callId`,
@@ -909,6 +1288,369 @@ function createEvalRoutes(
       },
       description:
         "Per-speaker comparison of the two STTs for one call (?segments=true adds the segments)",
+      tags: ["transcribe", "evaluation"],
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// App events: POST / GET <evalPath>/events
+// ---------------------------------------------------------------------------
+
+const EVENTS_WINDOW_MS = 15 * 60 * 1000;
+const DEFAULT_EVENTS_MAX_REQUESTS = 60;
+/** Events one request may carry. */
+export const MAX_EVENTS_PER_REQUEST = 200;
+const DEFAULT_EVENTS_LIST = 100;
+const MAX_EVENTS_LIST = 1000;
+const MAX_EVENT_DATA_BYTES = 8 * 1024;
+const MAX_EVENT_ID_LENGTH = 200;
+const EVENT_TYPE_PATTERN = /^[A-Za-z0-9_.:-]{1,100}$/;
+/** Field names that would carry what was dictated; refused anywhere in `data`. */
+const DICTATED_TEXT_FIELDS = new Set(["text", "transcript", "raw"]);
+const EVENTS_STREAM = "vaani-events";
+
+function eventsError(
+  ctx: ServerContext,
+  status: number,
+  code: string,
+  message: string,
+  headers: Record<string, string> = {},
+): Response {
+  return new Response(
+    JSON.stringify({
+      error: { code, message },
+      metadata: {
+        requestId: ctx.requestId,
+        timestamp: new Date().toISOString(),
+      },
+    }),
+    {
+      status,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        ...headers,
+      },
+    },
+  );
+}
+
+function boundedString(value: unknown, max: number): string | undefined {
+  return typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= max
+    ? value
+    : undefined;
+}
+
+/** The first field under `node` named like dictated text, as a dotted path, or `undefined`. */
+function dictatedTextField(
+  node: unknown,
+  path: string,
+  depth = 0,
+): string | undefined {
+  if (depth > 8 || typeof node !== "object" || node === null) {
+    return undefined;
+  }
+  const entries = Array.isArray(node)
+    ? node.map((value, index) => [String(index), value] as const)
+    : Object.entries(node);
+  for (const [key, value] of entries) {
+    const here = path ? `${path}.${key}` : key;
+    if (!Array.isArray(node) && DICTATED_TEXT_FIELDS.has(key.toLowerCase())) {
+      return here;
+    }
+    const nested = dictatedTextField(value, here, depth + 1);
+    if (nested) {
+      return nested;
+    }
+  }
+  return undefined;
+}
+
+function parseEventsBody(body: unknown): ServerSTTEventsParse {
+  const invalid = (message: string): ServerSTTEventsParse => ({
+    ok: false,
+    status: 400,
+    code: "VALIDATION_ERROR",
+    message,
+  });
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return invalid(
+      "Send a JSON object: { client: { name, version, os, install_id }, events: [ … ] }.",
+    );
+  }
+  const record = body as { client?: unknown; events?: unknown };
+  const rawClient =
+    typeof record.client === "object" && record.client !== null
+      ? (record.client as Record<string, unknown>)
+      : undefined;
+  const client = rawClient
+    ? {
+        name: boundedString(rawClient.name, 100),
+        version: boundedString(rawClient.version, 100),
+        os: boundedString(rawClient.os, 200),
+        install_id: boundedString(rawClient.install_id, 200),
+      }
+    : undefined;
+  if (!client?.name || !client.version || !client.os || !client.install_id) {
+    return invalid(
+      "client.name, client.version, client.os and client.install_id are required strings.",
+    );
+  }
+  if (!Array.isArray(record.events)) {
+    return invalid("events must be an array.");
+  }
+  if (record.events.length > MAX_EVENTS_PER_REQUEST) {
+    return {
+      ok: false,
+      status: 413,
+      code: "TOO_MANY_EVENTS",
+      message: `At most ${MAX_EVENTS_PER_REQUEST} events per request; send the rest in another.`,
+    };
+  }
+  const events: DashboardSttEventInput[] = [];
+  const seen = new Set<string>();
+  for (const [index, raw] of record.events.entries()) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return invalid(`events[${index}] must be an object.`);
+    }
+    const event = raw as Record<string, unknown>;
+    const id = boundedString(event.id, MAX_EVENT_ID_LENGTH);
+    if (!id) {
+      return invalid(
+        `events[${index}].id must be a string of 1 to ${MAX_EVENT_ID_LENGTH} characters.`,
+      );
+    }
+    if (
+      typeof event.ts !== "number" ||
+      !Number.isFinite(event.ts) ||
+      event.ts <= 0
+    ) {
+      return invalid(`events[${index}].ts must be Unix seconds.`);
+    }
+    if (
+      typeof event.type !== "string" ||
+      !EVENT_TYPE_PATTERN.test(event.type)
+    ) {
+      return invalid(
+        `events[${index}].type must be 1 to 100 of [A-Za-z0-9_.:-].`,
+      );
+    }
+    if (
+      event.call_id !== undefined &&
+      event.call_id !== null &&
+      !boundedString(event.call_id, 200)
+    ) {
+      return invalid(
+        `events[${index}].call_id must be a string of at most 200 characters.`,
+      );
+    }
+    const data = event.data ?? {};
+    if (typeof data !== "object" || data === null || Array.isArray(data)) {
+      return invalid(`events[${index}].data must be an object.`);
+    }
+    const textField = dictatedTextField(data, "");
+    if (textField) {
+      return {
+        ok: false,
+        status: 400,
+        code: "DICTATED_TEXT_REFUSED",
+        message: `events[${index}].data.${textField}: events never carry dictated text (fields named text, transcript or raw are refused).`,
+      };
+    }
+    if (JSON.stringify(data).length > MAX_EVENT_DATA_BYTES) {
+      return invalid(
+        `events[${index}].data is larger than ${MAX_EVENT_DATA_BYTES} bytes.`,
+      );
+    }
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    events.push({
+      id,
+      ts: event.ts,
+      type: event.type,
+      ...(typeof event.call_id === "string" ? { call_id: event.call_id } : {}),
+      data: data as Record<string, unknown>,
+    });
+  }
+  return {
+    ok: true,
+    client: {
+      name: client.name,
+      version: client.version,
+      os: client.os,
+      install_id: client.install_id,
+    },
+    events,
+  };
+}
+
+/** Who the events belong to: the person, the shared key, or nobody (an open server). */
+function eventOwnerOf(ctx: ServerContext): DashboardSttEventOwner {
+  const user = ctx.user;
+  const grant = ctx.metadata.dashboardAppGrant;
+  const grantId =
+    typeof grant === "object" &&
+    grant !== null &&
+    typeof (grant as { grantId?: unknown }).grantId === "string"
+      ? (grant as { grantId: string }).grantId
+      : undefined;
+  if (user && user.shared !== true && typeof user.id === "string" && user.id) {
+    return {
+      userId: user.id,
+      ...(user.email ? { email: user.email } : {}),
+      ...(grantId ? { grantId } : {}),
+    };
+  }
+  return { userId: user ? "api-key" : "anonymous" };
+}
+
+function createEventRoutes(
+  path: string,
+  evalStore: STTEvalStore,
+  store: ServerSTTEventStore,
+  rateLimit: ServerUserRateLimitConfig,
+): RouteGroup["routes"] {
+  const limiter = new ServerUserRateLimiter(rateLimit);
+  const forward = telemetryForwardConfigFromEnv();
+  return [
+    {
+      method: "POST",
+      path,
+      handler: async (ctx: ServerContext) => {
+        const decision = limiter.take(rateLimitKeyOf(ctx));
+        if (!decision.allowed) {
+          return rateLimitedResponse(ctx, decision);
+        }
+        const headers = rateLimitHeaders(decision);
+        const parsed = parseEventsBody(ctx.body);
+        if (!parsed.ok) {
+          return eventsError(
+            ctx,
+            parsed.status,
+            parsed.code,
+            parsed.message,
+            headers,
+          );
+        }
+        const owner = eventOwnerOf(ctx);
+        const result = await store.accept(parsed.client, parsed.events, owner);
+        const records: DashboardSttEventRecord[] = parsed.events.map(
+          (event) => ({
+            ...event,
+            install_id: parsed.client.install_id,
+            client: {
+              name: parsed.client.name,
+              version: parsed.client.version,
+              os: parsed.client.os,
+            },
+            user_id: owner.userId,
+            ...(owner.email ? { user_email: owner.email } : {}),
+            ...(owner.grantId ? { grant_id: owner.grantId } : {}),
+            received_at: Date.now() / 1000,
+          }),
+        );
+        // Background: neither Langfuse nor the telemetry store delays or fails the app's request.
+        void evalStore
+          .exportAppEvents(parsed.client, owner, records)
+          .catch(() => undefined);
+        if (forward && records.length > 0) {
+          void forwardOtlp(forward, "logs", {
+            body: appEventsAsOtlpLogs(parsed.client, owner, records),
+            contentType: "application/json",
+            streamName: EVENTS_STREAM,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            accepted: result.accepted,
+            duplicates: result.duplicates,
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              ...headers,
+            },
+          },
+        );
+      },
+      description: `Accept up to ${MAX_EVENTS_PER_REQUEST} app events { client: { name, version, os, install_id }, events: [{ id, ts, type, call_id?, data }] }; idempotent by event id; no dictated text`,
+      tags: ["transcribe", "evaluation"],
+    },
+    {
+      method: "GET",
+      path,
+      handler: async (ctx: ServerContext) => {
+        const decision = limiter.take(rateLimitKeyOf(ctx));
+        if (!decision.allowed) {
+          return rateLimitedResponse(ctx, decision);
+        }
+        const limit = Number.parseInt(String(ctx.query.limit ?? ""), 10);
+        const since = Number(ctx.query.since);
+        const owner = eventOwnerOf(ctx);
+        const operator = ctx.user?.operator === true;
+        const cursor = decodeCursor(ctx.query.cursor);
+        if (
+          cursor === null ||
+          (cursor !== undefined &&
+            (cursor.length !== 3 ||
+              typeof cursor[0] !== "number" ||
+              typeof cursor[1] !== "string" ||
+              typeof cursor[2] !== "string"))
+        ) {
+          return createErrorResponse(
+            "VALIDATION_ERROR",
+            "cursor is not one this server issued; start again without it",
+            undefined,
+            ctx.requestId,
+            400,
+          );
+        }
+        const pageSize =
+          Number.isFinite(limit) && limit > 0
+            ? Math.min(limit, MAX_EVENTS_LIST)
+            : DEFAULT_EVENTS_LIST;
+        const fetched = await store.query({
+          ...(operator ? {} : { userId: owner.userId }),
+          ...(ctx.query.type ? { type: ctx.query.type } : {}),
+          ...(ctx.query.since !== undefined && Number.isFinite(since)
+            ? { since }
+            : {}),
+          ...(ctx.query.install_id ? { installId: ctx.query.install_id } : {}),
+          ...(cursor
+            ? {
+                after: {
+                  ts: Number(cursor[0]),
+                  ownerId: String(cursor[1]),
+                  eventId: String(cursor[2]),
+                },
+              }
+            : {}),
+          // One more than the page, to tell whether another page follows.
+          limit: pageSize + 1,
+        });
+        const events = fetched.slice(0, pageSize);
+        const last = events[events.length - 1];
+        const page: DashboardSttEventsPage = {
+          events,
+          ...(fetched.length > pageSize && last
+            ? { nextCursor: encodeCursor([last.ts, last.user_id, last.id]) }
+            : {}),
+        };
+        return new Response(JSON.stringify(page), {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            ...rateLimitHeaders(decision),
+          },
+        });
+      },
+      description:
+        "The caller's own app events, newest first (?type=&since=<unix s>&install_id=&limit=, at most 1000, &cursor= from nextCursor); operators see everyone's",
       tags: ["transcribe", "evaluation"],
     },
   ];

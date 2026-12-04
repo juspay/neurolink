@@ -97,3 +97,19 @@ Largest raw upload (multipart / audio bodies) the server accepts, e.g. "64mb" (`
 ### format?
 
 > `optional` **format?**: `"text"` \| `"json"`
+
+---
+
+### dashboard?
+
+> `optional` **dashboard?**: `boolean`
+
+`--dashboard`: serve the dashboard SPA and its API (also `NEUROLINK_DASHBOARD=1`).
+
+---
+
+### dashboardDir?
+
+> `optional` **dashboardDir?**: `string`
+
+`--dashboard-dir`: the built SPA to serve (default `dist/dashboard` in the package).

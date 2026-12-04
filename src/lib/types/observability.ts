@@ -547,6 +547,12 @@ export type SpanOptions = {
 export type MetricsTraceContext = {
   traceId: string;
   parentSpanId: string;
+  /**
+   * The end user of the call (`context.userId`), so the in-process span a
+   * native provider's own `generation:end` produces is still attributed to
+   * the person when the emit payload did not carry the id.
+   */
+  userId?: string;
 };
 
 // =============================================================================

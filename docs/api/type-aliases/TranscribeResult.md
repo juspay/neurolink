@@ -57,3 +57,9 @@ Human-readable trail of what happened ("dictionary 2/2", "rewrite timed out · k
 > `optional` **outputs?**: `Record`\<`string`, [`STTOutputRendering`](STTOutputRendering.md)\>
 
 One rendering per `output.languages` entry, keyed by the tag as given.
+
+### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+With `correction.format`: the text as it should be typed; `text` then holds `formatted.text`.

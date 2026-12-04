@@ -425,6 +425,10 @@ function endpointHandler(endpoint: STTEndpointConfig): OpenAISTT {
     priorLanguageForm: endpoint.priorLanguageForm,
     lidModel: endpoint.lidModel,
     vocabularyPrompt: endpoint.vocabularyPrompt,
+    languagePreferences: endpoint.languagePreferences,
+    ...(endpoint.maxConcurrent !== undefined
+      ? { maxConcurrent: endpoint.maxConcurrent }
+      : {}),
   });
 }
 

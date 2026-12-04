@@ -391,7 +391,7 @@ function ambientKeyTrusted(
  * routed the provider on purpose with its own base-URL variable or a
  * `credentials` base URL. A key in `credentials` always counts.
  */
-function isDecisionProviderConfigured(
+export function isDecisionProviderConfigured(
   descriptor: ProviderDescriptor,
   credentials: NeurolinkCredentials | undefined,
 ): boolean {

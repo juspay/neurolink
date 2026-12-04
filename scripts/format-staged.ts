@@ -75,9 +75,34 @@ export function formatFiles(files: string[]): void {
   try {
     console.log("Formatting changed files...");
 
-    // Separate Svelte files (need the plugin) from regular files
-    const svelteFiles = files.filter((f: string) => f.endsWith(".svelte"));
-    const regularFiles = files.filter((f: string) => !f.endsWith(".svelte"));
+    // The dashboard is its own project with its own Prettier config and
+    // Svelte plugin, and formats only its src/ (the root ignores /dashboard/).
+    // The rest of the Svelte files belong to the landing site.
+    const dashboardFiles = files.filter((f: string) =>
+      f.startsWith("dashboard/src/"),
+    );
+    const otherFiles = files.filter((f: string) => !f.startsWith("dashboard/"));
+    const svelteFiles = otherFiles.filter((f: string) => f.endsWith(".svelte"));
+    const regularFiles = otherFiles.filter(
+      (f: string) => !f.endsWith(".svelte"),
+    );
+
+    if (dashboardFiles.length > 0) {
+      const dashboardDir = path.join(process.cwd(), "dashboard");
+      console.log(
+        `Formatting ${dashboardFiles.length} dashboard files with the dashboard's Prettier...`,
+      );
+      execFileSync(
+        "pnpm",
+        [
+          "exec",
+          "prettier",
+          "--write",
+          ...dashboardFiles.map((f: string) => f.slice("dashboard/".length)),
+        ],
+        { stdio: "inherit", cwd: dashboardDir },
+      );
+    }
 
     // Format regular files in chunks
     const chunkSize = 50;

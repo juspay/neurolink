@@ -74,6 +74,12 @@ export const createHash = (algorithm) => {
 export const createHmac = (algorithm, key) => createHash(algorithm);
 export const randomBytes = (n) => new Uint8Array(n||32);
 export const randomUUID = () => globalThis.crypto?.randomUUID?.() || Math.random().toString(36);
+// The dashboard store's at-rest encryption and cookie signing are server-only.
+const serverOnlyCrypto = (name) => () => { throw new Error('[NeuroLink:browser] crypto.' + name + ' is not supported in browser runtime — use server-side execution'); };
+export const createCipheriv = serverOnlyCrypto('createCipheriv');
+export const createDecipheriv = serverOnlyCrypto('createDecipheriv');
+export const hkdfSync = serverOnlyCrypto('hkdfSync');
+export const timingSafeEqual = serverOnlyCrypto('timingSafeEqual');
 export const webcrypto = globalThis.crypto;
 export const appendFileSync = () => { throw new Error('[NeuroLink:browser] fs.appendFileSync is not supported in browser runtime — use server-side execution'); };
 export const cpSync = () => { throw new Error('[NeuroLink:browser] fs.cpSync is not supported in browser runtime — use server-side execution'); };

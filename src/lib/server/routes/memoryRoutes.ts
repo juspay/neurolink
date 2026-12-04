@@ -12,6 +12,7 @@ import type {
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
 import { shapeRouteError } from "../utils/clientError.js";
+import { decodeCursor, encodeCursor } from "../dashboard/pagination.js";
 import { SESSION_ONLY_USER_ID } from "../../utils/redis.js";
 import {
   createErrorResponse,
@@ -192,6 +193,20 @@ function ownsSession(actor: ServerMemoryActor, session: unknown): boolean {
 }
 
 /**
+ * The instance's conversation memory, initialised first. Memory is created lazily on the
+ * first generate/stream, so without this a fresh server reports it unavailable until
+ * someone has chatted. A no-op when memory is off.
+ */
+async function initializedMemory(
+  ctx: ServerContext,
+): Promise<ServerContext["neurolink"]["conversationMemory"]> {
+  if (!ctx.neurolink.conversationMemory) {
+    await ctx.neurolink.ensureConversationMemoryInitialized();
+  }
+  return ctx.neurolink.conversationMemory;
+}
+
+/**
  * Handler: Get messages for a session
  */
 async function handleGetSessionMessages(
@@ -225,13 +240,32 @@ async function handleGetSessionMessages(
 
   // Parse query params for pagination
   const limitParam = ctx.query.limit ? parseInt(ctx.query.limit, 10) : 50;
-  const offsetParam = ctx.query.offset ? parseInt(ctx.query.offset, 10) : 0;
+  // `?cursor=` (the previous page's `nextCursor`) takes precedence over `?offset=`.
+  const cursor = decodeCursor(ctx.query.cursor);
+  if (
+    cursor === null ||
+    (cursor !== undefined &&
+      (typeof cursor[0] !== "number" || cursor[0] < 0 || cursor.length !== 1))
+  ) {
+    return createErrorResponse(
+      "INVALID_CURSOR",
+      "cursor is not one this server issued; start again without it",
+      undefined,
+      ctx.requestId,
+      400,
+    );
+  }
+  const offsetParam = cursor
+    ? Math.floor(Number(cursor[0]))
+    : ctx.query.offset
+      ? parseInt(ctx.query.offset, 10)
+      : 0;
 
   // Validate pagination params
   const limit =
-    isNaN(limitParam) || limitParam < 1 ? 50 : Math.min(limitParam, 100);
+    isNaN(limitParam) || limitParam < 1 ? 50 : Math.min(limitParam, 200);
   const offset = isNaN(offsetParam) || offsetParam < 0 ? 0 : offsetParam;
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -327,6 +361,9 @@ async function handleGetSessionMessages(
       total,
       limit,
       offset,
+      ...(offset + limit < total
+        ? { nextCursor: encodeCursor([offset + limit]) }
+        : {}),
       metadata: {
         timestamp: new Date().toISOString(),
         requestId: ctx.requestId,
@@ -373,7 +410,7 @@ async function handleGetSession(
   if ("error" in subject) {
     return subject;
   }
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -475,14 +512,33 @@ async function handleListSessions(
   // Parse query params
   const userId = subject.userId;
   const limitParam = ctx.query.limit ? parseInt(ctx.query.limit, 10) : 50;
-  const offsetParam = ctx.query.offset ? parseInt(ctx.query.offset, 10) : 0;
+  // `?cursor=` (the previous page's `nextCursor`) takes precedence over `?offset=`.
+  const cursor = decodeCursor(ctx.query.cursor);
+  if (
+    cursor === null ||
+    (cursor !== undefined &&
+      (typeof cursor[0] !== "number" || cursor[0] < 0 || cursor.length !== 1))
+  ) {
+    return createErrorResponse(
+      "INVALID_CURSOR",
+      "cursor is not one this server issued; start again without it",
+      undefined,
+      ctx.requestId,
+      400,
+    );
+  }
+  const offsetParam = cursor
+    ? Math.floor(Number(cursor[0]))
+    : ctx.query.offset
+      ? parseInt(ctx.query.offset, 10)
+      : 0;
 
   // Validate pagination params
   const limit =
-    isNaN(limitParam) || limitParam < 1 ? 50 : Math.min(limitParam, 100);
+    isNaN(limitParam) || limitParam < 1 ? 50 : Math.min(limitParam, 200);
   const offset = isNaN(offsetParam) || offsetParam < 0 ? 0 : offsetParam;
 
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -576,6 +632,9 @@ async function handleListSessions(
       total,
       limit,
       offset,
+      ...(offset + limit < total
+        ? { nextCursor: encodeCursor([offset + limit]) }
+        : {}),
       metadata: {
         timestamp: new Date().toISOString(),
         requestId: ctx.requestId,
@@ -610,7 +669,7 @@ async function handleGetStats(
       ctx.requestId,
     );
   }
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -674,7 +733,7 @@ async function handleClearSession(
   if ("error" in subject) {
     return subject;
   }
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -758,7 +817,7 @@ async function handleClearAllSessions(
       ctx.requestId,
     );
   }
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   if (!memory) {
     return createErrorResponse(
@@ -795,7 +854,7 @@ async function handleClearAllSessions(
  * Handler: Check memory system health
  */
 async function handleMemoryHealth(ctx: ServerContext) {
-  const memory = ctx.neurolink.conversationMemory;
+  const memory = await initializedMemory(ctx);
 
   return {
     available: !!memory,
@@ -883,7 +942,8 @@ export function createMemoryRoutes(
           `${basePath}/memory/sessions`,
           (ctx) => handleListSessions(ctx, options),
         ),
-        description: "List all conversation sessions",
+        description:
+          "List conversation sessions (?limit=50&offset=0, or &cursor= from nextCursor)",
         tags: ["memory"],
       },
       {
