@@ -90,6 +90,18 @@ Server configuration file format
 
 > `optional` **skipPaths?**: `string`[]
 
+#### trustProxy?
+
+> `optional` **trustProxy?**: `boolean`
+
+Read the client from `X-Forwarded-For` behind a reverse proxy.
+
+#### trustedProxies?
+
+> `optional` **trustedProxies?**: `string`[]
+
+Proxies whose hops are skipped from the right of `X-Forwarded-For`.
+
 ---
 
 ### bodyParser?

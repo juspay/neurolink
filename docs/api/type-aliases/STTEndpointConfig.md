@@ -66,3 +66,27 @@ Whether the dictionary terms travel to this server as a "Names and
 terms used: …" prompt. Whisper biases on it; Qwen3-ASR and most others
 ignore it and some echo it back on a pause. Default `true`; set `false`
 for a server that echoes it.
+
+---
+
+### languagePreferences?
+
+> `optional` **languagePreferences?**: `boolean`
+
+Whether this server weighs language identification by the speaker's
+likely languages, sent as a `preferences` form field
+(`en:1,hi:1,kn:0.8,…`). Unset, the
+field is never sent: a server that does not know it might refuse it.
+
+---
+
+### maxConcurrent?
+
+> `optional` **maxConcurrent?**: `number`
+
+At most this many requests in flight to this server (shared by every
+endpoint on the same base URL), live passes let through before batch
+work. Set it to how many requests the engine can really serve at once
+(its model copies). Above `1`, batch work never takes the last slot, so a
+live pass does not wait behind whole files. Unset: no limit. Read from
+`NEUROLINK_STT_ENDPOINTS` only, never from per-call credentials.

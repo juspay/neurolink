@@ -20,7 +20,7 @@
 
 ##### apiKeyOrCredentials?
 
-`string` \| \{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; \}
+`string` \| \{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; \}
 
 The `credentials.stt.whisper` slice
 (`apiKey`, `baseURL`, `timeoutMs`), or — the original positional form —
@@ -32,7 +32,7 @@ an API key. Anything left out falls back to the environment.
 
 ###### Type Literal
 
-\{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; \}
+\{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; \}
 
 The `credentials.stt.whisper` slice
 (`apiKey`, `baseURL`, `timeoutMs`), or — the original positional form —
@@ -73,6 +73,18 @@ See `STTEndpointConfig.lidModel`. Env: `OPENAI_STT_LID_MODEL`.
 `boolean`
 
 See `STTEndpointConfig.vocabularyPrompt`. Env: `OPENAI_STT_VOCABULARY_PROMPT`.
+
+###### languagePreferences?
+
+`boolean`
+
+See `STTEndpointConfig.languagePreferences`.
+
+###### maxConcurrent?
+
+`number`
+
+See `STTEndpointConfig.maxConcurrent`; set from `NEUROLINK_STT_ENDPOINTS` only.
 
 ##### baseUrl?
 

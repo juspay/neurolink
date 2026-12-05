@@ -12,8 +12,27 @@ import type { Readable } from "node:stream";
 import type { ExternalServerManager } from "../mcp/externalServerManager.js";
 import type { MCPToolRegistry } from "../mcp/toolRegistry.js";
 import type { NeuroLink } from "../neurolink.js";
+import type { DashboardBudget } from "../server/dashboard/budget.js";
+import type { DashboardCredentialsResolver } from "../server/dashboard/credentialsResolver.js";
+import type { DashboardOidcClient } from "../server/dashboard/googleOidc.js";
+import type { DashboardMonitor } from "../server/dashboard/monitor.js";
+import type { DashboardServerSettingsService } from "../server/dashboard/serverSettings.js";
+import type { DashboardSessionService } from "../server/dashboard/sessionCookie.js";
+import type { DashboardStore } from "../server/dashboard/store/dashboardStore.js";
 import type { JsonObject, JsonValue } from "./common.js";
+import type { DashboardAppAuthService } from "../server/dashboard/appAuth.js";
+import type {
+  DashboardMyLanguages,
+  DashboardConfig,
+  DashboardSttEventClient,
+  DashboardSttEventInput,
+  DashboardSttEventOwner,
+  DashboardSttEventRecord,
+  DashboardSttEventsAccepted,
+  DashboardSttEventsPageQuery,
+} from "./dashboard.js";
 import type { ExternalMCPServerStatus } from "./externalMcp.js";
+import type { NeurolinkCredentials, ProviderDescriptor } from "./providers.js";
 import type {
   ProxyInboundAuthOptions,
   ProxyRuntimeConfigProvider,
@@ -24,6 +43,8 @@ import type {
   STTDecisionRecord,
   STTDictionaryEntry,
   STTEngineInfo,
+  STTFormatOptions,
+  STTFormattedText,
   STTFallbackOptions,
   STTOutputOptions,
   STTOutputRendering,
@@ -689,6 +710,18 @@ export type MiddlewareHandler = (
 /**
  * Server adapter events
  */
+/** Transcription WebSockets open right now, by kind. */
+export type ServerTranscribeOpenSockets = {
+  /** Live transcription streams connected (apps keep one open between dictations). */
+  streams: number;
+  /** Of those, the ones that took audio in the last 30 s: someone dictating or in a meeting. */
+  activeStreams: number;
+  /** Caption subscribers following someone else's stream. */
+  listeners: number;
+  /** OpenAI Realtime-style transcription sessions. */
+  realtime: number;
+};
+
 export type ServerAdapterEvents = {
   /** Server initialized */
   initialized: {
@@ -716,6 +749,9 @@ export type ServerAdapterEvents = {
     method: string;
     path: string;
     timestamp: Date;
+    /** The authenticated caller, when the middleware named one (a person, or "api-key"). */
+    userId?: string;
+    userEmail?: string;
   };
 
   /** Response sent */
@@ -771,6 +807,31 @@ export type AgentExecuteRequest = {
 
   /** User ID for context */
   userId?: string;
+
+  /** Reasoning depth for models that support it (Claude, Gemini 2.5+). */
+  thinkingConfig?: { thinkingLevel?: "minimal" | "low" | "medium" | "high" };
+
+  /** A JSON Schema the reply must follow (structured output). */
+  schema?: Record<string, unknown>;
+
+  /** Most tool-execution steps in the loop. */
+  maxSteps?: number;
+
+  /** Whether and which tool the model must call. */
+  toolChoice?:
+    | "auto"
+    | "none"
+    | "required"
+    | { type: "tool"; toolName: string };
+
+  /** Providers to try in order when the first one fails to start the reply. */
+  fallback?: Array<{ provider: string; model?: string }>;
+
+  /** Whole-call timeout in milliseconds. */
+  timeout?: number;
+
+  /** Skills to load into context before the first turn. */
+  skills?: { preload?: string[] };
 };
 
 /** Options for `createAgentRoutes()`. */
@@ -845,7 +906,82 @@ export type ServerAgentRouteOptions = {
    * returns, which keeps the warning quiet (the CLI's key middleware does).
    */
   perUserAuth?: boolean;
+  /**
+   * Called before every `execute` / `stream` call with the provider and model
+   * the body named; what it returns replaces them and adds per-call
+   * `credentials` the body can never carry. The dashboard uses it to run a
+   * signed-in person's call on their own key or saved endpoint, and to refuse
+   * a house-key call once the daily budget is spent. Omitted, the body's
+   * provider and model go to the SDK unchanged.
+   */
+  resolveCall?: ServerAgentCallResolver;
 };
+
+/** What the dashboard's model listing is asked: which provider, with which key. */
+export type DashboardProviderModelsRequest = {
+  /** The provider id the route was asked about (`custom:<slug>` for an endpoint). */
+  providerId: string;
+  /** The descriptor whose static list is the fallback; absent for a custom endpoint. */
+  descriptor?: ProviderDescriptor;
+  /** The user's own key slice (`apiKey`, `baseURL`) or custom endpoint, when a call would use it. */
+  own?: { apiKey?: string; baseURL?: string };
+  /** Operators may name a base URL on the server's own network. */
+  operator: boolean;
+};
+
+/** The provider and model an agent request named, as `resolveCall` receives them. */
+export type ServerAgentCallTarget = {
+  provider?: string;
+  model?: string;
+};
+
+/** What `resolveCall` decided: the call to make, or the refusal to answer with. */
+export type ServerAgentCallResolution =
+  | {
+      ok: true;
+      provider?: string;
+      model?: string;
+      credentials?: NeurolinkCredentials;
+      /** The name error messages use for the provider (a custom endpoint's display name). */
+      label?: string;
+      /** Told how the call ended, so a refusal can be remembered and a success can clear it. */
+      report?: (outcome: ServerAgentCallOutcome) => void;
+      /**
+       * Told once what a finished call spent: after a completed call, and
+       * after a failed or abandoned one whose usage is known. The route
+       * awaits it but never fails the request on its error.
+       */
+      record?: (usage: ServerAgentCallUsage) => Promise<void>;
+    }
+  | { ok: false; code: string; message: string; status: number };
+
+/**
+ * What one agent call spent, as `ServerAgentCallResolution.record` hears it:
+ * the provider and model that served it (as the result names them) and its
+ * tokens. Tokens are 0 when a completed call reported no usage.
+ */
+export type ServerAgentCallUsage = {
+  provider?: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+};
+
+/** One resolved step of an agent call (the primary or a fallback) and the `record` it came with. */
+export type ServerAgentCallRecorder = {
+  /** The provider the step runs on, matched against the one the result names. */
+  provider?: string;
+  record: (usage: ServerAgentCallUsage) => Promise<void>;
+};
+
+/** How an agent call ended, as `ServerAgentCallResolution.report` hears it: the client-facing code of a failure. */
+export type ServerAgentCallOutcome = { ok: true } | { ok: false; code: string };
+
+/** See `ServerAgentRouteOptions.resolveCall`. */
+export type ServerAgentCallResolver = (
+  ctx: ServerContext,
+  target: ServerAgentCallTarget,
+) => Promise<ServerAgentCallResolution>;
 
 /**
  * The route options plus the one thing that belongs to a single call:
@@ -1238,6 +1374,12 @@ export type AuthenticatedUser = {
   roles?: string[];
   permissions?: string[];
   metadata?: Record<string, unknown>;
+  /**
+   * `true` for a dashboard user listed in `NEUROLINK_DASHBOARD_OPERATORS`:
+   * may register stdio MCP servers (which run a command on this host). Set by
+   * the dashboard authentication middleware; read by `checkDashboardMcpPolicy`.
+   */
+  operator?: boolean;
 };
 
 /**
@@ -1796,6 +1938,13 @@ export type CreateRoutesOptions = {
    */
   transcribe?: ServerTranscribeRouteOptions;
   /**
+   * The authenticated OTLP/HTTP ingestion routes,
+   * `POST /opentelemetry/v1/{logs,traces,metrics}`. Mounted always; without
+   * a forward target (`NEUROLINK_TELEMETRY_OTLP_ENDPOINT`) they answer 404
+   * `TELEMETRY_DISABLED`.
+   */
+  telemetry?: ServerTelemetryRouteOptions;
+  /**
    * Options for the agent routes (`POST <basePath>/agent/execute` and
    * `/agent/stream`): where local-path attachments may be read from, and how
    * large an attachment may be. Whose identity the routes trust is decided by
@@ -1872,6 +2021,107 @@ export type CreateRoutesOptions = {
    * decided by the top-level `perUserAuth`, so it is not accepted here.
    */
   memory?: Omit<ServerMemoryRouteOptions, "perUserAuth">;
+  /**
+   * Mount the dashboard routes (`<basePath>/auth/*`, `<basePath>/dashboard/*`)
+   * on this runtime. The runtime comes from `createDashboardRuntime()`, and
+   * the same instance must back the dashboard authentication middleware, so
+   * that the session a login creates is the one the middleware resolves. A
+   * server that mounts these should also pass `perUserAuth: true`.
+   */
+  dashboard?: ServerDashboardRuntime;
+};
+
+/**
+ * Everything the dashboard's middleware and routes share: the resolved
+ * configuration, the pglite-backed store, the session service (one instance,
+ * so memory-backed sessions are visible to both), the OIDC client, the budget
+ * and the credentials resolver. Built once per server by
+ * `createDashboardRuntime()`; `close()` releases the store.
+ */
+export type ServerDashboardRuntime = {
+  config: DashboardConfig;
+  store: DashboardStore;
+  sessions: DashboardSessionService;
+  oidc: DashboardOidcClient;
+  budget: DashboardBudget;
+  credentials: DashboardCredentialsResolver;
+  /** App sign-in: authorization codes, access and refresh tokens, grants. */
+  appAuth: DashboardAppAuthService;
+  /** Operators' overrides of the voice server's settings (the "Voice server" page). */
+  serverSettings: DashboardServerSettingsService;
+  /** The summary an external watchdog polls, and the response counts behind it. */
+  monitor: DashboardMonitor;
+  /** Per-person language preferences for transcription, learned from dictations. */
+  languages: ServerDashboardLanguagePreferences;
+  close: () => Promise<void>;
+};
+
+/** The dashboard's language-preference hook, plus the read behind `GET /api/dashboard/languages`. */
+export type ServerDashboardLanguagePreferences =
+  ServerSTTLanguagePreferences & {
+    myLanguages: (userId: string) => Promise<DashboardMyLanguages>;
+  };
+
+/**
+ * A directory of files an adapter serves as-is, with a single-page-app
+ * fallback. See `BaseServerAdapter.registerStaticDirectory`.
+ */
+/**
+ * A path prefix forwarded as-is to another HTTP service on this host (the
+ * dashboard's OpenObserve at `/openobserve`). See
+ * `BaseServerAdapter.registerReverseProxy`.
+ */
+export type ServerReverseProxyOptions = {
+  /** URL prefix, e.g. `/openobserve`; requests under it are forwarded. */
+  prefix: string;
+  /** Origin to forward to, e.g. `http://127.0.0.1:5090`. */
+  target: string;
+  /** Keep the prefix on the forwarded path (the target serves under it). Default `false`. */
+  keepPrefix?: boolean;
+  /**
+   * Decides each request from its headers: `"allow"`, `"login"` (a
+   * browser with no session; it is redirected to `loginPath`) or
+   * `"forbidden"`.
+   */
+  authorize: (
+    headers: Record<string, string | undefined>,
+    request: { method: string },
+  ) => Promise<"allow" | "login" | "forbidden">;
+  /** Where a `"login"` page request is sent, with `?return_to=`. */
+  loginPath: string;
+  /** Cookie names removed before forwarding (the dashboard's own session). */
+  stripCookies?: readonly string[];
+  /**
+   * The `Authorization` schemes forwarded to the target (case-insensitive,
+   * e.g. `["basic"]`); a header with any other scheme is dropped. Omitted,
+   * the header is forwarded as it came.
+   */
+  forwardAuthorizationSchemes?: readonly string[];
+};
+
+export type ServerStaticDirectoryOptions = {
+  /** URL prefix the directory is mounted at; `/` for the whole site. */
+  prefix: string;
+  /** Absolute path of the directory. */
+  dir: string;
+  /**
+   * File served for a `GET` whose path names no file and has no extension
+   * (`/agents/42` → `index.html`), so client-side routing works on reload.
+   * Served with `Cache-Control: no-cache`. Omitted: such a request is a 404.
+   */
+  fallback?: string;
+  /**
+   * Files under this path (relative to `dir`, e.g. `_app/immutable`) carry
+   * `Cache-Control: public, max-age=31536000, immutable`; their names embed a
+   * content hash.
+   */
+  immutablePathPrefix?: string;
+  /**
+   * URL prefixes the static handler never answers for, so the API keeps
+   * priority and an unknown API path is a JSON 404 rather than the fallback
+   * page. The CLI passes its base path and `/v1`.
+   */
+  excludePrefixes?: string[];
 };
 
 // =============================================================================
@@ -2044,6 +2294,141 @@ export type ServerTranscribeRouteOptions = {
    * whatever the environment says.
    */
   evals?: ServerSTTEvalOptions | false;
+  /** When the collector is mounted, its operator read side is put here (the dashboard's analytics read it). */
+  evalReaderSlot?: ServerSTTEvalReaderSlot;
+  /**
+   * Where `POST /v1/evals/stt/events` keeps app events (mounted with the
+   * collector). Default: memory, plus `<NEUROLINK_STT_EVAL_DIR>/events.jsonl`
+   * when that is set. The dashboard passes its pglite-backed store.
+   */
+  eventStore?: ServerSTTEventStore;
+  /** Requests per window per caller for the events route; default 60 per 15 minutes, `NEUROLINK_STT_EVENTS_RATE_LIMIT`. */
+  eventsRateLimit?: ServerUserRateLimitConfig;
+  /**
+   * Called after each successful HTTP transcription, with the caller's
+   * context; the dashboard counts it on the user's ledger. Never awaited.
+   */
+  onTranscribed?: (ctx: ServerContext, info: ServerTranscribedInfo) => void;
+  /** Per-user language preferences for HTTP transcriptions; see `ServerSTTLanguagePreferences`. */
+  languagePreferences?: ServerSTTLanguagePreferences;
+};
+
+/** What `onTranscribed` learns about a finished transcription. */
+export type ServerTranscribedInfo = {
+  provider: string;
+  model?: string;
+  route: string;
+};
+
+/** A store of app events: idempotent by (owner, event id). */
+export type ServerSTTEventStore = {
+  accept(
+    client: DashboardSttEventClient,
+    events: DashboardSttEventInput[],
+    owner: DashboardSttEventOwner,
+  ): Promise<DashboardSttEventsAccepted>;
+  query(query: DashboardSttEventsPageQuery): Promise<DashboardSttEventRecord[]>;
+  /** Events at or after `sinceSeconds`, by type (every owner). */
+  countByType(sinceSeconds: number): Promise<Record<string, number>>;
+};
+
+/** A fixed-window request limit, per caller. */
+export type ServerUserRateLimitConfig = {
+  maxRequests: number;
+  windowMs: number;
+};
+
+/** One request counted against a per-caller limit. */
+export type ServerUserRateLimitDecision = {
+  allowed: boolean;
+  limit: number;
+  remaining: number;
+  /** Epoch milliseconds the window resets. */
+  resetAt: number;
+};
+
+/** What the OTLP request log listens to: an adapter's `request` and `response` events. */
+export type ServerRequestLogEmitter = {
+  on(
+    event: "request",
+    listener: (payload: ServerAdapterEvents["request"]) => void,
+  ): unknown;
+  on(
+    event: "response",
+    listener: (payload: ServerAdapterEvents["response"]) => void,
+  ): unknown;
+};
+
+/** The three OTLP signals. */
+export type ServerOtlpSignal = "logs" | "traces" | "metrics";
+
+/** Where `/opentelemetry/*` forwards to: an OTLP/HTTP base and the headers to send. */
+export type ServerTelemetryForwardConfig = {
+  /** OTLP/HTTP base; `/v1/<signal>` is appended. */
+  endpoint: string;
+  headers: Record<string, string>;
+};
+
+/** Options of the OTLP ingestion routes. */
+export type ServerTelemetryRouteOptions = {
+  /** Forward target; default from `NEUROLINK_TELEMETRY_OTLP_ENDPOINT` / `_HEADERS`; `null` turns forwarding off. */
+  forward?: ServerTelemetryForwardConfig | null;
+  /** Requests per window per caller; default 1200 per 15 minutes, `NEUROLINK_TELEMETRY_RATE_LIMIT`. */
+  rateLimit?: ServerUserRateLimitConfig;
+  /** Largest body, compressed or not; default 5 MiB. */
+  maxBodyBytes?: number;
+  fetch?: typeof fetch;
+};
+
+/** The identity stamped onto ingested telemetry. */
+export type ServerTelemetryIdentity = {
+  id: string;
+  email?: string;
+};
+
+/** Why an OTLP payload could not be stamped. */
+export type ServerOtlpStampFailure =
+  | "too_large"
+  | "unsupported_media_type"
+  | "bad_payload";
+
+/** A decoded protobufjs message: its fields, as plain properties. */
+export type ServerOtlpProtoMessage = Record<string, unknown>;
+
+/** One generated protobufjs message type. */
+export type ServerOtlpProtoType = {
+  decode(bytes: Uint8Array): ServerOtlpProtoMessage;
+  encode(message: ServerOtlpProtoMessage): { finish(): Uint8Array };
+};
+
+/** The part of `@opentelemetry/otlp-transformer`'s generated root the ingestion routes use. */
+export type ServerOtlpProtoRoot = {
+  opentelemetry: {
+    proto: {
+      collector: {
+        logs: { v1: { ExportLogsServiceRequest: ServerOtlpProtoType } };
+        trace: { v1: { ExportTraceServiceRequest: ServerOtlpProtoType } };
+        metrics: { v1: { ExportMetricsServiceRequest: ServerOtlpProtoType } };
+      };
+    };
+  };
+};
+
+/** A validated `POST /v1/evals/stt/events` body, or why it was refused. */
+export type ServerSTTEventsParse =
+  | {
+      ok: true;
+      client: DashboardSttEventClient;
+      events: DashboardSttEventInput[];
+    }
+  | { ok: false; status: number; code: string; message: string };
+
+/** What decoding, stamping and re-encoding one OTLP payload produced. */
+export type ServerOtlpStampResult = {
+  body: Uint8Array;
+  contentType: "application/json" | "application/x-protobuf";
+  /** `service.name` of the first resource, when one is set. */
+  serviceName?: string;
 };
 
 /** Where and how much the STT evaluation collector keeps. */
@@ -2292,9 +2677,66 @@ export type ServerOpenAITranscriptionResponse = {
   timings: TranscribeTimings;
   /** NeuroLink extension: one rendering per requested output language. */
   outputs?: Record<string, STTOutputRendering>;
+  /** NeuroLink extension: dictation ready to type (`format_target`). */
+  formatted?: STTFormattedText;
 };
 
 /** Options for `attachTranscribeWebSocket()`. */
+/** Who an admitted WebSocket upgrade belongs to; stamped on its transcription spans. */
+export type ServerUpgradeIdentity = { id: string; email?: string };
+
+/** What a language-preference hook is told about one transcription request. */
+export type ServerSTTPreferenceRequest = {
+  /** The signed-in user, when the request carried one. */
+  userId?: string;
+  /** `stream`: the WebSocket; `file`: an HTTP transcription. */
+  kind: "stream" | "file";
+  /** The request reads only the user's own voice (a dictation, a call's own channel), so its languages are theirs. */
+  ownVoice: boolean;
+  /** A dictation (named, or recognised by an older client's config): its `corrected` events drive typing. */
+  dictation?: boolean;
+  /** Languages the request itself named, most used first. */
+  languages?: readonly string[];
+};
+
+/** `NEUROLINK_STT_PREFERENCES`: off, evaluated and logged only, or applied. */
+export type ServerSTTPreferenceMode = "off" | "shadow" | "on";
+
+/** The preferences one request is transcribed with. */
+export type ServerSTTPreferenceDecision = {
+  /** Code → weight in (0, 1]; see `STTOptions.languagePreferences`. */
+  preferences: Record<string, number>;
+  /** Engines report what the preferences would choose and answer as without them. */
+  shadow: boolean;
+};
+
+/** One finished utterance, as the preference hook's `observe` sees it. */
+export type ServerSTTLanguageObservation = {
+  language?: string;
+  languageDetected?: boolean;
+  text: string;
+  /** Length of the utterance, and of its speech, in seconds. */
+  seconds: number;
+  speechSeconds?: number;
+};
+
+/**
+ * Weighs language identification by the speaker's likely languages. `resolve`
+ * runs once per request and must answer quickly (it is given 300 ms, then the
+ * request goes without); `observe` sees each final and must not throw. Both
+ * fail open: a rejection or a throw leaves the transcription as it would be
+ * without them.
+ */
+export type ServerSTTLanguagePreferences = {
+  resolve: (
+    request: ServerSTTPreferenceRequest,
+  ) => Promise<ServerSTTPreferenceDecision | undefined>;
+  observe?: (
+    request: ServerSTTPreferenceRequest,
+    final: ServerSTTLanguageObservation,
+  ) => void;
+};
+
 export type ServerTranscribeWebSocketOptions = {
   /** Upgrade path. Default `/v1/audio/transcriptions/stream`. */
   path?: string;
@@ -2322,6 +2764,22 @@ export type ServerTranscribeWebSocketOptions = {
   maxConnections?: number;
   /** Most sockets open at once from one remote address (default 16); the next is answered 503. */
   maxConnectionsPerAddress?: number;
+  /**
+   * Count `maxConnectionsPerAddress` by the client a trusted reverse proxy names in
+   * `X-Forwarded-For`, as the HTTP rate limiter does (default: the TCP peer). Behind a
+   * tunnel every socket otherwise shares the tunnel's address and one cap.
+   */
+  trustProxy?: boolean;
+  /** Proxies whose `X-Forwarded-For` hops are skipped from the right; used with `trustProxy`. */
+  trustedProxies?: readonly string[];
+  /**
+   * Admit an upgrade that carries no valid `authToken` when this resolves `true` (the
+   * dashboard's session cookie). Consulted only after the token check fails; a rejection
+   * or `false` refuses the upgrade with 401.
+   */
+  authorizeUpgrade?: (
+    headers: Record<string, string | string[] | undefined>,
+  ) => Promise<boolean | ServerUpgradeIdentity>;
   /**
    * Queued audio bytes per socket above which the socket is paused until the
    * engine catches up (TCP backpressure; default 8 MiB). Audio beyond
@@ -2382,6 +2840,8 @@ export type ServerTranscribeWebSocketOptions = {
    * these win on a name in both.
    */
   realtimeProfiles?: Readonly<Record<string, ServerSTTRealtimeProfile>>;
+  /** Per-user language preferences for streams; see `ServerSTTLanguagePreferences`. */
+  languagePreferences?: ServerSTTLanguagePreferences;
 };
 
 /**
@@ -2444,6 +2904,11 @@ export type ServerRealtimeSessionConfig = {
   language?: string;
   prompt?: string;
   silenceMs?: number;
+  /**
+   * NeuroLink extension (`session.neurolink.format`): where the dictation is
+   * typed. Applies when the profile corrects; a stock client never sends it.
+   */
+  format?: STTFormatOptions;
 };
 
 /** One utterance on the realtime wire: a conversation item. */
@@ -2609,4 +3074,107 @@ export type ServerVoiceWebSocketOptions = {
    * OOM via oversized uploads.
    */
   maxPayload?: number;
+};
+
+// ── Dashboard analytics (server-internal) ──
+
+/** Where the dashboard reads its telemetry store (OpenObserve's search API), with the server's own credentials. */
+export type ServerOpenObserveConfig = {
+  /** Organisation API base, e.g. `http://127.0.0.1:5090/api/default`; `/_search` is appended. */
+  apiBase: string;
+  /** The organisation, the last segment of `apiBase`. */
+  org: string;
+  headers: Record<string, string>;
+  /** Public UI base deep links point at, e.g. `https://host/openobserve/web`; absent: no links. */
+  uiBase?: string;
+  /** Per-query timeout, milliseconds. */
+  timeoutMs: number;
+};
+
+export type ServerOpenObserveStreamType = "logs" | "traces";
+
+/** One row of an aggregate query: column name to value. */
+export type ServerOpenObserveRow = Record<string, unknown>;
+
+/** The resolved bounds of an analytics window. */
+export type ServerAnalyticsWindowBounds = {
+  range: import("./dashboard.js").DashboardAnalyticsRange;
+  bucket: import("./dashboard.js").DashboardAnalyticsBucket;
+  bucketMs: number;
+  startMs: number;
+  endMs: number;
+  previousStartMs: number;
+};
+
+/** One evaluated call as the operator's analytics read it: the comparison without segments, plus who owns it. */
+export type ServerSTTEvalOperatorCall = ServerSTTEvalReport & {
+  owner?: string;
+  /** Seconds of primary audio the call's segments span. */
+  audioSeconds: number;
+  /**
+   * Words at the very end of the primary's text that the shadow's text lacks
+   * (word-level longest-common-subsequence alignment of the two whole texts;
+   * every primary word after the last one the shadow also has). `null` when
+   * either side wrote nothing. A count, never text.
+   */
+  trailingWordsLost: number | null;
+};
+
+/** Read access to the STT evaluation collector for operators (every owner's calls, never segment text). */
+export type ServerSTTEvalReader = {
+  operatorCalls: () => Promise<ServerSTTEvalOperatorCall[]>;
+};
+
+/** Filled by the transcribe routes when they mount the collector, read by the analytics routes. */
+export type ServerSTTEvalReaderSlot = {
+  reader?: ServerSTTEvalReader;
+};
+
+/** The Langfuse project the STT evaluation collector exports to. */
+export type ServerEvalTracesConfig = {
+  baseUrl: string;
+  publicKey: string;
+  secretKey: string;
+  /** From `NEUROLINK_STT_EVAL_LANGFUSE_PROJECT_ID`, else looked up once with the keys. */
+  projectId?: string;
+};
+
+/** A cached analytics answer. */
+export type ServerAnalyticsCacheEntry = {
+  expiresAt: number;
+  value: Promise<unknown>;
+};
+
+/** What the analytics aggregations read. */
+export type ServerAnalyticsSources = {
+  store: DashboardStore;
+  /** Absent when no telemetry store is configured. */
+  openObserve?: import("../server/dashboard/openObserve.js").DashboardOpenObserve;
+  evals: ServerSTTEvalReaderSlot;
+  evalTraces?: import("../server/dashboard/evalTraces.js").DashboardEvalTraces;
+  isOperator: (email: string) => boolean;
+};
+
+/** One analytics computation's bookkeeping: which sources could not be read. */
+export type ServerAnalyticsContext = {
+  unavailable: Set<import("./dashboard.js").DashboardAnalyticsSource>;
+};
+
+/** A top-users row while it is being assembled from several sources. */
+export type ServerAnalyticsTopUserDraft =
+  import("./dashboard.js").DashboardAnalyticsTopUser & {
+    versionTs: number;
+    ledgerRequests: number;
+  };
+
+/** An error group while its rows are being merged. */
+export type ServerAnalyticsErrorGroupDraft = {
+  kind: import("./dashboard.js").DashboardAnalyticsErrorKind;
+  key: string;
+  title: string;
+  count: number;
+  users: Set<string>;
+  first: number;
+  last: number;
+  links: import("./dashboard.js").DashboardAnalyticsLink[];
 };

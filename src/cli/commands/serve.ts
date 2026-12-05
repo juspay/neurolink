@@ -20,14 +20,23 @@ import {
   ServerStartError,
 } from "../../lib/server/errors.js";
 import type {
+  DashboardConfig,
+  DashboardConfigResolution,
   ServeCommandArgs,
   ServeState,
   ServerAdapterConfig,
   ServerConfigFile,
+  ServerDashboardRuntime,
+  ServerRequestLogEmitter,
   ServerFramework,
   ServerInstance,
   ServerServeHardeningArgs,
 } from "../../lib/types/index.js";
+import {
+  DASHBOARD_ENV,
+  resolveDashboardConfig,
+} from "../../lib/server/dashboard/config.js";
+import { createDashboardRateLimitKeyGenerator } from "../../lib/server/dashboard/rateLimitKey.js";
 import { withTimeout } from "../../lib/utils/errorHandling.js";
 import { logger } from "../../lib/utils/logger.js";
 import {
@@ -36,6 +45,7 @@ import {
   DEFAULT_SERVER_HOST,
   envFlag,
   formatUptime,
+  healthExemptPaths,
   isLoopbackHost,
   isOtherServerRunning,
   isProcessRunning,
@@ -230,6 +240,7 @@ async function attachTranscriptionWebSocket(
   neurolink: NeuroLink,
   serverConfig: ServerAdapterConfig,
   hardening: ServerServeHardeningArgs,
+  dashboard?: ServerDashboardRuntime,
 ): Promise<void> {
   const native = server.getNativeServer?.();
   if (!isNodeHttpServer(native)) {
@@ -245,7 +256,7 @@ async function attachTranscriptionWebSocket(
     serverConfig.cors?.enabled !== false && origins && !origins.includes("*")
       ? origins
       : undefined;
-  await attachTranscribeWebSocket(native, neurolink, {
+  const sockets = await attachTranscribeWebSocket(native, neurolink, {
     ...(apiKeys.length > 0 ? { authToken: apiKeys } : {}),
     ...(allowedOrigins ? { allowedOrigins } : {}),
     // The key rides in the Authorization header or the subprotocol; a URL is
@@ -254,9 +265,84 @@ async function attachTranscriptionWebSocket(
     // The same opt-out as the HTTP routes: whoever runs open on purpose also
     // gets file mode without a key.
     allowUnauthenticatedFileMode: hardening.allowUnauthenticated === true,
+    trustProxy: serverConfig.rateLimit?.trustProxy === true,
+    trustedProxies: serverConfig.rateLimit?.trustedProxies ?? [],
+    ...(dashboard ? { languagePreferences: dashboard.languages } : {}),
+    // A signed-in dashboard user streams with their session cookie, from the dashboard's own
+    // origin only: a page elsewhere cannot ride the cookie into a socket. An app streams with
+    // its access token, as `Authorization: Bearer` or the `neurolink-api-key.<token>`
+    // subprotocol; a token is not ambient, so no origin check applies to it. Each admitted
+    // stream counts as one dictation on the person's ledger.
+    ...(dashboard
+      ? {
+          authorizeUpgrade: async (headers) => {
+            const { csrfOriginAllowed } =
+              await import("../../lib/server/dashboard/sessionCookie.js");
+            const { looksLikeAppAccessToken } =
+              await import("../../lib/server/dashboard/appTokenFormat.js");
+            const { resolveAdmittedSession } =
+              await import("../../lib/server/dashboard/dashboardAuthMiddleware.js");
+            const header = Array.isArray(headers.authorization)
+              ? headers.authorization[0]
+              : headers.authorization;
+            const offered = String(headers["sec-websocket-protocol"] ?? "")
+              .split(",")
+              .map((protocol) => protocol.trim());
+            const token =
+              /^Bearer\s+(\S+)$/i.exec(header ?? "")?.[1] ??
+              offered
+                .find((protocol) => protocol.startsWith("neurolink-api-key."))
+                ?.slice("neurolink-api-key.".length);
+            let userId: string | undefined;
+            let email: string | undefined;
+            if (token && looksLikeAppAccessToken(token)) {
+              const resolved =
+                await dashboard.appAuth.resolveAccessToken(token);
+              userId =
+                resolved && resolved !== "disabled"
+                  ? resolved.user.id
+                  : undefined;
+              email =
+                resolved && resolved !== "disabled"
+                  ? resolved.user.email
+                  : undefined;
+            } else if (csrfOriginAllowed(headers, dashboard.config.publicUrl)) {
+              const admission = await resolveAdmittedSession(
+                dashboard,
+                Array.isArray(headers.cookie)
+                  ? headers.cookie.join("; ")
+                  : headers.cookie,
+              );
+              if (admission.state === "admitted") {
+                userId = admission.user.id;
+                email = admission.user.email;
+              }
+            }
+            if (userId) {
+              void dashboard.budget
+                .record(userId, "stt:stream", "stream", undefined, false, 0)
+                .catch(() => undefined);
+            }
+            return userId === undefined
+              ? false
+              : { id: userId, ...(email ? { email } : {}) };
+          },
+        }
+      : {}),
   });
+  // The monitor reports open streams, so a deploy can wait for them to end.
+  dashboard?.monitor.setOpenSockets(sockets.openSockets);
   logger.debug(
     "[serve] transcription WebSocket attached at /v1/audio/transcriptions/stream",
+  );
+}
+
+/** An adapter that emits `request` / `response` events (every built-in one is an EventEmitter). */
+function isRequestLogEmitter(value: unknown): value is ServerRequestLogEmitter {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { on?: unknown }).on === "function"
   );
 }
 
@@ -335,6 +421,17 @@ export class ServeCommandFactory {
             alias: "enableBuiltinTools",
             default: false,
             description: `Keep NeuroLink's built-in tools, file reads and writes under the working directory among them, in the server's registry (${SERVER_ENABLE_BUILTIN_TOOLS_ENV}=1)`,
+          })
+          .option("dashboard", {
+            type: "boolean",
+            default: false,
+            description: `Serve the NeuroLink dashboard (Google sign-in, /api/auth/*, /api/dashboard/*, the SPA at /); also ${DASHBOARD_ENV.enabled}=1`,
+          })
+          .option("dashboard-dir", {
+            type: "string",
+            alias: "dashboardDir",
+            description:
+              "Directory of the built dashboard SPA to serve at / (default: the package's dist/dashboard)",
           })
           .option("framework", {
             type: "string",
@@ -427,6 +524,10 @@ export class ServeCommandFactory {
             "NEUROLINK_SERVER_API_KEY=secret neurolink serve --host 0.0.0.0",
             "Listen on every interface; require 'Authorization: Bearer secret' (or X-API-Key) on every route except the health probes",
           )
+          .example(
+            "neurolink serve --dashboard --allow-unauthenticated",
+            "Serve the dashboard on loopback with GET /api/auth/dev-login?email=<you> standing in for Google",
+          )
           .example("neurolink serve status", "Show server status")
           .help();
       },
@@ -485,12 +586,30 @@ export class ServeCommandFactory {
       const basePath = argv.basePath ?? fileConfig.basePath ?? "/api";
       const hardening = resolveHardening(argv);
 
+      // The dashboard's configuration is checked first: every problem is
+      // printed, and a server that was asked for the dashboard never starts
+      // without it.
+      const dashboard = ServeCommandFactory.resolveDashboard(
+        resolveDashboardConfig(process.env, {
+          enabled: argv.dashboard === true,
+          staticDir: argv.dashboardDir,
+          host,
+          port,
+          allowUnauthenticated: hardening.allowUnauthenticated === true,
+        }),
+        framework,
+        spinner,
+      );
+
       // A listener the network can reach with no key is refused unless the
-      // operator asked for exactly that.
+      // operator asked for exactly that. The dashboard's Google sign-in counts
+      // as authentication; its loopback-only dev-login does not.
       const refusal = unauthenticatedBindRefusal({
         host,
         apiKeyCount: readServerApiKeys().length,
         allowUnauthenticated: hardening.allowUnauthenticated === true,
+        hasOtherAuthentication:
+          dashboard !== undefined && !dashboard.devLoginEnabled,
       });
       if (refusal) {
         if (spinner) {
@@ -509,6 +628,7 @@ export class ServeCommandFactory {
           host,
           basePath,
         },
+        dashboard,
       );
 
       if (spinner) {
@@ -517,13 +637,22 @@ export class ServeCommandFactory {
 
       // Create, register routes, initialize and start server
       const serverRef = await ServeCommandFactory.createAndStartServer(
-        { framework, serverConfig, basePath, port, host, hardening },
+        { framework, serverConfig, basePath, port, host, hardening, dashboard },
         spinner,
       );
 
       // Save state and print startup banner
       ServeCommandFactory.saveAndPrintStartupInfo(
-        { argv, port, host, framework, basePath, serverConfig, hardening },
+        {
+          argv,
+          port,
+          host,
+          framework,
+          basePath,
+          serverConfig,
+          hardening,
+          dashboard,
+        },
         spinner,
       );
 
@@ -574,6 +703,47 @@ export class ServeCommandFactory {
   }
 
   /**
+   * The dashboard configuration, or `undefined` when the dashboard is off.
+   * Prints every warning; prints every error and exits when there are any,
+   * or when the framework cannot serve the SPA (only Hono mounts a static
+   * directory).
+   */
+  private static resolveDashboard(
+    resolution: DashboardConfigResolution,
+    framework: string,
+    spinner: ReturnType<typeof ora> | null,
+  ): DashboardConfig | undefined {
+    if (!resolution.enabled) {
+      return undefined;
+    }
+    const errors = [...resolution.errors];
+    if (framework !== "hono") {
+      errors.push({
+        variable: "--framework",
+        message: `The dashboard serves its SPA through the Hono adapter; --framework ${framework} cannot mount a static directory. Use --framework hono (the default).`,
+      });
+    }
+    if (errors.length > 0) {
+      if (spinner) {
+        spinner.fail(chalk.red("Refusing to start the dashboard"));
+      }
+      logger.error(
+        chalk.red(
+          `The dashboard cannot start; fix ${errors.length === 1 ? "this" : "these"} and try again:`,
+        ),
+      );
+      for (const error of errors) {
+        logger.error(chalk.red(`  ${error.variable}: ${error.message}`));
+      }
+      process.exit(1);
+    }
+    for (const warning of resolution.warnings) {
+      logger.always(chalk.yellow(`Dashboard: ${warning}`));
+    }
+    return resolution.config ?? undefined;
+  }
+
+  /**
    * Load a config file if one was specified in argv. Returns empty object otherwise.
    */
   private static loadFileConfig(
@@ -609,11 +779,20 @@ export class ServeCommandFactory {
     argv: ServeCommandArgs,
     fileConfig: ServerConfigFile,
     merged: { port: number; host: string; basePath: string },
+    dashboard?: DashboardConfig,
   ): ServerAdapterConfig {
     const defaultConfig = {
       cors: { enabled: true },
       rateLimit: { enabled: true, maxRequests: 100 },
     };
+    // The SPA's content-hashed assets load in a burst on every first visit
+    // and are not what the limit is for; the API calls behind them still count.
+    // App events and OTLP ingestion keep their own per-caller limits, so a
+    // chatty logger never spends the requests dictation needs.
+    const ownLimitPaths = ["/opentelemetry", "/v1/evals/stt/events"];
+    const rateLimitSkipPaths = dashboard
+      ? [...(fileConfig.rateLimit?.skipPaths ?? []), "/_app", ...ownLimitPaths]
+      : [...(fileConfig.rateLimit?.skipPaths ?? []), ...ownLimitPaths];
 
     return {
       port: merged.port,
@@ -643,6 +822,16 @@ export class ServeCommandFactory {
             ? argv.rateLimit
             : (fileConfig.rateLimit?.maxRequests ??
               defaultConfig.rateLimit.maxRequests),
+        skipPaths: rateLimitSkipPaths,
+        // On a dashboard server the limit is per person (app token, session), else per address.
+        ...(dashboard
+          ? {
+              keyGenerator: createDashboardRateLimitKeyGenerator(dashboard, {
+                trustProxy: fileConfig.rateLimit?.trustProxy === true,
+                trustedProxies: fileConfig.rateLimit?.trustedProxies ?? [],
+              }),
+            }
+          : {}),
       },
       bodyParser: argv.maxUpload?.trim()
         ? {
@@ -680,25 +869,51 @@ export class ServeCommandFactory {
       port: number;
       host: string;
       hardening: ServerServeHardeningArgs;
+      dashboard?: DashboardConfig;
     },
     spinner: ReturnType<typeof ora> | null,
-  ): Promise<{ current: ServerInstance }> {
+  ): Promise<{ current: ServerInstance; dashboard?: ServerDashboardRuntime }> {
     const { createServer, registerAllRoutes } =
       await import("../../lib/server/index.js");
 
+    // The store, sessions and OIDC client live for the whole process; a
+    // watch-mode restart builds a new adapter around the same runtime. It is
+    // built before the NeuroLink instance, because opening it applies the
+    // operators' server settings onto process.env, and everything after it
+    // (provider and STT handler registration, the routes) reads them.
+    let dashboardRuntime: ServerDashboardRuntime | undefined;
+    if (opts.dashboard) {
+      if (spinner) {
+        spinner.text = "Opening the dashboard store...";
+      }
+      const { createDashboardRuntime } =
+        await import("../../lib/server/dashboard/runtime.js");
+      dashboardRuntime = await createDashboardRuntime(opts.dashboard);
+    }
+
     const neurolink = ServeCommandFactory.createServerNeuroLink(opts.hardening);
 
-    const serverRef: { current: ServerInstance } = {
+    const serverRef: {
+      current: ServerInstance;
+      dashboard?: ServerDashboardRuntime;
+    } = {
       current: await createServer(neurolink, {
         framework: opts.framework as ServerFramework,
         config: opts.serverConfig,
       }),
+      ...(dashboardRuntime ? { dashboard: dashboardRuntime } : {}),
     };
 
-    ServeCommandFactory.applyApiKeyAuth(serverRef.current, opts.basePath);
-    registerAllRoutes(serverRef.current, opts.basePath, {
-      allowUnauthenticated: opts.hardening.allowUnauthenticated,
-    });
+    await ServeCommandFactory.wireServer(
+      serverRef.current,
+      {
+        basePath: opts.basePath,
+        hardening: opts.hardening,
+        enableSwagger: opts.serverConfig.enableSwagger === true,
+      },
+      registerAllRoutes,
+      dashboardRuntime,
+    );
 
     if (spinner) {
       spinner.text = "Initializing server...";
@@ -730,7 +945,15 @@ export class ServeCommandFactory {
       neurolink,
       opts.serverConfig,
       opts.hardening,
+      dashboardRuntime,
     );
+
+    // The server's own access log to OTEL_EXPORTER_OTLP_ENDPOINT, next to its traces.
+    if (isRequestLogEmitter(serverRef.current)) {
+      const { attachOtlpRequestLogs } =
+        await import("../../lib/server/utils/otlpRequestLogs.js");
+      await attachOtlpRequestLogs(serverRef.current);
+    }
 
     return serverRef;
   }
@@ -749,22 +972,139 @@ export class ServeCommandFactory {
     if (!hardening.enableBuiltinTools) {
       process.env.NEUROLINK_DISABLE_BUILTIN_TOOLS = "true";
     }
-    return new NeuroLink();
+    // NEUROLINK_MEMORY_ENABLED is the documented switch; memory is a constructor option, so
+    // the server has to pass it for the memory routes (and the dashboard's Memory page) to work.
+    return new NeuroLink(
+      process.env.NEUROLINK_MEMORY_ENABLED === "true"
+        ? { conversationMemory: { enabled: true } }
+        : undefined,
+    );
   }
 
   /**
-   * Put every route except the health probes behind the API key(s) in
-   * NEUROLINK_SERVER_API_KEY. Must run before the routes are registered.
+   * Authentication, routes and the static SPA, in that order: the
+   * authentication middleware must be registered before the routes it
+   * guards. Without the dashboard, every route except the health probes sits
+   * behind the API key(s) in NEUROLINK_SERVER_API_KEY. With it, the dashboard
+   * session middleware takes that place (it still admits an API key, as a
+   * shared identity), the routes are mounted with `perUserAuth`, and the SPA
+   * is served at `/` with the API's prefixes kept out of the static handler.
    */
-  private static applyApiKeyAuth(
+  private static async wireServer(
     server: ServerInstance,
-    basePath: string,
-  ): void {
+    opts: {
+      basePath: string;
+      hardening: ServerServeHardeningArgs;
+      /** `--swagger`: mount `<basePath>/openapi.json`, `.yaml` and `/docs` (behind the same authentication). */
+      enableSwagger?: boolean;
+    },
+    registerAllRoutes: typeof import("../../lib/server/index.js").registerAllRoutes,
+    dashboard: ServerDashboardRuntime | undefined,
+  ): Promise<void> {
     const apiKeys = readServerApiKeys();
-    if (apiKeys.length > 0) {
+    if (dashboard) {
+      const { createDashboardAuthMiddleware } =
+        await import("../../lib/server/dashboard/dashboardAuthMiddleware.js");
       server.registerMiddleware(
-        createServerApiKeyMiddleware(apiKeys, basePath),
+        createDashboardAuthMiddleware(dashboard, {
+          basePath: opts.basePath,
+          apiKeys,
+          publicPaths: healthExemptPaths(opts.basePath),
+        }),
       );
+    } else if (apiKeys.length > 0) {
+      server.registerMiddleware(
+        createServerApiKeyMiddleware(apiKeys, opts.basePath),
+      );
+    }
+    registerAllRoutes(server, opts.basePath, {
+      allowUnauthenticated: opts.hardening.allowUnauthenticated,
+      ...(opts.enableSwagger ? { enableSwagger: true } : {}),
+      ...(dashboard ? { dashboard, perUserAuth: true } : {}),
+    });
+    if (dashboard && server.on) {
+      // Response counts for the monitor's summary: in-memory, per minute.
+      const monitor = dashboard.monitor;
+      server.on("request", (event) =>
+        monitor.onRequest(event.requestId, event.path),
+      );
+      server.on("response", (event) =>
+        monitor.onResponse(event.requestId, event.statusCode),
+      );
+      server.on("error", (event) =>
+        monitor.onError(event.error, event.requestId),
+      );
+    }
+    if (dashboard) {
+      if (!server.registerStaticDirectory) {
+        throw new ConfigurationError(
+          "This server adapter cannot serve the dashboard's static files",
+        );
+      }
+      // The dashboard's log store (OpenObserve, started with ZO_BASE_URI=/openobserve so its page
+      // links carry the prefix; it still serves at its root, so the prefix is stripped) at
+      // /openobserve, for operators only. Off unless NEUROLINK_DASHBOARD_OPENOBSERVE_URL is set.
+      const openObserve =
+        process.env.NEUROLINK_DASHBOARD_OPENOBSERVE_URL?.trim();
+      if (openObserve) {
+        if (!server.registerReverseProxy) {
+          throw new ConfigurationError(
+            "This server adapter cannot forward /openobserve",
+          );
+        }
+        const { DASHBOARD_SESSION_COOKIE, csrfOriginAllowed } =
+          await import("../../lib/server/dashboard/sessionCookie.js");
+        const { resolveAdmittedSession } =
+          await import("../../lib/server/dashboard/dashboardAuthMiddleware.js");
+        server.registerReverseProxy({
+          prefix: "/openobserve",
+          target: openObserve,
+          loginPath: "/login",
+          stripCookies: [DASHBOARD_SESSION_COOKIE],
+          // OpenObserve's own UI authenticates with `Basic` after its own
+          // login; any other scheme is a NeuroLink credential (an app token,
+          // a server API key) and is not passed on.
+          forwardAuthorizationSchemes: ["basic"],
+          authorize: async (headers, request) => {
+            const admission = await resolveAdmittedSession(
+              dashboard,
+              headers.cookie,
+            );
+            if (admission.state === "disabled") {
+              return "forbidden";
+            }
+            if (admission.state !== "admitted") {
+              return "login";
+            }
+            if (!admission.user.operator) {
+              return "forbidden";
+            }
+            // The cookie is ambient: a state-changing request must come from
+            // the dashboard's own page, exactly as on the API.
+            const method = request.method.toUpperCase();
+            if (
+              method !== "GET" &&
+              method !== "HEAD" &&
+              !csrfOriginAllowed(headers, dashboard.config.publicUrl)
+            ) {
+              return "forbidden";
+            }
+            return "allow";
+          },
+        });
+      }
+      server.registerStaticDirectory({
+        prefix: "/",
+        dir: dashboard.config.staticDir,
+        fallback: "index.html",
+        immutablePathPrefix: "_app/immutable",
+        excludePrefixes: [
+          opts.basePath,
+          "/v1",
+          "/opentelemetry",
+          "/openobserve",
+        ],
+      });
     }
   }
 
@@ -780,6 +1120,7 @@ export class ServeCommandFactory {
       basePath: string;
       serverConfig: ServerAdapterConfig;
       hardening: ServerServeHardeningArgs;
+      dashboard?: DashboardConfig;
     },
     spinner: ReturnType<typeof ora> | null,
   ): ServeState {
@@ -831,6 +1172,7 @@ export class ServeCommandFactory {
       authEnabled: readServerApiKeys().length > 0,
       allowUnauthenticated: opts.hardening.allowUnauthenticated === true,
       builtinToolsEnabled: opts.hardening.enableBuiltinTools === true,
+      dashboard: opts.dashboard,
     });
 
     return state;
@@ -856,12 +1198,29 @@ export class ServeCommandFactory {
     authEnabled: boolean;
     allowUnauthenticated: boolean;
     builtinToolsEnabled: boolean;
+    dashboard?: DashboardConfig;
   }): void {
     logger.always("");
     logger.always(chalk.bold.cyan("NeuroLink Server"));
     logger.always(chalk.gray("=".repeat(50)));
     logger.always("");
     logger.always(`  ${chalk.bold("URL:")}        ${chalk.cyan(info.url)}`);
+    if (info.dashboard) {
+      logger.always(
+        `  ${chalk.bold("Dashboard:")}  ${chalk.cyan(`${info.dashboard.publicUrl}/`)} ${chalk.gray(`(SPA from ${info.dashboard.staticDir})`)}`,
+      );
+      logger.always(
+        `  ${chalk.bold("Sign-in:")}    ${
+          info.dashboard.devLoginEnabled
+            ? chalk.yellow(
+                `dev-login (no Google client): GET ${info.dashboard.publicUrl}${info.basePath}/auth/dev-login?email=<you@${info.dashboard.allowedDomains[0] ?? "example.com"}>`,
+              )
+            : chalk.green(
+                `Google · domains ${info.dashboard.allowedDomains.join(", ") || "(none)"}${info.dashboard.allowedEmails.length > 0 ? ` · ${info.dashboard.allowedEmails.length} listed email(s)` : ""}`,
+              )
+        }`,
+      );
+    }
     logger.always(
       `  ${chalk.bold("Listening:")}  ${
         isLoopbackHost(info.host)
@@ -916,9 +1275,19 @@ export class ServeCommandFactory {
       logger.always(`  Watch Mode:  ${chalk.green("enabled")}`);
     }
     logger.always(
-      `  API Key:     ${info.authEnabled ? chalk.green("required (health probes exempt)") : chalk.yellow(`disabled — set ${SERVER_API_KEY_ENV} before exposing this server`)}`,
+      `  API Key:     ${
+        info.authEnabled
+          ? chalk.green("required (health probes exempt)")
+          : info.dashboard
+            ? chalk.green(
+                "not set; the dashboard session guards every API route (health probes exempt)",
+              )
+            : chalk.yellow(
+                `disabled — set ${SERVER_API_KEY_ENV} before exposing this server`,
+              )
+      }`,
     );
-    if (!info.authEnabled) {
+    if (!info.authEnabled && !info.dashboard) {
       logger.always(
         `  Tool/MCP:    ${
           info.allowUnauthenticated
@@ -965,6 +1334,25 @@ export class ServeCommandFactory {
     logger.always(
       `    ${chalk.green("GET")}  ${info.basePath}/memory/sessions/:id`,
     );
+    if (info.dashboard) {
+      logger.always("");
+      logger.always(chalk.gray("  Dashboard:"));
+      logger.always(`    ${chalk.green("GET")}  ${info.basePath}/auth/google`);
+      logger.always(`    ${chalk.green("GET")}  ${info.basePath}/auth/me`);
+      logger.always(`    ${chalk.blue("POST")} ${info.basePath}/auth/logout`);
+      logger.always(
+        `    ${chalk.green("GET")}  ${info.basePath}/dashboard/catalog`,
+      );
+      logger.always(
+        `    ${chalk.green("GET")}  ${info.basePath}/dashboard/agents`,
+      );
+      logger.always(
+        `    ${chalk.green("GET")}  ${info.basePath}/dashboard/keys`,
+      );
+      logger.always(
+        `    ${chalk.green("GET")}  ${info.basePath}/dashboard/usage`,
+      );
+    }
 
     if (info.swaggerEnabled) {
       logger.always("");
@@ -986,7 +1374,10 @@ export class ServeCommandFactory {
   private static setupWatchMode(
     argv: ServeCommandArgs,
     ctx: {
-      serverRef: { current: ServerInstance };
+      serverRef: {
+        current: ServerInstance;
+        dashboard?: ServerDashboardRuntime;
+      };
       framework: string;
       serverConfig: ServerAdapterConfig;
       basePath: string;
@@ -1029,10 +1420,16 @@ export class ServeCommandFactory {
           config: ctx.serverConfig,
         });
 
-        ServeCommandFactory.applyApiKeyAuth(newServer, ctx.basePath);
-        registerNewRoutes(newServer, ctx.basePath, {
-          allowUnauthenticated: ctx.hardening.allowUnauthenticated,
-        });
+        await ServeCommandFactory.wireServer(
+          newServer,
+          {
+            basePath: ctx.basePath,
+            hardening: ctx.hardening,
+            enableSwagger: ctx.serverConfig.enableSwagger === true,
+          },
+          registerNewRoutes,
+          ctx.serverRef.dashboard,
+        );
 
         // Initialize and start with timeouts
         await withTimeout(
@@ -1064,6 +1461,7 @@ export class ServeCommandFactory {
           newNeurolink,
           ctx.serverConfig,
           ctx.hardening,
+          ctx.serverRef.dashboard,
         );
 
         // Update the reference so signal handlers use the new server instance
@@ -1090,7 +1488,7 @@ export class ServeCommandFactory {
    * Register SIGINT and SIGTERM handlers for graceful shutdown.
    */
   private static registerSignalHandlers(
-    serverRef: { current: ServerInstance },
+    serverRef: { current: ServerInstance; dashboard?: ServerDashboardRuntime },
     stopWatcher: (() => void) | null,
   ): void {
     process.on("SIGINT", async () => {
@@ -1101,6 +1499,7 @@ export class ServeCommandFactory {
           stopWatcher();
         }
         await serverRef.current.stop();
+        await serverRef.dashboard?.close();
         clearServeState();
         logger.always(chalk.green("Server stopped gracefully"));
         process.exit(0);
@@ -1124,6 +1523,7 @@ export class ServeCommandFactory {
           30000,
           new Error("Server stop timed out during SIGTERM"),
         );
+        await serverRef.dashboard?.close();
         clearServeState();
         process.exit(0);
       } catch (error) {

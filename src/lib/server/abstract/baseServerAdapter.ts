@@ -44,6 +44,8 @@ import type {
   ServerCarriedContext,
   ServerContext,
   ServerLifecycleState,
+  ServerReverseProxyOptions,
+  ServerStaticDirectoryOptions,
   ServerStatus,
   TrackedConnection,
 } from "../../types/index.js";
@@ -345,6 +347,32 @@ export abstract class BaseServerAdapter extends EventEmitter {
    */
   public getNativeServer(): unknown {
     return undefined;
+  }
+
+  /**
+   * Forward a path prefix to another HTTP service on this host, body and
+   * headers untouched, after `options.authorize` admits the request. Only
+   * the Hono adapter implements it; every other adapter throws at setup.
+   */
+  public registerReverseProxy(options: ServerReverseProxyOptions): void {
+    throw new ConfigurationError(
+      `Reverse proxies are not supported by the ${this.constructor.name}; use the Hono adapter to forward ${options.prefix}`,
+      { prefix: options.prefix },
+    );
+  }
+
+  /**
+   * Serve a directory of files, with a single-page-app fallback, next to the
+   * API (the dashboard SPA at `/`). The Hono adapter implements it; every
+   * other adapter throws, so a server that needs it fails at setup rather
+   * than answering 404 for every page. `options.excludePrefixes` keeps the
+   * API's own paths out of the static handler.
+   */
+  public registerStaticDirectory(options: ServerStaticDirectoryOptions): void {
+    throw new ConfigurationError(
+      `Static directories are not supported by the ${this.constructor.name}; use the Hono adapter (framework: "hono") to serve ${options.dir} at ${options.prefix}`,
+      { prefix: options.prefix, dir: options.dir },
+    );
   }
 
   // ============================================

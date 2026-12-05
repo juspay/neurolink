@@ -20,6 +20,27 @@ Client-side streaming for engines without a native stream (and tuning for the ad
 
 ---
 
+### languageHistory?
+
+> `optional` **languageHistory?**: `boolean`
+
+Chunked adapter, with `languagePreferences`: tell the engine the language
+this stream has been confidently heard in lately (`languageHistory`), so
+a short unsure utterance follows the speaker instead of a guess.
+
+---
+
+### reviseLanguages?
+
+> `optional` **reviseLanguages?**: `boolean`
+
+With `languageHistory`: once the stream's language is clear, read again
+the recent unsure utterances that went another way and send each as a
+`corrected` event (with `language` and `revision: true`). Meant for
+calls and files; a dictation's `corrected` events drive typing.
+
+---
+
 ### sampleRate?
 
 > `optional` **sampleRate?**: `number`

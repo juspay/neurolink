@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import type {
+  DecisionInput,
   ErrorResponse,
   ServerValidationResult,
 } from "../../types/index.js";
@@ -34,6 +35,40 @@ export const AgentExecuteRequestSchema = z.object({
   stream: z.boolean().optional(),
   sessionId: z.string().optional(),
   userId: z.string().optional(),
+  thinkingConfig: z
+    .object({
+      thinkingLevel: z.enum(["minimal", "low", "medium", "high"]).optional(),
+    })
+    .optional(),
+  schema: z
+    .record(z.string(), z.unknown())
+    .refine((value) => JSON.stringify(value).length <= 64_000, {
+      message: "schema is larger than 64,000 characters",
+    })
+    .optional(),
+  maxSteps: z.number().int().min(1).max(50).optional(),
+  toolChoice: z
+    .union([
+      z.enum(["auto", "none", "required"]),
+      z.object({
+        type: z.literal("tool"),
+        toolName: z.string().min(1).max(200),
+      }),
+    ])
+    .optional(),
+  fallback: z
+    .array(
+      z.object({
+        provider: z.string().min(1).max(100),
+        model: z.string().max(200).optional(),
+      }),
+    )
+    .max(5)
+    .optional(),
+  timeout: z.number().int().min(1_000).max(600_000).optional(),
+  skills: z
+    .object({ preload: z.array(z.string().min(1).max(200)).max(20).optional() })
+    .optional(),
 });
 
 /**
@@ -224,6 +259,15 @@ export const TranscribeOutputLanguageSchema = z
     "must be a BCP-47 tag such as es, fr-CA or hi-Latn, or source",
   );
 
+/** Dictation formatting: where the text is typed. */
+export const TranscribeFormatSchema = z.object({
+  target: z.enum(["prose", "notes", "email", "chat", "code", "terminal"]),
+  app: z.string().trim().min(1).max(100).optional(),
+  commands: z.boolean().optional(),
+  smart: z.boolean().optional(),
+  content: z.enum(["auto", "message", "command"]).optional(),
+});
+
 /** Output languages and how they are rendered. */
 export const TranscribeOutputSchema = z.object({
   languages: z.array(TranscribeOutputLanguageSchema).max(8),
@@ -308,7 +352,7 @@ export const TranscribeConfigSchema = z.object({
       perSentence: z.boolean().optional(),
       transliterate: z.enum(["latin", "native"]).optional(),
       punctuate: z.boolean().optional(),
-      cleanup: z.enum(["verbatim", "clean"]).optional(),
+      cleanup: z.enum(["verbatim", "clean", "meeting"]).optional(),
       secondOpinion: z
         .union([
           z.literal("auto"),
@@ -321,6 +365,7 @@ export const TranscribeConfigSchema = z.object({
       context: z.string().max(1000).optional(),
       maxDropRatio: z.number().min(0).max(1).optional(),
       contextUtterances: z.number().int().min(0).max(10).optional(),
+      format: TranscribeFormatSchema.optional(),
     })
     .optional(),
   fallback: z
@@ -391,6 +436,38 @@ export const TranscribeStreamConfigSchema = TranscribeConfigSchema.extend({
    * shorter utterance cuts, with results per utterance as they finish.
    */
   mode: z.enum(["live", "file"]).optional(),
+  /**
+   * Whose voice the stream carries: `dictation` and `you` (a call's own
+   * microphone) are the signed-in person's, `others` is a call's far side.
+   * Older clients send nothing; the server then reads a dictation from its
+   * config shape.
+   */
+  // Lenient on purpose: a value this server does not know is dropped, never
+  // a reason to refuse the stream (a dictation must not break over a tag).
+  channel: z
+    .preprocess(
+      (value) =>
+        typeof value === "string" ? value.trim().toLowerCase() : value,
+      z.enum(["you", "others", "dictation"]).optional(),
+    )
+    .catch(undefined),
+  /**
+   * The speaker's languages, most used first. Region and script suffixes are
+   * dropped (`te-IN` → `te`); anything that is not a 2–3 letter code is
+   * ignored, and so is everything past the seventh.
+   */
+  languages: z
+    .preprocess((value) => {
+      if (!Array.isArray(value)) {
+        return undefined;
+      }
+      const codes = value
+        .filter((v): v is string => typeof v === "string")
+        .map((v) => v.trim().toLowerCase().split(/[-_]/)[0] ?? "")
+        .filter((v) => /^[a-z]{2,3}$/.test(v));
+      return codes.length ? [...new Set(codes)].slice(0, 7) : undefined;
+    }, z.array(z.string()).max(7).optional())
+    .catch(undefined),
   streaming: z
     .object({
       mode: z.enum(["auto", "native", "chunked"]).optional(),
@@ -420,6 +497,8 @@ export const TranscribeStreamConfigSchema = TranscribeConfigSchema.extend({
 
 export const STTRealtimeProfileSchema = TranscribeStreamConfigSchema.omit({
   mode: true,
+  channel: true,
+  languages: true,
 }).extend({
   completed: z.enum(["corrected", "final"]).optional(),
   correctionWaitMs: z.number().int().min(0).max(30_000).optional(),
@@ -598,3 +677,262 @@ export function validateParams<T>(
     data: result.data,
   };
 }
+
+// ============================================
+// Dashboard (`/api/dashboard/*`) and MCP registration
+// ============================================
+
+const dashboardNameList = z.array(z.string().trim().min(1).max(200)).max(64);
+
+/** `POST`/`PUT /dashboard/agents[/:id]` body (`DashboardAgentInput`). */
+export const DashboardAgentInputSchema = z.object({
+  name: z.string().trim().min(1, "name is required").max(200),
+  description: z.string().trim().max(2000).optional(),
+  systemPrompt: z.string().max(100_000),
+  provider: z.string().trim().min(1, "provider is required").max(100),
+  model: z.string().trim().min(1).max(200).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  tools: dashboardNameList.default([]),
+  mcpServers: dashboardNameList.default([]),
+  skills: dashboardNameList.default([]),
+  collections: dashboardNameList.default([]),
+  hitl: z.boolean().default(false),
+});
+
+/** `PUT /dashboard/keys/:provider` body: the key and provider-specific extras. */
+export const DashboardUserKeyInputSchema = z
+  .object({
+    // A blank key is no key: a keyless provider's form sends "".
+    apiKey: z
+      .string()
+      .trim()
+      .max(4096)
+      .refine((key) => key.length === 0 || key.length >= 4, {
+        message: "apiKey is required",
+      })
+      .transform((key) => (key.length > 0 ? key : undefined))
+      .optional(),
+    extra: z
+      .record(z.string().min(1).max(64), z.string().max(2048))
+      .refine((extra) => Object.keys(extra).length <= 16, {
+        message: "at most 16 extra fields",
+      })
+      .optional(),
+  })
+  // Only a keyless provider (a local runtime, LiteLLM) may be stored with its
+  // base URL alone; the route applies the per-provider rule
+  // (`server/dashboard/ownKeyPolicy.ts`).
+  .refine(
+    (input) =>
+      input.apiKey !== undefined ||
+      Boolean(input.extra?.baseURL ?? input.extra?.baseUrl),
+    { message: "apiKey is required", path: ["apiKey"] },
+  );
+
+/** `POST /dashboard/endpoints`: a custom OpenAI-compatible endpoint. */
+export const DashboardCustomEndpointInputSchema = z.object({
+  name: z.string().trim().min(1, "name is required").max(64),
+  baseURL: z.string().trim().min(1, "baseURL is required").max(2048),
+  apiKey: z.string().trim().min(1).max(4096).optional(),
+});
+
+/** `GET /dashboard/usage?days=N`. */
+export const DashboardUsageQuerySchema = z.object({
+  days: z
+    .string()
+    .transform((value) => parseInt(value, 10))
+    .pipe(z.number().int().min(1).max(366))
+    .optional(),
+});
+
+// ── Decide and traces ──
+
+const dashboardDecideQuestionText = z
+  .string()
+  .trim()
+  .min(1, "question is required")
+  .max(4000);
+
+/** Options of a choice or levels of a score: at least two, distinct, each a short label. */
+const dashboardDecideEntryList = z
+  .array(z.string().trim().min(1).max(500))
+  .min(2, "at least two entries are needed")
+  .max(256)
+  .refine((items) => new Set(items).size === items.length, {
+    message: "entries must be distinct",
+  });
+
+/** One dashboard decide question (`DashboardDecideQuestion`). */
+export const DashboardDecideQuestionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("boolean"),
+    question: dashboardDecideQuestionText,
+  }),
+  z.object({
+    type: z.literal("choice"),
+    question: dashboardDecideQuestionText,
+    options: dashboardDecideEntryList,
+    unknown: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("score"),
+    question: dashboardDecideQuestionText,
+    levels: dashboardDecideEntryList,
+  }),
+  z.object({
+    type: z.literal("value"),
+    question: dashboardDecideQuestionText,
+    valueType: z.enum(["string", "int", "float"]).optional(),
+  }),
+]);
+
+/** The JSON a decision model judges (`DecisionInput`): text, numbers, booleans, arrays and objects of those; never null. */
+const dashboardDecideState: z.ZodType<DecisionInput> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.array(dashboardDecideState),
+    z.record(z.string(), dashboardDecideState),
+  ]),
+);
+
+/** A field that must be absent: the dashboard's decide is text only. */
+const dashboardDecideNoMedia = z
+  .custom<undefined>((value) => value === undefined, {
+    message: "media is not accepted here: the dashboard's decide is text only",
+  })
+  .optional();
+
+/** `POST /dashboard/decide` body (`DashboardDecideRequest`). `z.object` strips unknown keys. */
+export const DashboardDecideRequestSchema = z
+  .object({
+    state: dashboardDecideState.refine(
+      (state) => typeof state !== "string" || state.trim().length > 0,
+      { message: "state must not be blank" },
+    ),
+    questions: z
+      .record(
+        z
+          .string()
+          .regex(
+            /^[A-Za-z0-9_.-]{1,200}$/,
+            "a question name may hold letters, digits, . _ -",
+          ),
+        DashboardDecideQuestionSchema,
+      )
+      .refine((questions) => Object.keys(questions).length > 0, {
+        message: "at least one question is required",
+      })
+      .refine((questions) => Object.keys(questions).length <= 256, {
+        message: "at most 256 questions",
+      }),
+    provider: z.string().trim().min(1).max(100).optional(),
+    model: z.string().trim().min(1).max(200).optional(),
+    images: dashboardDecideNoMedia,
+    video: dashboardDecideNoMedia,
+    audio: dashboardDecideNoMedia,
+  })
+  .superRefine((body, issues) => {
+    for (const [name, question] of Object.entries(body.questions)) {
+      if (
+        question.type === "choice" &&
+        question.unknown === true &&
+        question.options.includes("unknown")
+      ) {
+        issues.addIssue({
+          code: "custom",
+          path: ["questions", name, "options"],
+          message: 'no option may be named "unknown" when unknown is set',
+        });
+      }
+    }
+  });
+
+const dashboardTtsFormat = z.enum(["mp3", "wav", "opus"]);
+
+/**
+ * `POST /v1/audio/speech` body (`DashboardTtsSpeechRequest`). `response_format`
+ * is the OpenAI-compatible spelling the Speak tab sends, `format` the SDK's;
+ * the handler's own text cap (5,000 characters on every shipped handler) is
+ * enforced by the SDK, the bound here only stops a pathological body early.
+ * `z.object` strips unknown keys.
+ */
+export const DashboardSpeechRequestSchema = z.object({
+  input: z
+    .string()
+    .max(20_000, "input is longer than any text-to-speech provider accepts")
+    .refine((text) => text.trim().length > 0, {
+      message: "input must not be blank",
+    }),
+  voice: z.string().trim().min(1, "voice is required").max(200),
+  provider: z.string().trim().min(1).max(100).optional(),
+  model: z.string().trim().min(1).max(200).optional(),
+  format: dashboardTtsFormat.optional(),
+  response_format: dashboardTtsFormat.optional(),
+  speed: z.number().min(0.25).max(4).optional(),
+});
+
+/** `GET /v1/audio/voices?provider=&language=`. */
+export const DashboardVoicesQuerySchema = z.object({
+  provider: z.string().trim().min(1).max(100).optional(),
+  language: z.string().trim().min(2).max(35).optional(),
+});
+
+/** `GET /dashboard/traces?limit=&provider=&status=` (`DashboardTracesQuery`). */
+export const DashboardTracesQuerySchema = z.object({
+  // A page is at most 200 traces; a larger limit is capped, not refused.
+  limit: z
+    .string()
+    .transform((value) => parseInt(value, 10))
+    .pipe(z.number().int().min(1))
+    .transform((value) => Math.min(value, 200))
+    .optional(),
+  provider: z.string().trim().max(100).optional(),
+  status: z.enum(["ok", "error"]).optional(),
+  cursor: z.string().max(2048).optional(),
+});
+
+/**
+ * `POST /mcp/servers` body. A stdio server needs a `command`; the remote
+ * transports need a `url`. `z.object` strips unknown keys, so neither `fetch`
+ * nor `httpOptions` can be set from the wire.
+ */
+export const MCPServerRegisterSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "name is required")
+      .max(100)
+      .regex(
+        /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+        "name may hold letters, digits, . _ -",
+      ),
+    transport: z.enum(["stdio", "sse", "websocket", "http"]),
+    description: z.string().trim().max(1000).optional(),
+    command: z.string().trim().min(1).max(1000).optional(),
+    args: z.array(z.string().max(4000)).max(64).optional(),
+    env: z.record(z.string().min(1).max(128), z.string().max(8192)).optional(),
+    url: z.string().url().max(4096).optional(),
+    headers: z
+      .record(z.string().min(1).max(128), z.string().max(8192))
+      .optional(),
+    timeout: z.number().int().positive().max(600_000).optional(),
+  })
+  .superRefine((body, issues) => {
+    if (body.transport === "stdio" && !body.command) {
+      issues.addIssue({
+        code: "custom",
+        path: ["command"],
+        message: "a stdio server needs a command",
+      });
+    }
+    if (body.transport !== "stdio" && !body.url) {
+      issues.addIssue({
+        code: "custom",
+        path: ["url"],
+        message: `a ${body.transport} server needs a url`,
+      });
+    }
+  });

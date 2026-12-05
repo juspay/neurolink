@@ -1073,3 +1073,48 @@ there is nothing to attach to.
 #### Overrides
 
 [`BaseServerAdapter`](BaseServerAdapter.md).[`getNativeServer`](BaseServerAdapter.md#getnativeserver)
+
+---
+
+### registerReverseProxy()
+
+> **registerReverseProxy**(`options`): `void`
+
+Forward `options.prefix` to `options.target`; queued until `initialize()` like static mounts.
+
+#### Parameters
+
+##### options
+
+[`ServerReverseProxyOptions`](../type-aliases/ServerReverseProxyOptions.md)
+
+#### Returns
+
+`void`
+
+#### Overrides
+
+[`BaseServerAdapter`](BaseServerAdapter.md).[`registerReverseProxy`](BaseServerAdapter.md#registerreverseproxy)
+
+---
+
+### registerStaticDirectory()
+
+> **registerStaticDirectory**(`options`): `void`
+
+Serve `options.dir` at `options.prefix`. Before `initialize()` the mount
+is queued; after it, it is added to the running app, which Hono allows.
+
+#### Parameters
+
+##### options
+
+[`ServerStaticDirectoryOptions`](../type-aliases/ServerStaticDirectoryOptions.md)
+
+#### Returns
+
+`void`
+
+#### Overrides
+
+[`BaseServerAdapter`](BaseServerAdapter.md).[`registerStaticDirectory`](BaseServerAdapter.md#registerstaticdirectory)

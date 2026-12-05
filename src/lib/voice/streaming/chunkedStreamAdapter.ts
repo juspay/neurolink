@@ -194,6 +194,15 @@ const AUTO_DETECTOR_RETRY_MS = 10 * 60_000;
 const NEAR_SILENT_SPEECH_SHARE = 0.25;
 /** An output this short on a mostly-pause utterance is a filler, not speech. */
 const NEAR_SILENT_MAX_WORDS = 3;
+/**
+ * An utterance with less speech than this, of at most NEAR_SILENT_MAX_WORDS
+ * words, labelled with an Indian language the session has not spoken, is
+ * read again pinned to the session's languages (and Hindi). Language
+ * detection on a fraction of a second of "haan" / "ji" / "okay" lands on
+ * an unrelated Indian language, and decoding in that language writes
+ * nonsense.
+ */
+const SHORT_REPIN_SPEECH_MS = 1000;
 const DEFAULT_FALLBACK_WHEN: Array<"unsure" | "empty" | "error"> = [
   "unsure",
   "empty",
@@ -295,6 +304,57 @@ class UtteranceRun {
   }
 }
 
+/** A final counts toward the stream's language at this confidence (or when a second detector agreed). */
+const HISTORY_CONFIDENT_MIN = 0.8;
+/** A top-weight language kept below this confidence is unsure, and may be read again. */
+const HISTORY_UNSURE_BELOW = 0.6;
+/** Confident speech within this many seconds decides the stream's language. */
+const HISTORY_WINDOW_S = 60;
+/** The settled language needs this share of that speech, and at least this much of it. */
+const HISTORY_SETTLED_SHARE = 0.6;
+const HISTORY_SETTLED_MIN_S = 4;
+/** Unsure finals are read again only within this many seconds of the newest final. */
+const REVISE_WINDOW_S = 30;
+const REVISE_MAX_KEPT = 8;
+/** A language counts as heard when it scores at least this share of the top language. */
+const HEARD_SHARE_OF_TOP = 0.25;
+
+/** The language holding most of the recent confident speech, when it clearly leads. */
+function settledFrom(
+  evidence: ReadonlyArray<{ seconds: number; language: string }>,
+): string | undefined {
+  const by = new Map<string, number>();
+  let total = 0;
+  for (const e of evidence) {
+    const s = Math.max(0, e.seconds);
+    by.set(e.language, (by.get(e.language) ?? 0) + s);
+    total += s;
+  }
+  let best: string | undefined;
+  let bestS = 0;
+  for (const [language, s] of by) {
+    if (s > bestS) {
+      best = language;
+      bestS = s;
+    }
+  }
+  return best &&
+    bestS >= HISTORY_SETTLED_MIN_S &&
+    bestS / total >= HISTORY_SETTLED_SHARE
+    ? best
+    : undefined;
+}
+
+/** Whether the engine heard `language` in this utterance at all. */
+function heardAmong(
+  scores: readonly STTLanguageScore[],
+  language: string,
+): boolean {
+  const top = scores[0]?.score ?? 0;
+  const own = scores.find((s) => langCode(s.language) === language)?.score;
+  return top > 0 && own !== undefined && own >= top * HEARD_SHARE_OF_TOP;
+}
+
 /** Lifts what an engine said about the language from an `STTResult`. */
 function liftLanguage(res: STTResult | undefined): {
   language: string;
@@ -379,6 +439,30 @@ class ChunkedStreamSession {
   private sessionPrior: string | undefined;
   /** Latin share of the last final with more than three words; the script the session speaks. */
   private sessionLatinShare: number | undefined;
+  /** Languages of the session's longer finals (more than NEAR_SILENT_MAX_WORDS words). */
+  private readonly sessionLanguages = new Set<string>();
+  /** `streaming.languageHistory`: the settled language goes to the primary with each pass. */
+  private readonly historyOn: boolean;
+  /** `streaming.reviseLanguages`: recent unsure finals are read again once the language settles. */
+  private readonly reviseOn: boolean;
+  /** Confidently identified finals (stream clock end, speech seconds, language), newest last. */
+  private readonly evidence: Array<{
+    end: number;
+    seconds: number;
+    language: string;
+  }> = [];
+  /** The language the stream's recent confident speech settles on, if any. */
+  private settledLanguage: string | undefined;
+  /** Recent finals that may be read again in the settled language. */
+  private readonly revisable: Array<{
+    id: number;
+    end: number;
+    seconds: number;
+    pcm: Float32Array;
+    text: string;
+    language: string;
+    scores: STTLanguageScore[];
+  }> = [];
   private engineTail: Promise<void> = Promise.resolve();
   private busy = 0;
   private inFlight = 0;
@@ -417,6 +501,8 @@ class ChunkedStreamSession {
       Math.floor(options.routing?.lockAfterPasses ?? DEFAULT_LOCK_AFTER_PASSES),
     );
     this.carryPrior = options.routing?.prior !== "none";
+    this.historyOn = options.languageHistory === true;
+    this.reviseOn = this.historyOn && options.reviseLanguages === true;
     this.concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
     this.finalRetries = Math.max(0, Math.floor(options.finalRetries ?? 0));
   }
@@ -463,6 +549,65 @@ class ChunkedStreamSession {
       return share < 0.5;
     }
     return Math.abs(share - sessionLatin) >= 0.5;
+  }
+
+  /**
+   * A short utterance whose detected language is an Indian one the session
+   * has not spoken, read again pinned to Hindi, or, when that reads nothing,
+   * to each of the session's languages (the shortest reading wins). Undefined keeps the text as it was: the
+   * utterance does not qualify, the session has no language yet, or every
+   * pinned pass came back empty or failed.
+   */
+  private async repinShortOffSession(
+    r: UtteranceRun,
+    text: string,
+    res: STTResult | undefined,
+    pcm: Float32Array,
+  ): Promise<{ text: string; language: string } | undefined> {
+    const detected = langCode(liftLanguage(res)?.language ?? r.language);
+    if (
+      r.u.speechMs >= SHORT_REPIN_SPEECH_MS ||
+      splitWords(text).length > NEAR_SILENT_MAX_WORDS ||
+      this.sessionLanguages.size === 0 ||
+      !detected ||
+      !INDIC_LANGUAGES.has(detected) ||
+      this.sessionLanguages.has(detected)
+    ) {
+      return undefined;
+    }
+    // The detector heard an Indian language, so the likeliest reading of a
+    // fraction of a second is a Hindi backchannel ("haan", "ji"): Hindi
+    // first, since an English-pinned reading of such audio is as often worse
+    // as better. Only when Hindi reads nothing does the shortest other
+    // reading win.
+    const read = async (pin: string): Promise<string | undefined> =>
+      (
+        await this.callEngine(r, pcm, true, r.engine, pin, true)
+      ).res?.text?.trim() || undefined;
+    const hindi = await read("hi");
+    let best =
+      hindi === undefined ? undefined : { text: hindi, language: "hi" };
+    if (best === undefined) {
+      for (const pin of this.sessionLanguages) {
+        if (pin === "hi") {
+          continue;
+        }
+        const candidate = await read(pin);
+        if (
+          candidate &&
+          (best === undefined ||
+            splitWords(candidate).length < splitWords(best.text).length)
+        ) {
+          best = { text: candidate, language: pin };
+        }
+      }
+    }
+    if (best !== undefined && logger.shouldLog("debug")) {
+      logger.debug(
+        `[transcribeStream] utterance ${r.u.id}: ${r.u.speechMs} ms labelled ${detected}, outside the session's languages; read again pinned`,
+      );
+    }
+    return best;
   }
 
   private label(role: STTStreamEngineRole): string {
@@ -745,6 +890,8 @@ class ChunkedStreamSession {
     final: boolean,
     engine: STTStreamEngineRole = r.engine,
     pin: string | undefined = r.fallbackPin,
+    /** Send `pin` to whichever engine runs, not only the fallback. */
+    forcePin = false,
   ): Promise<{ res?: STTResult; err?: unknown }> {
     try {
       const res = await this.run(pcm, {
@@ -755,7 +902,12 @@ class ChunkedStreamSession {
         ...(this.carryPrior && engine === "primary" && this.sessionPrior
           ? { languagePrior: this.sessionPrior }
           : {}),
-        ...(engine === "fallback" && pin ? { languageHint: pin } : {}),
+        ...(this.historyOn && engine === "primary" && this.settledLanguage
+          ? { languageHistory: this.settledLanguage }
+          : {}),
+        ...((engine === "fallback" || forcePin) && pin
+          ? { languageHint: pin }
+          : {}),
       });
       return { res };
     } catch (err) {
@@ -1249,6 +1401,141 @@ class ChunkedStreamSession {
     return { text, res };
   }
 
+  /**
+   * Language history: a final the engine identified confidently counts toward
+   * the stream's language; an unsure one is kept for a while so it can be
+   * read again once the stream's language is clear. Revisions are queued on
+   * the engine like any pass, so the end of input waits for them.
+   */
+  private learnLanguage(
+    r: UtteranceRun,
+    res: STTResult,
+    pcm: Float32Array,
+    text: string,
+    span: { start: number; end: number; speechSeconds: number },
+  ): void {
+    const { start, end, speechSeconds } = span;
+    const meta: Record<string, unknown> = res.metadata ?? {};
+    const language = langCode(r.language ?? res.language);
+    if (!language || meta.languagePinned === true) {
+      return;
+    }
+    const source =
+      typeof meta.languageSource === "string" ? meta.languageSource : undefined;
+    const confidence =
+      typeof meta.languageConfidence === "number"
+        ? meta.languageConfidence
+        : undefined;
+    const confident =
+      r.languageDetected !== false &&
+      (source === "verified" ||
+        ((source === undefined || source === "preferred") &&
+          (confidence ?? 0) >= HISTORY_CONFIDENT_MIN));
+    if (confident) {
+      this.evidence.push({ end, seconds: speechSeconds, language });
+      while (
+        this.evidence.length > 0 &&
+        this.evidence[0].end < end - HISTORY_WINDOW_S
+      ) {
+        this.evidence.shift();
+      }
+      this.settledLanguage = settledFrom(this.evidence);
+    }
+    const unsure =
+      source === "fallback" ||
+      (source === "preferred" && (confidence ?? 1) < HISTORY_UNSURE_BELOW);
+    if (!this.reviseOn) {
+      return;
+    }
+    while (
+      this.revisable.length > 0 &&
+      (this.revisable[0].end < end - REVISE_WINDOW_S ||
+        this.revisable.length >= REVISE_MAX_KEPT)
+    ) {
+      this.revisable.shift();
+    }
+    if (unsure) {
+      this.revisable.push({
+        id: r.u.id,
+        end,
+        seconds: end - start,
+        pcm,
+        text,
+        language,
+        scores: liftLanguage(res)?.scores ?? [],
+      });
+    }
+    const settled = this.settledLanguage;
+    if (!settled) {
+      return;
+    }
+    for (const c of this.revisable.splice(0)) {
+      if (c.language === settled || !heardAmong(c.scores, settled)) {
+        if (c.language !== settled) {
+          this.revisable.push(c);
+        }
+        continue;
+      }
+      void this.withEngine(() => this.revise(c, settled));
+    }
+  }
+
+  /** Reads one earlier unsure final again in the stream's settled language. */
+  private async revise(
+    c: {
+      id: number;
+      seconds: number;
+      pcm: Float32Array;
+      text: string;
+      language: string;
+    },
+    language: string,
+  ): Promise<void> {
+    if (this.aborted) {
+      return;
+    }
+    const t0 = Date.now();
+    let text: string;
+    try {
+      const res = await this.run(c.pcm, {
+        utterance: c.id,
+        final: true,
+        engine: "primary",
+        seconds: c.seconds,
+        languageHint: language,
+      });
+      text = res.text.trim();
+    } catch (err) {
+      if (logger.shouldLog("debug")) {
+        logger.debug(
+          `[transcribeStream] utterance ${c.id}: revision in ${language} failed: ${errorMessage(err)}`,
+        );
+      }
+      return;
+    }
+    const before = splitWords(c.text).length;
+    if (
+      !text ||
+      text === c.text ||
+      splitWords(text).length < Math.ceil(before * 0.5)
+    ) {
+      return;
+    }
+    this.queue.push({
+      type: "corrected",
+      utterance: c.id,
+      raw: text,
+      text,
+      decisions: [],
+      steps: [
+        `read again in ${language} (was ${c.language}): the speaker's recent speech is ${language}`,
+      ],
+      timings: { transcribeMs: Date.now() - t0, totalMs: Date.now() - t0 },
+      language,
+      revision: true,
+    });
+  }
+
   private finalize(r: UtteranceRun, reason: string): void {
     r.final = true;
     const pcm = this.endpointer.pcm16k(r.u, this.engineCut());
@@ -1300,6 +1587,17 @@ class ChunkedStreamSession {
         }
         text = "";
       }
+      if (text) {
+        const repinned = await this.repinShortOffSession(r, text, res, pcm);
+        if (repinned !== undefined) {
+          // The label and timings follow the text that is returned: the
+          // re-read's language, and no word times from the reading it replaced.
+          text = repinned.text;
+          r.language = repinned.language;
+          r.languageDetected = true;
+          keptInterim = true;
+        }
+      }
       if (text && this.impossibleWordRate(r, text)) {
         if (logger.shouldLog("debug")) {
           logger.debug(
@@ -1321,6 +1619,12 @@ class ChunkedStreamSession {
       }
       if (text.split(/\s+/u).filter(Boolean).length > NEAR_SILENT_MAX_WORDS) {
         this.sessionLatinShare = latinShare(text);
+        // The final may reuse the last interim (no final pass, no `res`): the
+        // utterance's own settled language stands in.
+        const spoken = langCode(liftLanguage(res)?.language ?? r.language);
+        if (spoken) {
+          this.sessionLanguages.add(spoken);
+        }
       }
       const start = r.u.startSeconds;
       const end = start + seconds;
@@ -1372,6 +1676,9 @@ class ChunkedStreamSession {
         vad: this.vadName,
         speechSeconds,
       });
+      if (this.historyOn && res && !keptInterim) {
+        this.learnLanguage(r, res, pcm, text, { start, end, speechSeconds });
+      }
       if (logger.shouldLog("debug")) {
         logger.debug(
           `[transcribeStream] utterance ${r.u.id} final (${reason}${keptInterim ? ", kept live text" : ""}${needFinal ? "" : ", reused interim"})`,

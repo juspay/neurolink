@@ -6,7 +6,7 @@
 
 # Function: createAllRoutes()
 
-> **createAllRoutes**(`basePath?`, `options?`): [`RouteGroup`](../type-aliases/RouteGroup.md)[]
+> **createAllRoutes**(`basePath?`, `rawOptions?`): [`RouteGroup`](../type-aliases/RouteGroup.md)[]
 
 Create all standard routes
 Convenience method that combines all route groups
@@ -25,7 +25,7 @@ and docs/features/codex-proxy-support.md.
 
 `string` = `"/api"`
 
-### options?
+### rawOptions?
 
 [`CreateRoutesOptions`](../type-aliases/CreateRoutesOptions.md)
 

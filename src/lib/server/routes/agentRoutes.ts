@@ -8,18 +8,25 @@ import { ProviderFactory } from "../../factories/providerFactory.js";
 import type {
   AgentExecuteRequest,
   AgentExecuteResponse,
+  GenerateOptions,
   EmbedManyRequest,
   EmbedManyResponse,
   EmbedRequest,
   EmbedResponse,
   RouteGroup,
+  ServerAgentCallOutcome,
+  ServerAgentCallRecorder,
+  ServerAgentCallResolution,
+  ServerAgentCallUsage,
   ServerAgentResolvedInput,
   ServerAgentRouteOptions,
   ServerContext,
+  TokenUsage,
 } from "../../types/index.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
 import { logger } from "../../utils/logger.js";
+import { jsonSchema } from "../../utils/tool.js";
 import { isContextCarried } from "../utils/carriedContextMark.js";
 
 /**
@@ -53,7 +60,11 @@ async function resolveRequestToolFilter(
   return undefined;
 }
 import { AgentInputError, resolveAgentInput } from "../utils/agentInput.js";
-import { shapeRouteError } from "../utils/clientError.js";
+import {
+  clientFacingError,
+  ServerProviderCallError,
+  shapeRouteError,
+} from "../utils/clientError.js";
 import { createStreamRedactor } from "../utils/redaction.js";
 
 /** The route's error response for an exception: a fixed message, the detail logged. */
@@ -205,6 +216,65 @@ async function resolveRequestInput(
  *   and `maxInputTotalBytes` per request (default 100 MiB, one budget shared by
  *   images and files); and `perUserAuth` (described above).
  */
+/** How long a finished stream's usage is waited for when the result has none yet. */
+const STREAM_USAGE_WAIT_MS = 1_500;
+
+/**
+ * A stream's usage once it has been drained or abandoned: the result's own
+ * figure, else its analytics' (which some providers resolve only after the
+ * stream ends), waited for briefly. `undefined` when neither is known.
+ */
+async function drainedUsageOf(result: {
+  usage?: TokenUsage;
+  analytics?: unknown;
+}): Promise<TokenUsage | undefined> {
+  if (result.usage) {
+    return result.usage;
+  }
+  if (result.analytics === undefined) {
+    return undefined;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const analytics: unknown = await Promise.race([
+      Promise.resolve(result.analytics),
+      new Promise<undefined>((resolveWait) => {
+        timer = setTimeout(() => resolveWait(undefined), STREAM_USAGE_WAIT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    const tokenUsage =
+      typeof analytics === "object" && analytics !== null
+        ? (analytics as { tokenUsage?: TokenUsage }).tokenUsage
+        : undefined;
+    return tokenUsage && typeof tokenUsage.input === "number"
+      ? tokenUsage
+      : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/** A finished call's spend, in the terms `ServerAgentCallResolution.record` takes. */
+function spendOf(
+  result: { provider?: string; model?: string; usage?: TokenUsage },
+  target: { provider?: string; model?: string },
+  usage: TokenUsage | undefined = result.usage,
+): ServerAgentCallUsage {
+  const provider = result.provider || target.provider;
+  const model = result.model || target.model;
+  return {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    inputTokens: usage?.input ?? 0,
+    outputTokens: usage?.output ?? 0,
+  };
+}
+
 export function createAgentRoutes(
   basePath: string = "/api",
   options?: ServerAgentRouteOptions,
@@ -278,6 +348,191 @@ export function createAgentRoutes(
   // ctx.user itself, a handler called directly. Per-person authentication
   // without perUserAuth therefore does not stop a caller naming someone else on
   // the other requests.
+  // The request's per-call options, in the SDK's terms. `fallback` becomes a
+  // providerFallback that walks the listed providers once, in order.
+  const requestCallOptions = (
+    request: AgentExecuteRequest,
+    steps: NonNullable<AgentExecuteRequest["fallback"]> = request.fallback ??
+      [],
+  ): Pick<
+    GenerateOptions,
+    | "thinkingConfig"
+    | "schema"
+    | "maxSteps"
+    | "toolChoice"
+    | "timeout"
+    | "skills"
+    | "providerFallback"
+  > => {
+    const chain = [...steps];
+    return {
+      ...(request.thinkingConfig
+        ? { thinkingConfig: request.thinkingConfig }
+        : {}),
+      ...(request.schema ? { schema: jsonSchema(request.schema) } : {}),
+      ...(request.maxSteps !== undefined ? { maxSteps: request.maxSteps } : {}),
+      ...(request.toolChoice ? { toolChoice: request.toolChoice } : {}),
+      ...(request.timeout !== undefined ? { timeout: request.timeout } : {}),
+      ...(request.skills?.preload?.length
+        ? { skills: { preload: request.skills.preload } }
+        : {}),
+      ...(chain.length > 0
+        ? {
+            providerFallback: async () => {
+              const next = chain.shift();
+              return next
+                ? {
+                    provider: next.provider,
+                    ...(next.model ? { model: next.model } : {}),
+                  }
+                : null;
+            },
+          }
+        : {}),
+    };
+  };
+
+  // The provider, model and per-call credentials a request runs on: the
+  // body's, unless `resolveCall` (the dashboard) decides otherwise. A refusal
+  // is answered as the route's error response, before any call.
+  const resolveCallTarget = async (
+    ctx: ServerContext,
+    request: AgentExecuteRequest,
+  ): Promise<
+    | {
+        provider?: string;
+        model?: string;
+        credentials?: GenerateOptions["credentials"];
+        names: { provider?: string; model?: string };
+        report: (outcome: ServerAgentCallOutcome) => void;
+        fail: (error: unknown) => ServerProviderCallError;
+        recorders: ServerAgentCallRecorder[];
+      }
+    | ReturnType<typeof createErrorResponse>
+  > => {
+    const resolution: ServerAgentCallResolution = options?.resolveCall
+      ? await options.resolveCall(ctx, {
+          provider: request.provider,
+          model: request.model,
+        })
+      : { ok: true };
+    if (!resolution.ok) {
+      return createError(
+        resolution.code,
+        resolution.message,
+        undefined,
+        ctx.requestId,
+        resolution.status,
+      );
+    }
+    const provider = resolution.provider ?? request.provider;
+    const model = resolution.model ?? request.model;
+    const report = resolution.report;
+    return {
+      report: (outcome: ServerAgentCallOutcome): void => {
+        try {
+          report?.(outcome);
+        } catch (error) {
+          logger.debug("[agentRoutes] resolveCall report failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+      // The client-facing code of a failure, which is what `report` hears.
+      fail: (error: unknown): ServerProviderCallError => {
+        const wrapped =
+          error instanceof ServerProviderCallError
+            ? error
+            : new ServerProviderCallError(error, {
+                provider: resolution.label ?? provider,
+                model,
+              });
+        report?.({ ok: false, code: clientFacingError(wrapped).code });
+        return wrapped;
+      },
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(resolution.credentials
+        ? { credentials: resolution.credentials }
+        : {}),
+      names: { provider: resolution.label ?? provider, model },
+      recorders: resolution.record
+        ? [{ ...(provider ? { provider } : {}), record: resolution.record }]
+        : [],
+    };
+  };
+
+  // The fallback steps a call may take, and the credentials they need. With a
+  // `resolveCall`, each step passes the same checks as the primary target
+  // (allowance, own keys, saved endpoints); a step it refuses, or one whose
+  // credentials would replace a slice the call already carries, is dropped.
+  const resolveFallbackSteps = async (
+    ctx: ServerContext,
+    request: AgentExecuteRequest,
+    credentials: GenerateOptions["credentials"],
+  ): Promise<{
+    steps: NonNullable<AgentExecuteRequest["fallback"]>;
+    credentials: GenerateOptions["credentials"];
+    recorders: ServerAgentCallRecorder[];
+  }> => {
+    const requested = request.fallback ?? [];
+    if (!options?.resolveCall || requested.length === 0) {
+      return { steps: requested, credentials, recorders: [] };
+    }
+    const steps: NonNullable<AgentExecuteRequest["fallback"]> = [];
+    const recorders: ServerAgentCallRecorder[] = [];
+    let merged = credentials;
+    for (const step of requested) {
+      const resolution = await options.resolveCall(ctx, {
+        provider: step.provider,
+        model: step.model,
+      });
+      if (!resolution.ok) {
+        continue;
+      }
+      const slices = resolution.credentials ?? {};
+      const overlaps = Object.keys(slices).some(
+        (key) => merged !== undefined && key in merged,
+      );
+      if (overlaps) {
+        continue;
+      }
+      merged = { ...merged, ...slices };
+      const provider = resolution.provider ?? step.provider;
+      const model = resolution.model ?? step.model;
+      steps.push({ provider, ...(model ? { model } : {}) });
+      if (resolution.record) {
+        recorders.push({ provider, record: resolution.record });
+      }
+    }
+    return { steps, credentials: merged, recorders };
+  };
+
+  // Puts what a finished call spent on the ledger of the step that served it
+  // (the primary when no step names the provider the result names). A failure
+  // to record is logged and never reaches the caller.
+  const recordSpend = async (
+    recorders: readonly ServerAgentCallRecorder[],
+    usage: ServerAgentCallUsage,
+  ): Promise<void> => {
+    const recorder =
+      recorders.find(
+        (candidate) =>
+          candidate.provider !== undefined &&
+          candidate.provider === usage.provider,
+      ) ?? recorders[0];
+    if (!recorder) {
+      return;
+    }
+    try {
+      await recorder.record(usage);
+    } catch (error) {
+      logger.warn("[agentRoutes] recording a call's spend failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const callerContext = (
     ctx: ServerContext,
     request: AgentExecuteRequest,
@@ -355,25 +610,53 @@ export function createAgentRoutes(
                 return input;
               }
 
+              const target = await resolveCallTarget(ctx, request);
+              if ("error" in target) {
+                return target;
+              }
+
               const requestToolFilter = await resolveRequestToolFilter(
                 ctx,
                 request.tools,
+              );
+              const fallback = await resolveFallbackSteps(
+                ctx,
+                request,
+                target.credentials,
               );
 
               // The adapter's signal: the client went away, or the request
               // ran past the server's timeout. Either stops the generation
               // instead of leaving it running for nobody.
-              const result = await ctx.neurolink.generate({
-                input,
-                provider: request.provider,
-                model: request.model,
-                systemPrompt: request.systemPrompt,
-                temperature: request.temperature,
-                maxTokens: request.maxTokens,
-                ...(requestToolFilter ? { toolFilter: requestToolFilter } : {}),
-                ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
-                context: callerContext(ctx, request),
-              });
+              let result: Awaited<ReturnType<typeof ctx.neurolink.generate>>;
+              try {
+                result = await ctx.neurolink.generate({
+                  input,
+                  provider: target.provider,
+                  model: target.model,
+                  ...(fallback.credentials
+                    ? { credentials: fallback.credentials }
+                    : {}),
+                  systemPrompt: request.systemPrompt,
+                  temperature: request.temperature,
+                  maxTokens: request.maxTokens,
+                  ...requestCallOptions(request, fallback.steps),
+                  ...(requestToolFilter
+                    ? { toolFilter: requestToolFilter }
+                    : {}),
+                  ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
+                  context: callerContext(ctx, request),
+                });
+              } catch (error) {
+                // The adapter shapes it; the wrapper lets the response name
+                // the provider and model this server sent the call to.
+                throw target.fail(error);
+              }
+              target.report({ ok: true });
+              await recordSpend(
+                [...target.recorders, ...fallback.recorders],
+                spendOf(result, target),
+              );
 
               // Map tool calls from SDK format to API format
               const toolCalls = result.toolCalls?.map(
@@ -389,8 +672,8 @@ export function createAgentRoutes(
 
               return {
                 content: result.content || "",
-                provider: result.provider || request.provider || "unknown",
-                model: result.model || request.model || "unknown",
+                provider: result.provider || target.provider || "unknown",
+                model: result.model || target.model || "unknown",
                 usage: result.usage,
                 toolCalls,
               };
@@ -423,22 +706,42 @@ export function createAgentRoutes(
             return input;
           }
 
+          const resolved = await resolveCallTarget(ctx, request);
+          if ("error" in resolved) {
+            return resolved;
+          }
+          const target = resolved;
+
           const streamToolFilter = await resolveRequestToolFilter(
             ctx,
             request.tools,
           );
+          const fallback = await resolveFallbackSteps(
+            ctx,
+            request,
+            target.credentials,
+          );
 
-          const result = await ctx.neurolink.stream({
-            input,
-            provider: request.provider,
-            model: request.model,
-            systemPrompt: request.systemPrompt,
-            temperature: request.temperature,
-            maxTokens: request.maxTokens,
-            ...(streamToolFilter ? { toolFilter: streamToolFilter } : {}),
-            ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
-            context: callerContext(ctx, request),
-          });
+          let result: Awaited<ReturnType<typeof ctx.neurolink.stream>>;
+          try {
+            result = await ctx.neurolink.stream({
+              input,
+              provider: target.provider,
+              model: target.model,
+              ...(fallback.credentials
+                ? { credentials: fallback.credentials }
+                : {}),
+              systemPrompt: request.systemPrompt,
+              temperature: request.temperature,
+              maxTokens: request.maxTokens,
+              ...requestCallOptions(request, fallback.steps),
+              ...(streamToolFilter ? { toolFilter: streamToolFilter } : {}),
+              ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
+              context: callerContext(ctx, request),
+            });
+          } catch (error) {
+            throw target.fail(error);
+          }
 
           // Create redactor (no-op if redaction is not enabled)
           const redactor = createStreamRedactor(ctx.redaction);
@@ -449,14 +752,17 @@ export function createAgentRoutes(
             const streamSpan = tracers.http.startSpan("http.stream", {
               attributes: {
                 "http.route": "/api/agent/stream",
-                "ai.provider": request.provider || "default",
-                "ai.model": request.model || "default",
+                "ai.provider": target.provider || "default",
+                "ai.model": target.model || "default",
               },
             });
+            let completed = false;
             try {
               for await (const chunk of result.stream) {
                 yield redactor(chunk);
               }
+              completed = true;
+              target.report({ ok: true });
               streamSpan.setStatus({ code: SpanStatusCode.OK });
             } catch (err) {
               streamSpan.recordException(
@@ -466,9 +772,18 @@ export function createAgentRoutes(
                 code: SpanStatusCode.ERROR,
                 message: err instanceof Error ? err.message : String(err),
               });
-              throw err;
+              throw target.fail(err);
             } finally {
               streamSpan.end();
+              // Once, however the stream ended: a completed stream always, a
+              // failed or abandoned one when its usage is known by now.
+              const recorders = [...target.recorders, ...fallback.recorders];
+              if (recorders.length > 0) {
+                const usage = await drainedUsageOf(result);
+                if (completed || usage) {
+                  await recordSpend(recorders, spendOf(result, target, usage));
+                }
+              }
             }
           }
 

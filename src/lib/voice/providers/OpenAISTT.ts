@@ -6,6 +6,7 @@
  * @module voice/providers/OpenAISTT
  */
 
+import { engineGateFor } from "../engineGate.js";
 import { logger } from "../../utils/logger.js";
 import { STTError } from "../errors.js";
 import type {
@@ -76,6 +77,45 @@ function clampTimeoutMs(requested: unknown, fallback: number): number {
   return Math.floor(requested);
 }
 
+/** A 16-bit PCM WAV whose samples are all zero. Anything else (other formats, any non-zero sample) is false. */
+function isDigitalSilenceWav(buffer: Buffer): boolean {
+  if (
+    buffer.length < 44 ||
+    buffer.toString("ascii", 0, 4) !== "RIFF" ||
+    buffer.toString("ascii", 8, 12) !== "WAVE"
+  ) {
+    return false;
+  }
+  let at = 12;
+  let bitsPerSample = 0;
+  let format = 0;
+  while (at + 8 <= buffer.length) {
+    const id = buffer.toString("ascii", at, at + 4);
+    const size = buffer.readUInt32LE(at + 4);
+    const body = at + 8;
+    if (id === "fmt " && body + 16 <= buffer.length) {
+      format = buffer.readUInt16LE(body);
+      bitsPerSample = buffer.readUInt16LE(body + 14);
+    } else if (id === "data") {
+      if (format !== 1 || bitsPerSample !== 16) {
+        return false;
+      }
+      const end = Math.min(buffer.length, body + size);
+      if (end <= body) {
+        return false;
+      }
+      for (let i = body; i + 1 < end; i += 2) {
+        if (buffer.readInt16LE(i) !== 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+    at = body + size + (size % 2);
+  }
+  return false;
+}
+
 export class OpenAISTT implements STTHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
@@ -88,6 +128,10 @@ export class OpenAISTT implements STTHandler {
   private readonly lidModel: string | null;
   /** Whether dictionary terms are sent as a prompt; off for servers that do not bias on it. */
   private readonly vocabularyPrompt: boolean;
+  /** Whether this server takes a `preferences` field (see `STTEndpointConfig.languagePreferences`). */
+  private readonly languagePreferences: boolean;
+  /** The operator's concurrency limit for this server, when this endpoint sets it. */
+  private readonly maxConcurrent: number | undefined;
 
   /**
    * Maximum audio duration in seconds (25 minutes)
@@ -161,6 +205,11 @@ export class OpenAISTT implements STTHandler {
       ""
     ).trim();
     this.lidModel = lid && !this.isOfficialEndpoint ? lid : null;
+    this.maxConcurrent = slice.maxConcurrent;
+    this.languagePreferences =
+      slice.languagePreferences === true && !this.isOfficialEndpoint;
+    // Created now so endpoints on the same server built later find it.
+    engineGateFor(this.baseUrl, this.maxConcurrent);
     const vocabEnv =
       process.env.OPENAI_STT_VOCABULARY_PROMPT?.trim().toLowerCase();
     this.vocabularyPrompt =
@@ -307,6 +356,23 @@ export class OpenAISTT implements STTHandler {
     const whisperOptions = options as WhisperSTTOptions;
     const startTime = Date.now();
 
+    // Digital silence (every sample exactly zero: a muted mic, a device that
+    // delivered nothing) has nothing to transcribe, and some self-hosted
+    // engines never answer it, holding the request until the timeout. Real microphone audio is never
+    // all zeros, so this cannot drop speech.
+    if (isDigitalSilenceWav(audioBuffer)) {
+      return {
+        text: "",
+        confidence: 0,
+        metadata: {
+          latency: Date.now() - startTime,
+          provider: "whisper",
+          model: whisperOptions.model ?? this.defaultModel,
+          digitalSilence: true,
+        },
+      };
+    }
+
     try {
       // Prepare form data
       const formData = new FormData();
@@ -337,6 +403,25 @@ export class OpenAISTT implements STTHandler {
           "language",
           this.priorLanguageForm.replace("{lang}", prior.toLowerCase()),
         );
+      }
+
+      if (
+        this.languagePreferences &&
+        !(language && language.toLowerCase() !== "auto")
+      ) {
+        const preferences = OpenAISTT.preferencesField(
+          options.languagePreferences,
+        );
+        if (preferences) {
+          formData.append("preferences", preferences);
+          if (options.languagePreferencesShadow) {
+            formData.append("preferences_shadow", "1");
+          }
+          const history = options.languageHistory?.trim().toLowerCase();
+          if (history && /^[a-z]{2,3}$/.test(history)) {
+            formData.append("history", history);
+          }
+        }
       }
 
       const prompt = OpenAISTT.buildPrompt(
@@ -387,14 +472,20 @@ export class OpenAISTT implements STTHandler {
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       let response: Response;
       try {
-        response = await fetch(endpoint, {
-          method: "POST",
-          headers: this.apiKey
-            ? { Authorization: `Bearer ${this.apiKey}` }
-            : undefined,
-          body: formData,
-          signal: controller.signal,
-        });
+        const send = () =>
+          fetch(endpoint, {
+            method: "POST",
+            headers: this.apiKey
+              ? { Authorization: `Bearer ${this.apiKey}` }
+              : undefined,
+            body: formData,
+            signal: controller.signal,
+          });
+        // Looked up per request: another endpoint on the same server may own the limit.
+        const gate = engineGateFor(this.baseUrl, this.maxConcurrent);
+        response = gate
+          ? await gate.run(whisperOptions.priority ?? "batch", send)
+          : await send();
       } catch (fetchErr: unknown) {
         if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
           throw STTError.transcriptionFailed(
@@ -544,6 +635,28 @@ export class OpenAISTT implements STTHandler {
   }
 
   /**
+   * `en:1,hi:1,kn:0.8`: codes of two or three letters, weights clamped to
+   * (0, 1], at most 12; `undefined` when nothing valid is left.
+   */
+  private static preferencesField(
+    preferences: Readonly<Record<string, number>> | undefined,
+  ): string | undefined {
+    const parts: string[] = [];
+    for (const [code, weight] of Object.entries(preferences ?? {})) {
+      if (
+        parts.length < 12 &&
+        /^[a-z]{2,3}$/.test(code) &&
+        typeof weight === "number" &&
+        Number.isFinite(weight) &&
+        weight > 0
+      ) {
+        parts.push(`${code}:${Math.round(Math.min(weight, 1) * 100) / 100}`);
+      }
+    }
+    return parts.length > 0 ? parts.join(",") : undefined;
+  }
+
+  /**
    * Optional language-identification fields a self-hosted server may add to
    * `verbose_json`. Each is read only when it has the expected shape; a
    * server that sends none (OpenAI itself) contributes nothing. The top-level
@@ -564,6 +677,12 @@ export class OpenAISTT implements STTHandler {
           : undefined;
     if (typeof detected === "boolean") {
       out.languageDetected = detected;
+    }
+    if (
+      typeof data.language_source === "string" &&
+      data.language_source.length <= 16
+    ) {
+      out.languageSource = data.language_source;
     }
     if (
       typeof data.language_confidence === "number" &&

@@ -93,3 +93,67 @@ The listening Node http.Server, when the adapter has one to attach WebSocket upg
 #### Returns
 
 `unknown`
+
+---
+
+### registerStaticDirectory?
+
+> `optional` **registerStaticDirectory?**: (`options`) => `void`
+
+Serve a directory of files with a single-page-app fallback; Hono only, others throw.
+
+#### Parameters
+
+##### options
+
+[`ServerStaticDirectoryOptions`](ServerStaticDirectoryOptions.md)
+
+#### Returns
+
+`void`
+
+---
+
+### registerReverseProxy?
+
+> `optional` **registerReverseProxy?**: (`options`) => `void`
+
+Forward a path prefix to another HTTP service on this host; Hono only, others throw.
+
+#### Parameters
+
+##### options
+
+[`ServerReverseProxyOptions`](ServerReverseProxyOptions.md)
+
+#### Returns
+
+`void`
+
+---
+
+### on?
+
+> `optional` **on?**: \<`K`\>(`event`, `listener`) => `unknown`
+
+The adapter's request lifecycle events (the adapters are event emitters).
+
+#### Type Parameters
+
+##### K
+
+`K` _extends_ `"request"` \| `"response"` \| `"error"`
+
+#### Parameters
+
+##### event
+
+`K`
+
+##### listener
+
+(`payload`) => `void`
+
+#### Returns
+
+`unknown`

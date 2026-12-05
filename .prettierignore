@@ -81,3 +81,6 @@ examples/voice-bench/public/whistle/needle.js
 examples/voice-bench/public/config.js
 examples/voice-bench/samples/
 models/whistle/
+
+# Dashboard app: its own project (dashboard/package.json) with its own prettier + svelte plugin; linted by `pnpm --dir dashboard run lint`
+/dashboard/

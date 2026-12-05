@@ -45,3 +45,12 @@ What a realtime client configured, read from either session dialect.
 ### silenceMs?
 
 > `optional` **silenceMs?**: `number`
+
+---
+
+### format?
+
+> `optional` **format?**: [`STTFormatOptions`](STTFormatOptions.md)
+
+NeuroLink extension (`session.neurolink.format`): where the dictation is
+typed. Applies when the profile corrects; a stock client never sends it.
