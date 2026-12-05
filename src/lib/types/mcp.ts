@@ -2502,7 +2502,13 @@ export type BatchResult<T> = {
  */
 
 export type BatchExecutor<T> = (
-  requests: Array<{ tool: string; args: unknown; serverId?: string }>,
+  requests: Array<{
+    tool: string;
+    args: unknown;
+    serverId?: string;
+    /** Runs a function in the async context that submitted the request. */
+    runInContext?: <R>(fn: () => R) => R;
+  }>,
   /** Aborted when the batch times out, so a call still waiting can be withdrawn. */
   signal?: AbortSignal,
 ) => Promise<Array<{ success: boolean; result?: T; error?: Error }>>;
@@ -2733,6 +2739,7 @@ export type PendingRequest<T = unknown> = {
   tool: string;
   args: unknown;
   serverId?: string;
+  runInContext?: <R>(fn: () => R) => R;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
   addedAt: number;

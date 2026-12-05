@@ -47,6 +47,12 @@ export type RunToolResultEvent = {
   durationMs?: number;
   /** When the tool started, epoch milliseconds, when the provider path recorded it. */
   startedAt?: number;
+  /**
+   * Set when the call did not run to a result: an unregistered tool, input
+   * the tool's schema rejected, or a tool that threw. `output` then carries
+   * the error the model was shown.
+   */
+  isError?: boolean;
 };
 
 /** The parsed object of a turn that asked for a schema. */
@@ -75,6 +81,11 @@ export type RunFinishEvent = {
    * carry every step's text, as stream() does; generate() returns only this.
    */
   answerText?: string;
+  /**
+   * The reasoning that goes with a replaced answer (generate()'s schema
+   * recovery): it replaces the reasoning the text events carried.
+   */
+  answerReasoning?: string;
 };
 
 /** A failure. The run ends after it. */
@@ -123,8 +134,15 @@ export type RunCoreCollected = {
     output: unknown;
     duration: number;
     startedAt?: number;
+    /** Set when the call failed rather than ran to a result. */
+    isError?: boolean;
   }>;
   toolsUsed: string[];
+  /**
+   * True once a tool call ran to a result (`enhancedWithTools`). Absent reads
+   * as false.
+   */
+  toolsRan?: boolean;
 };
 
 /**
@@ -140,13 +158,29 @@ export type RunCoreStreamDetails = {
   toolStartTimes: number[];
   /** The last step's text, which is generate()'s answer for a tool turn. */
   finalStepText: string;
+  /**
+   * Whether each tool execution failed, in execution order. Absent reads as
+   * no failures.
+   */
+  toolErrors?: boolean[];
+  /**
+   * The turn's answer when generate()'s schema recovery replaced it (a retry
+   * with the schema in the prompt, or a tool-free re-ask), on a turn answered
+   * through the stream engine for generate(). The streamed text deltas are the
+   * replaced attempt's; this is what generate() returns as `content`.
+   */
+  answerText?: string;
+  /** The replacing attempt's reasoning, which goes with `answerText`. */
+  answerReasoning?: string;
 };
 
 /** What `run()` takes: the same options as `stream()`. */
 export type RunOptions = StreamOptions;
 
 /**
- * Looks up a provider's request format (its descriptor's `wire`); the runCore
- * collect path covers the providers that answer `"openai-chat"`.
+ * Looks up a provider's request format (its descriptor's `wire`). Kept for
+ * callers that imported it: the shared Chat Completions providers always
+ * answer generate() through their stream engine, so nothing in the package
+ * calls one.
  */
 export type RunCoreWireLookup = (provider: string) => string | undefined;

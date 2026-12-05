@@ -88,7 +88,10 @@ export function looksLikeModelNotFound(error: unknown): boolean {
       // LiteLLM's phrasing for a model id its router doesn't serve — a 400,
       // not a 404: "Invalid model name passed in model=... Call `/v1/models`
       // to view available models for your key."
-      lower.includes("invalid model name")) &&
+      lower.includes("invalid model name") ||
+      // OpenRouter's phrasing for a model id it does not serve:
+      // "openai/gpt-x is not a valid model ID".
+      lower.includes("not a valid model")) &&
     namesAModel
   );
 }

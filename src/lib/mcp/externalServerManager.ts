@@ -42,6 +42,7 @@ import type {
 import { HITLError } from "../hitl/hitlErrors.js";
 import { resolveToolCallConfirmation } from "../hitl/toolCallConfirmation.js";
 import { throwIfSignalAborted } from "../utils/errorHandling.js";
+import { noteToolExecutionStarted } from "../utils/turnAttempt.js";
 import { detectCategory } from "../utils/mcpDefaults.js";
 
 import { isObject, isNonNullObject } from "../utils/typeUtils.js";
@@ -2649,6 +2650,9 @@ export class ExternalServerManager extends EventEmitter {
       );
       // Cancelled while the decision was being made: nothing is sent.
       throwIfSignalAborted(options?.signal);
+      // Approved and about to be sent: a turn restarted after this point
+      // would send it again.
+      noteToolExecutionStarted();
 
       // Execute tool through discovery service (with potentially modified parameters)
       this.trackToolCall(serverId, 1);

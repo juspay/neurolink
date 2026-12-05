@@ -308,6 +308,125 @@ export const convertContentForOpenAI = (
   return out;
 };
 
+/**
+ * The inverse of `messageBuilderToOpenAI` for the messages the stream loop
+ * builds: wire messages back to the pre-wire prompt shape model middleware
+ * reads. Lossless for that round trip: tool-call arguments stay the raw
+ * string, a tool result stays its text, reasoning stays a reasoning part.
+ * Tool names go back to their registry names (`toolNameFromWire`), the names
+ * `messageBuilderToOpenAI` maps forward, so a prompt a middleware copies
+ * still names the same tools; a tool result carries the name of the call it
+ * answers, as the V3 prompt type requires.
+ */
+export const openAIToMessageBuilder = (
+  messages: ReadonlyArray<OpenAICompatChatMessage>,
+  toolNameFromWire?: ReadonlyMap<string, string>,
+  // generate()'s middleware saw each tool's own return value on the native
+  // path, not the string the wire carries. When given, a tool message found
+  // here (by identity) is shown as that value; any other, such as a preview
+  // the context guard put in place of a large result, is shown as its text.
+  toolOutputs?: Pick<WeakMap<object, unknown>, "has" | "get">,
+): OpenAICompatMessage[] => {
+  const callNames = new Map<string, string>();
+  const userParts = (
+    content: string | OpenAICompatMessageContent[],
+  ): unknown =>
+    typeof content === "string"
+      ? content
+      : content.map((part) => {
+          if (part.type === "text") {
+            return { type: "text", text: part.text };
+          }
+          // A data: URL names its own media type; middleware that branches
+          // on an image's type reads it from `mediaType`, as it did on the
+          // pre-wire prompt. A remote URL carries none on the wire.
+          const url = part.image_url.url;
+          const mediaType = /^data:([^;,]+)[;,]/i.exec(url)?.[1];
+          return {
+            type: "image",
+            image: url,
+            ...(mediaType ? { mediaType } : {}),
+          };
+        });
+  const out: OpenAICompatMessage[] = [];
+  for (const msg of messages) {
+    switch (msg.role) {
+      case "system":
+        out.push({
+          role: "system",
+          content:
+            typeof msg.content === "string"
+              ? msg.content
+              : msg.content
+                  .map((part) => (part.type === "text" ? part.text : ""))
+                  .join(""),
+        });
+        break;
+      case "user":
+        out.push({ role: "user", content: userParts(msg.content) });
+        break;
+      case "assistant": {
+        const parts: unknown[] = [];
+        if (msg.reasoning_content) {
+          parts.push({ type: "reasoning", text: msg.reasoning_content });
+        }
+        if (typeof msg.content === "string") {
+          parts.push({ type: "text", text: msg.content });
+        } else if (Array.isArray(msg.content)) {
+          for (const part of msg.content) {
+            if (part.type === "text") {
+              parts.push({ type: "text", text: part.text });
+            }
+          }
+        }
+        for (const call of msg.tool_calls ?? []) {
+          const toolName =
+            toolNameFromWire?.get(call.function.name) ?? call.function.name;
+          callNames.set(call.id, toolName);
+          parts.push({
+            type: "tool-call",
+            toolCallId: call.id,
+            toolName,
+            input: call.function.arguments,
+          });
+        }
+        out.push({ role: "assistant", content: parts });
+        break;
+      }
+      case "tool":
+        out.push({
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: msg.tool_call_id,
+              toolName: callNames.get(msg.tool_call_id) ?? "",
+              // The tool's own output when it survives JSON (the prompt is
+              // serialized for each step); a bigint or a circular value
+              // keeps the wire text the provider was sent.
+              output:
+                toolOutputs?.has(msg) &&
+                isJsonSerializable(toolOutputs.get(msg))
+                  ? toolOutputs.get(msg)
+                  : { type: "text", value: msg.content },
+            },
+          ],
+        });
+        break;
+    }
+  }
+  return out;
+};
+
+function isJsonSerializable(value: unknown): boolean {
+  try {
+    JSON.stringify(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const messageBuilderToOpenAI = (
   messages: ReadonlyArray<OpenAICompatMessage>,
   toolNameToWire?: Map<string, string>,
@@ -1044,7 +1163,7 @@ export const parseSSEStream = async (
   return result;
 };
 
-function streamFailure(
+export function streamFailure(
   code: string,
   message: string,
   context: Record<string, unknown>,

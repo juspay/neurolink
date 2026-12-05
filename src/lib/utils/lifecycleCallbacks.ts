@@ -145,6 +145,121 @@ export function isLifecycleStreamCallbacksOwnedByBaseProvider(
   );
 }
 
+/**
+ * A step-finish marker from an engine that runs the middleware chain once per
+ * step (the Chat Completions stream loop). The engine pushes one into the
+ * stream after every step, whether or not a callback is registered. It is the
+ * stream's commit point: it tells the model-fallback wrapper that a step (and
+ * any tool it ran) already completed, so a later invalid-model error must not
+ * re-run the turn. It carries no `onFinish` payload: `stream()` reports one
+ * `onFinish` per turn, when the whole stream completes, as it always has.
+ *
+ * It is an empty text chunk, so a layer that does not know it treats it as no
+ * output. The record sits under a `Symbol.for` key for the same module-copy
+ * reason as above.
+ */
+const STREAM_STEP_FINISH = Symbol.for("neurolink.lifecycleStreamStepFinish");
+
+/** Build a step-finish marker chunk. */
+export function createStreamStepFinishChunk(): {
+  content: string;
+} {
+  const chunk = { content: "" };
+  Object.defineProperty(chunk, STREAM_STEP_FINISH, {
+    value: true,
+    enumerable: false,
+  });
+  return chunk;
+}
+
+/** Committed errors, each with the sequence number of its mark. */
+const COMMITTED_TURN_ERRORS = new WeakMap<object, number>();
+let commitSequence = 0;
+
+/**
+ * Mark an error as raised after a tool step of its turn completed. The tool
+ * already ran, so restarting the turn on another model would run it again;
+ * generate()'s invalid-model fallback surfaces such an error instead, as the
+ * stream fallback does once a step-finish marker has passed.
+ *
+ * A thrown primitive (a middleware may throw a string) cannot carry the mark,
+ * so it is wrapped in an `Error` whose `cause` is the original value. Callers
+ * throw the returned value, so the mark travels with the error that leaves
+ * the step.
+ */
+export function markTurnCommitted(error: unknown): unknown {
+  const marked =
+    error !== null && typeof error === "object"
+      ? error
+      : new Error(String(error), { cause: error });
+  COMMITTED_TURN_ERRORS.set(marked, ++commitSequence);
+  return marked;
+}
+
+/**
+ * Give `to` (an error made from `from`, a classification) exactly the mark
+ * `from` carries, or none. Returns the error to throw (a
+ * thrown primitive is wrapped so it can carry the mark).
+ */
+export function carryTurnCommitted(from: unknown, to: unknown): unknown {
+  const mark = turnCommittedMark(from);
+  if (mark === undefined) {
+    clearTurnCommitted(to);
+    return to;
+  }
+  const marked =
+    to !== null && typeof to === "object"
+      ? to
+      : new Error(String(to), { cause: to });
+  COMMITTED_TURN_ERRORS.set(marked, mark);
+  return marked;
+}
+
+/**
+ * Clear the mark from an error that failed a turn before any tool ran. The
+ * mark belongs to one attempt: an error object a middleware reuses across
+ * turns must not stay committed on a later turn that ran no tool, or the
+ * model fallback would skip candidates it may still try.
+ */
+export function clearTurnCommitted(error: unknown): void {
+  if (error !== null && typeof error === "object") {
+    COMMITTED_TURN_ERRORS.delete(error);
+  }
+}
+
+/**
+ * The sequence number of the latest mark. A turn attempt records it when it
+ * starts, so it can tell a mark set during the attempt from one an error
+ * object already carried in (a middleware that rethrows a reused error).
+ */
+export function currentCommitSequence(): number {
+  return commitSequence;
+}
+
+/** The sequence number of an error's mark, if it carries one. */
+export function turnCommittedMark(error: unknown): number | undefined {
+  return error !== null && typeof error === "object"
+    ? COMMITTED_TURN_ERRORS.get(error)
+    : undefined;
+}
+
+/** Whether an error was raised after a tool step of its turn completed. */
+export function isTurnCommitted(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    COMMITTED_TURN_ERRORS.has(error)
+  );
+}
+
+/** Whether a chunk is a step-finish marker. */
+export function isStreamStepFinishChunk(chunk: unknown): boolean {
+  if (chunk === null || typeof chunk !== "object") {
+    return false;
+  }
+  return (chunk as Record<symbol, unknown>)[STREAM_STEP_FINISH] !== undefined;
+}
+
 function stampFired(error: object): void {
   try {
     Object.defineProperty(error, ON_ERROR_FIRED, {

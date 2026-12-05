@@ -930,7 +930,10 @@ Overrides `conversationMemory.replayToolSteps` for this request.
 
 > `optional` **prepareStep?**: (`options`) => `PromiseLike`\<\{ `model?`: [`LanguageModel`](LanguageModel.md); `toolChoice?`: [`ToolChoice`](ToolChoice.md)\<`Record`\<`string`, [`Tool`](Tool.md)\>\>; `experimental_activeTools?`: `string`[]; \} \| `undefined`\>
 
-Optional callback that runs before each step in a multi-step generation.
+Optional callback that runs before each step in a multi-step generation
+whose request declares tools before model middleware runs; a step with no
+declared tools does not consult it. It runs even when a middleware then
+removes every tool from that step's request.
 
 Honoured field of the result: `toolChoice`, applied to that step only
 and taking precedence over `toolChoice` / `toolChoiceSteps`. A named tool

@@ -52,3 +52,12 @@ Model calls the turn made.
 
 The answer of a multi-step turn: the last step's text. The text events
 carry every step's text, as stream() does; generate() returns only this.
+
+---
+
+### answerReasoning?
+
+> `optional` **answerReasoning?**: `string`
+
+The reasoning that goes with a replaced answer (generate()'s schema
+recovery): it replaces the reasoning the text events carried.
