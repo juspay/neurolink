@@ -7019,6 +7019,28 @@ exit 127
       );
     },
   },
+  {
+    name: "CSVProcessor: a title line with only a trailing tab is still a title",
+    category: "csv-processor",
+    fn: async () => {
+      // `Quarterly report\t` splits into one real field plus a trailing empty
+      // one, which matched the comma rows below on field count and kept the
+      // title as the header.
+      const csv = "Quarterly report\t\nid,qty\t\n1,5\t\n2,7\t";
+      const res = await CSVProcessor.process(Buffer.from(csv), {
+        formatStyle: "json",
+      });
+      if (typeof res.content !== "string") {
+        return false;
+      }
+      const rows = JSON.parse(res.content) as Array<Record<string, string>>;
+      return (
+        rows.length === 2 &&
+        rows[0].id === "1" &&
+        !("Quarterly report" in rows[0])
+      );
+    },
+  },
   // ---------- #361 follow-up: `sep=` metadata line vs. delimiter detection ----------
   {
     name: "CSVProcessor: explicit sep=; metadata line wins over frequency-based tie-break (Excel semantics)",

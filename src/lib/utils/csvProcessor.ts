@@ -870,9 +870,11 @@ function isMetadataLine(lines: string[]): boolean {
     .slice(1, 6)
     .filter((line) => !isDelimiterOnlyOrBlankLine(line));
   for (const delimiter of CANDIDATE_DELIMITERS) {
-    const firstFields = splitCSVFields(lines[0], delimiter).length;
+    const fields = splitCSVFields(lines[0], delimiter);
+    const firstFields = fields.length;
+    // A trailing delimiter alone (`Quarterly report\t`) is not a header row.
     if (
-      firstFields > 1 &&
+      fields.filter((field) => field.trim() !== "").length > 1 &&
       tableRows.every(
         (row) => splitCSVFields(row, delimiter).length === firstFields,
       )
