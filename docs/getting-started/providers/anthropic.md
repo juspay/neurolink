@@ -439,11 +439,11 @@ pnpm run cli -- generate "Solve this logic puzzle..." \
 
 ## Beta Features
 
-The Anthropic provider supports beta features via the `anthropic-beta` header. The following beta headers are included by default when `enableBetaFeatures` is `true`:
+The Anthropic provider supports beta features via the `anthropic-beta` header. With an API key and no configured base URL, one beta header is included by default when `enableBetaFeatures` is `true`:
 
-- `claude-code-20250219` -- Claude Code specific features
-- `interleaved-thinking-2025-05-14` -- Interleaved thinking mode
 - `fine-grained-tool-streaming-2025-05-14` -- Fine-grained tool streaming
+
+`claude-code-20250219` (Claude Code specific features) is a subscription beta. With an API key it is sent only when a base URL is configured; for OAuth, see below.
 
 These correspond to the `AnthropicBetaFeature` enum values in `src/lib/constants/enums.ts`:
 

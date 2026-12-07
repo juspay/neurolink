@@ -392,11 +392,13 @@ Anthropic regularly releases new features in beta. NeuroLink includes beta heade
 
 ### Beta Headers
 
-For API key authentication, the following beta headers are included:
+For API key authentication with no base URL configured, one beta header is included:
 
 ```
-anthropic-beta: claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14
+anthropic-beta: fine-grained-tool-streaming-2025-05-14
 ```
+
+`claude-code-20250219` is a Claude Code subscription beta and is left out of this path: sent with a plain API key, it can make Anthropic reject the request on accounts whose credits do not cover Claude Code. When a base URL is configured (`ANTHROPIC_BASE_URL` or `baseURL`), the request carries the subscription beta list instead.
 
 These correspond to the `AnthropicBetaFeature` enum values in `src/lib/constants/enums.ts`:
 
