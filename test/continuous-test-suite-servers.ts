@@ -3189,6 +3189,214 @@ async function testSdkRegistrationBeforeInitialize(): Promise<boolean | null> {
   return failures.length === 0;
 }
 
+/** A route group's middleware covers its prefix and everything under it, at a segment boundary. */
+async function testRouteGroupMiddlewareScope(): Promise<boolean | null> {
+  logSection("Testing route-group middleware covers the group's routes");
+  const mod = await getServerModule();
+  if (!mod) {
+    return skipTest("Route-group middleware scope", getServerModuleError());
+  }
+  type Adapter = {
+    registerRouteGroup: (group: unknown) => void;
+    registerRoute: (route: unknown) => void;
+    registerMiddleware: (middleware: unknown) => void;
+    initialize: () => Promise<void>;
+    start: () => Promise<void>;
+    stop: () => Promise<void>;
+    getNativeServer: () => unknown;
+  };
+  const createServerFn = mod.createServer as (
+    neurolink: unknown,
+    options: { framework: string; config: { port: number; host: string } },
+  ) => Promise<Adapter>;
+  const createAuth = mod.createAuthMiddleware as (config: unknown) => {
+    paths?: string[];
+  };
+  const { NeuroLink } = await import("../dist/index.js");
+  const failures: string[] = [];
+
+  for (const framework of SERVE_FRAMEWORKS) {
+    const sdk = new NeuroLink();
+    const adapter = await createServerFn(sdk, {
+      framework,
+      config: { port: 0, host: "127.0.0.1" },
+    });
+    const auth = createAuth({
+      type: "api-key",
+      validate: async (token: string) =>
+        token === "group-key" ? { id: "group" } : null,
+      skipDevPlayground: false,
+    });
+    adapter.registerRouteGroup({
+      prefix: "/scoped",
+      routes: [
+        {
+          method: "GET",
+          path: "/scoped/probe",
+          handler: async () => ({ where: "scoped" }),
+        },
+        {
+          method: "GET",
+          path: "/scoped/deep/probe",
+          handler: async () => ({ where: "deep" }),
+        },
+      ],
+      // No `paths`: registerRouteGroup scopes it to the prefix.
+      middleware: [{ ...auth, paths: undefined }],
+    });
+    adapter.registerRoute({
+      method: "GET",
+      path: "/scopedx/probe",
+      handler: async () => ({ where: "sibling" }),
+    });
+    // A prefix without its leading slash still scopes the middleware.
+    adapter.registerRouteGroup({
+      prefix: "bare",
+      routes: [
+        {
+          method: "GET",
+          path: "/probe",
+          handler: async () => ({ where: "bare" }),
+        },
+      ],
+      middleware: [{ ...auth, name: "bare-auth", paths: undefined }],
+    });
+    // An empty `paths` names no path: the middleware never runs.
+    adapter.registerMiddleware({ ...auth, name: "nowhere-auth", paths: [] });
+    adapter.registerRoute({
+      method: "GET",
+      path: "/open/probe",
+      handler: async () => ({ where: "open" }),
+    });
+    // Trailing-wildcard form; Express uses its own wildcard syntax, so it is skipped.
+    const wildcard = framework !== "express";
+    if (wildcard) {
+      adapter.registerMiddleware({
+        ...auth,
+        name: "wild-auth",
+        paths: ["/wild/*"],
+      });
+    }
+    for (const path of ["/wild/probe", "/wildx/probe"]) {
+      adapter.registerRoute({
+        method: "GET",
+        path,
+        handler: async () => ({ where: path }),
+      });
+    }
+    // Hono's own pattern syntax still reaches Hono's matcher.
+    const pattern = framework === "hono";
+    if (pattern) {
+      adapter.registerMiddleware({
+        ...auth,
+        name: "pattern-auth",
+        paths: ["/members/:id"],
+      });
+    }
+    adapter.registerRoute({
+      method: "GET",
+      path: "/members/:id",
+      handler: async () => ({ where: "member" }),
+    });
+    // A trailing wildcard in `excludePaths` covers everything under it.
+    adapter.registerMiddleware({
+      ...auth,
+      name: "exclude-auth",
+      paths: ["/ex"],
+      excludePaths: ["/ex/skip/*"],
+    });
+    for (const path of ["/ex/probe", "/ex/skip/probe", "/ex/skipx/probe"]) {
+      adapter.registerRoute({
+        method: "GET",
+        path,
+        handler: async () => ({ where: "ex" }),
+      });
+    }
+    // A prefix and a pattern on one middleware: the pattern keeps its params.
+    const seenIds: Array<string | undefined> = [];
+    if (pattern) {
+      adapter.registerMiddleware({
+        name: "param-reader",
+        paths: ["/owned", "/owned/:id"],
+        handler: async (
+          ctx: { params?: Record<string, string> },
+          next: () => Promise<unknown>,
+        ) => {
+          seenIds.push(ctx.params?.id);
+          return next();
+        },
+      });
+    }
+    adapter.registerRoute({
+      method: "GET",
+      path: "/owned/:id",
+      handler: async () => ({ where: "owned" }),
+    });
+    try {
+      await adapter.initialize();
+      const boundary = listenerBoundary();
+      await adapter.start();
+      const port = await nativeListenerPort(
+        adapter,
+        boundary,
+        TEST_CONFIG.timeout,
+      );
+      const base = `http://127.0.0.1:${port}`;
+      const key = { "X-API-Key": "group-key" };
+      const checks: Array<
+        [string, Record<string, string> | undefined, number]
+      > = [
+        ["/scoped/probe", undefined, 401],
+        ["/scoped/deep/probe", undefined, 401],
+        ["/scoped/probe", key, 200],
+        ["/scoped/deep/probe", key, 200],
+        // Same letters, different segment: outside the group.
+        ["/scopedx/probe", undefined, 200],
+        ["/bare/probe", undefined, 401],
+        ["/bare/probe", key, 200],
+        ["/open/probe", undefined, 200],
+        ["/wild/probe", undefined, wildcard ? 401 : 200],
+        ["/wild/probe", key, 200],
+        ["/wildx/probe", undefined, 200],
+        ["/members/7", undefined, pattern ? 401 : 200],
+        ["/members/7", key, 200],
+        ["/owned/7", undefined, 200],
+        ["/ex/probe", undefined, 401],
+        ["/ex/skip/probe", undefined, 200],
+        ["/ex/skipx/probe", undefined, 401],
+      ];
+      for (const [route, headers, want] of checks) {
+        const res = await httpRequest("GET", base + route, undefined, headers);
+        if (res.status !== want) {
+          failures.push(
+            `${framework}: GET ${route} ${headers ? "with" : "without"} key → ${res.status}, want ${want}`,
+          );
+        }
+      }
+      if (pattern && (seenIds.length !== 1 || seenIds[0] !== "7")) {
+        failures.push(
+          `${framework}: prefix+pattern middleware ran ${seenIds.length} time(s) without the route parameter`,
+        );
+      }
+      if (!failures.some((f) => f.startsWith(`${framework}:`))) {
+        logTest(`route-group middleware scope: ${framework}`, "PASS");
+      }
+    } catch (error) {
+      failures.push(
+        `${framework}: ${error instanceof Error ? error.name : "error"} during startup`,
+      );
+    } finally {
+      await adapter.stop().catch(() => undefined);
+      await sdk.shutdown?.().catch(() => undefined);
+    }
+  }
+
+  for (const failure of failures) {
+    logTest("route-group middleware scope", "FAIL", failure);
+  }
+  return failures.length === 0;
+}
+
 // ============================================
 // Main Test Runner
 // ============================================
@@ -3286,6 +3494,10 @@ async function runAllTests(): Promise<void> {
     {
       name: "SDK Registration Before Initialize",
       fn: testSdkRegistrationBeforeInitialize,
+    },
+    {
+      name: "Route-Group Middleware Scope",
+      fn: testRouteGroupMiddlewareScope,
     },
 
     // `neurolink serve` through the built CLI

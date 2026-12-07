@@ -25,14 +25,18 @@ function normalize(path: string): string {
 
 /**
  * `true` when `path` is `prefix`, or lies under `prefix` at a segment
- * boundary. `"*"`, `""` and `"/"` match every path.
+ * boundary. `"*"`, `""` and `"/"` match every path. A trailing `/*` is
+ * the same as the bare prefix.
  */
 export function pathStartsWithSegment(path: string, prefix: string): boolean {
   if (prefix === "*" || prefix === "" || prefix === "/") {
     return true;
   }
   const target = normalize(stripQuery(path));
-  const base = normalize(prefix);
+  const base = normalize(prefix.replace(/\/\*$/, ""));
+  if (base === "" || base === "/") {
+    return true;
+  }
   return target === base || target.startsWith(`${base}/`);
 }
 

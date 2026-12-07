@@ -509,18 +509,20 @@ export abstract class BaseServerAdapter extends EventEmitter {
     routes: RouteDefinition[];
     middleware?: MiddlewareDefinition[];
   }): void {
+    // Routes and the group's middleware share this normalized prefix.
+    const prefix = this.normalizePath(group.prefix);
+
     // Register group-specific middleware first
     if (group.middleware) {
       for (const middleware of group.middleware) {
         this.registerMiddleware({
           ...middleware,
-          paths: middleware.paths ?? [group.prefix],
+          paths: middleware.paths ?? [prefix],
         });
       }
     }
 
     // Register all routes in the group with prefix applied
-    const prefix = this.normalizePath(group.prefix);
     // The group's root segment ("/api" of "/api/health"): a route whose path
     // already lives under it is a full path, as every built-in route is.
     // Testing only the whole prefix put `/api/version`, declared in the health
