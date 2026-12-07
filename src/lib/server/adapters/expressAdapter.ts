@@ -532,8 +532,8 @@ export class ExpressServerAdapter extends BaseServerAdapter {
       this.app.use(
         path,
         async (req: Request, res: Response, next: NextFunction) => {
-          // Skip excluded paths
-          if (pathMatchesAny(req.path, middleware.excludePaths)) {
+          // Skip excluded paths. `req.path` is relative to the mount path.
+          if (pathMatchesAny(req.baseUrl + req.path, middleware.excludePaths)) {
             return next();
           }
 

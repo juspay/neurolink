@@ -43,6 +43,18 @@ declare const Deno:
   | undefined;
 
 /**
+ * `true` when a `paths` entry uses Hono pattern syntax (`:param`, `{regex}`,
+ * inner `*`). A literal `:` or `{` in a path also counts, so such an entry is
+ * matched by Hono exactly, not as a prefix.
+ */
+function isHonoPattern(path: string): boolean {
+  if (path === "*") {
+    return false;
+  }
+  return /[:{]/.test(path) || path.replace(/\/\*$/, "").includes("*");
+}
+
+/**
  * Hono-specific server adapter
  * Supports multiple runtimes: Bun, Deno, Node.js
  */
@@ -678,44 +690,65 @@ export class HonoServerAdapter extends BaseServerAdapter {
   protected registerFrameworkMiddleware(
     middleware: MiddlewareDefinition,
   ): void {
-    const paths = middleware.paths || ["*"];
+    // Plain prefixes match at segment boundaries, as in the other adapters;
+    // Hono patterns ("/users/:id") go to `app.use()` unchanged.
+    const paths = middleware.paths ?? ["*"];
+    const prefixes = paths.filter((path) => !isHonoPattern(path));
+    const patterns = paths.filter(isHonoPattern);
 
-    for (const path of paths) {
-      this.app.use(path, async (c, next) => {
-        // Skip excluded paths
-        if (pathMatchesAny(c.req.path, middleware.excludePaths)) {
-          return next();
+    // A dispatch that matches more than one entry runs the middleware once.
+    const handled = new WeakSet<HonoContext>();
+
+    const run = async (c: HonoContext, next: Next) => {
+      if (handled.has(c)) {
+        return next();
+      }
+
+      // Skip excluded paths
+      if (pathMatchesAny(c.req.path, middleware.excludePaths)) {
+        return next();
+      }
+      handled.add(c);
+
+      // Extract path parameters
+      const params = c.req.param() as Record<string, string>;
+
+      // Get or generate request ID for context lookup
+      const requestId = this.requestIdFor(c);
+
+      // Reuse existing context from previous middleware if available
+      let ctx = this.requestContextStore.get(c.req.raw);
+      if (!ctx) {
+        // Create new context for the first middleware
+        const created = await this.createRequestContext(c, requestId, params);
+        if (isWebResponse(created)) {
+          return created;
         }
-
-        // Extract path parameters
-        const params = c.req.param() as Record<string, string>;
-
-        // Get or generate request ID for context lookup
-        const requestId = this.requestIdFor(c);
-
-        // Reuse existing context from previous middleware if available
-        let ctx = this.requestContextStore.get(c.req.raw);
-        if (!ctx) {
-          // Create new context for the first middleware
-          const created = await this.createRequestContext(c, requestId, params);
-          if (isWebResponse(created)) {
-            return created;
-          }
-          ctx = created;
-          // Share the context between the middleware steps and the route
-          // handler when the server carries middleware state, or when the
-          // caller sent its own X-Request-ID: the one case the old store, keyed
-          // by that header, ever found a context again. Otherwise every step
-          // and the handler build their own, and storing this one would only
-          // leave it behind.
-          if (this.carriesMiddlewareState() || c.req.header("X-Request-ID")) {
-            this.requestContextStore.set(c.req.raw, ctx);
-          }
+        ctx = created;
+        // Share the context between the middleware steps and the route
+        // handler when the server carries middleware state, or when the
+        // caller sent its own X-Request-ID: the one case the old store, keyed
+        // by that header, ever found a context again. Otherwise every step
+        // and the handler build their own, and storing this one would only
+        // leave it behind.
+        if (this.carriesMiddlewareState() || c.req.header("X-Request-ID")) {
+          this.requestContextStore.set(c.req.raw, ctx);
         }
+      }
 
-        // Execute middleware
-        return middleware.handler(ctx, next);
-      });
+      // Execute middleware
+      return middleware.handler(ctx, next);
+    };
+
+    // Patterns go first so a match keeps its route parameters. An empty
+    // `paths` registers nothing.
+    for (const pattern of patterns) {
+      this.app.use(pattern, run);
+    }
+    if (prefixes.length > 0) {
+      this.app.use("*", (c, next) =>
+        pathMatchesAny(c.req.path, prefixes) ? run(c, next) : next(),
+      );
     }
   }
 
