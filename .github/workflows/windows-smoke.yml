@@ -48,7 +48,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       # --ignore-scripts: both checks below need tsx and typedoc on disk, not any

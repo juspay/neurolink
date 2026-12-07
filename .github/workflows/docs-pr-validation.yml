@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: "22.23.4"
+  NODE_VERSION: "22.23.5"
 
 jobs:
   validate:
