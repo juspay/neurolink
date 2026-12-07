@@ -268,6 +268,16 @@ module's own default, unchanged unless a caller opts in here.
 
 ---
 
+### aspectRatio?
+
+> `optional` **aspectRatio?**: `string`
+
+Aspect ratio of a generated image, e.g. "9:16", "1:1", "4:5", "16:9".
+The model's own default applies when omitted. For video use
+`output.video.aspectRatio`.
+
+---
+
 ### videoOptions?
 
 > `optional` **videoOptions?**: [`VideoProcessorOptions`](VideoProcessorOptions.md)

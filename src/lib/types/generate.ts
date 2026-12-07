@@ -238,6 +238,13 @@ export type GenerateOptions = {
   };
 
   /**
+   * Aspect ratio of a generated image, e.g. "9:16", "1:1", "4:5", "16:9".
+   * The model's own default applies when omitted. For video use
+   * `output.video.aspectRatio`.
+   */
+  aspectRatio?: string;
+
+  /**
    * Video processing options — keyframe budget, encoder settings, and
    * whether to transcribe the clip's spoken audio.
    *
@@ -1745,6 +1752,13 @@ export type TextGenerationOptions = {
      */
     outputFormat?: VisionImageOutputFormat;
   };
+
+  /**
+   * Aspect ratio of a generated image, e.g. "9:16", "1:1", "4:5", "16:9".
+   * The model's own default applies when omitted. For video use
+   * `output.video.aspectRatio`.
+   */
+  aspectRatio?: string;
 
   /**
    * Audio transcription options for attached audio files (#413/#440).

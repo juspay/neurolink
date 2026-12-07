@@ -62,9 +62,10 @@ replicate).
 
 ### resolution?
 
-> `optional` **resolution?**: `"720p"` \| `"1080p"`
+> `optional` **resolution?**: [`VideoResolution`](VideoResolution.md)
 
-Output resolution - "720p" (1280x720) or "1080p" (1920x1080)
+Output resolution - "720p" (1280x720) or "1080p" (1920x1080). Gemini Omni
+also takes "360p" and "4k" (1080p and 4k are upsampled, and cost more).
 
 ---
 
@@ -73,7 +74,9 @@ Output resolution - "720p" (1280x720) or "1080p" (1920x1080)
 > `optional` **length?**: `4` \| `5` \| `6` \| `8` \| `10` \| `number` & `object`
 
 Video duration in seconds. Provider-specific support — Vertex Veo
-accepts 4 / 6 / 8 s, Kling and Runway accept 5 / 10 s, Replicate is
+accepts 4 / 6 / 8 s, Gemini Omni 1.2 any whole number 3-15 s (3-10 s for
+first/last frame and the preview models; for `edit.task: "extend"` it is
+the seconds added), Kling and Runway accept 5 / 10 s, Replicate is
 model-specific. The type intentionally enumerates the common shipped
 values; pass any other positive number for custom Replicate models.
 
@@ -92,6 +95,50 @@ Aspect ratio - "9:16" for portrait, "16:9" for landscape, "1:1" for square
 > `optional` **audio?**: `boolean`
 
 Enable audio generation (default: true)
+
+---
+
+### lastFrame?
+
+> `optional` **lastFrame?**: `Buffer`
+
+Frame the clip must end on (image-to-video interpolation between the input
+image and this one). Vertex Veo 3.1 / 3.1 Fast and Gemini Omni support it.
+
+---
+
+### referenceImages?
+
+> `optional` **referenceImages?**: `Buffer`[]
+
+Reference images for subjects to keep consistent — Gemini Omni only.
+Up to 6 for a new clip, up to 2 with `edit.task` "edit" or "extend".
+
+---
+
+### seed?
+
+> `optional` **seed?**: `number`
+
+Seed for reproducible output — Gemini Omni only; the Veo route does not send it.
+
+---
+
+### edit?
+
+> `optional` **edit?**: [`VideoEditRequest`](VideoEditRequest.md)
+
+Edit, extend or upscale an existing clip — Gemini Omni only.
+
+---
+
+### outputGcsUri?
+
+> `optional` **outputGcsUri?**: `string`
+
+Gemini Omni: Cloud Storage prefix to write the result to
+(`gs://bucket/path/`); omit for inline delivery. `result.video.data` is
+filled either way.
 
 ---
 

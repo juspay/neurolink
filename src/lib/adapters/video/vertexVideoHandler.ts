@@ -17,8 +17,13 @@ import { VIDEO_ERROR_CODES } from "../../constants/videoErrors.js";
 import type {
   VertexOperationResult,
   VideoGenerationResult,
-  VideoOutputOptions,
+  VideoHandlerOptions,
+  VideoResolution,
 } from "../../types/index.js";
+import {
+  isGeminiOmniVideoModel,
+  isVeoVideoModel,
+} from "../../constants/videoModels.js";
 import {
   isAbortError,
   NeuroLinkError,
@@ -87,6 +92,20 @@ const DEFAULT_LOCATION = "us-central1";
 // ============================================================================
 
 /**
+ * Vertex AI API origin for a location: `GOOGLE_VERTEX_BASE_URL` when set, else
+ * Google's host (no region prefix for `global`).
+ */
+export function vertexApiOrigin(location: string): string {
+  const override = process.env.GOOGLE_VERTEX_BASE_URL?.trim();
+  if (override) {
+    return override.replace(/\/+$/, "");
+  }
+  return location === "global"
+    ? "https://aiplatform.googleapis.com"
+    : `https://${location}-aiplatform.googleapis.com`;
+}
+
+/**
  * Check if Vertex AI is configured for video generation
  *
  * @returns True if Google Cloud credentials are available
@@ -120,7 +139,7 @@ export function isVertexVideoConfigured(): boolean {
  * @returns Project ID and location for Vertex AI
  * @throws VideoError if project cannot be determined
  */
-async function getVertexConfig(): Promise<{
+export async function getVertexConfig(): Promise<{
   project: string;
   location: string;
 }> {
@@ -191,7 +210,7 @@ async function getVertexConfig(): Promise<{
  * @returns Access token string
  * @throws VideoError if authentication fails
  */
-async function getAccessToken(): Promise<string> {
+export async function getAccessToken(): Promise<string> {
   try {
     // google-auth-library is a transitive dependency from @google-cloud/vertexai
     // Using dynamic import with type assertion for runtime resolution
@@ -257,7 +276,7 @@ async function getAccessToken(): Promise<string> {
  * @param image - Image buffer to analyze
  * @returns MIME type string (defaults to "image/jpeg" if unknown)
  */
-function detectMimeType(image: Buffer): string {
+export function detectMimeType(image: Buffer): string {
   // Validate buffer has minimum length for format detection
   if (image.length < 4) {
     logger.warn("Image buffer too small for format detection", {
@@ -311,20 +330,21 @@ function detectMimeType(image: Buffer): string {
  * @param aspectRatio - Aspect ratio ("16:9" or "9:16")
  * @returns Width and height dimensions
  */
-function calculateDimensions(
-  resolution: "720p" | "1080p",
+export function calculateDimensions(
+  resolution: VideoResolution,
   aspectRatio: "9:16" | "16:9" | "1:1" | string,
 ): { width: number; height: number } {
-  if (resolution === "1080p") {
-    return aspectRatio === "9:16"
-      ? { width: 1080, height: 1920 }
-      : { width: 1920, height: 1080 };
-  }
-
-  // 720p
+  const landscape: Record<VideoResolution, { width: number; height: number }> =
+    {
+      "360p": { width: 640, height: 360 },
+      "720p": { width: 1280, height: 720 },
+      "1080p": { width: 1920, height: 1080 },
+      "4k": { width: 3840, height: 2160 },
+    };
+  const size = landscape[resolution] ?? landscape["720p"];
   return aspectRatio === "9:16"
-    ? { width: 720, height: 1280 }
-    : { width: 1280, height: 720 };
+    ? { width: size.height, height: size.width }
+    : size;
 }
 
 // ============================================================================
@@ -365,9 +385,52 @@ function calculateDimensions(
 export async function generateVideoWithVertex(
   image: Buffer,
   prompt: string,
-  options: VideoOutputOptions = {},
+  options: VideoHandlerOptions = {},
   region?: string,
 ): Promise<VideoGenerationResult> {
+  // Gemini Omni runs on the Interactions API, not Veo's :predictLongRunning.
+  // Loaded lazily: that module imports helpers from this one.
+  if (isGeminiOmniVideoModel(options.model)) {
+    const { generateVideoWithOmni } =
+      await import("./vertexOmniVideoHandler.js");
+    return generateVideoWithOmni(image, prompt, options);
+  }
+
+  if (image.length === 0) {
+    throw new VideoError({
+      code: VIDEO_ERROR_CODES.INVALID_INPUT,
+      message:
+        'Veo video generation requires an input image (input.images). Text-only video needs a Gemini Omni model (output.video.model: "gemini-omni-1.2-flash").',
+      category: ErrorCategory.VALIDATION,
+      severity: ErrorSeverity.MEDIUM,
+      retriable: false,
+      context: { field: "input.images", model: options.model },
+    });
+  }
+
+  // Options only the Gemini Omni route implements. Refused here rather than
+  // dropped: a caller asking to edit a clip must not get a new, unrelated one.
+  const omniOnly: string[] = [];
+  if (options.edit) {
+    omniOnly.push("edit");
+  }
+  if (options.referenceImages?.length) {
+    omniOnly.push("referenceImages");
+  }
+  if (options.outputGcsUri) {
+    omniOnly.push("outputGcsUri");
+  }
+  if (omniOnly.length > 0) {
+    throw new VideoError({
+      code: VIDEO_ERROR_CODES.INVALID_INPUT,
+      message: `output.video.${omniOnly.join(", output.video.")} ${omniOnly.length === 1 ? "is" : "are"} supported by Gemini Omni models only (output.video.model: "gemini-omni-1.2-flash"); the Veo route cannot honour ${omniOnly.length === 1 ? "it" : "them"}.`,
+      category: ErrorCategory.VALIDATION,
+      severity: ErrorSeverity.MEDIUM,
+      retriable: false,
+      context: { fields: omniOnly, model: options.model },
+    });
+  }
+
   // Credential validation is deferred to getAccessToken() which uses
   // GoogleAuth — it handles env vars, service accounts, AND ADC from
   // `gcloud auth application-default login` automatically.
@@ -385,11 +448,15 @@ export async function generateVideoWithVertex(
   const aspectRatio = options.aspectRatio || "16:9";
   const generateAudio = options.audio ?? true;
   const abortSignal = options.abortSignal;
+  // Honour video.model (e.g. veo-3.1-fast-generate-001, veo-3.1-lite-generate-001);
+  // the full Veo 3.1 model stays the default.
+  const veoModel =
+    options.model && isVeoVideoModel(options.model) ? options.model : VEO_MODEL;
 
   logger.debug("Starting Vertex video generation", {
     project,
     location,
-    model: VEO_MODEL,
+    model: veoModel,
     resolution,
     durationSeconds,
     aspectRatio,
@@ -407,13 +474,7 @@ export async function generateVideoWithVertex(
     const accessToken = await getAccessToken();
 
     // Construct API request - predictLongRunning endpoint
-    // Global endpoint uses aiplatform.googleapis.com (no region prefix),
-    // same pattern as googleVertex.ts createVertexSettings
-    const apiHost =
-      location === "global"
-        ? "aiplatform.googleapis.com"
-        : `${location}-aiplatform.googleapis.com`;
-    const endpoint = `https://${apiHost}/v1/projects/${project}/locations/${location}/publishers/google/models/${VEO_MODEL}:predictLongRunning`;
+    const endpoint = `${vertexApiOrigin(location)}/v1/projects/${project}/locations/${location}/publishers/google/models/${veoModel}:predictLongRunning`;
 
     // Request body structure (verified working from video.js reference)
     const requestBody = {
@@ -424,6 +485,14 @@ export async function generateVideoWithVertex(
             bytesBase64Encoded: imageBase64,
             mimeType: mimeType,
           },
+          ...(options.lastFrame
+            ? {
+                lastFrame: {
+                  bytesBase64Encoded: options.lastFrame.toString("base64"),
+                  mimeType: detectMimeType(options.lastFrame),
+                },
+              }
+            : {}),
         },
       ],
       parameters: {
@@ -526,7 +595,7 @@ export async function generateVideoWithVertex(
       project,
       location,
       Math.max(1000, remainingTime), // Ensure at least 1 second timeout
-      abortSignal,
+      { abortSignal, model: veoModel },
     );
 
     const processingTime = Date.now() - startTime;
@@ -546,7 +615,7 @@ export async function generateVideoWithVertex(
       metadata: {
         duration: durationSeconds,
         dimensions,
-        model: VEO_MODEL,
+        model: veoModel,
         provider: "vertex",
         aspectRatio,
         audioEnabled: generateAudio,
@@ -755,10 +824,11 @@ async function pollVideoOperation(
   project: string,
   location: string,
   timeoutMs: number,
-  abortSignal?: AbortSignal,
+  opts: { abortSignal?: AbortSignal; model?: string } = {},
 ): Promise<Buffer> {
+  const { abortSignal, model = VEO_MODEL } = opts;
   return pollOperation({
-    modelOrEndpoint: VEO_MODEL,
+    modelOrEndpoint: model,
     operationName,
     accessToken,
     project,
@@ -827,7 +897,7 @@ export async function generateTransitionWithVertex(
     const accessToken = await getAccessToken();
 
     // Use Veo 3.1 Fast for transitions (faster with minimal quality difference)
-    const endpoint = `https://${location}-aiplatform.googleapis.com/v1/projects/${project}/locations/${location}/publishers/google/models/${VEO_FAST_MODEL}:predictLongRunning`;
+    const endpoint = `${vertexApiOrigin(location)}/v1/projects/${project}/locations/${location}/publishers/google/models/${VEO_FAST_MODEL}:predictLongRunning`;
 
     const requestBody = {
       instances: [
@@ -986,13 +1056,7 @@ async function pollOperation(args: {
       context: { provider: "vertex", operationName },
     });
 
-  // Global endpoint uses aiplatform.googleapis.com (no region prefix),
-  // same pattern as the predictLongRunning endpoint at line 374
-  const pollHost =
-    location === "global"
-      ? "aiplatform.googleapis.com"
-      : `${location}-aiplatform.googleapis.com`;
-  const pollEndpoint = `https://${pollHost}/v1/projects/${project}/locations/${location}/publishers/google/models/${modelOrEndpoint}:fetchPredictOperation`;
+  const pollEndpoint = `${vertexApiOrigin(location)}/v1/projects/${project}/locations/${location}/publishers/google/models/${modelOrEndpoint}:fetchPredictOperation`;
 
   while (Date.now() - startTime < timeoutMs) {
     if (abortSignal?.aborted) {
@@ -1100,7 +1164,7 @@ export class VertexVideoHandler implements VideoHandler {
   generate(
     image: Buffer,
     prompt: string,
-    options: VideoOutputOptions,
+    options: VideoHandlerOptions,
     region?: string,
   ): Promise<VideoGenerationResult> {
     return generateVideoWithVertex(image, prompt, options, region);

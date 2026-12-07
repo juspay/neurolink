@@ -44,6 +44,10 @@
       "^gemini-robotics-er"
     ],
     "gemini25": ["^gemini-2\\.5(-.*)?$"],
+    "geminiOmniVideo": ["^gemini-omni-"],
+    "veoVideo": ["^veo-"],
+    "lyria3": ["^lyria-3"],
+    "lyriaVertexOnly": ["^lyria-00\\d"],
     "thinkingConfig": ["^gemini-3", "^gemini-2\\.5-pro", "^gemini-2\\.5-flash"],
     "thinksByDefault": [
       "^gemini-2\\.5-(?:pro|flash)(?!-lite)",
@@ -64,7 +68,11 @@
     "claudeId",
     "claudeImageFormat",
     "geminiImageFormat",
-    "geminiPricedAsGoogle"
+    "geminiPricedAsGoogle",
+    "geminiOmniVideo",
+    "veoVideo",
+    "lyria3",
+    "lyriaVertexOnly"
   ],
   "modelProviderGuess": {
     "openai": ["^gpt-", "^o1-", "^o3-", "^davinci", "^curie"],
@@ -91,6 +99,10 @@
     "betweenToolsThinking": "Of forcedToolChoiceRejected, the ones that accept thinking: {type: \"between_tools\"} as their lowest setting. The rest think adaptively, always on, and take no thinking field in its place.",
     "claudeModernVision": "Name-first Claude ids with major version 4 or later (claude-sonnet-5, claude-opus-4-7, claude-haiku-4-5) plus Fable/Mythos. Legacy number-first 3.x ids (claude-3-5-haiku) deliberately do not match: claude-3-5-haiku, the last non-vision Claude, must stay rejected.",
     "gemini3": "Gemini 3 and 3.x, and every newer Gemini model that takes thinkingLevel: the Gemini 4 models, the -latest aliases and gemini-robotics-er-2-preview each accepted thinkingLevel high, medium and low on Google AI Studio (probed live 2026-11-30). Several reject minimal (\"Thinking level MINIMAL is not supported\").",
+    "geminiOmniVideo": "Gemini Omni video models: the Vertex video handler sends these to the Interactions API instead of Veo's :predictLongRunning, and the video validators apply Omni's ranges. Case-sensitive.",
+    "veoVideo": "Veo ids the Vertex video handler passes through from output.video.model; any other value (or none) gets the handler's default Veo model. Case-sensitive.",
+    "lyria3": "Lyria 3 ids: on Vertex these take a Gemini-style generateContent call on the global endpoint; older Lyria ids (lyria-002) take :predict. Case-sensitive.",
+    "lyriaVertexOnly": "Lyria ids only Vertex AI serves (lyria-002, through :predict): the Lyria music handler never sends these to the AI Studio endpoint, even when an AI Studio key is set. Case-sensitive.",
     "gemini25": "Gemini 2.5: rejects thinkingLevel with 400 \"thinking_level not supported\"; takes thinkingBudget.",
     "maxCompletionTokens": "Reasoning-class OpenAI models (o-series, gpt-5+) reject max_tokens and take max_completion_tokens. Matched against the id after its last '/'.",
     "restrictedOutput": "Output capped at gemini.json reasoning.restrictedOutputTokenLimit, as are the imageGeneration models (matched as prefixes). gemini-4-argon and gemini-4-carbon report an output limit of 32,768 tokens in the Google AI models API (2026-11-30); gemini-4-hydrogen and gemini-4-neon report 65,536.",
@@ -124,6 +136,8 @@
   },
   "modelLists": {
     "imageGeneration": [
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image",
       "gemini-3-pro-image-preview",
       "gemini-2.5-flash-image",
       "gemini-3.1-flash-image-preview",
@@ -149,6 +163,8 @@
       "stability-ai/stable-diffusion"
     ],
     "pdfImageGeneration": [
+      "gemini-3-pro-image",
+      "gemini-3.1-flash-image",
       "gemini-3-pro-image-preview",
       "gemini-3.1-flash-image-preview"
     ],

@@ -78,11 +78,55 @@ pnpm run cli generate "Calm piano melody for studying" \
 
 ## Configuration Reference
 
-| Environment Variable      | Required (one-of) | Description            |
-| ------------------------- | ----------------- | ---------------------- |
-| `GOOGLE_AI_LYRIA_API_KEY` | Yes (one-of)      | Lyria-specific API key |
-| `GOOGLE_AI_API_KEY`       | Yes (one-of)      | General Google AI key  |
-| `GEMINI_API_KEY`          | Yes (one-of)      | Gemini key (alias)     |
+| Environment Variable      | Required (one-of) | Description                                     |
+| ------------------------- | ----------------- | ----------------------------------------------- |
+| `GOOGLE_AI_LYRIA_API_KEY` | Yes (one-of)      | Lyria-specific API key                          |
+| `GOOGLE_AI_API_KEY`       | Yes (one-of)      | General Google AI key                           |
+| `GEMINI_API_KEY`          | Yes (one-of)      | Gemini key (alias)                              |
+| `LYRIA_MODEL`             | No                | AI Studio model (default `lyria-3-pro-preview`) |
+| `LYRIA_BASE_URL`          | No                | AI Studio base URL                              |
+
+A per-call `music.model` overrides the model on either route.
+
+---
+
+## Lyria on Vertex AI
+
+Lyria can run on Vertex AI with the same Google Cloud credentials the
+`vertex` provider uses. The route is opt-in: a Google Cloud project in the
+environment does not enable it on its own. Set one of the two variables
+below, plus a project (`GOOGLE_VERTEX_PROJECT` or `GOOGLE_CLOUD_PROJECT`).
+
+| Environment Variable    | Description                                                           |
+| ----------------------- | --------------------------------------------------------------------- |
+| `LYRIA_VERTEX_MODEL`    | Opts in and names the model: `lyria-002` (default) or a `lyria-3…` id |
+| `LYRIA_VERTEX_LOCATION` | Opts in and sets the location for `lyria-002` (default `us-central1`) |
+
+`lyria-002` returns a WAV of about 30 seconds from the `:predict` endpoint.
+Lyria 3 ids are served from the `global` location through `generateContent`
+and return MP3.
+
+When an AI Studio key is also set, the key's route is used, except for a
+model only Vertex serves (`lyria-002`): that goes to Vertex, or fails with
+`MUSIC_PROVIDER_NOT_CONFIGURED` when the Vertex route is not set up.
+`LYRIA_VERTEX_LOCATION` must be a plain location id (lower-case letters,
+digits and hyphens). `GOOGLE_VERTEX_BASE_URL` replaces the API origin on this
+route, as it does for the `vertex` provider.
+
+```typescript
+// LYRIA_VERTEX_MODEL=lyria-002 and GOOGLE_VERTEX_PROJECT set, no AI Studio key
+const result = await ai.generate({
+  provider: "vertex",
+  output: {
+    mode: "music",
+    music: {
+      provider: "lyria",
+      model: "lyria-002",
+      prompt: "Slow ambient pads with a soft piano motif",
+    },
+  },
+});
+```
 
 ---
 

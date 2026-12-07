@@ -121,6 +121,68 @@ Whether audio was enabled during generation
 
 Processing time in milliseconds
 
+#### durationSeconds?
+
+> `optional` **durationSeconds?**: `number`
+
+Duration in seconds (same value as `duration`).
+
+#### resolution?
+
+> `optional` **resolution?**: `string`
+
+Resolution that was requested from the provider.
+
+#### interactionId?
+
+> `optional` **interactionId?**: `string`
+
+Gemini Omni: id of the stored interaction. Pass it back as
+`output.video.edit.interactionId` to edit, extend or upscale this clip
+(Google keeps it for up to 7 days).
+
+#### task?
+
+> `optional` **task?**: `string`
+
+Gemini Omni: the task that ran ("text_to_video", "upscale", ...).
+
+#### seed?
+
+> `optional` **seed?**: `number`
+
+Seed sent with the request, if any.
+
+#### outputUri?
+
+> `optional` **outputUri?**: `string`
+
+Cloud Storage URI of the result, when `outputGcsUri` was set.
+
+#### tokenUsage?
+
+> `optional` **tokenUsage?**: `object`
+
+Token usage reported by the provider (Gemini Omni bills video as output tokens).
+
+##### tokenUsage.input
+
+> **input**: `number`
+
+##### tokenUsage.output
+
+> **output**: `number`
+
+##### tokenUsage.total
+
+> **total**: `number`
+
+#### estimatedCostUsd?
+
+> `optional` **estimatedCostUsd?**: `number`
+
+Estimated cost in USD from the provider's published rates, when known.
+
 #### segmentCount?
 
 > `optional` **segmentCount?**: `number`

@@ -6744,6 +6744,8 @@ Current user's request: ${currentInput}`;
       csvOptions: options.csvOptions,
       pdfOptions: options.pdfOptions,
       imageOptions: options.imageOptions,
+      // Image generation reads the aspect ratio from this top-level field.
+      aspectRatio: options.aspectRatio,
       // #413/#440: the audio option bag belongs in the same list. Left out
       // here it was accepted by the public type and then silently discarded
       // before the message builder, like every field above.
@@ -8468,7 +8470,14 @@ Current user's request: ${currentInput}`;
     generateInternalHrTimeStart: bigint,
     functionTag: string,
   ): Promise<TextGenerationResult | null> {
-    if (!options.disableTools && !isDirectTTSRequest(options.tts)) {
+    // A video request is one long-running paid job with no tool loop: it runs
+    // once, on the direct path, because a retry here would submit it again.
+    const isVideoRequest = options.output?.mode === "video";
+    if (
+      !options.disableTools &&
+      !isDirectTTSRequest(options.tts) &&
+      !isVideoRequest
+    ) {
       return await this.performMCPGenerationRetries(
         options,
         generateInternalId,

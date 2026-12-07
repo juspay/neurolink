@@ -596,11 +596,19 @@ export enum VertexModels {
   GEMINI_3_1_PRO_PREVIEW = "gemini-3.1-pro-preview",
   /** @deprecated Not served on Vertex (404, checked 2026-11-30). Use GEMINI_3_1_FLASH_LITE. */
   GEMINI_3_1_FLASH_LITE_PREVIEW = "gemini-3.1-flash-lite-preview",
+  // Gemini Omni video (Interactions API; output.video.model)
+  GEMINI_OMNI_1_2_FLASH = "gemini-omni-1.2-flash",
+
+  // Released (GA) image models; they replace the -preview ids below.
+  GEMINI_3_1_FLASH_IMAGE = "gemini-3.1-flash-image",
+  GEMINI_3_PRO_IMAGE = "gemini-3-pro-image",
+  /** @deprecated Vertex returns 404 for the preview id. Use GEMINI_3_1_FLASH_IMAGE. */
   GEMINI_3_1_FLASH_IMAGE_PREVIEW = "gemini-3.1-flash-image-preview",
   GEMINI_3_1_PRO_PREVIEW_CUSTOMTOOLS = "gemini-3.1-pro-preview-customtools",
 
   // Gemini 3 Series (Preview)
   GEMINI_3_FLASH_PREVIEW = "gemini-3-flash-preview",
+  /** @deprecated Vertex returns 404 for the preview id. Use GEMINI_3_PRO_IMAGE. */
   GEMINI_3_PRO_IMAGE_PREVIEW = "gemini-3-pro-image-preview",
   /** @deprecated SHUT DOWN March 9, 2026. Migrate to GEMINI_3_1_PRO_PREVIEW. */
   GEMINI_3_PRO_PREVIEW = "gemini-3-pro-preview",

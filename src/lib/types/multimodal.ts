@@ -159,6 +159,33 @@ export type VideoProviderName =
   | (string & {});
 
 /**
+ * Resolution of a generated video. Veo accepts 720p / 1080p (and 4k on
+ * Veo 3.1); Gemini Omni generates 360p / 720p natively and upsamples to
+ * 1080p / 4k.
+ */
+export type VideoResolution = "360p" | "720p" | "1080p" | "4k";
+
+/**
+ * Follow-up operation on an existing clip — Gemini Omni only. Give exactly
+ * one source: `interactionId` (from an earlier result's
+ * `video.metadata.interactionId`) or `video` / `videoUri` (a clip of 3-15 s).
+ */
+export type VideoEditRequest = {
+  /**
+   * - `"edit"`: change the clip as the prompt says; output length equals input.
+   * - `"extend"`: append `length` seconds (3-10) to the end; 30 s total cap.
+   * - `"upscale"`: raise `resolution` (360p to 720p/1080p, 720p to 1080p/4k).
+   */
+  task: "edit" | "extend" | "upscale";
+  /** Interaction id of a stored Omni result to operate on (`previous_interaction_id`). */
+  interactionId?: string;
+  /** Source clip bytes, sent inline (mp4, mov, webm, ...). */
+  video?: Buffer;
+  /** Source clip as a Cloud Storage URI (`gs://bucket/clip.mp4`). */
+  videoUri?: string;
+};
+
+/**
  * Video output configuration options for video generation
  *
  * Used with `output.video` in GenerateOptions when `output.mode` is "video".
@@ -197,11 +224,16 @@ export type VideoOutputOptions = {
    * replicate).
    */
   model?: string;
-  /** Output resolution - "720p" (1280x720) or "1080p" (1920x1080) */
-  resolution?: "720p" | "1080p";
+  /**
+   * Output resolution - "720p" (1280x720) or "1080p" (1920x1080). Gemini Omni
+   * also takes "360p" and "4k" (1080p and 4k are upsampled, and cost more).
+   */
+  resolution?: VideoResolution;
   /**
    * Video duration in seconds. Provider-specific support — Vertex Veo
-   * accepts 4 / 6 / 8 s, Kling and Runway accept 5 / 10 s, Replicate is
+   * accepts 4 / 6 / 8 s, Gemini Omni 1.2 any whole number 3-15 s (3-10 s for
+   * first/last frame and the preview models; for `edit.task: "extend"` it is
+   * the seconds added), Kling and Runway accept 5 / 10 s, Replicate is
    * model-specific. The type intentionally enumerates the common shipped
    * values; pass any other positive number for custom Replicate models.
    */
@@ -210,6 +242,26 @@ export type VideoOutputOptions = {
   aspectRatio?: "9:16" | "16:9" | "1:1";
   /** Enable audio generation (default: true) */
   audio?: boolean;
+  /**
+   * Frame the clip must end on (image-to-video interpolation between the input
+   * image and this one). Vertex Veo 3.1 / 3.1 Fast and Gemini Omni support it.
+   */
+  lastFrame?: Buffer;
+  /**
+   * Reference images for subjects to keep consistent — Gemini Omni only.
+   * Up to 6 for a new clip, up to 2 with `edit.task` "edit" or "extend".
+   */
+  referenceImages?: Buffer[];
+  /** Seed for reproducible output — Gemini Omni only; the Veo route does not send it. */
+  seed?: number;
+  /** Edit, extend or upscale an existing clip — Gemini Omni only. */
+  edit?: VideoEditRequest;
+  /**
+   * Gemini Omni: Cloud Storage prefix to write the result to
+   * (`gs://bucket/path/`); omit for inline delivery. `result.video.data` is
+   * filled either way.
+   */
+  outputGcsUri?: string;
   /**
    * Publicly accessible URL of the input image.
    * Required by providers that do not accept inline base64 data (e.g. PiAPI Kling).
@@ -330,6 +382,26 @@ export type VideoGenerationResult = {
     audioEnabled?: boolean;
     /** Processing time in milliseconds */
     processingTime?: number;
+    /** Duration in seconds (same value as `duration`). */
+    durationSeconds?: number;
+    /** Resolution that was requested from the provider. */
+    resolution?: string;
+    /**
+     * Gemini Omni: id of the stored interaction. Pass it back as
+     * `output.video.edit.interactionId` to edit, extend or upscale this clip
+     * (Google keeps it for up to 7 days).
+     */
+    interactionId?: string;
+    /** Gemini Omni: the task that ran ("text_to_video", "upscale", ...). */
+    task?: string;
+    /** Seed sent with the request, if any. */
+    seed?: number;
+    /** Cloud Storage URI of the result, when `outputGcsUri` was set. */
+    outputUri?: string;
+    /** Token usage reported by the provider (Gemini Omni bills video as output tokens). */
+    tokenUsage?: { input: number; output: number; total: number };
+    /** Estimated cost in USD from the provider's published rates, when known. */
+    estimatedCostUsd?: number;
 
     // Director Mode fields (present when Director Mode is used)
     /** Number of main segments in the video */

@@ -23,6 +23,7 @@ import type {
   VideoGenerateOptions,
   VideoGenerationResult,
   VideoHandler,
+  VideoHandlerOptions,
   VideoOutputOptions,
   VideoTransitionOptions,
 } from "../types/index.js";
@@ -154,7 +155,10 @@ export class VideoProcessor {
     const abortSignal = videoOptions.abortSignal
       ? AbortSignal.any([videoOptions.abortSignal, timeoutAbort.signal])
       : timeoutAbort.signal;
-    const handlerOptions: VideoOutputOptions = { ...videoOptions, abortSignal };
+    const handlerOptions: VideoHandlerOptions = {
+      ...videoOptions,
+      abortSignal,
+    };
     const span = SpanSerializer.createSpan(
       SpanType.MEDIA_GENERATION,
       "video.generate",
@@ -191,10 +195,16 @@ export class VideoProcessor {
       // Bounded per repo guideline (async provider calls wrap withTimeout):
       // video generation is legitimately slow, so the deadline is generous —
       // but a wedged handler must error, never hang the caller forever.
+      // A caller deadline longer than the default bound (timeoutMs, filled
+      // from the request timeout) lifts it; it never shortens it.
+      const boundMs = Math.max(
+        VIDEO_GENERATION_TIMEOUT_MS,
+        (videoOptions.timeoutMs ?? 0) + 30_000,
+      );
       const result = await withTimeout(
         handler.generate(image, prompt, handlerOptions, region),
-        VIDEO_GENERATION_TIMEOUT_MS,
-        `Video generation via "${provider}" timed out after ${VIDEO_GENERATION_TIMEOUT_MS}ms`,
+        boundMs,
+        `Video generation via "${provider}" timed out after ${boundMs}ms`,
       );
 
       const ended = SpanSerializer.endSpan(span, SpanStatus.OK);
