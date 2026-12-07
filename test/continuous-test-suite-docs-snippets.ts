@@ -33,11 +33,11 @@
  * taken from the docs are printed on stderr lines above the failure instead.
  *
  * CI does NOT run this suite. A gate would be one step after the build in the
- * `types` shard of `test-shards` in .github/workflows/ci.yml, next to
+ * `test-types` job in .github/workflows/ci.yml, next to
  * `check:dts`, which reads the same shipped declarations. That would make it
  * part of the required `test` check, which is the owner's call; this file does
- * not edit the workflow. The `security-suites` job, which already runs
- * `test:docs-mcp` after its own build, is the other fit.
+ * not edit the workflow. The `security-suites-shards` job, which already runs
+ * `test:docs-mcp` against the built package, is the other fit.
  *
  * Overrides, used to show each check can fail (do not set them to bless a
  * change; update mode refuses an overridden root or types entry unless the

@@ -160,7 +160,7 @@ const TSX_CLI = require.resolve("tsx/cli");
 const SHA_PIN =
   /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\s*$/;
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const ALLOWED_NODE_VERSIONS = new Set(["22.23.4", "24.22.1"]);
+const ALLOWED_NODE_VERSIONS = new Set(["22.23.5", "24.22.1"]);
 
 /** Resolve `${{ env.NAME }}` against the workflow's top-level env block. */
 function resolveEnv(wf: Workflow, value: string): string {
@@ -259,7 +259,7 @@ await test("every workflow declares top-level permissions:", async () => {
   );
 });
 
-await test("every actions/setup-node step pins an exact Node version (22.23.4 or 24.22.1)", async () => {
+await test("every actions/setup-node step pins an exact Node version (22.23.5 or 24.22.1)", async () => {
   const offenders: string[] = [];
   let seen = 0;
   for (const wf of workflows) {
@@ -436,11 +436,70 @@ await test("ci.yml: the quality gate installs a pinned, sha256-verified gitleaks
   }
 });
 
+await test("every step gated on matrix.group names a group its job's matrix defines", async () => {
+  // A step whose `if:` names a group the matrix does not have is skipped on
+  // every leg, and a skipped step is not a failure: the suite it runs simply
+  // stops running. That happened to three suites when a group was renamed.
+  const offenders: string[] = [];
+  let gated = 0;
+  for (const wf of workflows) {
+    for (const [jobName, job] of Object.entries(jobsOf(wf.doc))) {
+      const strategy = isRecord(job.strategy) ? job.strategy : {};
+      const matrix = isRecord(strategy.matrix) ? strategy.matrix : {};
+      const groups = Array.isArray(matrix.group)
+        ? matrix.group.map(String)
+        : [];
+      for (const step of job.steps ?? []) {
+        const condition = typeof step.if === "string" ? step.if : "";
+        for (const match of condition.matchAll(
+          /matrix\.group\s*[!=]=\s*'([^']+)'/g,
+        )) {
+          gated++;
+          if (!groups.includes(match[1])) {
+            offenders.push(`${wf.file} job ${jobName}: ${match[1]}`);
+          }
+        }
+      }
+    }
+  }
+  assert(
+    gated > 0,
+    "no step is gated on matrix.group at all — the parser is broken",
+  );
+  assert(
+    offenders.length === 0,
+    `steps gated on a group their job's matrix does not define: ${offenders.join(", ")}`,
+  );
+});
+
 await test("ci.yml: security-suites gates every test:security:* suite", async () => {
   const ci = workflows.find((wf) => wf.file === "ci.yml");
   assert(ci !== undefined, "ci.yml is missing");
-  const job = jobsOf(ci.doc)["security-suites"];
-  assert(job !== undefined, "ci.yml has no security-suites job");
+  // `security-suites` is the required context and only aggregates; the suites
+  // run in `security-suites-shards`. Both halves are checked: the shards must
+  // run every suite, and the required job must fail when a shard does.
+  const gate = jobsOf(ci.doc)["security-suites"];
+  assert(gate !== undefined, "ci.yml has no security-suites job");
+  const gateNeeds = gate.needs;
+  assert(
+    Array.isArray(gateNeeds) && gateNeeds.includes("security-suites-shards"),
+    "security-suites does not depend on security-suites-shards",
+  );
+  assert(
+    gate.if === "always()",
+    "security-suites is skipped, not failed, when a shard fails (no `if: always()`)",
+  );
+  const gateRuns = (gate.steps ?? [])
+    .map((s) => s.run)
+    .filter((r): r is string => typeof r === "string")
+    .join("\n");
+  assert(
+    gateRuns.includes("needs.security-suites-shards.result") &&
+      /!= "success"[\s\S]*exit 1/.test(gateRuns),
+    "security-suites does not fail on a shard result other than success",
+  );
+  const job = jobsOf(ci.doc)["security-suites-shards"];
+  assert(job !== undefined, "ci.yml has no security-suites-shards job");
   const runs = (job.steps ?? [])
     .map((s) => s.run)
     .filter((r): r is string => typeof r === "string")
@@ -468,8 +527,8 @@ await test("package.json defines every test:security:* script the security-suite
   }
   const ci = workflows.find((wf) => wf.file === "ci.yml");
   assert(ci !== undefined, "ci.yml is missing");
-  const job = jobsOf(ci.doc)["security-suites"];
-  assert(job !== undefined, "ci.yml has no security-suites job");
+  const job = jobsOf(ci.doc)["security-suites-shards"];
+  assert(job !== undefined, "ci.yml has no security-suites-shards job");
   const runs = (job.steps ?? [])
     .map((s) => s.run)
     .filter((r): r is string => typeof r === "string")

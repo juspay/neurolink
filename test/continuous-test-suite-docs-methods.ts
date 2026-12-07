@@ -60,7 +60,7 @@
  * method names taken from the docs are printed on stderr lines above the
  * failure instead.
  *
- * CI runs this suite after the build in the `types` shard of `test-shards` in
+ * CI runs this suite against the built package in the `test-types` job in
  * .github/workflows/ci.yml, next to `check:dts`, which reads the same shipped
  * declarations.
  *

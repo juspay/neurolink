@@ -47,7 +47,7 @@
  * `NeuroLinkProvider` is a valid JSX component and its return is a `ReactElement`
  * and a `ReactNode`. `test/fixtures/react-consumer-provider.ts` states it as
  * assignments against `@types/react`, and `pnpm run check:tools-tests` (CI's
- * `types` shard) type-checks it. This suite only proves react is not imported.
+ * `test-types` job) type-checks it. This suite only proves react is not imported.
  */
 import "./helpers/credentialFreeEnv.js";
 import { readFileSync } from "node:fs";

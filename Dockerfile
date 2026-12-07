@@ -24,13 +24,13 @@
 # moves with every Node patch and every Debian rebuild, so two builds of the same
 # commit could run different runtimes and a stale local cache could keep serving
 # a Node with known CVEs. Dependabot's docker ecosystem (.github/dependabot.yml)
-# proposes the bump when 22.23.4 is superseded; re-verify a digest with
+# proposes the bump when 22.23.5 is superseded; re-verify a digest with
 #   curl -s https://hub.docker.com/v2/repositories/library/node/tags/<tag>
 # (the `digest` field is the multi-arch manifest list digest used here).
 
-# Node 22.23.4 (Maintenance LTS, 2026-10-21 security release) on bookworm-slim.
-ARG NODE_VERSION=22.23.4
-ARG NODE_DIGEST=sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+# Node 22.23.5 (Maintenance LTS, 2026-11-11 security release) on bookworm-slim.
+ARG NODE_VERSION=22.23.5
+ARG NODE_DIGEST=sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
 FROM node:${NODE_VERSION}-bookworm-slim@${NODE_DIGEST} AS base
 ENV PNPM_HOME=/pnpm \
