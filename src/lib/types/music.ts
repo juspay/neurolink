@@ -71,6 +71,13 @@ export type MusicOptions = {
   /** Override the music provider (e.g. "beatoven", "elevenlabs-music", "lyria", "replicate"). */
   provider?: MusicProviderName;
 
+  /**
+   * Model within the provider. Lyria reads it on both routes: an AI Studio
+   * id such as "lyria-3-pro-preview", or on Vertex "lyria-002" or a "lyria-3…"
+   * id. Providers that do not support a choice ignore it.
+   */
+  model?: string;
+
   /** Reference audio for melody / style guidance (Buffer or path). */
   referenceAudio?: Buffer | string;
 

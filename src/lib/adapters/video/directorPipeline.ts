@@ -466,7 +466,14 @@ async function generateTransitions(
           transPrompt,
           {
             aspectRatio: videoOptions.aspectRatio,
-            resolution: videoOptions.resolution,
+            // Veo Fast transitions run at 720p / 1080p only.
+            resolution:
+              videoOptions.resolution === "1080p" ||
+              videoOptions.resolution === "4k"
+                ? "1080p"
+                : videoOptions.resolution === undefined
+                  ? undefined
+                  : "720p",
             audio: videoOptions.audio,
           },
           transDuration,

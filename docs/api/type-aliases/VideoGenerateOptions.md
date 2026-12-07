@@ -6,7 +6,7 @@
 
 # Type Alias: VideoGenerateOptions
 
-> **VideoGenerateOptions** = [`VideoOutputOptions`](VideoOutputOptions.md) & `object`
+> **VideoGenerateOptions** = [`VideoHandlerOptions`](VideoHandlerOptions.md) & `object`
 
 Bag-form input to `VideoProcessor.generate()` — the primary data (image,
 prompt, region) alongside the video-specific output options, collapsed

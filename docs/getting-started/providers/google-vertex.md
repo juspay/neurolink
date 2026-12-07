@@ -423,6 +423,38 @@ If the timeout fires mid-stream, NeuroLink surfaces a `TimeoutError` rather than
 
 ---
 
+## Image, Video and Music Models
+
+### Image generation
+
+The released image models are `gemini-3-pro-image` and
+`gemini-3.1-flash-image`. Vertex answers the earlier `-preview` ids with a
+404, so use the ids without the suffix; a PDF input is always sent to
+`gemini-3-pro-image`.
+
+```typescript
+const result = await neurolink.generate({
+  input: { text: "A lighthouse at dusk, watercolour" },
+  provider: "vertex",
+  model: "gemini-3-pro-image",
+  aspectRatio: "9:16", // e.g. "1:1", "4:5", "16:9"; the model's default when omitted
+  timeout: "5m", // default 120 s; large or image-to-image requests can need more
+});
+const base64 = result.imageOutput?.base64;
+```
+
+`aspectRatio` is the same top-level option the other image providers read.
+The request `timeout` and `abortSignal` both cancel the HTTP request.
+
+### Video and music
+
+- Veo and Gemini Omni video: see
+  [Video Generation](../../features/video-generation.md), including
+  [Gemini Omni on Vertex](../../features/video-generation.md#gemini-omni-on-vertex).
+- Lyria music on Vertex: see the [Lyria guide](./lyria.md#lyria-on-vertex-ai).
+
+---
+
 ## IAM & Permissions
 
 ### Required IAM Roles

@@ -24,6 +24,19 @@ export type {
 } from "./multimodal.js";
 
 /**
+ * What a `VideoHandler.generate()` call receives: the caller's `output.video`
+ * options plus what the dispatcher adds for the handler alone.
+ */
+export type VideoHandlerOptions = VideoOutputOptions & {
+  /**
+   * Time budget in ms for a handler that polls. `generate()` derives it from
+   * the request `timeout`, a little under it, so the handler's own timeout
+   * error (which can name the provider-side job) reaches the caller first.
+   */
+  timeoutMs?: number;
+};
+
+/**
  * Bag-form input to `VideoProcessor.generate()` — the primary data (image,
  * prompt, region) alongside the video-specific output options, collapsed
  * into a single object matching Music/Avatar's existing `generate(provider,
@@ -31,7 +44,7 @@ export type {
  * signature is unchanged; `VideoProcessor.generate()` translates between the
  * two internally.
  */
-export type VideoGenerateOptions = VideoOutputOptions & {
+export type VideoGenerateOptions = VideoHandlerOptions & {
   image: Buffer;
   prompt: string;
   region?: string;
@@ -81,7 +94,7 @@ export type VideoHandler = {
   generate(
     image: Buffer,
     prompt: string,
-    options: VideoOutputOptions,
+    options: VideoHandlerOptions,
     region?: string,
   ): Promise<VideoGenerationResult>;
 
@@ -142,4 +155,93 @@ export type RunwayTaskResponse = {
   output?: string[] | string;
   error?: string;
   failure?: string;
+};
+
+// ============================================================================
+// GEMINI OMNI (Vertex Interactions API) WIRE SHAPES
+// ============================================================================
+
+/**
+ * One content item of a Gemini Omni interaction (request `input`, or a step's
+ * `content` in the response). Field names are the API's snake_case.
+ * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/interactions-api
+ */
+export type OmniInteractionContent = {
+  type: "text" | "image" | "video" | (string & {});
+  text?: string;
+  /** Base64 bytes (inline). */
+  data?: string;
+  /** `gs://` (Vertex) or Files API URI. */
+  uri?: string;
+  mime_type?: string;
+};
+
+/** Gemini Omni `generation_config.video_config.task` values. */
+export type OmniVideoTask =
+  | "text_to_video"
+  | "image_to_video"
+  | "reference_to_video"
+  | "edit"
+  | "extend"
+  | "upscale";
+
+/** A user turn wrapping content items (stateful / multi-turn requests). */
+export type OmniInteractionUserTurn = {
+  type: "user_input";
+  content: OmniInteractionContent[];
+};
+
+/** `response_format` entry asking for a video. */
+export type OmniVideoResponseFormat = {
+  type: "video";
+  delivery?: "inline" | "uri";
+  gcs_uri?: string;
+  aspect_ratio?: "16:9" | "9:16";
+  resolution?: "360p" | "720p" | "1080p" | "4k";
+  /** Whole seconds with an "s" suffix, e.g. "10s". */
+  duration?: string;
+};
+
+/** Body of `POST .../locations/global/interactions` for a Gemini Omni video. */
+export type OmniInteractionRequest = {
+  model: string;
+  input: Array<OmniInteractionContent | OmniInteractionUserTurn>;
+  response_format: OmniVideoResponseFormat[];
+  generation_config?: {
+    seed?: number;
+    video_config?: {
+      task: OmniVideoTask;
+    };
+  };
+  store?: boolean;
+  background?: boolean;
+  previous_interaction_id?: string;
+};
+
+/** One step of a Gemini Omni interaction response (`thought`, `model_output`, ...). */
+export type OmniInteractionStep = {
+  type?: string;
+  content?: OmniInteractionContent[] | OmniInteractionContent;
+};
+
+/**
+ * Interaction resource returned by `POST` / `GET .../interactions[/ID]`.
+ * Status values: in_progress, requires_action, completed, failed, cancelled,
+ * incomplete.
+ */
+export type OmniInteraction = {
+  id?: string;
+  status?: string;
+  model?: string;
+  steps?: OmniInteractionStep[];
+  /** Older Interactions API responses put the output items here. */
+  outputs?: OmniInteractionContent[];
+  usage?: {
+    total_tokens?: number;
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_thought_tokens?: number;
+  };
+  errors?: Array<{ code?: string; message?: string }>;
+  error?: { code?: string | number; message?: string; status?: string };
 };

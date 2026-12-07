@@ -77,11 +77,102 @@ four shipped handlers. The default when `provider` is omitted is
 
 ### Known Limitations
 
-- `vertex`: max video duration 8 seconds per clip (4 / 6 / 8 s); image required; audio auto-generated; concurrent request limit 5 per project; processing 30–120 s
+- `vertex` (Veo): max video duration 8 seconds per clip (4 / 6 / 8 s); image required; audio auto-generated; concurrent request limit 5 per project; processing 30–120 s
 - `kling`: image must be a publicly accessible URL — pass `video.imageUrl`. Inline `Buffer` images are rejected at the handler
 - `runway`: length validated upstream as 5 or 10 seconds — using `4` will surface a Runway 400. The local 4 / 6 / 8 schema gate matches Vertex's contract; future versions may widen the type
 - `replicate`: per-model quirks (some models have token caps, some return WebP/GIF). Override `video.model` to pick a specific model checkpoint
 - For multi-segment videos with transitions, see [Video Director Mode](./video-director-mode) (currently Vertex-only)
+
+### Gemini Omni on Vertex
+
+Set `output.video.model` to a Gemini Omni id (`gemini-omni-1.2-flash`) and
+the `vertex` handler sends the request to the Interactions API instead of
+Veo. Omni adds what Veo's route does not have:
+
+| Capability         | How to ask for it                                                         | Notes                                                              |
+| ------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Text-to-video      | Omit `input.images`                                                       | Veo still requires an image                                        |
+| Image-to-video     | `input.images[0]` is the first frame                                      |                                                                    |
+| First + last frame | `output.video.lastFrame` (a `Buffer`)                                     | Clips of at most 10 s. Veo 3.1 honours `lastFrame` too             |
+| Reference images   | `output.video.referenceImages` (`Buffer[]`)                               | Up to 6 for a new clip, up to 2 with `edit` / `extend`             |
+| Edit a clip        | `output.video.edit: { task: "edit", ... }` plus a prompt                  | Output length equals the input's                                   |
+| Extend a clip      | `edit: { task: "extend", ... }`, `length` = seconds to add (3-10)         |                                                                    |
+| Upscale a clip     | `edit: { task: "upscale", ... }`, `resolution` = target (default `1080p`) | Takes no prompt                                                    |
+| Seed               | `output.video.seed`                                                       | Not sent on the Veo route                                          |
+| Deliver to storage | `output.video.outputGcsUri: "gs://bucket/path/"`                          | The object is downloaded too, so `result.video.data` is always set |
+
+Ranges for `gemini-omni-1.2-flash`: `length` any whole number of seconds from
+3 to 15, `resolution` `360p` / `720p` / `1080p` / `4k`, `aspectRatio` `16:9`
+or `9:16`. A value outside them is rejected before a request is sent.
+
+An `edit` names its source clip one of three ways: `interactionId` (the
+`result.video.metadata.interactionId` of an earlier Omni result, which Google
+keeps for up to 7 days), `video` (the clip's bytes) or `videoUri` (a `gs://`
+URI).
+
+```typescript
+// Text-to-video, no input image
+const clip = await neurolink.generate({
+  input: { text: "A paper boat drifting down a rain gutter" },
+  provider: "vertex",
+  output: {
+    mode: "video",
+    video: { model: "gemini-omni-1.2-flash", length: 10, resolution: "720p" },
+  },
+});
+
+// Extend that clip by five seconds
+const longer = await neurolink.generate({
+  input: { text: "The boat reaches the storm drain and tips over the edge" },
+  provider: "vertex",
+  output: {
+    mode: "video",
+    video: {
+      model: "gemini-omni-1.2-flash",
+      length: 5,
+      edit: {
+        task: "extend",
+        interactionId: clip.video?.metadata?.interactionId,
+      },
+    },
+  },
+});
+```
+
+What to know when using it:
+
+- **Prompt additions.** Omni takes no image tags and has no audio switch, so
+  the handler appends one sentence to your prompt saying which image is the
+  first frame, the last frame or a reference, and for `audio: false` a
+  sentence asking for a silent clip.
+- **Usage and cost.** Omni bills video as output tokens. The token counts
+  come back in `result.usage` and `result.video.metadata.tokenUsage`, and
+  `metadata.estimatedCostUsd` is those tokens at the pricing table's rate.
+- **Timeouts.** A clip is polled until the request `timeout` (default 10
+  minutes). When it runs out the error is `VIDEO_POLL_TIMEOUT` and its
+  message and context carry the interaction id: the job keeps running on
+  Google's side, so pass a longer `timeout` rather than starting over. A
+  dropped connection, a 429 or a 5xx on a poll is retried until that
+  deadline, and each request's time limit covers reading the response body.
+- **Errors.** `VIDEO_SAFETY_BLOCKED`, `VIDEO_QUOTA_EXCEEDED` (retriable) and
+  `VIDEO_MODEL_NOT_AVAILABLE` are raised for a safety refusal, a 429 and a
+  model the project cannot reach. A safety refusal is read from the API's
+  error fields only, never from text the model wrote.
+- **Veo refuses Omni-only options.** `edit`, `referenceImages` and
+  `outputGcsUri` on a Veo model fail with `VIDEO_INVALID_INPUT` instead of
+  being dropped.
+- **Veo model choice.** `output.video.model` is honoured for any `veo-*` id
+  (for example `veo-3.1-fast-generate-001`); it used to be ignored on the
+  Vertex route, which always sent `veo-3.1-generate-001`.
+
+| Environment variable          | Purpose                                                          |
+| ----------------------------- | ---------------------------------------------------------------- |
+| `GOOGLE_VERTEX_OMNI_LOCATION` | Location for Omni requests (default `global`)                    |
+| `GOOGLE_VERTEX_BASE_URL`      | Replaces the API origin for Omni and Veo, as for the text models |
+| `STORAGE_EMULATOR_HOST`       | Cloud Storage origin a `gs://` result is downloaded from         |
+
+The CLI's `--videoResolution` and `--videoLength` flags still accept only the
+Veo values; use the SDK for Omni's wider ranges.
 
 ### Routing Across Providers
 
@@ -723,14 +814,23 @@ Options for video output configuration:
 
 ```typescript
 type VideoOutputOptions = {
-  /** Output resolution - "720p" (1280x720) or "1080p" (1920x1080) */
-  resolution?: "720p" | "1080p";
-  /** Video duration in seconds (4, 6, or 8 seconds supported) */
-  length?: 4 | 6 | 8;
+  /** Model within the provider, e.g. "veo-3.1-fast-generate-001" or "gemini-omni-1.2-flash" */
+  model?: string;
+  /** Output resolution - "720p" or "1080p"; Gemini Omni also takes "360p" and "4k" */
+  resolution?: "360p" | "720p" | "1080p" | "4k";
+  /** Video duration in seconds (Veo: 4, 6 or 8; Gemini Omni 1.2: 3-15) */
+  length?: number;
   /** Aspect ratio - "9:16" for portrait or "16:9" for landscape */
   aspectRatio?: "9:16" | "16:9";
   /** Enable audio generation (default: true) */
   audio?: boolean;
+  /** Frame the clip must end on (Veo 3.1 and Gemini Omni) */
+  lastFrame?: Buffer;
+  /** Gemini Omni only - see "Gemini Omni on Vertex" */
+  referenceImages?: Buffer[];
+  seed?: number;
+  edit?: VideoEditRequest;
+  outputGcsUri?: string;
 };
 ```
 
@@ -983,6 +1083,9 @@ const VIDEO_ERROR_CODES = {
   PROVIDER_NOT_CONFIGURED: "VIDEO_PROVIDER_NOT_CONFIGURED",
   POLL_TIMEOUT: "VIDEO_POLL_TIMEOUT",
   INVALID_INPUT: "VIDEO_INVALID_INPUT",
+  SAFETY_BLOCKED: "VIDEO_SAFETY_BLOCKED",
+  QUOTA_EXCEEDED: "VIDEO_QUOTA_EXCEEDED",
+  MODEL_NOT_AVAILABLE: "VIDEO_MODEL_NOT_AVAILABLE",
   // Director Mode adds additional codes (DIRECTOR_CLIP_FAILED, etc.)
   // See Video Director Mode docs for the full list
 };
@@ -1138,13 +1241,13 @@ const neurolink = new NeuroLink({
 
 ### Current Limitations
 
-| Limitation          | Description                                                                                                                    | Workaround                                                                     |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Max duration        | Provider-specific: Vertex 4/6/8 s, Runway 5/10 s, Kling 5/10 s, Replicate per-model.                                           | Chain multiple clips via [Video Director Mode](./video-director-mode) (Vertex) |
-| Audio input         | No custom audio supported on any provider                                                                                      | Audio is auto-generated (Vertex Veo) or absent (Kling / Runway / Replicate)    |
-| Text-only prompts   | All four providers require an image (and Kling needs a public URL — see [Routing Across Providers](#routing-across-providers)) | Generate an image first, then pass it as `input.images[0]`                     |
-| Director Mode       | Currently Vertex-only                                                                                                          | Generate per-segment clips with non-Vertex providers and stitch externally     |
-| Concurrent requests | Provider-specific (Vertex: 5/project; Replicate: 6/min on free tier)                                                           | Implement request queuing                                                      |
+| Limitation          | Description                                                                                                                    | Workaround                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| Max duration        | Provider-specific: Vertex 4/6/8 s, Runway 5/10 s, Kling 5/10 s, Replicate per-model.                                           | Chain multiple clips via [Video Director Mode](./video-director-mode) (Vertex)                                    |
+| Audio input         | No custom audio supported on any provider                                                                                      | Audio is auto-generated (Vertex Veo) or absent (Kling / Runway / Replicate)                                       |
+| Text-only prompts   | All four providers require an image (and Kling needs a public URL — see [Routing Across Providers](#routing-across-providers)) | Use a Gemini Omni model on `vertex` ([Gemini Omni on Vertex](#gemini-omni-on-vertex)), or generate an image first |
+| Director Mode       | Currently Vertex-only                                                                                                          | Generate per-segment clips with non-Vertex providers and stitch externally                                        |
+| Concurrent requests | Provider-specific (Vertex: 5/project; Replicate: 6/min on free tier)                                                           | Implement request queuing                                                                                         |
 
 ## Testing
 

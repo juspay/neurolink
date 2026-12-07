@@ -31,6 +31,12 @@ export const VIDEO_ERROR_CODES = {
    * NOT for: missing options or invalid config shapes (use parameterValidation).
    */
   INVALID_INPUT: "VIDEO_INVALID_INPUT",
+  /** The provider's safety filters blocked the prompt, an input or the output. */
+  SAFETY_BLOCKED: "VIDEO_SAFETY_BLOCKED",
+  /** Quota or rate limit hit (HTTP 429 / RESOURCE_EXHAUSTED). Retriable later. */
+  QUOTA_EXCEEDED: "VIDEO_QUOTA_EXCEEDED",
+  /** Model not found or not enabled for the project / location (HTTP 404). */
+  MODEL_NOT_AVAILABLE: "VIDEO_MODEL_NOT_AVAILABLE",
 
   // Director Mode error codes
   /** Invalid segment structure (missing prompt or image) */

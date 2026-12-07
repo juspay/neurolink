@@ -528,6 +528,10 @@ jobs:
         if: matrix.group == 'rest'
         run: pnpm run test:anthropic-direct-betas
 
+      - name: Vertex media contract (loopback Vertex, Cloud Storage and token stand-in, no API keys required)
+        if: matrix.group == 'rest'
+        run: pnpm run test:vertex-media
+
       - name: HITL timeout consent exclusions (public registry, no credentials)
         if: matrix.group == 'rest'
         run: pnpm run test:hitl:timeout-exclusions

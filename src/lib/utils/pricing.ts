@@ -628,6 +628,16 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       output: 5.0 / 1_000_000,
       cacheRead: 0.1 / 1_000_000,
     },
+    // Gemini Omni video (Interactions API): video output is billed as tokens
+    // at $12 / 1M (720p = 5,792 tokens/s = ~$0.07/s); input $1.50 / 1M.
+    "gemini-omni-1.2-flash": {
+      input: 1.5 / 1_000_000,
+      output: 12.0 / 1_000_000,
+    },
+    "gemini-omni-1.1-flash-preview": {
+      input: 1.5 / 1_000_000,
+      output: 17.5 / 1_000_000,
+    },
     // Gemini 3.1 preview family
     // cacheRead = 0.25x input (cached content tokens; explicit-cache storage is
     // billed separately by TTL/time, so no per-token cacheCreation rate here).
@@ -646,6 +656,11 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       output: 3.0 / 1_000_000,
       cacheRead: 0.125 / 1_000_000,
     },
+    "gemini-3.1-flash-image": {
+      input: 0.5 / 1_000_000,
+      output: 3.0 / 1_000_000,
+      cacheRead: 0.125 / 1_000_000,
+    },
     "gemini-3.1-pro-preview-customtools": {
       input: 2.0 / 1_000_000,
       output: 12.0 / 1_000_000,
@@ -658,6 +673,11 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       cacheRead: 0.125 / 1_000_000,
     },
     "gemini-3-pro-image-preview": {
+      input: 2.0 / 1_000_000,
+      output: 12.0 / 1_000_000,
+      cacheRead: 0.5 / 1_000_000,
+    },
+    "gemini-3-pro-image": {
       input: 2.0 / 1_000_000,
       output: 12.0 / 1_000_000,
       cacheRead: 0.5 / 1_000_000,
