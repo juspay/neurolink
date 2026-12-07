@@ -8,9 +8,11 @@ export const ANTHROPIC_API_VERSION = "2023-06-01";
 // handed over explicitly for the same reason.
 export const VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16";
 
+/**
+ * Beta headers for direct API-key traffic (no proxy base URL).
+ * `claude-code-20250219` is a subscription beta that plain API keys can be
+ * refused for, so it is not sent here.
+ */
 export const ANTHROPIC_BETA_HEADERS = {
-  "anthropic-beta": [
-    "claude-code-20250219",
-    "fine-grained-tool-streaming-2025-05-14",
-  ].join(","),
+  "anthropic-beta": "fine-grained-tool-streaming-2025-05-14",
 };
