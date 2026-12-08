@@ -30,7 +30,6 @@
  *   | odt via generate()       | 55-91 MB                 | 759-770 MB             |
  *   | size-0 zip, file tool    | 0-9 MB                   | 757-770 MB             |
  *   | docx (mammoth, no bound) | 0-11 MB                  | not applicable         |
- *   | xlsx (exceljs, no bound) | 0-5 MB                   | not applicable         |
  *
  * An unbounded run holds the whole inflated bomb, so it grows by at least
  * `BOMB_MB`; the ceiling sits 100 MB under that and 3.3 times over the largest

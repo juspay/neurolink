@@ -704,8 +704,118 @@ export type ProcessorFluentFfmpegModule = ((...args: never[]) => unknown) & {
 };
 
 /**
+ * Options handed to `sax.parser` by the spreadsheet reader. Spelled out here
+ * because `@types/sax` (a devDependency consumers do not install) omits
+ * `strictEntities`, which sax 1.x reads to limit entities to the five XML ones.
+ */
+export type XlsxSaxOptions = {
+  trim: boolean;
+  normalize: boolean;
+  lowercase: boolean;
+  xmlns: boolean;
+  position: boolean;
+  strictEntities: boolean;
+};
+
+/** A cell value as it reaches an extracted row. */
+export type XlsxCellValue = string | number | boolean | null;
+
+/**
+ * One cell of a worksheet row. `isNull` marks a styled cell that holds no
+ * value: it occupies its column (so a range extraction prints it as empty)
+ * but is not data, and a row of nothing else is not emitted.
+ */
+export type XlsxCell = {
+  readonly value: XlsxCellValue;
+  readonly isNull: boolean;
+};
+
+/** One worksheet row with data. `cells[c - 1]` is column c; a hole means no cell. */
+export type XlsxRow = {
+  readonly rowNumber: number;
+  readonly cells: readonly (XlsxCell | undefined)[];
+};
+
+/** Called for each row with data, in row order; "stop" ends the scan early. */
+export type XlsxRowVisitor = (row: XlsxRow) => "continue" | "stop";
+
+/** How a worksheet scan ended. `lastRowNumber` is meaningful only when it was not stopped. */
+export type XlsxSheetScanResult = {
+  readonly stopped: boolean;
+  readonly lastRowNumber: number;
+  /** A merge or hyperlink cap dropped content from the sheet. */
+  readonly truncated: boolean;
+};
+
+/** A rectangular merged range, 1-based and inclusive. */
+export type XlsxMergeRange = {
+  readonly top: number;
+  readonly left: number;
+  readonly bottom: number;
+  readonly right: number;
+};
+
+/** A worksheet listed by the workbook, in tab order. */
+export type XlsxSheetRef = {
+  readonly name: string;
+  readonly partName: string;
+};
+
+/** The workbook-level parts a worksheet scan needs, read once per file. */
+export type XlsxWorkbook = {
+  readonly sheets: readonly XlsxSheetRef[];
+  readonly sharedStrings: readonly string[];
+  /** Indexed by cell style (`s`); true when that style's number format is a date. */
+  readonly dateStyles: readonly boolean[];
+  readonly date1904: boolean;
+  readonly entries: ReadonlyMap<string, BoundedZipEntry>;
+};
+
+/** A relationship from a `.rels` part, with its target resolved to a part name. */
+export type XlsxRelationship = {
+  readonly id: string;
+  readonly type: string;
+  readonly target: string;
+  readonly external: boolean;
+};
+
+/** The parts of `xl/workbook.xml` the spreadsheet reader uses. */
+export type XlsxWorkbookPart = {
+  date1904: boolean;
+  sheets: { name: string; relationshipId: string }[];
+};
+
+/** A `<c>` element as read so far, before its value is resolved. */
+export type XlsxCellDraft = {
+  reference: string | undefined;
+  type: string | undefined;
+  styleId: number;
+  formula: string | undefined;
+  shareType: string | undefined;
+  value: string | undefined;
+  runs: string[] | undefined;
+};
+
+/** What follows a sheet's data and changes its values: merged ranges and hyperlinks by cell. */
+export type XlsxSheetTail = {
+  merges: XlsxMergeRange[];
+  hyperlinks: Map<string, string>;
+  /** A merge or hyperlink past its per-sheet cap was dropped. */
+  truncated: boolean;
+};
+
+/** Element handlers for one streamed XML part; names arrive without a namespace prefix. */
+export type XlsxXmlHandlers = {
+  open?: (name: string, attributes: Readonly<Record<string, string>>) => void;
+  close?: (name: string) => void;
+  text?: (text: string) => void;
+};
+
+/**
  * Structural types for exceljs objects.
- * Defined here so the optional exceljs package is not required at typecheck time.
+ *
+ * @deprecated NeuroLink no longer depends on exceljs; spreadsheets are read by
+ * its own reader. Kept so existing type imports keep compiling.
  */
 export type ExcelJSCell = {
   value: CellValue;

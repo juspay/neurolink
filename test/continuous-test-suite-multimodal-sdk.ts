@@ -365,9 +365,6 @@ await test("generate() reads content out of a .docx", async () => {
 });
 
 await test("generate() reads cell values out of an .xlsx", async () => {
-  if (!(await hasPackage("exceljs"))) {
-    throw new Skip("exceljs not installed");
-  }
   requireLive();
   const xlsx = path.join(dir, "book.xlsx");
   fs.writeFileSync(
@@ -501,9 +498,6 @@ await test("stream() carries a document through the same path as generate()", as
 
 await test("mixed multimodal input keeps every part", async () => {
   await ensureMedia();
-  if (!(await hasPackage("exceljs"))) {
-    throw new Skip("exceljs not installed");
-  }
   requireLive();
   const xlsx = path.join(dir, "mixed.xlsx");
   fs.writeFileSync(xlsx, await makeXlsx({ Data: [["token"], ["PELICAN"]] }));
