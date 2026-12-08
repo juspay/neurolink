@@ -108,6 +108,17 @@ always mounted.
 
 ---
 
+### telemetry?
+
+> `optional` **telemetry?**: [`ServerTelemetryRouteOptions`](ServerTelemetryRouteOptions.md)
+
+The authenticated OTLP/HTTP ingestion routes,
+`POST /opentelemetry/v1/{logs,traces,metrics}`. Mounted always; without
+a forward target (`NEUROLINK_TELEMETRY_OTLP_ENDPOINT`) they answer 404
+`TELEMETRY_DISABLED`.
+
+---
+
 ### agent?
 
 > `optional` **agent?**: `Omit`\<[`ServerAgentRouteOptions`](ServerAgentRouteOptions.md), `"perUserAuth"`\>
@@ -210,3 +221,15 @@ request has a user only on Hono when the client sent its own
 Options for the conversation-memory routes (`<basePath>/memory/*`): which
 roles are admins when `perUserAuth` is on. Whether the routes are scoped is
 decided by the top-level `perUserAuth`, so it is not accepted here.
+
+---
+
+### dashboard?
+
+> `optional` **dashboard?**: [`ServerDashboardRuntime`](ServerDashboardRuntime.md)
+
+Mount the dashboard routes (`<basePath>/auth/*`, `<basePath>/dashboard/*`)
+on this runtime. The runtime comes from `createDashboardRuntime()`, and
+the same instance must back the dashboard authentication middleware, so
+that the session a login creates is the one the middleware resolves. A
+server that mounts these should also pass `perUserAuth: true`.

@@ -14,7 +14,7 @@
 
 /** Content types whose body reaches the route as a `Buffer`. */
 const RAW_BODY_CONTENT_TYPE =
-  /^\s*(multipart\/form-data|application\/octet-stream|audio\/[\w.+-]+)\s*(;|$)/i;
+  /^\s*(multipart\/form-data|application\/octet-stream|application\/(?:x-)?protobuf|audio\/[\w.+-]+)\s*(;|$)/i;
 
 /** `true` for a content type whose body the adapters pass through unparsed. */
 export function isRawBodyContentType(contentType: unknown): boolean {

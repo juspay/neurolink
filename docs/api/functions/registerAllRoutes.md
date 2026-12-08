@@ -6,7 +6,7 @@
 
 # Function: registerAllRoutes()
 
-> **registerAllRoutes**(`adapter`, `basePath?`, `options?`): `void`
+> **registerAllRoutes**(`adapter`, `basePath?`, `rawOptions?`): `void`
 
 Register all routes with a server adapter
 
@@ -46,7 +46,7 @@ every other request runs as anonymous.
 
 `string` = `"/api"`
 
-### options?
+### rawOptions?
 
 [`CreateRoutesOptions`](../type-aliases/CreateRoutesOptions.md)
 

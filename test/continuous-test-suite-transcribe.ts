@@ -25,19 +25,21 @@
  * this machine; otherwise those cases skip and the CLI's error paths (which
  * need no engine) still run.
  *
- * No API keys are needed and none are read: every STT and decision-provider
- * key is blanked at the top, so the correction layer's `tryDecide` guard
- * takes its fail-open path and records why.
+ * No API keys are needed and none are read: `credentialFreeEnv` strips every
+ * credential and endpoint override (and `.env`) before anything loads, and
+ * the STT and decision-provider settings are blanked at the top, so the
+ * correction layer's `tryDecide` guard takes its fail-open path and records why.
  *
  * Run: pnpm run test:transcribe
  *      (or: pnpm exec tsx test/continuous-test-suite-transcribe.ts)
  */
+import "./helpers/credentialFreeEnv.js";
 import { spawnSync } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -257,7 +259,11 @@ function burstSamples(
   return Float32Array.from(out);
 }
 
-const ONE_SECOND_WAV = wavOf(new Float32Array(16000));
+// Faint hiss, not zeros: an all-zero recording is answered as digital silence
+// without reaching an OpenAI-compatible engine, and most tests need the request.
+const ONE_SECOND_WAV = wavOf(
+  Float32Array.from({ length: 16000 }, (_, i) => (i % 2 === 0 ? 1e-4 : -1e-4)),
+);
 
 /** Lead-in silence, then one noise burst per entry (seconds), each followed by 1.2 s of near-silence. */
 function burstsWav(bursts: number[]): Buffer {
@@ -1747,6 +1753,10 @@ const ROUTE_LIMIT = 64_000;
 type HonoLike = {
   request: (path: string, init?: RequestInit) => Promise<Response>;
 };
+// A NEUROLINK_STT_EVAL_DIR from a developer's .env would make every collector
+// below replay (and append to) calls an earlier run left there.
+delete process.env.NEUROLINK_STT_EVAL_DIR;
+
 const app: HonoLike = await (async () => {
   const adapter = await createServer(new NeuroLink(), {
     framework: "hono",
@@ -1758,8 +1768,9 @@ const app: HonoLike = await (async () => {
       allowedAudioRoots: [ALLOWED_ROOT],
       maxAudioBytes: ROUTE_LIMIT,
       // The STT evaluation collector is off unless asked for; the eval cases
-      // below drive it on this app.
-      evals: {},
+      // below drive it on this app. Its own directory: a NEUROLINK_STT_EVAL_DIR
+      // from the environment would replay calls an earlier run left there.
+      evals: { dir: mkdtempSync(join(tmpdir(), "nl-transcribe-evals-")) },
     },
   });
   return adapter.getFrameworkInstance() as HonoLike;
@@ -3195,6 +3206,55 @@ await test("evals: script differences count as agreement phonetically, not on pl
   );
 });
 
+await test("evals: ?details=true lists full comparisons, newest first, with both transcripts when segments=true, capped by limit", async () => {
+  const target = await evalApp({ evals: {} });
+  for (const [k, shadow] of [
+    [1, "we ship on monday"],
+    [2, "we ship on friday"],
+  ] as const) {
+    await postEval(target, {
+      call_id: `${NS}-eval-details-${k}`,
+      batch: 1,
+      final: true,
+      models: EVAL_MODELS,
+      segments: [
+        evalSegment("p1", "primary", "we ship on friday", EVAL_T0 + k),
+        evalSegment("s1", "shadow", shadow, EVAL_T0 + k),
+      ],
+    });
+  }
+  const listed = await readData<{
+    calls: Array<{
+      call_id: string;
+      overall: { disagreement: number };
+      segment_list?: Array<{ source: string; text: string }>;
+    }>;
+  }>(await target.request("/v1/evals/stt?details=true&segments=true&limit=2"));
+  assertEqual(listed.calls.length, 2, "limit caps the listing");
+  assertEqual(listed.calls[0].call_id, `${NS}-eval-details-2`, "newest first");
+  assertEqual(
+    listed.calls[0].overall.disagreement,
+    0,
+    "each entry carries its comparison",
+  );
+  assert(
+    listed.calls[1].overall.disagreement > 0,
+    "a differing call carries its disagreement",
+  );
+  assertEqual(
+    listed.calls[1].segment_list?.find((s) => s.source === "shadow")?.text,
+    "we ship on monday",
+    "segments=true carries both transcripts",
+  );
+  const bare = await readData<{ calls: Array<Record<string, unknown>> }>(
+    await target.request("/v1/evals/stt?details=true&limit=1"),
+  );
+  assert(
+    bare.calls.length === 1 && bare.calls[0].segment_list === undefined,
+    "without segments=true the transcripts are left out",
+  );
+});
+
 await test("evals: an invalid batch is a 400, an unknown call a 404", async () => {
   const bad = await postEval(app, {
     call_id: `${NS}-eval-bad`,
@@ -3308,12 +3368,15 @@ type LangfuseCapture = {
   url: string;
   auth: string[];
   events: Array<{ type: string; body: Record<string, unknown> }>;
+  /** Every request outside the ingestion endpoint (datasets), by path. */
+  posts: Array<{ path: string; body: Record<string, unknown> }>;
   close: () => Promise<void>;
 };
 
 async function fakeLangfuse(): Promise<LangfuseCapture> {
   const auth: string[] = [];
   const events: LangfuseCapture["events"] = [];
+  const posts: LangfuseCapture["posts"] = [];
   const server = createHttpServer((req, res) => {
     let raw = "";
     req.on("data", (chunk: Buffer) => {
@@ -3323,8 +3386,12 @@ async function fakeLangfuse(): Promise<LangfuseCapture> {
       auth.push(req.headers.authorization ?? "");
       const parsed = JSON.parse(raw || "{}") as {
         batch?: LangfuseCapture["events"];
-      };
-      events.push(...(parsed.batch ?? []));
+      } & Record<string, unknown>;
+      if (req.url === "/api/public/ingestion") {
+        events.push(...(parsed.batch ?? []));
+      } else {
+        posts.push({ path: req.url ?? "", body: parsed });
+      }
       res.writeHead(207, { "content-type": "application/json" });
       res.end(JSON.stringify({ successes: [], errors: [] }));
     });
@@ -3335,6 +3402,7 @@ async function fakeLangfuse(): Promise<LangfuseCapture> {
     url: `http://127.0.0.1:${port}`,
     auth,
     events,
+    posts,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -3449,6 +3517,192 @@ await test("evals: batches export to the Langfuse project in the server's env �
   } finally {
     await langfuse.close();
     await decoy.close();
+  }
+});
+
+await test("evals: Langfuse gets both transcripts side by side, events dated by arrival when the sender's times are offsets, and an empty side as a failure, not a disagreement", async () => {
+  const langfuse = await fakeLangfuse();
+  try {
+    const target = await withEvalLangfuseEnv(langfuse.url, () =>
+      evalApp({ evals: {} }),
+    );
+    // What Vaani sends: start/end are seconds into the dictation.
+    const offset = (
+      id: string,
+      source: "primary" | "shadow",
+      text: string,
+    ): Record<string, unknown> => ({
+      ...evalSegment(id, source, text, EVAL_T0),
+      start_time: 0,
+      end_time: 6.04,
+      received_at: EVAL_T0 + 7,
+    });
+    const compared = `${NS}-eval-lf-pair`;
+    await postEval(target, {
+      call_id: compared,
+      batch: 1,
+      final: true,
+      models: EVAL_MODELS,
+      segments: [
+        offset("p1", "primary", "All agents are killed, right?"),
+        offset("s1", "shadow", "all agents are killed right"),
+      ],
+    });
+    const empty = `${NS}-eval-lf-empty`;
+    await postEval(target, {
+      call_id: empty,
+      batch: 1,
+      final: true,
+      models: EVAL_MODELS,
+      segments: [
+        offset("p1", "primary", "then resume now"),
+        offset("s1", "shadow", ""),
+      ],
+    });
+    const scoreOf = (call: string, name: string) =>
+      langfuse.events.filter(
+        (e) =>
+          e.type === "score-create" &&
+          e.body.name === name &&
+          e.body.traceId ===
+            langfuse.events.find(
+              (t) =>
+                t.type === "trace-create" &&
+                (t.body as { sessionId?: string }).sessionId === call,
+            )?.body.id,
+      );
+    assert(
+      await waitFor(() => scoreOf(empty, "stt_shadow_missing").length > 0),
+      "both calls must be exported",
+    );
+    const trace = langfuse.events.find(
+      (e) =>
+        e.type === "trace-create" &&
+        (e.body as { sessionId?: string }).sessionId === compared,
+    );
+    assertEqual(
+      JSON.stringify(trace?.body.input),
+      JSON.stringify({ google: "All agents are killed, right?" }),
+      "the trace input is the primary transcript, under its model's name",
+    );
+    assertEqual(
+      JSON.stringify(trace?.body.output),
+      JSON.stringify({ neurolink: "all agents are killed right" }),
+      "the trace output is the shadow transcript, under its model's name",
+    );
+    assert(
+      (trace?.body.tags as string[]).includes("google vs neurolink"),
+      "the trace is tagged with the model pair",
+    );
+    const dated = langfuse.events.filter((e) => e.type === "event-create");
+    assert(
+      dated.length > 0 &&
+        dated.every(
+          (e) => new Date(String(e.body.startTime)).getUTCFullYear() > 2000,
+        ),
+      "offset times must not date an event 1970 (Langfuse drops those)",
+    );
+    assertEqual(
+      scoreOf(empty, "stt_shadow_missing").at(-1)?.body.value,
+      1,
+      "an empty shadow is scored as missing",
+    );
+    assertEqual(
+      scoreOf(empty, "stt_disagreement").length,
+      0,
+      "an empty side gets no disagreement score",
+    );
+    assertEqual(
+      scoreOf(compared, "stt_shadow_missing").at(-1)?.body.value,
+      0,
+      "a compared call scores the shadow as present",
+    );
+    assert(
+      scoreOf(compared, "stt_disagreement").length > 0,
+      "a compared call keeps its disagreement score",
+    );
+    const alone = `${NS}-eval-lf-alone`;
+    await postEval(target, {
+      call_id: alone,
+      batch: 1,
+      final: true,
+      models: { primary: "neurolink", shadow: "none" },
+      segments: [offset("p1", "primary", "only one engine ran")],
+    });
+    assert(
+      await waitFor(() =>
+        langfuse.events.some(
+          (e) =>
+            e.type === "trace-create" &&
+            (e.body as { sessionId?: string }).sessionId === alone,
+        ),
+      ),
+      "a call with no shadow is still exported",
+    );
+    const aloneTrace = langfuse.events.find(
+      (e) =>
+        e.type === "trace-create" &&
+        (e.body as { sessionId?: string }).sessionId === alone,
+    );
+    assert(
+      (aloneTrace?.body.tags as string[]).includes("no-comparison") &&
+        !(aloneTrace?.body.tags as string[]).includes("shadow-empty"),
+      "a shadow that was never run is no comparison, not a failure",
+    );
+    assertEqual(
+      scoreOf(alone, "stt_shadow_missing").length,
+      0,
+      "a shadow that was never run is not scored as missing",
+    );
+    // The dataset: one item per compared call, our trace linked into the
+    // run named after our model, and only once even when the final batch
+    // is sent again.
+    await postEval(target, {
+      call_id: compared,
+      batch: 2,
+      final: true,
+      models: EVAL_MODELS,
+      segments: [offset("s1", "shadow", "all agents are killed right")],
+    });
+    assert(
+      await waitFor(() =>
+        langfuse.posts.some((p) => p.path === "/api/public/dataset-run-items"),
+      ),
+      "the compared call is linked into a dataset run",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const items = langfuse.posts.filter(
+      (p) => p.path === "/api/public/dataset-items",
+    );
+    assert(
+      items.length >= 1 &&
+        items.every(
+          (p) =>
+            p.body.datasetName === "STT eval: google vs neurolink" &&
+            JSON.stringify(p.body.expectedOutput) ===
+              JSON.stringify({ google: "All agents are killed, right?" }),
+        ),
+      "the dataset item's expected output is the reference transcript",
+    );
+    const runs = langfuse.posts.filter(
+      (p) => p.path === "/api/public/dataset-run-items",
+    );
+    assertEqual(runs.length, 1, "a call is linked into its run once");
+    assertEqual(
+      runs[0]?.body.runName,
+      "neurolink",
+      "the run is named after ours",
+    );
+    assert(
+      langfuse.posts.some(
+        (p) =>
+          p.path === "/api/public/v2/datasets" &&
+          p.body.name === "STT eval: google vs neurolink",
+      ),
+      "the dataset is created",
+    );
+  } finally {
+    await langfuse.close();
   }
 });
 
@@ -3968,6 +4222,58 @@ await test("realtime: the LiveKit plugin's own frames get speech_started, deltas
   }
 });
 
+await test("realtime: session.neurolink.format formats the completed transcript, and neurolink.corrected carries formatted", async () => {
+  stub(`${NS}-rt-fmt`, () => ({
+    text: "ls dash la pipe grep config",
+    language: "en",
+    metadata: { languageDetected: true },
+  }));
+  const server = await realtimeServer({
+    realtimeProfiles: {
+      default: { provider: `${NS}-rt-fmt`, correction: { rewrite: false } },
+    },
+  });
+  try {
+    const update = structuredClone(LIVEKIT_SESSION_UPDATE) as {
+      type: string;
+      session: Record<string, unknown>;
+    };
+    update.session.neurolink = {
+      format: { target: "terminal", app: "iTerm2" },
+    };
+    const { events } = await realtimeSession(
+      `${server.url}/v1/realtime?intent=transcription`,
+      async (ws) => {
+        ws.send(JSON.stringify(update));
+        await appendPaced(ws, pcm24([2.5]).subarray(0, 24000 * 2 * 3), 1.5);
+      },
+      (evs) =>
+        evs.some(
+          (e) =>
+            e.type === "conversation.item.input_audio_transcription.completed",
+        ),
+    );
+    const completed = events.find(
+      (e) => e.type === "conversation.item.input_audio_transcription.completed",
+    );
+    assertEqual(
+      completed?.transcript,
+      "ls -la | grep config",
+      "completed must carry the formatted command",
+    );
+    const corrected = events.find((e) => e.type === "neurolink.corrected") as
+      | (RealtimeEvent & { formatted?: { target?: string; insert?: string } })
+      | undefined;
+    assertEqual(
+      corrected?.formatted?.target,
+      "terminal",
+      "neurolink.corrected must carry formatted",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("realtime: the beta dialect, a model naming a provider, a commit closing each utterance, and items completing strictly in order", async () => {
   let n = 0;
   stub(`${NS}-rt-beta`, () => {
@@ -4352,5 +4658,1581 @@ for (const [name, handler] of baselineHandlers) {
     STTProcessor.registerHandler(name, handler);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Dictation formatting (`correction.format`)
+// ---------------------------------------------------------------------------
+
+/**
+ * A stand-in OpenAI-compatible chat server for the rewrite and the list pass:
+ * `answer` sees each request's system prompt and user message.
+ */
+async function fakeChat(
+  answer: (system: string, user: string) => string,
+): Promise<{
+  baseURL: string;
+  requests: Array<{ system: string; user: string }>;
+  close: () => Promise<void>;
+}> {
+  const requests: Array<{ system: string; user: string }> = [];
+  const server = createHttpServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk: Buffer) => {
+      raw += chunk.toString("utf8");
+    });
+    req.on("end", () => {
+      if (!req.url?.includes("/chat/completions")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "fake-model" }] }));
+        return;
+      }
+      const body = JSON.parse(raw || "{}") as {
+        stream?: boolean;
+        messages?: Array<{ role: string; content: unknown }>;
+      };
+      const text = (role: string): string =>
+        (body.messages ?? [])
+          .filter((m) => m.role === role)
+          .map((m) =>
+            typeof m.content === "string"
+              ? m.content
+              : Array.isArray(m.content)
+                ? m.content
+                    .map((part: { text?: string }) => part.text ?? "")
+                    .join("")
+                : "",
+          )
+          .join("\n");
+      const system = text("system");
+      const user = text("user");
+      requests.push({ system, user });
+      const content = answer(system, user);
+      if (body.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: "fake-model", choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: "fake-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`,
+        );
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "c1",
+          object: "chat.completion",
+          created: 0,
+          model: "fake-model",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** The transcript line of a rewrite request, echoed back unchanged. */
+function echoTranscript(user: string): string {
+  const line = user
+    .split("\n")
+    .reverse()
+    .find((l) => l.startsWith("Transcript"));
+  return (line ?? user).replace(/^Transcript[^:]*:\s*/u, "");
+}
+
+await test("NEUROLINK_STT_REWRITE_PROVIDER=none turns every writing pass off, whatever the request asks", async () => {
+  stub(
+    `${NS}-no-writer`,
+    fixed("first deploy the dashboard bullet point check the logs"),
+  );
+  const previous = process.env.NEUROLINK_STT_REWRITE_PROVIDER;
+  process.env.NEUROLINK_STT_REWRITE_PROVIDER = "none";
+  try {
+    const res = await nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-no-writer`,
+      correction: {
+        // Would fail fast (OPENAI_API_KEY is blank) and leave a "rewrite failed" step if it ran.
+        rewrite: { provider: "openai", timeoutMs: 5000 },
+        guard: "none",
+        format: { target: "notes", smart: true },
+      },
+    });
+    assert(
+      !res.steps.some((step) => /^(rewrite|compose)/.test(step)),
+      "a rewrite or compose step ran although the server turned writing off",
+    );
+    assertEqual(
+      res.text,
+      "First deploy the dashboard\n- Check the logs",
+      "the rule-based formatting must still apply",
+    );
+  } finally {
+    if (previous === undefined) {
+      delete process.env.NEUROLINK_STT_REWRITE_PROVIDER;
+    } else {
+      process.env.NEUROLINK_STT_REWRITE_PROVIDER = previous;
+    }
+  }
+});
+
+await test("format notes: spoken breaks and bullets become lines and list items, with no model at all", async () => {
+  stub(
+    `${NS}-fmt-notes`,
+    fixed(
+      "buy milk new line eggs bullet point bread bullet point butter, new paragraph thanks",
+    ),
+  );
+  const res = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-fmt-notes`,
+    correction: { rewrite: false, format: { target: "notes" } },
+  });
+  assertEqual(
+    res.text,
+    "Buy milk\nEggs\n- Bread\n- Butter\n\nThanks",
+    "commands must become line breaks, list items and a paragraph",
+  );
+  assertEqual(res.formatted?.text, res.text, "text must equal formatted.text");
+  assertEqual(
+    res.formatted?.join,
+    "none",
+    "a whole recording starts at the cursor",
+  );
+  assertEqual(
+    res.formatted?.insert,
+    res.text,
+    "insert must be the text at the start",
+  );
+  assertEqual(res.raw.includes("new line"), true, "raw keeps the engine words");
+  assert(
+    res.formatted?.commands.every((c) => c.applied) === true &&
+      res.formatted.commands.length === 4,
+    "four clear commands must be applied",
+  );
+  assert(
+    res.steps.some((st) => st.startsWith("format notes · 4 command(s)")),
+    "the steps must say formatting ran",
+  );
+});
+
+await test("format with correction off, per utterance: every utterance keeps its words", async () => {
+  stub(`${NS}-fmt-off-utt`, fixed("alpha bravo charlie"));
+  const res = await nl.transcribe({
+    audio: burstsWav([1, 1]),
+    provider: `${NS}-fmt-off-utt`,
+    chunking: "utterances",
+    correction: { enabled: false, format: { target: "notes" } },
+  });
+  const words = res.text.toLowerCase().match(/alpha|bravo|charlie/g) ?? [];
+  assertEqual(
+    words.length,
+    (res.segments?.length ?? 0) * 3,
+    "every utterance's words must reach the text",
+  );
+  assert(words.length > 0, "the text must not be empty");
+});
+
+await test("an over-long context on the OpenAI-compatible route is cut, not refused", async () => {
+  stub(`${NS}-long-context`, fixed("hello there"));
+  const reply = await postForm({
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-long-context`,
+    correct: "1",
+    rewrite: "0",
+    context: "background ".repeat(400),
+  });
+  assertEqual(reply.status, 200, "a long context must not fail the request");
+  const body = (await reply.json()) as { text?: string };
+  assert(
+    (body.text ?? "").toLowerCase().includes("hello"),
+    "the transcript must come back",
+  );
+});
+
+await test("format terminal: spoken symbols become exact symbols, a spoken break never becomes a newline, no capital, no closing full stop", async () => {
+  stub(
+    `${NS}-fmt-term`,
+    fixed(
+      "Dot slash deploy dot sh dash dash env prod pipe tee log dot txt. New line",
+    ),
+  );
+  const res = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-fmt-term`,
+    correction: {
+      rewrite: false,
+      format: { target: "terminal", app: "iTerm2" },
+    },
+  });
+  assertEqual(
+    res.text,
+    "./deploy.sh --env prod | tee log.txt",
+    "the command line must be written with its symbols",
+  );
+  assert(!res.text.includes("\n"), "terminal text must never hold a newline");
+  assert(!(res.formatted?.insert ?? "").includes("\n"), "nor may insert");
+});
+
+await test("format content: a question or a prompt typed into a terminal keeps its punctuation and capital; a command keeps its symbols", async () => {
+  const said = [
+    "Can you check whether the build passed? Also, why is the test failing on CI?",
+    "Rename user underscore id to account underscore id in the database file.",
+    "Run it with dash dash force and tell me what happens.",
+    "can you check why the login test is failing",
+    "git push dash dash force",
+  ];
+  let n = 0;
+  stub(`${NS}-fmt-content-term`, () => ({ text: said[n++] ?? "" }));
+  const run = () =>
+    nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-content-term`,
+      correction: {
+        rewrite: false,
+        format: { target: "terminal", app: "Warp" },
+      },
+    });
+  const question = await run();
+  assertEqual(
+    question.text,
+    "Can you check whether the build passed? Also, why is the test failing on CI?",
+    "a question to an assistant must keep its question marks, commas and capital",
+  );
+  assertEqual(
+    question.formatted?.content,
+    "message",
+    "formatted must say the text was read as a message",
+  );
+  assert(
+    question.steps.some((st) => st.startsWith("content message")),
+    "the steps must record what the text was read as",
+  );
+  assertEqual(
+    (await run()).text,
+    "Rename user_id to account_id in the database file.",
+    "identifiers in a prompt are written, the sentence stays a sentence",
+  );
+  assertEqual(
+    (await run()).text,
+    "Run it with --force and tell me what happens.",
+    "a flag inside a prompt is written exactly",
+  );
+  assertEqual(
+    (await run()).text,
+    "Can you check why the login test is failing?",
+    "a question without its mark must get one",
+  );
+  const command = await run();
+  assertEqual(
+    command.text,
+    "git push --force",
+    "a command must still be written with its symbols",
+  );
+  assertEqual(
+    command.formatted?.content,
+    "command",
+    "formatted must say the text was read as a command",
+  );
+});
+
+await test("format content: a command dictated into a chat is written exactly in backticks; a message that names a command stays a message", async () => {
+  const said = [
+    "kubectl get pods dash n production",
+    "Hey, can you run npm install and check?",
+  ];
+  let n = 0;
+  stub(`${NS}-fmt-content-chat`, () => ({ text: said[n++] ?? "" }));
+  const run = () =>
+    nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-content-chat`,
+      correction: { rewrite: false, format: { target: "chat", app: "Slack" } },
+    });
+  assertEqual(
+    (await run()).text,
+    "`kubectl get pods -n production`",
+    "a command in a chat must keep its symbols, without a capital, in backticks",
+  );
+  assertEqual(
+    (await run()).text,
+    "Hey, can you run npm install and check?",
+    "a question that names a command must stay a question",
+  );
+});
+
+await test("format content: format.content set by the caller wins over the words, on the SDK and on the OpenAI-compatible route", async () => {
+  stub(`${NS}-fmt-content-set`, fixed("git status pipe less"));
+  const sdk = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-fmt-content-set`,
+    correction: {
+      rewrite: false,
+      format: { target: "terminal", content: "message" },
+    },
+  });
+  assertEqual(
+    sdk.text,
+    "Git status pipe less",
+    "content message must keep the words as words",
+  );
+  const form = await postForm({
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-fmt-content-set`,
+    format_target: "notes",
+    format_content: "command",
+    response_format: "verbose_json",
+  });
+  assertEqual(form.status, 200, "the route must accept format_content");
+  const verbose = (await form.json()) as {
+    text: string;
+    formatted?: { content?: string };
+  };
+  assertEqual(
+    verbose.text,
+    "git status | less",
+    "format_content command must write the symbols in any target",
+  );
+  assertEqual(
+    verbose.formatted?.content,
+    "command",
+    "verbose_json must carry the content",
+  );
+  const bad = await postForm({
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-fmt-content-set`,
+    format_target: "notes",
+    format_content: "poem",
+  });
+  assertEqual(bad.status, 400, "an unknown content must be refused");
+});
+
+await test("rewrite=0 on the OpenAI-compatible route: dictionary only, no rewrite or formatting; without it nothing changes", async () => {
+  stub(`${NS}-rewrite-off`, fixed("sentrix board git status pipe less"));
+  const fields = {
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-rewrite-off`,
+    format_target: "notes",
+    format_content: "command",
+    dictionary: JSON.stringify([{ term: "Zentrix", heardAs: ["sentrix"] }]),
+    response_format: "verbose_json",
+  };
+  type Verbose = { text: string; formatted?: unknown; steps?: string[] };
+
+  // A client that does not know the field (every released app) gets exactly what it got before.
+  const before = await postForm(fields);
+  assertEqual(
+    before.status,
+    200,
+    "the request without rewrite must answer 200",
+  );
+  const old = (await before.json()) as Verbose;
+  assert(
+    old.formatted !== undefined,
+    "without rewrite=0 the text must still be formatted",
+  );
+  assert(
+    old.text.includes("|"),
+    "without rewrite=0 the command must still be written with symbols",
+  );
+
+  // rewrite=0: the dictionary is applied and nothing else touches the words.
+  const off = await postForm({ ...fields, rewrite: "0" });
+  assertEqual(off.status, 200, "rewrite=0 must answer 200");
+  const plain = (await off.json()) as Verbose;
+  assert(plain.formatted === undefined, "rewrite=0 must not format");
+  assert(
+    plain.text.includes("Zentrix") && !/\bsentrix\b/i.test(plain.text),
+    "rewrite=0 must still apply the dictionary",
+  );
+  assert(
+    plain.text.includes("pipe less") && !plain.text.includes("|"),
+    "rewrite=0 must keep the spoken words as they were",
+  );
+  assert(
+    !(plain.steps ?? []).some((step) =>
+      /^(rewrite|format|compose)\b/.test(step),
+    ),
+    "rewrite=0 must run no rewrite, format or compose step",
+  );
+
+  // rewrite=false and rewrite=off mean the same; anything else is ignored as before.
+  for (const value of ["false", "off"]) {
+    const reply = (await (
+      await postForm({ ...fields, rewrite: value })
+    ).json()) as Verbose;
+    assert(reply.formatted === undefined, `rewrite=${value} must not format`);
+  }
+  const auto = (await (
+    await postForm({ ...fields, rewrite: "auto" })
+  ).json()) as Verbose;
+  assert(
+    auto.formatted !== undefined,
+    "an unknown rewrite value must leave the old behaviour",
+  );
+});
+
+await test("format terminal with a model: a rewrite that writes Devanagari English in Latin letters is kept", async () => {
+  const chat = await fakeChat(() => "Why is it getting stuck?");
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(`${NS}-fmt-indic-term`, fixed("वाय इज़ इट गेटिंग स्टक"));
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-indic-term`,
+      correction: {
+        rewrite: {
+          provider: "openai-compatible",
+          model: "fake-model",
+          mode: "always",
+        },
+        format: { target: "terminal", smart: false },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Why is it getting stuck?",
+      "vowel signs are letters: the Latin rewrite must not be discarded as a symbol change",
+    );
+    assert(
+      !res.steps.some((st) => st.startsWith("rewrite changed spoken symbols")),
+      "no symbol change may be recorded",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("rewrite: a model that answers the speaker instead of editing the dictation is not kept", async () => {
+  const chat = await fakeChat(
+    () => "What software engineering task can I help you with today?",
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(
+      `${NS}-rw-reply`,
+      fixed("please update the deployment notes and send them to the team"),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-rw-reply`,
+      correction: {
+        rewrite: {
+          provider: "openai-compatible",
+          model: "fake-model",
+          mode: "always",
+        },
+      },
+    });
+    assertEqual(
+      res.text,
+      "please update the deployment notes and send them to the team",
+      "the dictation must be kept when the rewrite replies to it",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("rewrite replaced what was said")),
+      "the steps must record the discarded reply",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format with a real engine's punctuation: terminal and code ignore the marks it adds to words; a list item loses its closing stop", async () => {
+  // Raw text Qwen3-ASR returned for these phrases.
+  const said = [
+    "cd. dot. slash src. slash lib.",
+    "Const total equals price star quantity semicolon.",
+    "ls star dot txt",
+    "Shopping list: bullet point milk, bullet point eggs, bullet point bread.",
+    "What do you think? Question mark.",
+    "bullet point 2nd floor meeting room",
+  ];
+  let n = 0;
+  stub(`${NS}-fmt-engine`, () => ({ text: said[n++] ?? "" }));
+  const run = (target: "terminal" | "code" | "notes") =>
+    nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-engine`,
+      correction: { rewrite: false, format: { target } },
+    });
+  assertEqual(
+    (await run("terminal")).text,
+    "cd ./src/lib",
+    "engine full stops must not become text in a terminal",
+  );
+  assertEqual(
+    (await run("code")).text,
+    "const total = price * quantity;",
+    "code starts lower case, star is spaced, the spoken semicolon stays",
+  );
+  assertEqual(
+    (await run("terminal")).text,
+    "ls *.txt",
+    "a star before a dot is a glob",
+  );
+  assertEqual(
+    (await run("notes")).text,
+    "Shopping list:\n- Milk\n- Eggs\n- Bread",
+    "short list items drop the engine's commas and closing full stop",
+  );
+  assertEqual(
+    (await run("notes")).text,
+    "What do you think?",
+    "a spoken mark replaces the one the engine already wrote",
+  );
+  assertEqual(
+    (await run("notes")).text,
+    "- 2nd floor meeting room",
+    "a leading ordinal is not capitalised inside (2nd, not 2Nd)",
+  );
+});
+
+await test("format: an ambiguous command mid-sentence stays words without a decision provider; at the start it is a command", async () => {
+  stub(`${NS}-fmt-amb`, (_c, i) =>
+    i === 0
+      ? { text: "the next point is that we ship on friday" }
+      : { text: "next point pricing is too high" },
+  );
+  const literal = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-fmt-amb`,
+    correction: { rewrite: false, format: { target: "notes" } },
+  });
+  assertEqual(
+    literal.text,
+    "The next point is that we ship on friday",
+    "a mid-sentence 'next point' must stay words",
+  );
+  assertEqual(
+    literal.formatted?.commands[0]?.applied,
+    false,
+    "the kept command must be recorded as not applied",
+  );
+  const command = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-fmt-amb`,
+    correction: { rewrite: false, format: { target: "notes" } },
+  });
+  assertEqual(
+    command.text,
+    "- Pricing is too high",
+    "at the start it must start an item",
+  );
+  assertEqual(
+    command.formatted?.endsInList,
+    true,
+    "the text must end inside the list",
+  );
+});
+
+await test("format across utterances: each utterance joins the one before with its own separator, and a trailing break carries over", async () => {
+  const texts = [
+    "shopping list new line",
+    "bullet point milk",
+    "and oat milk",
+    "bullet point eggs",
+  ];
+  let n = 0;
+  stub(`${NS}-fmt-utt`, () => ({
+    text: texts[Math.min(n++, texts.length - 1)],
+  }));
+  const res = await nl.transcribe({
+    audio: burstsWav([1.5, 1.5, 1.5, 1.5]),
+    provider: `${NS}-fmt-utt`,
+    chunking: "utterances",
+    streaming: { concurrency: 1 },
+    correction: { rewrite: false, format: { target: "notes" } },
+  });
+  assertEqual(res.segments?.length, 4, "four bursts must give four utterances");
+  assertEqual(
+    res.formatted?.text,
+    "Shopping list\n- Milk and oat milk\n- Eggs",
+    "list items must join with a newline and plain speech must continue an item",
+  );
+  assertEqual(res.text, res.formatted?.text, "text must be the formatted text");
+});
+
+await test("format over the routes: format_target on the OpenAI-compatible route and correction.format on the native one", async () => {
+  stub(`${NS}-fmt-route`, fixed("git status pipe less"));
+  const form = await postForm({
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-fmt-route`,
+    format_target: "terminal",
+    format_app: "Ghostty",
+    response_format: "verbose_json",
+  });
+  assertEqual(form.status, 200, "the OpenAI-compatible route must answer 200");
+  const verbose = (await form.json()) as {
+    text: string;
+    formatted?: { target: string; insert: string };
+  };
+  assertEqual(
+    verbose.text,
+    "git status | less",
+    "text must be the formatted command",
+  );
+  assertEqual(
+    verbose.formatted?.target,
+    "terminal",
+    "verbose_json must carry formatted",
+  );
+
+  const bad = await postForm({
+    file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+    provider: `${NS}-fmt-route`,
+    format_target: "spreadsheet",
+  });
+  assertEqual(bad.status, 400, "an unknown target must be refused");
+
+  const native = await postJson({
+    audio: ONE_SECOND_WAV.toString("base64"),
+    provider: `${NS}-fmt-route`,
+    correction: { rewrite: false, format: { target: "code" } },
+  });
+  const body = (await native.json()) as { data?: TranscribeResult };
+  assertEqual(
+    body.data?.formatted?.text,
+    "git status | less",
+    "the native route must format too",
+  );
+});
+
+await test("format notes with a model: named points become a list by meaning; the rewrite is told where the text goes and the caller's context", async () => {
+  const chat = await fakeChat((system, user) =>
+    system.includes("meant to type")
+      ? "Two things for the launch:\n- We ship the app\n- We write the docs"
+      : echoTranscript(user),
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(
+      `${NS}-fmt-list`,
+      fixed(
+        "Two things for the launch: first we ship the app, second we write the docs.",
+      ),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-list`,
+      correction: {
+        rewrite: {
+          provider: "openai-compatible",
+          model: "fake-model",
+          mode: "always",
+        },
+        perSentence: false,
+        context: "Release planning notes.",
+        format: { target: "notes", app: "Apple Notes" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Two things for the launch:\n- We ship the app\n- We write the docs",
+      "enumerated speech must come back as a list",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("compose ")),
+      "the steps must record the meaning pass",
+    );
+    // Latin text with the meaning pass on: one model call does the
+    // spelling, the punctuation and the layout, so the rewrite is not run.
+    const composeRequest = chat.requests.find((r) =>
+      r.system.includes("meant to type"),
+    );
+    assert(
+      composeRequest?.system.includes("Apple Notes (notes)") === true,
+      "the meaning pass must name the destination",
+    );
+    assert(
+      composeRequest?.system.includes("Release planning notes.") === true,
+      "the meaning pass must carry the caller's context",
+    );
+    assert(
+      chat.requests.every((r) => r.system.includes("meant to type")),
+      "Latin text must not pay for a separate rewrite",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format notes with a model: a composed text that loses words is not kept", async () => {
+  const chat = await fakeChat((system, user) =>
+    system.includes("meant to type") ? "- Ship\n- Docs" : echoTranscript(user),
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(
+      `${NS}-fmt-list-drop`,
+      fixed("first we ship the app, second we write the docs."),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-list-drop`,
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "notes" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "First we ship the app, second we write the docs.",
+      "a list that lost words must be discarded",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("compose rejected (lost words)")),
+      "the steps must say why the composed text was not kept",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning: numbers, money, a time and a web address come back in written form", async () => {
+  const chat = await fakeChat((system, user) =>
+    system.includes("meant to type")
+      ? "Meet at 3:30 PM, the budget is 25% of ₹500, details on google.com"
+      : echoTranscript(user),
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(
+      `${NS}-fmt-itn`,
+      fixed(
+        "meet at three thirty pm, the budget is twenty five percent of five hundred rupees, details on google dot com",
+      ),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-itn`,
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "chat", app: "Slack" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Meet at 3:30 PM, the budget is 25% of ₹500, details on google.com",
+      "written forms must be kept: nothing said was lost",
+    );
+    const compose = chat.requests.find((r) =>
+      r.system.includes("meant to type"),
+    );
+    assert(
+      compose?.system.includes("Slack (chat)") === true,
+      "the meaning pass must be told the destination",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning: a dropped negation, a changed number or swapped names are not kept", async () => {
+  const cases = [
+    {
+      said: "we should not ship",
+      composed: "We should ship",
+      reason: "compose rejected (lost a negation)",
+    },
+    {
+      said: "take ten milligrams",
+      composed: "Take 100 milligrams",
+      reason: "compose rejected (changed a number)",
+    },
+    {
+      said: "send five thousand rupees to alice from bob",
+      composed: "Send ₹50000 to Bob from Alice",
+      reason: "compose rejected (",
+    },
+    {
+      said: "send it to alice from bob today",
+      composed: "Send it to Bob from Alice today",
+      reason: "compose rejected (reordered words)",
+    },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const chat = await fakeChat((system, user) =>
+      system.includes("meant to type") ? item.composed : echoTranscript(user),
+    );
+    try {
+      const local = new NeuroLink({
+        credentials: {
+          openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+        },
+      });
+      stub(`${NS}-fmt-meaning-${index}`, fixed(item.said));
+      const res = await local.transcribe({
+        audio: ONE_SECOND_WAV,
+        provider: `${NS}-fmt-meaning-${index}`,
+        correction: {
+          rewrite: { provider: "openai-compatible", model: "fake-model" },
+          format: { target: "chat" },
+        },
+      });
+      assert(
+        res.text !== item.composed,
+        `case ${index}: a composed text that changed the meaning was kept`,
+      );
+      assert(
+        res.steps.some((st) => st.startsWith(item.reason)),
+        `case ${index}: the steps do not give the expected rejection reason`,
+      );
+    } finally {
+      await chat.close();
+    }
+  }
+});
+
+await test("format by meaning: a composed text that adds a sentence nobody said is not kept", async () => {
+  const chat = await fakeChat((system, user) =>
+    system.includes("meant to type")
+      ? "Ship it on Friday. Let me know if you have any questions or concerns about the plan."
+      : echoTranscript(user),
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(`${NS}-fmt-add`, fixed("ship it on friday"));
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-add`,
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "email" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Ship it on friday",
+      "an invented sentence must be discarded",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("compose rejected (added words)")),
+      "the steps must say the composed text added words",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning: a mis-heard command is repaired in a terminal; swapping what was said for other content is not kept", async () => {
+  const chat = await fakeChat((system, user) => {
+    if (!system.includes("meant to type")) {
+      return echoTranscript(user);
+    }
+    return /cube/u.test(user)
+      ? "kubectl get pods -n production"
+      : "Send the invoice to Rahul today";
+  });
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    let n = 0;
+    const said = [
+      "cube controlled at pods dash and production",
+      "send the report to priya tomorrow",
+    ];
+    stub(`${NS}-fmt-repair`, () => ({ text: said[n++] ?? "" }));
+    const run = (target: "terminal" | "chat") =>
+      local.transcribe({
+        audio: ONE_SECOND_WAV,
+        provider: `${NS}-fmt-repair`,
+        correction: {
+          rewrite: { provider: "openai-compatible", model: "fake-model" },
+          format: { target },
+        },
+      });
+    assertEqual(
+      (await run("terminal")).text,
+      "kubectl get pods -n production",
+      "the repaired command must be kept",
+    );
+    const swapped = await run("chat");
+    assertEqual(
+      swapped.text,
+      "Send the report to priya tomorrow",
+      "different content must be discarded",
+    );
+    assert(
+      swapped.steps.some((st) =>
+        st.startsWith("compose rejected (lost words)"),
+      ),
+      "the steps must say the composed text lost words",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning: counted points become a numbered list without their counting words, in prose as in notes", async () => {
+  const chat = await fakeChat((system, user) => {
+    if (!system.includes("meant to type")) {
+      return echoTranscript(user);
+    }
+    return "Let's try out all the pointers now:\n1. It should be faster\n2. It should be accurate\n3. It should have 0 latency";
+  });
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    // A real dictation: the counting the recognizer wrote down.
+    stub(
+      `${NS}-fmt-count`,
+      fixed(
+        "Let's try out all the pointers now. First thing, it should be faster. 2nd thing, it should be accurate, and 3rd thing it should have 0 latency.",
+      ),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-count`,
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "prose" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Let's try out all the pointers now:\n1. It should be faster\n2. It should be accurate\n3. It should have 0 latency",
+      "the counting words must give way to the numbering",
+    );
+    const compose = chat.requests.find((r) =>
+      r.system.includes("meant to type"),
+    );
+    assert(
+      compose?.system.includes("remove the counting words") === true,
+      "the meaning pass must be told to drop counting words",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning across utterances: the document pass lays out a list spoken over several utterances", async () => {
+  const chat = await fakeChat((system, user) => {
+    if (!system.includes("meant to type")) {
+      return echoTranscript(user);
+    }
+    // Per utterance there is nothing to change; the whole dictation is a list.
+    return /milk/u.test(user) && /bread/u.test(user)
+      ? "For the trip I need:\n- Milk\n- Eggs\n- Bread"
+      : user;
+  });
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    const texts = ["For the trip I need milk", "eggs", "and bread"];
+    let n = 0;
+    stub(`${NS}-fmt-doc`, () => ({
+      text: texts[Math.min(n++, texts.length - 1)],
+    }));
+    const res = await local.transcribe({
+      audio: burstsWav([1.5, 1.5, 1.5]),
+      provider: `${NS}-fmt-doc`,
+      chunking: "utterances",
+      streaming: { concurrency: 1 },
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "notes" },
+      },
+    });
+    assertEqual(
+      res.segments?.length,
+      3,
+      "three bursts must give three utterances",
+    );
+    assertEqual(
+      res.text,
+      "For the trip I need:\n- Milk\n- Eggs\n- Bread",
+      "the whole dictation must come back laid out as a list",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("document ")),
+      "the steps must record the document pass",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format terminal with a model: a rewrite that changes the spoken symbols is not kept", async () => {
+  const chat = await fakeChat(() => "ls la grep foo");
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(`${NS}-fmt-sym`, fixed("ls dash la pipe grep foo"));
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-sym`,
+      correction: {
+        rewrite: {
+          provider: "openai-compatible",
+          model: "fake-model",
+          mode: "always",
+        },
+        // The ordinary rewrite and its symbol guard, without the meaning pass.
+        format: { target: "terminal", smart: false },
+      },
+    });
+    assertEqual(
+      res.text,
+      "ls -la | grep foo",
+      "the symbols must survive the rewrite",
+    );
+    assert(
+      res.steps.some((st) => st.startsWith("rewrite changed spoken symbols")),
+      "the steps must record the discarded rewrite",
+    );
+    assert(
+      chat.requests[0]?.system.includes("Do not add or change punctuation") ===
+        true,
+      "a terminal rewrite must not add punctuation by default",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format by meaning: a list absorbs its scaffolding (counts, intros, ordinals, the last item's and/aur), and real loss is still refused", async () => {
+  // [target, what the engine wrote, what the composer answers, kept?]
+  const rows: Array<{
+    name: string;
+    target: "chat" | "notes";
+    said: string;
+    composed: string;
+    kept: boolean;
+    transliterate?: "native";
+  }> = [
+    {
+      name: "a count ('three things') and the last item's 'and'",
+      target: "chat",
+      said: "hey can you pick up three things on the way milk eggs and bread",
+      composed:
+        "Hey, can you pick up these on the way:\n- Milk\n- Eggs\n- Bread",
+      kept: true,
+    },
+    {
+      name: "Hinglish: 'teen cheezein' and 'aur'",
+      target: "notes",
+      said: "bhai market se teen cheezein le aana doodh anday aur bread",
+      composed: "Bhai, market se le aana:\n- Doodh\n- Anday\n- Bread",
+      kept: true,
+    },
+    {
+      name: "an intro ('the steps are') becoming numbered steps",
+      target: "notes",
+      said: "the steps are clone the repo install the dependencies and run the build",
+      composed:
+        "Steps:\n1. Clone the repo\n2. Install the dependencies\n3. Run the build",
+      kept: true,
+    },
+    {
+      name: "Hindi ordinals (pahla, doosra) becoming the numbering",
+      target: "notes",
+      said: "पहला रिपोर्ट भेजना दूसरा मीटिंग बुक करना",
+      composed: "1. रिपोर्ट भेजना\n2. मीटिंग बुक करना",
+      kept: true,
+      transliterate: "native",
+    },
+    {
+      name: "a content word dropped from the list",
+      target: "chat",
+      said: "hey can you pick up three things on the way milk eggs and bread",
+      composed: "Hey, can you pick up these on the way:\n- Milk\n- Bread",
+      kept: false,
+    },
+    {
+      name: "a negation dropped",
+      target: "notes",
+      said: "things to do do not restart the server and check the logs",
+      composed: "Things to do:\n- Restart the server\n- Check the logs",
+      kept: false,
+    },
+    {
+      name: "a count dropped from text that is not a list",
+      target: "chat",
+      said: "i need three things from you today",
+      composed: "I need from you today",
+      kept: false,
+    },
+  ];
+  for (const [k, row] of rows.entries()) {
+    const chat = await fakeChat((system, user) =>
+      system.includes("meant to type") ? row.composed : echoTranscript(user),
+    );
+    try {
+      const local = new NeuroLink({
+        credentials: {
+          openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+        },
+      });
+      stub(
+        `${NS}-fmt-scaffold-${k}`,
+        fixed(row.said, { language: row.transliterate ? "hi" : "en" }),
+      );
+      const res = await local.transcribe({
+        audio: ONE_SECOND_WAV,
+        provider: `${NS}-fmt-scaffold-${k}`,
+        correction: {
+          rewrite: { provider: "openai-compatible", model: "fake-model" },
+          ...(row.transliterate ? { transliterate: row.transliterate } : {}),
+          format: {
+            target: row.target,
+            app: row.target === "chat" ? "Slack" : "Notes",
+          },
+        },
+      });
+      const composedKept = res.steps.some((st) => /^compose \d+ ms$/u.test(st));
+      // Refused for any reason: a dropped negation now names itself.
+      const refused = res.steps.some((st) =>
+        st.startsWith("compose rejected ("),
+      );
+      assert(
+        row.kept ? composedKept && !refused : refused && !composedKept,
+        `row ${k} (${row.name}) must be ${row.kept ? "kept" : "refused"}`,
+      );
+      if (row.kept) {
+        const marker = row.target === "chat" ? "• " : "- ";
+        assertEqual(
+          res.text,
+          row.composed.replace(/^- /gmu, marker),
+          `row ${k} (${row.name}) must come back as the composed list`,
+        );
+      }
+    } finally {
+      await chat.close();
+    }
+  }
+});
+
+await test("format by meaning: a refused composition falls back to the ordinary rewrite, never the raw engine text", async () => {
+  const chat = await fakeChat((system) =>
+    system.includes("meant to type")
+      ? // Loses "eggs": refused.
+        "Hey, can you pick up these on the way:\n- Milk\n- Bread"
+      : "Hey, can you pick up three things on the way: milk, eggs and bread",
+  );
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    stub(
+      `${NS}-fmt-fallback`,
+      fixed("hey can you pick up three things on the way milk eggs and bread"),
+    );
+    const res = await local.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-fmt-fallback`,
+      correction: {
+        rewrite: {
+          provider: "openai-compatible",
+          model: "fake-model",
+          mode: "always",
+        },
+        format: { target: "chat", app: "Slack" },
+      },
+    });
+    assertEqual(
+      res.text,
+      "Hey, can you pick up three things on the way: milk, eggs and bread",
+      "the punctuated rewrite must be typed, not the engine's raw words",
+    );
+    assert(
+      res.steps.includes("compose rejected (lost words) · rewriting instead"),
+      "the steps must say the composition was refused and rewritten instead",
+    );
+    assert(
+      res.steps.some((st) => /^rewrite \d+ ms$/u.test(st)),
+      "the steps must record the fallback rewrite",
+    );
+    assertEqual(
+      chat.requests.filter((r) => !r.system.includes("meant to type")).length,
+      1,
+      "the fallback must make exactly one rewrite call",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+await test("format live: the document event carries the whole dictation as one list and the text it replaces", async () => {
+  const chat = await fakeChat((system, user) => {
+    if (!system.includes("meant to type")) {
+      return echoTranscript(user);
+    }
+    return /milk/u.test(user) && /bread/u.test(user)
+      ? "For the trip I need:\n- Milk\n- Eggs\n- Bread"
+      : user;
+  });
+  try {
+    const local = new NeuroLink({
+      credentials: {
+        openaiCompatible: { baseURL: chat.baseURL, apiKey: "test-key" },
+      },
+    });
+    // One utterance per burst; the engine tells them apart by length (a
+    // pass over part of an utterance may answer anything: only finals count).
+    stub(`${NS}-fmt-doc-live`, (call) => {
+      const seconds = (call.audio.length - 44) / 32000;
+      return {
+        text:
+          seconds < 2
+            ? "For the trip I need milk"
+            : seconds < 4
+              ? "eggs"
+              : "and bread",
+      };
+    });
+    const pcm = burstsWav([0.6, 2.6, 4.6]).subarray(44);
+    async function* frames(): AsyncGenerator<Buffer> {
+      for (let at = 0; at < pcm.length; at += 3200) {
+        yield pcm.subarray(at, at + 3200);
+        await new Promise<void>((r) => setImmediate(r));
+      }
+    }
+    const events: TranscribeStreamEvent[] = [];
+    for await (const event of local.transcribeStream({
+      audio: frames(),
+      provider: `${NS}-fmt-doc-live`,
+      correction: {
+        rewrite: { provider: "openai-compatible", model: "fake-model" },
+        format: { target: "notes", app: "Notes" },
+      },
+    })) {
+      events.push(event);
+    }
+    const corrected = events
+      .filter((e) => e.type === "corrected")
+      .sort((a, b) =>
+        a.type === "corrected" && b.type === "corrected"
+          ? a.utterance - b.utterance
+          : 0,
+      );
+    assertEqual(
+      corrected.length,
+      3,
+      "three bursts must give three corrected utterances",
+    );
+    const documents = events.filter((e) => e.type === "document");
+    assertEqual(documents.length, 1, "exactly one document event must be sent");
+    const doc = documents[0];
+    assert(doc?.type === "document", "the document event is missing");
+    assert(
+      events.indexOf(doc) > events.indexOf(corrected[corrected.length - 1]),
+      "the document event must come after the last corrected utterance",
+    );
+    const inserted = corrected
+      .map((e) =>
+        e.type === "corrected" ? (e.formatted?.insert ?? e.text) : "",
+      )
+      .join("");
+    assertEqual(
+      doc.typed,
+      inserted,
+      "typed must be exactly what the utterances inserted",
+    );
+    assert(doc.changed, "a list spread over utterances must be laid out");
+    assertEqual(
+      doc.text,
+      "For the trip I need:\n- Milk\n- Eggs\n- Bread",
+      "the document must be the whole dictation as one list",
+    );
+    assertEqual(
+      doc.utterances.length,
+      3,
+      "the document must cover every utterance",
+    );
+  } finally {
+    await chat.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Meeting clean-up (`cleanup=meeting`): one batched pass after a recording
+// ---------------------------------------------------------------------------
+
+/** Fixes "Aaron" and "sentricks" on every numbered line; rewrites a line that says "rephrase". */
+function meetingAnswer(user: string): string {
+  return user
+    .split("\n")
+    .filter((line) => /^\d+\.\s/.test(line))
+    .map((line) =>
+      line.includes("rephrase")
+        ? line.replace(
+            /^(\d+\.)\s.*$/,
+            "$1 A completely different sentence about nothing.",
+          )
+        : /^\d+\. Okay$/.test(line)
+          ? `${line} Arun`
+          : line
+              .replace(/\bAaron\b/g, "Arun")
+              .replace(/\bsentricks\b/g, "Zentrix")
+              .replace(/\bshare the\b/g, "shares The"),
+    )
+    .join("\n");
+}
+
+async function withMeetingWriter(
+  run: (chat: Awaited<ReturnType<typeof fakeChat>>) => Promise<void>,
+): Promise<void> {
+  const chat = await fakeChat((_system, user) => meetingAnswer(user));
+  const keys = [
+    "NEUROLINK_STT_REWRITE_PROVIDER",
+    "NEUROLINK_STT_REWRITE_MODEL",
+    "OPENAI_COMPATIBLE_BASE_URL",
+    "OPENAI_COMPATIBLE_API_KEY",
+  ] as const;
+  const previous = keys.map((k) => process.env[k]);
+  process.env.NEUROLINK_STT_REWRITE_PROVIDER = "openai-compatible";
+  process.env.NEUROLINK_STT_REWRITE_MODEL = "fake-model";
+  process.env.OPENAI_COMPATIBLE_BASE_URL = chat.baseURL;
+  process.env.OPENAI_COMPATIBLE_API_KEY = "test-key";
+  try {
+    await run(chat);
+  } finally {
+    keys.forEach((k, i) => {
+      if (previous[i] === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = previous[i];
+      }
+    });
+    await chat.close();
+  }
+}
+
+stub(`${NS}-meeting`, () => ({
+  text: "Aaron will share the sentricks board. Please rephrase this line for me. Okay.",
+  language: "en",
+  duration: 3,
+  segments: [
+    {
+      text: "Aaron will share the sentricks board",
+      start: 0,
+      end: 1,
+      isFinal: true,
+    },
+    {
+      text: "Please rephrase this line for me",
+      start: 1,
+      end: 2,
+      isFinal: true,
+    },
+    { text: "Okay", start: 2, end: 3, isFinal: true },
+  ],
+}));
+
+await test("cleanup=meeting on an upload: names from the call fix misheard words, a rephrased line is refused, rewrite=0 still gets the pass", async () => {
+  await withMeetingWriter(async (chat) => {
+    const res = await postForm({
+      file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+      provider: `${NS}-meeting`,
+      response_format: "verbose_json",
+      correct: "1",
+      rewrite: "0",
+      cleanup: "meeting",
+      user_name: "Arun",
+      names: JSON.stringify(["Ravi", "", "x", 42, "Ravi"]),
+      call_title: "Zentrix sync",
+      call_app: "Slack",
+      dictionary: JSON.stringify([{ term: "Zentrix", heardAs: ["Sentrix"] }]),
+    });
+    assertEqual(res.status, 200, "a meeting upload must answer 200");
+    const body = (await res.json()) as {
+      segments?: Array<{ text: string }>;
+      text?: string;
+    };
+    const lines = (body.segments ?? []).map((seg) => seg.text);
+    assertEqual(
+      lines[0],
+      "Arun will share the Zentrix board",
+      "a misheard name and term must be fixed, and a re-inflected or re-cased word put back as heard",
+    );
+    assertEqual(
+      lines[1],
+      "Please rephrase this line for me",
+      "a rewritten line must be refused and kept as heard",
+    );
+    assertEqual(
+      lines[2],
+      "Okay",
+      "a line the model only added a name to must stay as heard",
+    );
+    assertEqual(chat.requests.length, 1, "the lines must go out in one batch");
+    const system = chat.requests[0]?.system ?? "";
+    assert(
+      system.includes("meeting transcript"),
+      "the meeting rule must be in the prompt",
+    );
+    assert(
+      system.includes("Ravi") && system.includes("Arun"),
+      "the call's people must reach the prompt as terms",
+    );
+    assert(
+      system.includes("Zentrix sync"),
+      "the call title must reach the prompt",
+    );
+  });
+});
+
+await test("cleanup=meeting whose writer fails still returns the dictionary-corrected transcript", async () => {
+  const keys = [
+    "NEUROLINK_STT_REWRITE_PROVIDER",
+    "NEUROLINK_STT_REWRITE_MODEL",
+    "OPENAI_COMPATIBLE_BASE_URL",
+    "OPENAI_COMPATIBLE_API_KEY",
+  ] as const;
+  const previous = keys.map((k) => process.env[k]);
+  process.env.NEUROLINK_STT_REWRITE_PROVIDER = "openai-compatible";
+  process.env.NEUROLINK_STT_REWRITE_MODEL = "fake-model";
+  // Nothing listens here: every rewrite batch fails.
+  process.env.OPENAI_COMPATIBLE_BASE_URL = "http://127.0.0.1:9/v1";
+  process.env.OPENAI_COMPATIBLE_API_KEY = "test-key";
+  try {
+    const res = await postForm({
+      file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+      provider: `${NS}-meeting`,
+      response_format: "verbose_json",
+      correct: "1",
+      rewrite: "0",
+      cleanup: "meeting",
+      dictionary: JSON.stringify([{ term: "Zentrix", heardAs: ["sentricks"] }]),
+    });
+    assertEqual(res.status, 200, "a failed clean-up must not fail the upload");
+    const body = (await res.json()) as {
+      segments?: Array<{ text: string; start: number; end: number }>;
+    };
+    assertEqual(
+      body.segments?.[0]?.text,
+      "Aaron will share the Zentrix board",
+      "the dictionary must still apply when the clean-up fails",
+    );
+    assertEqual(
+      body.segments?.map((seg) => `${seg.start}-${seg.end}`).join(","),
+      "0-1,1-2,2-3",
+      "segment times must be unchanged",
+    );
+  } finally {
+    keys.forEach((k, i) => {
+      if (previous[i] === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = previous[i];
+      }
+    });
+  }
+});
+
+await test("without cleanup=meeting an upload with rewrite=0 makes no rewrite request, and an unknown cleanup value is ignored", async () => {
+  await withMeetingWriter(async (chat) => {
+    for (const cleanup of [undefined, "bogus"]) {
+      const res = await postForm({
+        file: new Blob([new Uint8Array(ONE_SECOND_WAV)], { type: "audio/wav" }),
+        provider: `${NS}-meeting`,
+        response_format: "verbose_json",
+        correct: "1",
+        rewrite: "0",
+        user_name: "Arun",
+        ...(cleanup ? { cleanup } : {}),
+      });
+      assertEqual(res.status, 200, "the request must answer 200");
+      const body = (await res.json()) as { segments?: Array<{ text: string }> };
+      assertEqual(
+        body.segments?.[0]?.text,
+        "Aaron will share the sentricks board",
+        "nothing may rewrite the text",
+      );
+    }
+    assertEqual(chat.requests.length, 0, "no rewrite request may be made");
+  });
+});
+
+await test("cleanup=meeting with chunking=utterances: live per-utterance rewrite stays off and one batched pass runs after", async () => {
+  let n = 0;
+  stub(`${NS}-meeting-utt`, () => {
+    n += 1;
+    return {
+      text: n === 1 ? "Aaron joined late" : "the sentricks board is ready",
+      language: "en",
+    };
+  });
+  await withMeetingWriter(async (chat) => {
+    const res = await nl.transcribe({
+      audio: burstsWav([1.2, 1.2]),
+      provider: `${NS}-meeting-utt`,
+      chunking: "utterances",
+      dictionary: [{ term: "Zentrix" }, { term: "Arun" }],
+      correction: { enabled: true, rewrite: "auto", cleanup: "meeting" },
+    });
+    const lines = (res.segments ?? []).map((seg) => seg.text);
+    assertEqual(lines.length, 2, "both utterances must be read");
+    assertEqual(lines[0], "Arun joined late", "the name must be fixed");
+    assertEqual(
+      lines[1],
+      "the Zentrix board is ready",
+      "the term must be fixed",
+    );
+    assertEqual(
+      chat.requests.length,
+      1,
+      "only the batched pass may call the writer (no per-utterance rewrite)",
+    );
+    assert(
+      (res.steps ?? []).some((s) => s.startsWith("meeting cleanup 2/2")),
+      "the steps must record the meeting pass",
+    );
+  });
+});
 
 await runSuite();

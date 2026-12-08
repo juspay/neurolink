@@ -14,6 +14,7 @@ import type {
 } from "../../types/index.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
+import { checkDashboardToolExecution } from "../dashboard/mcpPolicy.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import {
   createErrorResponse,
@@ -47,6 +48,25 @@ export function refuseUnauthenticatedExecution(
     ctx.requestId,
     403,
   );
+}
+
+/**
+ * The 403 for running a tool directly as a dashboard person who is not an
+ * operator, or `undefined` when the caller may (see `checkDashboardToolExecution`).
+ */
+export function refuseToolExecutionForNonOperator(
+  ctx: ServerContext,
+): ErrorResponse | undefined {
+  const decision = checkDashboardToolExecution(ctx);
+  return decision.allowed
+    ? undefined
+    : createErrorResponse(
+        "DASHBOARD_FORBIDDEN",
+        decision.message,
+        undefined,
+        ctx.requestId,
+        403,
+      );
 }
 
 /**
@@ -162,7 +182,9 @@ export function createToolRoutes(
         ): Promise<
           ToolExecuteResponse | ReturnType<typeof createErrorResponse>
         > => {
-          const refused = refuseUnauthenticatedExecution(ctx, options);
+          const refused =
+            refuseUnauthenticatedExecution(ctx, options) ??
+            refuseToolExecutionForNonOperator(ctx);
           if (refused) {
             return refused;
           }
@@ -261,7 +283,9 @@ export function createToolRoutes(
         ): Promise<
           ToolExecuteResponse | ReturnType<typeof createErrorResponse>
         > => {
-          const refused = refuseUnauthenticatedExecution(ctx, options);
+          const refused =
+            refuseUnauthenticatedExecution(ctx, options) ??
+            refuseToolExecutionForNonOperator(ctx);
           if (refused) {
             return refused;
           }

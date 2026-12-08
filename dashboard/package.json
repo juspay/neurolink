@@ -1,0 +1,48 @@
+{
+  "name": "@juspay/neurolink-dashboard",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "NeuroLink Dashboard — the browser UI of the NeuroLink server (SvelteKit static SPA, served by `neurolink serve --dashboard`)",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "node scripts/copy-whistle.mjs && pnpm run gates && vite build",
+    "preview": "vite preview",
+    "prepare": "svelte-kit sync || true",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && pnpm run gates",
+    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "lint": "prettier --check src && eslint src",
+    "format": "prettier --write src",
+    "check:css": "node scripts/check-css-tokens.mjs",
+    "mock": "PORT=8799 node dev/mock-api.mjs",
+    "dev:mock": "NEUROLINK_URL=http://127.0.0.1:8799 vite dev --port 5180",
+    "check:conventions": "node scripts/check-conventions.mjs",
+    "gates": "node scripts/check-css-tokens.mjs && node scripts/check-conventions.mjs",
+    "copy:whistle": "node scripts/copy-whistle.mjs"
+  },
+  "dependencies": {
+    "@juspay/svelte-ui-components": "^4.57.2",
+    "marked": "^18.0.0",
+    "type-decoder": "^2.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^2.70.3",
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-svelte": "^3.13.0",
+    "globals": "^16.5.0",
+    "prettier": "^3.8.1",
+    "prettier-plugin-svelte": "^3.4.0",
+    "svelte": "^5.55.7",
+    "svelte-check": "^4.4.5",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vite": "^8.3.5"
+  },
+  "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32"
+}

@@ -45,6 +45,14 @@ Audio container of a buffer input; inferred from a path or URL.
 
 Context prompt for engines that bias on one (Whisper, Qwen3-ASR …). Dictionary terms are appended.
 
+### telemetryAttributes?
+
+> `optional` **telemetryAttributes?**: `Record`\<`string`, `string` \| `number` \| `boolean`\>
+
+Extra attributes for this call's OpenTelemetry span (the server sets
+`enduser.id` / `enduser.email` here). Never put audio, transcript or
+dictionary content in them.
+
 ### dictionary?
 
 > `optional` **dictionary?**: [`STTDictionaryEntry`](STTDictionaryEntry.md)[]
@@ -81,7 +89,9 @@ language and engine. Needs WAV, or ffmpeg for other containers.
 
 > `optional` **timeoutMs?**: `number`
 
-Whole-call timeout.
+Timeout for each engine request (and for fetching a URL). Time a request
+spends queued behind others on an endpoint with `maxConcurrent` is not
+counted: the clock starts when the engine receives it.
 
 ### credentials?
 

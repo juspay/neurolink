@@ -60,9 +60,12 @@ export function unauthenticatedBindRefusal(options: {
   host: string;
   apiKeyCount: number;
   allowUnauthenticated: boolean;
+  /** Another authentication guards every route (the dashboard's Google sign-in). */
+  hasOtherAuthentication?: boolean;
 }): string | undefined {
   if (
     options.apiKeyCount > 0 ||
+    options.hasOtherAuthentication === true ||
     options.allowUnauthenticated ||
     isLoopbackHost(options.host)
   ) {

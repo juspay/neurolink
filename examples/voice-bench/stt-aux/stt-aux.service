@@ -5,8 +5,12 @@ After=network.target qwen3-asr.service
 [Service]
 WorkingDirectory=%h/stt-aux
 Environment=PORT=8010
-# Reachable from the NeuroLink server on the private network; keep the port off the internet.
-Environment=HOST=0.0.0.0
+# Bind to the private address the NeuroLink server reaches this host on (replace the
+# example below); never a public interface. Until the address is up at boot the bind
+# fails and Restart= tries again.
+Environment=HOST=10.0.0.10
+# Two copies of Indic-Transcribe flex, so a long file does not hold live captions behind it.
+Environment=INDIC_TRANSCRIBE_REPLICAS=2
 Environment=MMS_DEVICE=cuda
 ExecStart=%h/stt-aux/.venv/bin/python server.py
 Restart=on-failure

@@ -8,8 +8,6 @@
 
 > **ServerAdapterEvents** = `object`
 
-Server adapter events
-
 ## Properties
 
 ### initialized
@@ -89,6 +87,16 @@ Request received
 #### timestamp
 
 > **timestamp**: `Date`
+
+#### userId?
+
+> `optional` **userId?**: `string`
+
+The authenticated caller, when the middleware named one (a person, or "api-key").
+
+#### userEmail?
+
+> `optional` **userEmail?**: `string`
 
 ---
 

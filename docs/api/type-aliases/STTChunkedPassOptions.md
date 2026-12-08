@@ -46,6 +46,14 @@ The last confidently detected language of this stream, for engines that take a p
 
 ---
 
+### languageHistory?
+
+> `optional` **languageHistory?**: `string`
+
+The stream's settled language of late (`streaming.languageHistory`), for the primary.
+
+---
+
 ### languageHint?
 
 > `optional` **languageHint?**: `string`

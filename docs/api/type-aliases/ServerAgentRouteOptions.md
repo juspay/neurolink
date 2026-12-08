@@ -99,3 +99,16 @@ Leave it unset for no authentication or one shared API key, such as
 person, so requests choose `userId` and `sessionId` in the body. Middleware
 for a shared key should set `shared: true` on the `AuthenticatedUser` it
 returns, which keeps the warning quiet (the CLI's key middleware does).
+
+---
+
+### resolveCall?
+
+> `optional` **resolveCall?**: [`ServerAgentCallResolver`](ServerAgentCallResolver.md)
+
+Called before every `execute` / `stream` call with the provider and model
+the body named; what it returns replaces them and adds per-call
+`credentials` the body can never carry. The dashboard uses it to run a
+signed-in person's call on their own key or saved endpoint, and to refuse
+a house-key call once the daily budget is spent. Omitted, the body's
+provider and model go to the SDK unchanged.

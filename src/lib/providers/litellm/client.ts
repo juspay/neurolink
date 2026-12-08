@@ -7,6 +7,7 @@ import type { AIProviderName } from "../../constants/enums.js";
 import {
   registerRuntimeContextWindow,
   registerRuntimeOutputCeiling,
+  runtimeLimitScopeFor,
 } from "../../constants/contextWindows.js";
 import { createProxyFetch } from "../../proxy/proxyFetch.js";
 import type {
@@ -185,6 +186,31 @@ export function ensureLiteLLMModelLimits(
   }
   const discovery = fetchLiteLLMModelLimits(key, apiKey)
     .then((limits) => {
+      // A LiteLLM a caller pointed at with its own credentials reports limits
+      // for its own calls only; it never joins the process-wide merge below.
+      const scope = runtimeLimitScopeFor(key);
+      if (scope) {
+        for (const [model, modelLimits] of limits) {
+          if (modelLimits.maxInputTokens !== undefined) {
+            registerRuntimeContextWindow(
+              "litellm",
+              model,
+              modelLimits.maxInputTokens,
+              scope,
+            );
+          }
+          if (modelLimits.maxOutputTokens !== undefined) {
+            registerRuntimeOutputCeiling(
+              "litellm",
+              model,
+              modelLimits.maxOutputTokens,
+              scope,
+            );
+          }
+        }
+        modelInfoLastSuccess.set(key, Date.now());
+        return;
+      }
       modelInfoLimitsByURL.set(key, limits);
       // Min-merge across every base URL discovered so far (see
       // modelInfoLimitsByURL) before registering.

@@ -240,6 +240,8 @@ export class TranscriptionSession {
       this.backlogSize === 0 ||
       event.type === "interim" ||
       event.type === "correcting" ||
+      // A whole-dictation rewrite belongs to no one utterance.
+      event.type === "document" ||
       event.utterance === undefined
     ) {
       return;

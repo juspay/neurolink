@@ -17,12 +17,16 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  DashboardSttEventClient,
+  DashboardSttEventOwner,
+  DashboardSttEventRecord,
   ServerSTTEvalBatchRequest,
   ServerSTTEvalAlignment,
   ServerSTTEvalBatchResponse,
   ServerSTTEvalCallRecord,
   ServerSTTEvalCallSummary,
   ServerSTTEvalComparison,
+  ServerSTTEvalOperatorCall,
   ServerSTTEvalOptions,
   ServerSTTEvalReport,
   ServerSTTEvalSegment,
@@ -59,6 +63,11 @@ export class STTEvalStore {
   /** Per call: the tail of its accept queue, so batches apply and append in arrival order. */
   private readonly _queues = new Map<string, Promise<unknown>>();
   private _ready: Promise<void> | undefined;
+  /** Per call: its trailing-words-lost count and the segment state it was computed from. */
+  private readonly _tails = new Map<
+    string,
+    { version: string; value: number | null }
+  >();
   private readonly _langfuse: STTEvalLangfuseExporter | undefined;
 
   constructor(options: ServerSTTEvalOptions = {}) {
@@ -117,7 +126,8 @@ export class STTEvalStore {
       }
       if (this._langfuse) {
         // Background: Langfuse never delays or fails the sender's batch.
-        void this._langfuse.export(batch, this._reportOf(call, false));
+        // With the segments: the trace carries both transcripts.
+        void this._langfuse.export(batch, this._reportOf(call, true));
       }
       this._evict();
       return {
@@ -130,13 +140,108 @@ export class STTEvalStore {
     });
   }
 
+  /** Whether `callId` was collected (held, or on disk). */
+  async hasCall(callId: string): Promise<boolean> {
+    await this._load();
+    return (await this._callFor(callId)) !== undefined;
+  }
+
+  /** Send app events to the Langfuse project, on their call's trace when it was collected. No-op without Langfuse. */
+  async exportAppEvents(
+    client: DashboardSttEventClient,
+    owner: DashboardSttEventOwner,
+    events: readonly DashboardSttEventRecord[],
+  ): Promise<void> {
+    if (!this._langfuse || events.length === 0) {
+      return;
+    }
+    const known = new Set<string>();
+    for (const event of events) {
+      if (
+        event.call_id &&
+        !known.has(event.call_id) &&
+        (await this.hasCall(event.call_id))
+      ) {
+        known.add(event.call_id);
+      }
+    }
+    await this._langfuse.exportAppEvents(client, owner, events, (id) =>
+      known.has(id),
+    );
+  }
+
   /** Calls visible to `owner`: theirs and the unowned ones (see `_visibleTo`). */
   async list(owner?: string): Promise<ServerSTTEvalCallSummary[]> {
     await this._load();
     return [...this._calls.values()]
       .filter((call) => this._visibleTo(call, owner))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort(newestFirst)
       .map(summarize);
+  }
+
+  /**
+   * The full comparison of the most recent calls visible to `owner`, newest
+   * first: what a comparison screen needs in one request instead of one per
+   * call. At most `limit` calls.
+   */
+  async reports(
+    owner: string | undefined,
+    limit: number,
+    includeSegments: boolean,
+  ): Promise<ServerSTTEvalReport[]> {
+    await this._load();
+    return [...this._calls.values()]
+      .filter((call) => this._visibleTo(call, owner))
+      .sort(newestFirst)
+      .slice(0, Math.max(0, limit))
+      .map((call) => this._reportOf(call, includeSegments));
+  }
+
+  /**
+   * Every call, whoever owns it, newest first, compared without segment text:
+   * what the operator's analytics read. Never exposed to an app.
+   */
+  async operatorCalls(): Promise<ServerSTTEvalOperatorCall[]> {
+    await this._load();
+    return [...this._calls.values()].sort(newestFirst).map((call) => {
+      let audioSeconds = 0;
+      for (const segment of call.segments.values()) {
+        if (
+          segment.source === "primary" &&
+          typeof segment.start_time === "number" &&
+          typeof segment.end_time === "number" &&
+          segment.end_time > segment.start_time
+        ) {
+          audioSeconds += segment.end_time - segment.start_time;
+        }
+      }
+      return {
+        ...this._reportOf(call, false),
+        ...(call.owner !== undefined ? { owner: call.owner } : {}),
+        audioSeconds: round(audioSeconds),
+        trailingWordsLost: this._trailingWordsLost(call),
+      };
+    });
+  }
+
+  /** {@link trailingWordsLost} for a call, remembered until its segments change. */
+  private _trailingWordsLost(call: ServerSTTEvalCallRecord): number | null {
+    const version = `${call.segments.size}:${call.updatedAt}:${call.bytes}`;
+    const cached = this._tails.get(call.callId);
+    if (cached?.version === version) {
+      return cached.value;
+    }
+    const ordered = [...call.segments.values()].sort(
+      (a, b) => timeOf(a) - timeOf(b),
+    );
+    const side = (source: "primary" | "shadow"): string =>
+      ordered
+        .filter((segment) => segment.source === source)
+        .map((segment) => segment.text)
+        .join(" ");
+    const value = trailingWordsLost(side("primary"), side("shadow"));
+    this._tails.set(call.callId, { version, value });
+    return value;
   }
 
   async report(
@@ -261,6 +366,7 @@ export class STTEvalStore {
     call.updatedAt = Date.now();
     // Re-insert so Map order tracks recency for eviction.
     this._calls.delete(call.callId);
+    this._tails.delete(call.callId);
     this._calls.set(call.callId, call);
     return { inserted, updated, ignored };
   }
@@ -307,6 +413,7 @@ export class STTEvalStore {
       }
       const call = this._calls.get(oldest);
       this._calls.delete(oldest);
+      this._tails.delete(oldest);
       if (call) {
         this._totalBytes = Math.max(0, this._totalBytes - call.bytes);
       }
@@ -421,6 +528,58 @@ function countBySource(call: ServerSTTEvalCallRecord): {
     }
   }
   return { primary, shadow };
+}
+
+/** Lower-case words without punctuation; combining marks stay with their letters. */
+function alignWords(text: string): string[] {
+  return text
+    .split(/\s+/u)
+    .map((word) => word.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, ""))
+    .filter(Boolean);
+}
+
+/** Words of each side's end that the alignment looks at: enough to span any lost tail. */
+const TAIL_ALIGN_WORDS = 400;
+
+/**
+ * How many words at the end of `reference` the `other` text lacks: align the
+ * two (word LCS, over the last {@link TAIL_ALIGN_WORDS} words of each) and
+ * count the reference words after the alignment's last common word. A
+ * mis-heard last word counts as lost too, as it does for a reader.
+ */
+function trailingWordsLost(reference: string, other: string): number | null {
+  const b = alignWords(reference).slice(-TAIL_ALIGN_WORDS);
+  const a = alignWords(other).slice(-TAIL_ALIGN_WORDS);
+  if (a.length === 0 || b.length === 0) {
+    return null;
+  }
+  const n = a.length;
+  const m = b.length;
+  const width = m + 1;
+  const dp = new Uint16Array((n + 1) * width);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * width + j] =
+        a[i] === b[j]
+          ? dp[(i + 1) * width + j + 1] + 1
+          : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
+    }
+  }
+  let i = 0;
+  let j = 0;
+  let lastMatched = -1;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      lastMatched = j;
+      i++;
+      j++;
+    } else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return m - 1 - lastMatched;
 }
 
 function timeOf(segment: ServerSTTEvalSegment): number {
@@ -563,4 +722,23 @@ function wordsOf(text: string): string[] {
 
 function round(value: number): number {
   return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Most recently updated first; calls updated in the same millisecond by the
+ * latest segment they received, so the order is stable.
+ */
+function newestFirst(
+  a: ServerSTTEvalCallRecord,
+  b: ServerSTTEvalCallRecord,
+): number {
+  return b.updatedAt - a.updatedAt || latestReceived(b) - latestReceived(a);
+}
+
+function latestReceived(call: ServerSTTEvalCallRecord): number {
+  let latest = 0;
+  for (const segment of call.segments.values()) {
+    latest = Math.max(latest, segment.received_at);
+  }
+  return latest;
 }

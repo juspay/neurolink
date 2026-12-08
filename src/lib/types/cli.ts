@@ -1362,6 +1362,10 @@ export type ServeCommandArgs = {
   quiet?: boolean;
   debug?: boolean;
   format?: "text" | "json";
+  /** `--dashboard`: serve the dashboard SPA and its API (also `NEUROLINK_DASHBOARD=1`). */
+  dashboard?: boolean;
+  /** `--dashboard-dir`: the built SPA to serve (default `dist/dashboard` in the package). */
+  dashboardDir?: string;
 };
 
 /** Server configuration file format */
@@ -1384,6 +1388,10 @@ export type ServerConfigFile = {
     maxRequests?: number;
     message?: string;
     skipPaths?: string[];
+    /** Read the client from `X-Forwarded-For` behind a reverse proxy. */
+    trustProxy?: boolean;
+    /** Proxies whose hops are skipped from the right of `X-Forwarded-For`. */
+    trustedProxies?: string[];
   };
   bodyParser?: {
     enabled?: boolean;
@@ -1751,6 +1759,19 @@ export type ServerInstance = {
   listRoutes?: () => import("./server.js").RouteDefinition[];
   /** The listening Node http.Server, when the adapter has one to attach WebSocket upgrades to. */
   getNativeServer?: () => unknown;
+  /** Serve a directory of files with a single-page-app fallback; Hono only, others throw. */
+  registerStaticDirectory?: (
+    options: import("./server.js").ServerStaticDirectoryOptions,
+  ) => void;
+  /** Forward a path prefix to another HTTP service on this host; Hono only, others throw. */
+  registerReverseProxy?: (
+    options: import("./server.js").ServerReverseProxyOptions,
+  ) => void;
+  /** The adapter's request lifecycle events (the adapters are event emitters). */
+  on?: <K extends "request" | "response" | "error">(
+    event: K,
+    listener: (payload: import("./server.js").ServerAdapterEvents[K]) => void,
+  ) => unknown;
 };
 
 /** Persisted state for a running `neurolink serve` process. */

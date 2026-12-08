@@ -1340,6 +1340,11 @@ jobs:
             test:tools-manager-truncation@3
             test:tooling-scripts@100
             test:tooling-shell-safety@25
+            test:dashboard@55
+            test:transcribe@45
+            test:stt-engine-gate@6
+            test:stt-preferences@4
+            test:transcribe:stream@2
           "
           # Normalise every entry to name@weight (missing or non-numeric
           # weights become 30), then sort by weight descending. Greedy

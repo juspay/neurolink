@@ -19,6 +19,12 @@ import type { TTSAudioFormat } from "./tts.js";
 export type STTOptions = {
   /** Enable STT processing */
   enabled?: boolean;
+  /**
+   * `"live"`: a pass someone is waiting on (a caption, a dictation); an
+   * engine with a concurrency limit serves it before `"batch"` work (whole
+   * files), the default.
+   */
+  priority?: "live" | "batch";
   /** Override STT provider */
   provider?: string;
   /** Language code for transcription (e.g., "en-US") */
@@ -58,6 +64,25 @@ export type STTOptions = {
    * every other engine ignores it. Only sent when no `language` is pinned.
    */
   languagePrior?: string;
+  /**
+   * The speaker's likely languages, code → weight in (0, 1] (`{ en: 1, hi: 1,
+   * kn: 0.8 }`). They raise a language's odds and never forbid one. Sent only
+   * to an endpoint that declares `languagePreferences`; every other engine
+   * ignores it. Ignored when `language` is pinned.
+   */
+  languagePreferences?: Readonly<Record<string, number>>;
+  /**
+   * With `languagePreferences`: the engine works out and logs what the
+   * preferences would choose but answers as it would without them.
+   */
+  languagePreferencesShadow?: boolean;
+  /**
+   * With `languagePreferences`: the language this stream's speaker has been
+   * confidently heard speaking lately. The engine uses it only to settle an
+   * utterance it is unsure about, and only when the language is among what
+   * it heard; a confident reading of another language still wins.
+   */
+  languageHistory?: string;
   /** Per-request timeout in milliseconds, for handlers that honour one. */
   timeoutMs?: number;
   /** Minimum confidence threshold */
@@ -687,6 +712,8 @@ export type WhisperVerboseResponse = {
   language_scores?: Array<{ language: string; score: number }>;
   /** Extension: the server's confidence in `language`. */
   language_confidence?: number;
+  /** Extension: how a server weighing `preferences` chose `language` (`preferred`, `verified`, `fallback`). */
+  language_source?: string;
 };
 
 export type WhisperSimpleResponse = {

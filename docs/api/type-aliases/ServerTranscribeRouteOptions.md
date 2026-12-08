@@ -47,3 +47,60 @@ Off by default: it stores every transcript a caller posts and lets any
 caller read them back. Pass an options object (`{}` for the defaults) to
 mount it, or set `NEUROLINK_STT_EVAL_ENABLED=1`; `false` keeps it off
 whatever the environment says.
+
+---
+
+### evalReaderSlot?
+
+> `optional` **evalReaderSlot?**: [`ServerSTTEvalReaderSlot`](ServerSTTEvalReaderSlot.md)
+
+When the collector is mounted, its operator read side is put here (the dashboard's analytics read it).
+
+---
+
+### eventStore?
+
+> `optional` **eventStore?**: [`ServerSTTEventStore`](ServerSTTEventStore.md)
+
+Where `POST /v1/evals/stt/events` keeps app events (mounted with the
+collector). Default: memory, plus `<NEUROLINK_STT_EVAL_DIR>/events.jsonl`
+when that is set. The dashboard passes its pglite-backed store.
+
+---
+
+### eventsRateLimit?
+
+> `optional` **eventsRateLimit?**: [`ServerUserRateLimitConfig`](ServerUserRateLimitConfig.md)
+
+Requests per window per caller for the events route; default 60 per 15 minutes, `NEUROLINK_STT_EVENTS_RATE_LIMIT`.
+
+---
+
+### onTranscribed?
+
+> `optional` **onTranscribed?**: (`ctx`, `info`) => `void`
+
+Called after each successful HTTP transcription, with the caller's
+context; the dashboard counts it on the user's ledger. Never awaited.
+
+#### Parameters
+
+##### ctx
+
+[`ServerContext`](ServerContext.md)
+
+##### info
+
+[`ServerTranscribedInfo`](ServerTranscribedInfo.md)
+
+#### Returns
+
+`void`
+
+---
+
+### languagePreferences?
+
+> `optional` **languagePreferences?**: [`ServerSTTLanguagePreferences`](ServerSTTLanguagePreferences.md)
+
+Per-user language preferences for HTTP transcriptions; see `ServerSTTLanguagePreferences`.

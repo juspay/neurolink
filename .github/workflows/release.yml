@@ -53,6 +53,9 @@ jobs:
       - name: Build package
         run: pnpm run build
 
+      - name: Build dashboard
+        run: pnpm run build:dashboard
+
   release:
     runs-on: ubuntu-latest
     concurrency:
@@ -107,6 +110,12 @@ jobs:
       - name: Build package
         run: pnpm run build
 
+      # svelte-package rewrites dist/ on every pack, so the dashboard is built
+      # once here and `prepack` copies it back in; NEUROLINK_REQUIRE_DASHBOARD
+      # makes that pack fail rather than publish without it.
+      - name: Build dashboard
+        run: pnpm run build:dashboard
+
       # The committed bundle is what consumers run; CI's build-check diffs it
       # against a fresh build on every pull request. Rebuilding here proves the
       # release commit still builds; the output is not published from here.
@@ -117,6 +126,7 @@ jobs:
         run: pnpm exec semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEUROLINK_REQUIRE_DASHBOARD: "1"
           HUSKY: "0" # Disable git hooks during automated release commits
 
       - name: Setup Node for GitHub Packages

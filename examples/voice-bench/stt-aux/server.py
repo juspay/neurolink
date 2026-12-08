@@ -4,6 +4,9 @@ POST /v1/audio/transcriptions   OpenAI shape. The `model` field picks what answe
                                   indic-transcribe-{core,flex}[-{native,mixed,romanized,latin}][@en,hi,…]
                                     Bodhan AI's Indic-Transcribe (22 Indian languages, Indian English,
                                     code-mixed speech); `@…` restricts its language identification.
+                                    preferences? (en:1,hi:1,kn:0.8,…) weights it instead and adds
+                                    language_source (preferred / verified / fallback),
+                                    language_engine and language_verifier to the answer.
                                   qwen3-asr: proxied to QWEN_URL, keeping Qwen's own language tag.
                                   mms-lid-256: MMS language verdict only.
                                   anything else: the VoxLingua107 verdict below.
@@ -141,7 +144,9 @@ def verdict(wav: np.ndarray, candidates: list[str] | None) -> dict:
 # close call). Audio over LONG_S seconds goes through the repository's
 # pause-cutting long-form helper.
 
+import contextlib
 import importlib.util
+import queue
 import sys
 import threading
 
@@ -166,8 +171,13 @@ IT_HINDI_FAMILY = {"pa", "ur", "mai", "bho", "hne", "bgc", "doi"}
 IT_ALWAYS_HINDI = {"ur"}
 IT_HINDI_FOLD_BELOW = float(os.environ.get("INDIC_TRANSCRIBE_HINDI_FOLD_BELOW", "0.8"))
 _it_models: dict = {}
-_it_locks: dict = {"core": threading.Lock(), "flex": threading.Lock()}
 _it_load_lock = threading.Lock()
+# Copies of the flex model kept on the GPU. One copy serves one request at a
+# time, so with one copy a 4-minute file holds every live caption behind it
+# (a 0.2 s pass was measured waiting 13 s). Each copy costs its weights
+# in GPU memory. "core" always keeps one.
+IT_REPLICAS = max(1, int(os.environ.get("INDIC_TRANSCRIBE_REPLICAS", "1")))
+_it_pools: dict = {}
 
 
 def _import_from(path: str, name: str):
@@ -249,19 +259,138 @@ def it_model(variant: str):
             if inserted:
                 sys.path.insert(0, path)
             t0 = time.time()
+            copies = IT_REPLICAS if variant == "flex" else 1
+            pool: queue.Queue = queue.Queue()
             try:
                 mod = _import_from(path, "indic_transcribe")
                 long_form = _import_from(path, "long_form")
-                asr = mod.IndicTranscribe.from_pretrained(path, device=IT_DEVICE)
+                for _ in range(copies):
+                    pool.put(mod.IndicTranscribe.from_pretrained(path, device=IT_DEVICE))
             finally:
                 if inserted and path in sys.path:
                     sys.path.remove(path)
-            _it_models[variant] = (asr, mod, long_form)
-            log.info("indic-transcribe-%s loaded in %.1fs on %s", variant, time.time() - t0, IT_DEVICE)
+            _it_pools[variant] = pool
+            _it_models[variant] = (mod, long_form)
+            log.info("indic-transcribe-%s loaded (%d copies) in %.1fs on %s", variant, copies, time.time() - t0, IT_DEVICE)
         return _it_models[variant]
 
 
-def it_transcribe(data: bytes, model: str, language: str | None, candidates: list[str] | None) -> dict:
+@contextlib.contextmanager
+def _it_lease(variant: str):
+    """A free copy of the model for one request; waits while every copy is busy."""
+    pool = _it_pools[variant]
+    asr = pool.get()
+    try:
+        yield asr
+    finally:
+        pool.put(asr)
+
+
+# ------------------------------------------------------------------ language preferences
+# A request may send `preferences=en:1,hi:1,kn:0.8,…`: the languages its speaker
+# most likely uses. They raise the odds of a language and never forbid one.
+# Identification still runs over every language, and its pick is kept when:
+#   - it is a top-weight preference;
+#   - it is a lower-weight preference and the engine is at least
+#     IT_PREF_LOWER_MIN sure, or a second detector (VoxLingua107 or MMS-LID)
+#     hears the same language;
+#   - it is outside the preferences and a second detector agrees, or the engine
+#     is at least IT_PREF_OUTSIDE_MIN sure and it is not one of the rare classes
+#     it over-predicts on call audio (Santali at 0.98 on English "okay").
+# Otherwise the utterance is read as the top-weight preference the engine scored
+# highest. Measured on 106 call utterances and FLEURS in 8 languages:
+# calls 59 → 104 correct, full FLEURS 96/96 kept, 1.5 s FLEURS cuts 70 → 69.
+# Without the field nothing below runs.
+IT_PREF_LOWER_MIN = float(os.environ.get("INDIC_TRANSCRIBE_PREF_LOWER_MIN", "0.8"))
+IT_PREF_OUTSIDE_MIN = float(os.environ.get("INDIC_TRANSCRIBE_PREF_OUTSIDE_MIN", "0.95"))
+IT_OVERPREDICTED = set(os.environ.get(
+    "INDIC_TRANSCRIBE_OVERPREDICTED", "sat,mni,brx,ks,doi,kok,mai,sa,bho,hne,bgc,bhb").split(","))
+# Short Hindi the English-decode check turned into "Yes Sir" / "Okay": with
+# preferences, an utterance under IT_SHORT_HINDI_S seconds that identification
+# calls Hindi at IT_SHORT_HINDI_MIN or more is decoded as Hindi directly.
+IT_SHORT_HINDI_S = float(os.environ.get("INDIC_TRANSCRIBE_SHORT_HINDI_S", "3"))
+IT_SHORT_HINDI_MIN = float(os.environ.get("INDIC_TRANSCRIBE_SHORT_HINDI_MIN", "0.7"))
+# `history`: the language the caller's stream has been confidently heard in.
+# It settles only an unsure choice (a fallback, or a top-weight language kept
+# below IT_HISTORY_UNSURE), and only when identification heard it at all (at
+# least IT_HISTORY_HEARD of the top score), so a confident switch still wins.
+IT_HISTORY_UNSURE = float(os.environ.get("INDIC_TRANSCRIBE_HISTORY_UNSURE", "0.6"))
+IT_HISTORY_HEARD = float(os.environ.get("INDIC_TRANSCRIBE_HISTORY_HEARD", "0.25"))
+_pref_counts: dict = {}
+
+
+def parse_preferences(raw: str | None, known) -> dict[str, float]:
+    """`en:1,hi:1,kn:0.8` (a bare code weighs 1) as {code: weight in (0, 1]}; unknown codes dropped."""
+    out: dict[str, float] = {}
+    for part in (raw or "").split(","):
+        code, _, weight = part.strip().lower().partition(":")
+        if not code or code not in known or code in out:
+            continue
+        try:
+            w = float(weight) if weight else 1.0
+        except ValueError:
+            continue
+        if w > 0:
+            out[code] = min(w, 1.0)
+        if len(out) >= 12:
+            break
+    return out
+
+
+def second_opinion(wav: np.ndarray, lang: str) -> str | None:
+    """The detector that also hears `lang` ("voxlingua107" / "mms-lid-256"), or None."""
+    try:
+        if lid_probs(wav, None)[0][0] == lang:
+            return "voxlingua107"
+    except Exception as e:  # noqa: BLE001
+        log.warning("voxlingua check failed: %s", e)
+    try:
+        if mms_verdict(wav, None)["language"] == lang:
+            return "mms-lid-256"
+    except Exception as e:  # noqa: BLE001
+        log.warning("mms-lid check failed: %s", e)
+    return None
+
+
+def choose_language(lang: str, conf: float, top: list, prefs: dict[str, float],
+                    wav: np.ndarray, allowed: list[str], history: str | None = None,
+                    full: dict | None = None) -> tuple[str, str, str | None]:
+    """(language, source, verifier): source is preferred, verified, history or fallback."""
+    picked, source, verifier = _choose_language(lang, conf, top, prefs, wav, allowed)
+    unsure = source == "fallback" or (source == "preferred" and verifier is None
+                                      and picked == lang and conf < IT_HISTORY_UNSURE)
+    if history and history != picked and history in allowed and unsure:
+        scores = full or dict((l, float(p)) for l, p in top)
+        best = max(scores.values(), default=0.0)
+        if best > 0 and scores.get(history, 0.0) >= IT_HISTORY_HEARD * best:
+            return history, "history", None
+    return picked, source, verifier
+
+
+def _choose_language(lang: str, conf: float, top: list, prefs: dict[str, float],
+                     wav: np.ndarray, allowed: list[str]) -> tuple[str, str, str | None]:
+    best_w = max(prefs.values())
+    first = [c for c, w in prefs.items() if w >= best_w - 1e-9 and c in allowed]
+    w = prefs.get(lang)
+    if w is not None and w >= best_w - 1e-9:
+        return lang, "preferred", None
+    if w is not None and conf >= IT_PREF_LOWER_MIN:
+        return lang, "preferred", None
+    if w is None and conf >= IT_PREF_OUTSIDE_MIN and lang not in IT_OVERPREDICTED:
+        return lang, "verified", "confidence"
+    checker = second_opinion(wav, lang)
+    if checker:
+        return lang, ("preferred" if w is not None else "verified"), checker
+    if not first:
+        return lang, "fallback", None
+    scored = dict((l, float(p)) for l, p in top)
+    pick = max(first, key=lambda c: (scored.get(c, 0.0), -first.index(c)))
+    return pick, "fallback", None
+
+
+def it_transcribe(data: bytes, model: str, language: str | None, candidates: list[str] | None,
+                  preferences: str | None = None, shadow: bool = False,
+                  history: str | None = None) -> dict:
     # "model@en,hi" carries the expected languages for clients that can only
     # set `model` (NeuroLink's OpenAI-compatible handler sends no candidates).
     model, _, at = model.partition("@")
@@ -276,7 +405,7 @@ def it_transcribe(data: bytes, model: str, language: str | None, candidates: lis
     # in mixed mode. Romanized mode on English speech loops (a 254-word
     # repetition on the meeting benchmark), so it is never used for English.
     latin = mode == "latin"
-    asr, mod, long_form = it_model(variant)
+    mod, long_form = it_model(variant)
     wav = decode(data)
     seconds = len(wav) / SR
     lang_in = (language or "").strip().lower()
@@ -289,14 +418,25 @@ def it_transcribe(data: bytes, model: str, language: str | None, candidates: lis
         raise HTTPException(400, f"language must be one of {mod.LANGUAGES} or auto")
     asked = [c for c in (candidates or []) if c in mod.LANGUAGES]
     allowed = asked or [c for c in IT_DEFAULT_CANDIDATES if c in mod.LANGUAGES]
+    prefs = {c: w for c, w in parse_preferences(preferences, mod.LANGUAGES).items() if c in allowed}
+    hist = (history or "").strip().lower()
+    hist = hist if prefs and re.fullmatch(r"[a-z]{2,3}", hist) and hist in allowed else None
+    source = verifier = engine_lang = None
+    would: dict | None = None
     tensor = torch.from_numpy(wav)
-    with _it_locks[variant]:
+    with _it_lease(variant) as asr:
         top: list = []
         lang = pinned
         if not pinned:
             # Identify on at most the first 30 s (the model's training length).
-            top = asr.identify(tensor[: 30 * SR], topk=5, allowed_langs=allowed)
+            # With a history, every allowed language's score (it may sit below the top five).
+            full_scores = asr.identify(tensor[: 30 * SR], topk=max(5, len(allowed)) if hist else 5,
+                                       allowed_langs=allowed)
+            top = full_scores[:5]
             lang = top[0][0]
+            if prefs and prior and prior not in prefs:
+                # A carried prior outside the preferences carries a past mistake forward.
+                prior = None
             if prior and prior != lang and prior in mod.LANGUAGES:
                 p = dict(top).get(prior)
                 if p is not None and top[0][1] - p <= IT_PRIOR_MARGIN:
@@ -304,6 +444,17 @@ def it_transcribe(data: bytes, model: str, language: str | None, candidates: lis
             if lang in IT_HINDI_FAMILY and lang not in asked and "hi" in allowed and (
                     lang in IT_ALWAYS_HINDI or float(top[0][1]) < IT_HINDI_FOLD_BELOW):
                 lang = "hi"
+            if prefs:
+                engine_lang = lang
+                share = sum(float(p) for _, p in top) or 1.0
+                conf = float(dict(top).get(lang, 0.0)) / share
+                lang, source, verifier = choose_language(
+                    lang, conf, top, prefs, wav, allowed, hist,
+                    dict((l, float(p)) for l, p in full_scores) if hist else None)
+                if shadow:
+                    # Worked out and reported, never applied: the answer keeps the engine's language.
+                    would = {"language": lang, "source": source, **({"verifier": verifier} if verifier else {})}
+                    lang, source, verifier = engine_lang, None, None
         out_mode = ("mixed" if lang == "en" else "romanized") if latin else mode
         if pinned:
             out_mode = ("mixed" if lang == "en" else "romanized") if latin else mode
@@ -314,7 +465,12 @@ def it_transcribe(data: bytes, model: str, language: str | None, candidates: lis
             return _collapse_loops(str(asr.transcribe(tensor, lang, mode=m, max_new_tokens=_token_budget(seconds))))
 
         relabelled = False
-        if not pinned and lang in ("en", "hi") and "en" in allowed and "hi" in allowed:
+        short_hindi = (prefs and not shadow and not pinned and lang == "hi" and engine_lang == "hi" and seconds < IT_SHORT_HINDI_S
+                       and top and top[0][0] == "hi"
+                       and float(top[0][1]) / (sum(float(p) for _, p in top) or 1.0) >= IT_SHORT_HINDI_MIN)
+        if short_hindi:
+            text = decode_as("romanized" if latin else mode)
+        elif not pinned and lang in ("en", "hi") and "en" in allowed and "hi" in allowed:
             # English or Hindi: identification leans to English on Hinglish that
             # opens with an English word, and to Hindi on Indian-accented
             # English. The English decode settles it: Hindi speech decoded as
@@ -360,6 +516,10 @@ def it_transcribe(data: bytes, model: str, language: str | None, candidates: lis
         "language_scores": [{"language": l, "score": round(float(p), 4)} for l, p in top],
         "language_pinned": pinned is not None,
         "duration": round(seconds, 2),
+        **({"language_source": source or ("preferred" if lang in prefs else "verified"),
+            "language_engine": engine_lang,
+            **({"language_verifier": verifier} if verifier else {})} if prefs and not pinned and not shadow else {}),
+        **({"language_shadow": {**would, "engine": engine_lang}} if would else {}),
     }
 
 
@@ -514,15 +674,30 @@ def transcriptions(
     candidates: str | None = Form(default=None),
     windows: str | None = Form(default=None),
     response_format: str = Form(default="json"),
+    preferences: str | None = Form(default=None),
+    preferences_shadow: str | None = Form(default=None),
+    history: str | None = Form(default=None),
 ):
     data = read_upload(file)
     if model and model.startswith("indic-transcribe-"):
         t0 = time.time()
         cands = [c.strip() for c in (candidates or "").split(",") if c.strip()] or None
-        body = it_transcribe(data, model, language, cands)
-        log.info("%s %.1fs %s → %s (%s) in %.0f ms", model, body["duration"],
+        shadow = (preferences_shadow or "").strip().lower() in ("1", "true", "yes")
+        body = it_transcribe(data, model, language, cands, preferences, shadow, history)
+        ms = (time.time() - t0) * 1000
+        src = body.get("language_source")
+        if body.get("language_shadow"):
+            w = body["language_shadow"]
+            src = f"shadow:{w['source']}" + (":changed" if w["language"] != w.get("engine") else "")
+        if src:
+            c = _pref_counts.setdefault(src, {"n": 0, "ms": 0.0})
+            c["n"] += 1
+            c["ms"] += ms
+        log.info("%s %.1fs %s → %s (%s)%s in %.0f ms", model, body["duration"],
                  "pinned" if body["language_pinned"] else "auto", body["language"],
-                 body["language_confidence"], (time.time() - t0) * 1000)
+                 body["language_confidence"],
+                 f" {src} engine={body.get('language_engine')} via={body.get('language_verifier', '-')}" if src else "",
+                 ms)
         if response_format == "verbose_json":
             body["task"] = "transcribe"
             body["segments"] = [{"id": 0, "start": 0.0, "end": body["duration"], "text": body["text"],
@@ -722,7 +897,9 @@ def alignments(file: UploadFile = File(...), texts: str = Form(...)):
 @app.get("/health")
 def health():
     return {"ready": True, "device": DEVICE, "lid": LID_MODEL, "align": ALIGN_MODEL,
-            "lid_loaded": state["lid"] is not None, "align_loaded": state["align"] is not None}
+            "lid_loaded": state["lid"] is not None, "align_loaded": state["align"] is not None,
+            "language_sources": {k: {"n": v["n"], "avg_ms": round(v["ms"] / v["n"], 1)}
+                                 for k, v in _pref_counts.items() if v["n"]}}
 
 
 @app.get("/v1/models")
@@ -734,4 +911,7 @@ if __name__ == "__main__":
     import uvicorn
 
     lid_model()
+    # Loaded up front so the first preference check does not pay for it.
+    if os.environ.get("MMS_PRELOAD", "1") != "0":
+        mms_model()
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")

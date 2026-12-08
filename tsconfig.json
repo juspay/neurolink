@@ -33,6 +33,7 @@
     "neurolink-demo",
     "scripts",
     "eslint.config.js",
-    "src/lib/server/voice/public"
+    "src/lib/server/voice/public",
+    "dashboard"
   ]
 }
