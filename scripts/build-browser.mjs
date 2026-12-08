@@ -18,7 +18,7 @@ const npmStubs = [
   'sharp','canvas','ffmpeg-static','ffprobe-static','@resvg/resvg-wasm','satori','satori-html',
   'better-sqlite3','node-pty','redis','@google-cloud/text-to-speech','google-auth-library',
   'cors','fastify','fastify-plugin','express','koa','@fastify/cors',
-  'mammoth','pdf-parse','exceljs','adm-zip','tar-stream','music-metadata','fluent-ffmpeg',
+  'mammoth','pdf-parse','sax','adm-zip','tar-stream','music-metadata','fluent-ffmpeg',
   'pptxgenjs','csv-parser','@juspay/hippocampus','@aws-sdk/client-bedrock',
   '@aws-sdk/client-bedrock-runtime','@aws-sdk/client-sagemaker-runtime','@hapi/bourne',
   'ajv','ajv-formats','chardet','debug','iconv-lite','inherits','ip-address','pkce-challenge','qs',

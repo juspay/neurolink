@@ -24,7 +24,7 @@ NeuroLink reads Word, Excel, and PowerPoint files itself and puts their content 
 When a request carries an Office file, NeuroLink:
 
 1. **Detects** the format from the file's bytes, MIME type, and extension.
-2. **Extracts** the content in-process: Word through `mammoth` (converted to Markdown), Excel through `exceljs`, and PowerPoint by reading the slide XML inside the `.pptx` package.
+2. **Extracts** the content in-process: Word through `mammoth` (converted to Markdown), Excel through NeuroLink's own streaming `.xlsx` reader, and PowerPoint by reading the slide XML inside the `.pptx` package.
 3. **Appends** the extracted text to the prompt under a heading that names the file (`## Document: "report.docx"`, `## Spreadsheet: "sales.xlsx"`, `## Presentation: "deck.pptx"`).
 4. **Sends** an ordinary text prompt to whichever provider you chose.
 
@@ -315,43 +315,24 @@ for await (const chunk of result.stream) {
 - **Size bounds.** Word and Excel files are bounded at 100 MB each, and a presentation's extracted content at 100 MB in total (the limits live in `src/lib/processors/config/sizeLimits.ts`). Files over the 200 MB general ceiling are refused when loaded.
 - **Prompt size.** The extracted text counts against the model's context window. A big workbook or a long document can fill it; use `sheetName`, a leaner `formatStyle`, or a model with a larger window.
 
-## Dependency advisories for Excel support
+## How spreadsheets are read
 
-Excel parsing uses `exceljs` 4.4.0, which is an optional dependency of `@juspay/neurolink` and is loaded only when a spreadsheet is processed. `exceljs` depends on `archiver-utils` and `readdir-glob`, which pull in older `glob` 7 and `minimatch` 3 and 5 releases. Those `minimatch` versions are affected by high-severity ReDoS advisories (GHSA-7r86-cg39-jmmj, GHSA-23c5-xmqv-rm74, GHSA-3ppc-4f35-3m26); the overrides below move both packages to patched releases. 4.4.0 is the latest `exceljs` release, so there is no upstream fix to upgrade to.
+NeuroLink reads `.xlsx` files with its own reader (`src/lib/processors/document/xlsxReader.ts`), built on the `sax` XML parser. No spreadsheet library is installed, so none of the dependency advisories that came with one apply.
 
-This repository mitigates the advisories with `pnpm.overrides` in its own `package.json`. Overrides in a published package are not applied when someone installs `@juspay/neurolink` as a dependency, so if you install the optional `exceljs` you get the vulnerable transitive versions unless you add overrides in your project. Exposure is low: NeuroLink only calls `exceljs` to read spreadsheets you pass in, and the advisories concern glob-pattern matching, not spreadsheet parsing.
+What reaches the model is the cell's value, not how the file stores it:
 
-```json
-{
-  "pnpm": {
-    "overrides": {
-      "archiver-utils>glob": "14.0.2",
-      "readdir-glob>minimatch": "11.0.2"
-    }
-  }
-}
-```
+- **Shared and inline strings, rich text** come through as plain text, with Excel's `_xHHHH_` character escapes decoded.
+- **Dates** (a number under a date format, in either the 1900 or the 1904 date system) arrive as ISO 8601 timestamps.
+- **Other number formats are not applied.** A cell holding `0.1234` under the `0.00%` format arrives as `0.1234`, not `12.34%`; currency and fixed-decimal formats likewise arrive as the stored number.
+- **Formulas** arrive as their last calculated value. A formula the file holds no value for arrives empty.
+- **Error cells** arrive as their code, such as `#N/A` or `#DIV/0!`.
+- **Merged ranges** repeat the top-left value in every cell they cover.
+- **A hyperlink on an empty cell** arrives as its URL.
+- **Sheets** arrive in workbook tab order, hidden sheets included.
 
-On pnpm 11 and later, `package.json#pnpm` is not read. Put the same overrides in `pnpm-workspace.yaml`:
+Every XML part the reader parses is parsed in strict mode, and a part that carries a `DOCTYPE` is refused before any entity can be declared, so XML external-entity and entity-expansion payloads are never resolved. Parts the reader has no use for are not parsed at all, and neither is the sheet data past the row limit: the scan stops there, so malformed XML further down a large sheet is not reported.
 
-```yaml
-overrides:
-  "archiver-utils>glob": "14.0.2"
-  "readdir-glob>minimatch": "11.0.2"
-```
-
-With npm, use the equivalent nested form:
-
-```json
-{
-  "overrides": {
-    "archiver-utils": { "glob": "14.0.2" },
-    "readdir-glob": { "minimatch": "11.0.2" }
-  }
-}
-```
-
-Those are the versions this repository pins. Its other `glob` and `minimatch` overrides cover unrelated dependency trees, so these two are all `exceljs` needs; check the current `package.json` overrides before copying them.
+Worksheets are streamed rather than loaded whole: a sheet may inflate to at most 1 GiB, and the parts that are kept in memory (shared strings, styles, the workbook and its relationships) to at most 100 MB each. The row limit ends the data scan early, but the pass that reads merged ranges and hyperlinks, which come after the data, still inflates the whole sheet. A sheet keeps at most 100,000 merged ranges and 65,530 hyperlinks (Excel's own limit), merged ranges fill at most one million cells, and a cell keeps at most 32,767 characters, Excel's own limit. A sheet that reaches the range, hyperlink or fill cap is reported as truncated.
 
 ## Troubleshooting
 

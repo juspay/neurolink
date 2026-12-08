@@ -1,19 +1,21 @@
 #!/usr/bin/env tsx
 /**
- * Continuous Test Suite: Office documents reach the model.
+ * Continuous Test Suite: Office documents reach the model, safely.
  *
- * Attaches an ordinary .docx and requires its text to come back through
- * `generate()`. The Office paths bound how far a zip member may inflate; this
- * suite is what fails if that bound is ever tightened into refusing legitimate
- * documents.
+ * Every case here talks only to a loopback mock or a child process, so the
+ * suite is declared `offline`: a loopback failure or a per-test timeout fails
+ * instead of skipping. The one live case, an ordinary .docx whose text must
+ * come back from a real model, is in `continuous-test-suite-office-security-live.ts`;
+ * `test:office:security` runs both.
  *
  * ## Attack coverage: docx / xlsx XML-entity payloads
  *
- * `WordProcessor` (mammoth → `@xmldom/xmldom`) and `ExcelProcessor` (exceljs →
- * saxes) have no *application-level* DOCTYPE/ENTITY guard of their own —
- * unlike `XmlProcessor.checkXxeVectors()`, which rejects a raw `.xml`
- * attachment before it is ever parsed (see the reachability note below).
- * Empirically, both underlying XML parsers fail closed anyway: a
+ * `WordProcessor` (mammoth → `@xmldom/xmldom`) has no *application-level*
+ * DOCTYPE/ENTITY guard of its own — unlike `XmlProcessor.checkXxeVectors()`,
+ * which rejects a raw `.xml` attachment before it is ever parsed (see the
+ * reachability note below). `ExcelProcessor` reads every part through `sax` in
+ * strict mode with `strictEntities`, and refuses any part that carries a
+ * DOCTYPE before an entity can be declared. Empirically both fail closed: a
  * `<!DOCTYPE …[ <!ENTITY … SYSTEM "…"> ]>` external-entity payload and a
  * classic "billion laughs" nested-internal-entity payload both throw a parse
  * error ("entity not found", "undefined entity") in single-digit
@@ -61,15 +63,17 @@
  *     never opened and the case proves nothing. Measured growth with the bound
  *     in place is 55-90 MB (pptx) and 55-91 MB (odt), against 755-773 MB with it
  *     removed. Regression cases.
- *   - **docx and xlsx**: no SDK bound at all. mammoth and exceljs unzip for
- *     themselves. Measured growth is 0-11 MB (docx) and 0-5 MB (xlsx). These
- *     cases are characterization of what those libraries cost today, kept so a
- *     dependency bump that starts allocating the bomb fails here instead of
- *     being silently inherited. They cannot tell a bomb the library opened and
- *     refused from one it never read: both end in the same refusal notice and
- *     low memory, and nothing here records the library failing on the bomb part.
- *     The xlsx bomb replaces the sheet part of a real workbook, because a bomb
- *     in a hand-made container is never read.
+ *   - **xlsx**: SDK code bounds this too. The reader streams each worksheet
+ *     through `streamZipEntryWithinLimit` (1 GiB, never held whole) and reads
+ *     the parts it keeps — shared strings, styles, workbook, relationships —
+ *     with a 100 MB limit. The bomb replaces the sheet part of a real workbook,
+ *     because a bomb in a hand-made container is never read. Regression case.
+ *   - **docx**: no SDK bound at all. mammoth unzips for itself. Measured growth
+ *     is 0-11 MB. This case is characterization of what the library costs
+ *     today, kept so a dependency bump that starts allocating the bomb fails
+ *     here instead of being silently inherited. It cannot tell a bomb the
+ *     library opened and refused from one it never read: both end in the same
+ *     refusal notice and low memory.
  *
  * The request alone cannot say whether the bound is there: with `maxOutputLength`
  * removed the pptx and odt bombs are still turned away ("no usable content"), so
@@ -144,36 +148,19 @@ function withTimeoutMs<T>(
   });
 }
 
-const { test, runSuite } = defineSuite("Office document delivery");
+const { test, runSuite } = defineSuite("Office document delivery", {
+  offline: true,
+});
 
 const dir = tempDir("neurolink-office-security-");
 
 /** Hidden in the ordinary fixture; no prior, so it can only be read. */
 const TOKEN = "84317";
 
-const PROVIDER = process.env.MM_TEST_PROVIDER ?? "vertex";
-
-function hasCredentials(): boolean {
-  switch (PROVIDER) {
-    case "vertex":
-    case "google-vertex":
-      return Boolean(
-        process.env.GOOGLE_VERTEX_PROJECT ||
-        process.env.GOOGLE_APPLICATION_CREDENTIALS,
-      );
-    case "openai":
-      return Boolean(process.env.OPENAI_API_KEY);
-    case "anthropic":
-      return Boolean(process.env.ANTHROPIC_API_KEY);
-    default:
-      return false;
-  }
-}
-
 /**
  * These payloads only prove anything if the extractor that parses them is
- * actually installed. mammoth and exceljs are optionalDependencies, and
- * WordProcessor/ExcelProcessor funnel a missing-dependency tryImport failure
+ * actually installed. mammoth is an optionalDependency, and WordProcessor
+ * funnels a missing-dependency tryImport failure
  * into the same generic "Could not extract content" placeholder that a genuine
  * parser-level rejection produces. The assertions below cannot tell those two
  * apart: with mammoth removed, the docx XXE test still passes with zero lines
@@ -192,32 +179,6 @@ async function requireExtractor(pkg: string): Promise<void> {
     );
   }
 }
-
-await test("an ordinary Word document still reaches the model through generate()", async () => {
-  await requireExtractor("mammoth");
-  if (!hasCredentials()) {
-    throw new Skip(
-      `no credentials for provider "${PROVIDER}" — skipping live assertion`,
-    );
-  }
-  const fixture = await writeOfficeZip(
-    path.join(dir, "ok.docx"),
-    docxMembers(TOKEN),
-  );
-  const result = await new NeuroLink().generate({
-    input: {
-      text: "What is the access code in the attached document? Reply with only the digits.",
-      files: [fixture],
-    },
-    provider: PROVIDER,
-    maxTokens: 128,
-    timeout: 120_000,
-  });
-  assert(
-    (result.content ?? "").includes(TOKEN),
-    "the document's contents reached the model and came back",
-  );
-});
 
 const XXE_SECRET_MARKER = "OFFICE_XXE_EXFIL_MARKER_7f2c9a";
 const secretPath = path.join(dir, "xxe-secret.txt");
@@ -313,7 +274,6 @@ await test("a docx billion-laughs payload does not hang and does not expand into
 });
 
 await test("an xlsx external-entity (XXE) payload never leaks its target into the outbound request — generate()", async () => {
-  await requireExtractor("exceljs");
   const maliciousSheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!DOCTYPE worksheet [ <!ENTITY xxe SYSTEM "${secretUri}"> ]>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -352,7 +312,6 @@ await test("an xlsx external-entity (XXE) payload never leaks its target into th
 });
 
 await test("an xlsx billion-laughs payload does not hang and does not expand into the outbound request — generate()", async () => {
-  await requireExtractor("exceljs");
   const maliciousSheet = billionLaughsXml(
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="str"><v>',
     "</v></c></row></sheetData></worksheet>",
@@ -452,8 +411,7 @@ await test("characterization: a Word bomb stays cheap through mammoth with no bo
   await assertBombBounded(warmup, bomb);
 });
 
-await test("characterization: an Excel bomb stays cheap through exceljs with no bound of ours — generate()", async () => {
-  await requireExtractor("exceljs");
+await test("an Excel bomb in the sheet part stays cheap through the streaming reader — generate()", async () => {
   const SHEET_PART = "xl/worksheets/sheet1.xml";
   const workbook = await makeXlsx({ Sheet1: [["access code", TOKEN]] });
   const warmup = path.join(dir, "warmup.xlsx");

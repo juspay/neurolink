@@ -2,7 +2,7 @@
  * Excel Processor
  *
  * Handles downloading, validating, and processing Excel files (.xlsx, .xls).
- * Uses exceljs library for parsing with streaming support for large files.
+ * Parsing is done by the streaming reader in `xlsxReader.ts`.
  *
  * Key features:
  * - Supports both .xlsx and legacy .xls formats
@@ -38,45 +38,22 @@
 
 import { BaseFileProcessor } from "../base/BaseFileProcessor.js";
 import type {
-  CellValue,
-  ExcelJSCell,
-  ExcelJSRow,
-  ExcelJSWorkbook,
-  ExcelJSWorksheet,
   ExcelWorksheet,
   FileInfo,
   OfficeProcessorOptions,
   ProcessOptions,
   ProcessedExcel,
   ProcessorFileProcessingResult,
+  XlsxCellValue,
+  XlsxRow,
+  XlsxSheetRef,
+  XlsxWorkbook,
 } from "../../types/index.js";
 import { SIZE_LIMITS } from "../config/index.js";
 import { FileErrorCode } from "../errors/index.js";
-import { tryImport } from "../../utils/tryImport.js";
 import { dedupeColumnNames } from "../../utils/csvProcessor.js";
+import { openXlsxWorkbook, scanXlsxSheet } from "./xlsxReader.js";
 
-let _exceljs: typeof import("exceljs") | null = null;
-async function loadExcelJS() {
-  if (_exceljs) {
-    return _exceljs;
-  }
-  const mod = await tryImport("exceljs", "Excel file processing");
-  // exceljs is a CommonJS module. Under Node ESM (and some bundlers) the
-  // `Workbook` constructor is exposed at runtime on the namespace's `default`
-  // export rather than on the namespace itself — so a bare
-  // `new ExcelJS.Workbook()` throws "ExcelJS.Workbook is not a constructor"
-  // (TS still types it as present via esModuleInterop, masking the bug).
-  // Normalise here so the constructor is reachable regardless of interop style.
-  const ns = mod as { Workbook?: unknown; default?: unknown };
-  _exceljs = (
-    ns.Workbook ? ns : (ns.default ?? ns)
-  ) as typeof import("exceljs");
-  return _exceljs;
-}
-
-// Re-export for consumers who import from this module
-
-// Import for local use
 // =============================================================================
 // CONSTANTS
 // =============================================================================
@@ -96,7 +73,9 @@ const SUPPORTED_EXCEL_EXTENSIONS = [".xlsx", ".xls"] as const;
 
 /**
  * Excel Processor - handles .xlsx and .xls files.
- * Uses exceljs library for parsing with support for large files.
+ * Sheets are streamed: the row limit bounds the rows kept and ends the data
+ * pass, though the pass that reads merged ranges and hyperlinks still inflates
+ * the whole sheet part (see `scanXlsxSheet`).
  *
  * Features:
  * - ZIP format validation (XLSX files are ZIP archives)
@@ -202,8 +181,8 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
   }
 
   /**
-   * Override processFile for async Excel parsing with exceljs.
-   * This override is necessary because exceljs uses async parsing.
+   * Override processFile for async Excel parsing.
+   * This override is necessary because workbook parsing is asynchronous.
    *
    * @param fileInfo - File information (can include URL or buffer)
    * @param options - Optional processing options (auth headers, timeout, etc.)
@@ -269,12 +248,12 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
         };
       }
 
-      // Step 4: Parse Excel file asynchronously using exceljs
-      const workbook = await this.parseWorkbook(buffer);
+      // Step 4: Open the workbook
+      const workbook = await openXlsxWorkbook(buffer);
 
       // Step 5: Extract worksheet data with limits
       const { worksheets, truncated, truncatedSheets } =
-        this.extractWorksheets(workbook);
+        await this.extractWorksheets(workbook);
 
       // Calculate total rows across all worksheets
       const totalRows = worksheets.reduce(
@@ -319,41 +298,16 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
   // ===========================================================================
 
   /**
-   * Parse Excel buffer into workbook using exceljs.
-   *
-   * @param buffer - Excel file content
-   * @returns Parsed ExcelJS Workbook
-   */
-  private async parseWorkbook(buffer: Buffer): Promise<ExcelJSWorkbook> {
-    const ExcelJS = await loadExcelJS();
-    // The exceljs constructor comes from a normalised CJS/ESM interop
-    // namespace (see loadExcelJS); probe the instance as `unknown` and
-    // narrow to the structural subset this processor uses.
-    const workbookInstance: unknown = new ExcelJS.Workbook();
-    const workbook = workbookInstance as ExcelJSWorkbook;
-    // ExcelJS load() types expect Buffer but Node 22+ Buffer<ArrayBufferLike>
-    // is not directly assignable. Extract a clean ArrayBuffer for the exact
-    // byte range via slice, then cast for type compatibility.
-    await workbook.xlsx.load(
-      buffer.buffer.slice(
-        buffer.byteOffset,
-        buffer.byteOffset + buffer.byteLength,
-      ) as ArrayBuffer,
-    );
-    return workbook;
-  }
-
-  /**
    * Extract worksheet data from workbook with row and sheet limits.
    *
-   * @param workbook - Parsed ExcelJS Workbook
+   * @param workbook - Opened workbook
    * @returns Extracted worksheets with truncation metadata
    */
-  private extractWorksheets(workbook: ExcelJSWorkbook): {
+  private async extractWorksheets(workbook: XlsxWorkbook): Promise<{
     worksheets: ExcelWorksheet[];
     truncated: boolean;
     truncatedSheets: string[];
-  } {
+  }> {
     const worksheets: ExcelWorksheet[] = [];
     const truncatedSheets: string[] = [];
     let truncated = false;
@@ -363,7 +317,7 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
 
     let sheetIndex = 0;
 
-    for (const worksheet of workbook.worksheets) {
+    for (const worksheet of workbook.sheets) {
       // Check sheet limit
       if (sheetIndex >= maxSheets) {
         truncated = true;
@@ -372,47 +326,30 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
 
       const rows: (string | number | boolean | null)[][] = [];
       let headers: string[] = [];
-      let rowIndex = 0;
-      let hitLimit = false;
 
-      worksheet.eachRow((row: ExcelJSRow, rowNumber: number) => {
-        if (hitLimit) {
-          return;
-        }
-
+      const scan = await scanXlsxSheet(workbook, worksheet, (row: XlsxRow) => {
         // Check row limit
-        if (rowIndex >= maxRows) {
-          if (!truncatedSheets.includes(worksheet.name)) {
-            truncatedSheets.push(worksheet.name);
-          }
+        if (rows.length >= maxRows) {
+          truncatedSheets.push(worksheet.name);
           truncated = true;
-          hitLimit = true;
-          return;
+          return "stop";
         }
 
-        // ExcelJS row.values is 1-indexed, so first element is undefined
-        const rowValues = row.values as (
-          | string
-          | number
-          | boolean
-          | null
-          | undefined
-          | CellValue
-        )[];
-
-        // Convert cell values to primitive types and remove the first undefined element
-        const cleanRow = rowValues
-          .slice(1)
-          .map((cell) => this.getCellValue(cell));
+        const cleanRow = rowValues(row);
 
         // Extract headers from first row
-        if (rowNumber === 1) {
+        if (row.rowNumber === 1) {
           headers = cleanRow.map((v) => String(v ?? ""));
         }
 
         rows.push(cleanRow);
-        rowIndex++;
+        return "continue";
       });
+
+      if (scan.truncated && !truncatedSheets.includes(worksheet.name)) {
+        truncatedSheets.push(worksheet.name);
+        truncated = true;
+      }
 
       worksheets.push({
         name: worksheet.name,
@@ -426,99 +363,6 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
     }
 
     return { worksheets, truncated, truncatedSheets };
-  }
-
-  /**
-   * Convert an Excel cell value to a primitive type.
-   * Handles various cell types including formulas, rich text, and dates.
-   *
-   * @param cell - ExcelJS cell value (can be various types)
-   * @returns Primitive value (string, number, boolean, or null)
-   */
-  private getCellValue(cell: unknown): string | number | boolean | null {
-    if (cell === null || cell === undefined) {
-      return null;
-    }
-
-    // Handle primitive types directly
-    if (
-      typeof cell === "string" ||
-      typeof cell === "number" ||
-      typeof cell === "boolean"
-    ) {
-      return cell;
-    }
-
-    // Handle Date objects
-    if (cell instanceof Date) {
-      return cell.toISOString();
-    }
-
-    // Handle ExcelJS cell objects
-    if (typeof cell === "object" && cell !== null) {
-      const cellObj = cell as {
-        text?: string;
-        result?: unknown;
-        richText?: Array<{ text?: string }>;
-        formula?: string;
-        hyperlink?: string;
-      };
-
-      // Formula result (prioritize result over formula string)
-      if ("result" in cellObj && cellObj.result !== undefined) {
-        if (typeof cellObj.result === "object" && cellObj.result !== null) {
-          // Handle error values like { error: '#VALUE!' }
-          if ("error" in (cellObj.result as object)) {
-            return String((cellObj.result as { error: string }).error);
-          }
-        }
-        return typeof cellObj.result === "string" ||
-          typeof cellObj.result === "number" ||
-          typeof cellObj.result === "boolean"
-          ? cellObj.result
-          : String(cellObj.result);
-      }
-
-      // Rich text
-      if ("richText" in cellObj && Array.isArray(cellObj.richText)) {
-        return this.extractRichText(cellObj.richText);
-      }
-
-      // Simple text value
-      if ("text" in cellObj && cellObj.text !== undefined) {
-        return cellObj.text;
-      }
-
-      // Hyperlink (return the display text or URL)
-      if ("hyperlink" in cellObj && cellObj.hyperlink) {
-        return cellObj.text || cellObj.hyperlink;
-      }
-    }
-
-    // Fallback: convert to string
-    return String(cell);
-  }
-
-  /**
-   * Extract text from rich text cell format.
-   * Rich text cells contain an array of text fragments with formatting.
-   *
-   * @param richText - Array of rich text fragments
-   * @returns Concatenated plain text
-   */
-  private extractRichText(richText: unknown): string {
-    if (!Array.isArray(richText)) {
-      return "";
-    }
-
-    return richText
-      .map((rt) => {
-        if (typeof rt === "object" && rt !== null && "text" in rt) {
-          return (rt as { text?: string }).text || "";
-        }
-        return "";
-      })
-      .join("");
   }
 
   // ===========================================================================
@@ -545,23 +389,20 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
     rowEnd?: number,
     columns?: string[],
   ): Promise<string> {
-    const workbook = await this.parseWorkbook(buffer);
+    const workbook = await openXlsxWorkbook(buffer);
 
-    // Resolve the target worksheet
-    let worksheet: ExcelJSWorksheet | undefined;
+    // Resolve the target worksheet (a number is a 0-based tab index)
+    let worksheet: XlsxSheetRef | undefined;
     if (typeof sheet === "number") {
-      // exceljs worksheets are 1-indexed
-      worksheet = workbook.worksheets[sheet];
+      worksheet = workbook.sheets[sheet];
     } else if (typeof sheet === "string") {
-      worksheet = workbook.getWorksheet(sheet);
+      worksheet = workbook.sheets.find((ws) => ws.name === sheet);
     } else {
-      worksheet = workbook.worksheets[0];
+      worksheet = workbook.sheets[0];
     }
 
     if (!worksheet) {
-      const sheetNames = workbook.worksheets
-        .map((ws: ExcelJSWorksheet) => ws.name)
-        .join(", ");
+      const sheetNames = workbook.sheets.map((ws) => ws.name).join(", ");
       return `Sheet not found. Available sheets: ${sheetNames}`;
     }
 
@@ -577,42 +418,59 @@ export class ExcelProcessor extends BaseFileProcessor<ProcessedExcel> {
     const lines: string[] = [];
     lines.push(`## Sheet: ${worksheet.name}`);
 
-    const actualRowEnd = rowEnd ?? worksheet.rowCount;
+    const lastRequestedRow = rowEnd ?? Number.POSITIVE_INFINITY;
     let rowCount = 0;
 
-    worksheet.eachRow(
-      { includeEmpty: false },
-      (row: ExcelJSRow, rowNumber: number) => {
-        if (rowNumber < rowStart || rowNumber > actualRowEnd) {
-          return;
+    const scan = await scanXlsxSheet(workbook, worksheet, (row: XlsxRow) => {
+      if (row.rowNumber < rowStart || row.rowNumber > lastRequestedRow) {
+        return "continue";
+      }
+      rowCount++;
+
+      const values: string[] = [];
+      for (let column = 1; column <= row.cells.length; column++) {
+        if (columnIndices && !columnIndices.includes(column)) {
+          continue;
         }
-        rowCount++;
+        const cell = row.cells[column - 1];
+        const val = cell === undefined || cell.isNull ? null : cell.value;
+        values.push(val === null ? "" : String(val));
+      }
 
-        const values: string[] = [];
-        row.eachCell(
-          { includeEmpty: true },
-          (cell: ExcelJSCell, colNumber: number) => {
-            if (columnIndices && !columnIndices.includes(colNumber)) {
-              return;
-            }
-            const val = this.getCellValue(cell.value as CellValue);
-            values.push(val === null ? "" : String(val));
-          },
-        );
+      // Add row number prefix for easy reference
+      lines.push(`${row.rowNumber}\t${values.join("\t")}`);
+      return "continue";
+    });
 
-        // Add row number prefix for easy reference
-        lines.push(`${rowNumber}\t${values.join("\t")}`);
-      },
-    );
-
+    const actualRowEnd = rowEnd ?? scan.lastRowNumber;
     if (rowCount === 0) {
       lines.push(`(No data in rows ${rowStart}-${actualRowEnd})`);
     } else {
       lines.push(`\n(${rowCount} rows, range ${rowStart}-${actualRowEnd})`);
     }
+    if (scan.truncated) {
+      lines.push(
+        "(Some merged ranges or hyperlinks were not applied: the sheet exceeds the reader's limits)",
+      );
+    }
 
     return lines.join("\n");
   }
+}
+
+/**
+ * A row's values by column, `[0]` being column A. Columns with no cell, or a
+ * styled cell holding no value, are left as holes, exactly as the row arrays
+ * produced before this reader existed.
+ */
+function rowValues(row: XlsxRow): XlsxCellValue[] {
+  const values: XlsxCellValue[] = [];
+  row.cells.forEach((cell, index) => {
+    if (cell !== undefined && !cell.isNull) {
+      values[index] = cell.value;
+    }
+  });
+  return values;
 }
 
 // =============================================================================

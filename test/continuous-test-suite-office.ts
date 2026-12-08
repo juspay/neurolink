@@ -32,6 +32,7 @@ import {
   makePptxgenDeck,
   makeStructuredDocx,
   makeXlsx,
+  makeXlsxWorkbook,
 } from "./helpers/officeFixtures.js";
 import {
   startMockChatServer,
@@ -41,6 +42,7 @@ import {
 import { NeuroLink } from "../dist/index.js";
 import { FileReferenceRegistry } from "../dist/files/index.js";
 import { PptxProcessor } from "../dist/processors/document/PptxProcessor.js";
+import { excelProcessor } from "../dist/processors/document/ExcelProcessor.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 
 // The repo's tracked .mcp-config.json declares a `filesystem` server that every
@@ -64,7 +66,7 @@ fs.mkdirSync(dir, { recursive: true });
 
 /**
  * The extraction under test only happens if the extractor is installed.
- * mammoth and exceljs are optionalDependencies, and a missing one funnels into
+ * mammoth is an optionalDependency, and a missing one funnels into
  * the same generic placeholder a real failure produces — so an assertion about
  * markdown would simply not find it and fail for the wrong reason. Skip
  * loudly instead.
@@ -319,7 +321,6 @@ async function writeWorkbook(name: string): Promise<string> {
 }
 
 await test("every sheet of a workbook reaches the model by default — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("all-sheets.xlsx");
   const { body, called } = await sendWithFiles([fixture]);
   assert(called, "the request never reached the server, so nothing was sent");
@@ -333,7 +334,6 @@ await test("every sheet of a workbook reaches the model by default — generate(
 });
 
 await test("sheetName narrows the workbook to one sheet — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("one-sheet.xlsx");
   const { body, called } = await sendWithFiles([fixture], {
     sheetName: "Transactions",
@@ -358,7 +358,6 @@ await test("sheetName narrows the workbook to one sheet — generate()", async (
 });
 
 await test("an unknown sheetName reports the available sheets — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("missing-sheet.xlsx");
   const { body, called } = await sendWithFiles([fixture], {
     sheetName: "NoSuchSheet",
@@ -382,7 +381,6 @@ await test("an unknown sheetName reports the available sheets — generate()", a
 });
 
 await test("formatStyle markdown renders sheets as markdown tables — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("markdown.xlsx");
   const { body, called } = await sendWithFiles([fixture], {
     sheetName: "Transactions",
@@ -405,7 +403,6 @@ await test("formatStyle markdown renders sheets as markdown tables — generate(
 });
 
 await test("XLSX markdown preserves a literal backslash immediately before a pipe — generate()", async () => {
-  await requireExtractor("exceljs");
   const bytes = await makeXlsx({
     Escapes: [["Value"], [String.raw`left\|right`]],
   });
@@ -422,7 +419,6 @@ await test("XLSX markdown preserves a literal backslash immediately before a pip
 });
 
 await test("formatStyle csv renders sheets as comma-separated rows — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("csv.xlsx");
   const { body, called } = await sendWithFiles([fixture], {
     sheetName: "Transactions",
@@ -441,7 +437,6 @@ await test("formatStyle csv renders sheets as comma-separated rows — generate(
 });
 
 await test("formatStyle json renders sheet rows as objects — generate()", async () => {
-  await requireExtractor("exceljs");
   const fixture = await writeWorkbook("json.xlsx");
   const { body, called } = await sendWithFiles([fixture], {
     sheetName: "Transactions",
@@ -460,7 +455,6 @@ await test("formatStyle json renders sheet rows as objects — generate()", asyn
 });
 
 await test("formatStyle json deduplicates a repeated header instead of overwriting one column's value — generate()", async () => {
-  await requireExtractor("exceljs");
   // Two columns literally named "Name" is a real-world spreadsheet mistake
   // (a copy-pasted header, a merged-and-split sheet), not a contrived input.
   // `Object.fromEntries(header.map((key, i) => [key, row[i]]))` collapses
@@ -488,7 +482,6 @@ await test("formatStyle json deduplicates a repeated header instead of overwriti
 });
 
 await test("formatStyle json keeps a data row's cells past the header's own width — generate()", async () => {
-  await requireExtractor("exceljs");
   // A 2-cell header with a 3-cell data row is a normal ragged sheet (a value
   // landing in a column the header left blank, or a header truncated by a
   // merged cell) — row extraction sizes each row on its own last populated
@@ -521,13 +514,253 @@ await test("formatStyle json keeps a data row's cells past the header's own widt
   );
 });
 
+await test("XLSX cell semantics survive to the prompt: merges, rich text, dates, formulas, errors, links, tab order — generate()", async () => {
+  // Each value below is spelled the way Excel stores it, not the way it reads:
+  // a merged range keeps its value only in the top-left cell, a date is a
+  // serial number under a date format, a formula's value is its cached result,
+  // and a link on an empty cell lives in the sheet's relationships. The prompt
+  // must carry what a person sees in Excel.
+  const bytes = makeXlsxWorkbook(
+    [
+      {
+        name: "Ledger",
+        sheetData:
+          '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c><c r="F1" t="s"><v>5</v></c></row>' +
+          '<row r="2"><c r="A2" t="s"><v>6</v></c><c r="B2" s="1"><v>45292</v></c><c r="C2" t="b"><v>1</v></c><c r="D2"><f>SUM(100,200)</f><v>300</v></c><c r="E2" t="e"><v>#N/A</v></c><c r="F2"/></row>' +
+          '<row r="3"><c r="B3" t="inlineStr"><is><r><t>Ri</t></r><r><rPr><b/></rPr><t>ch</t></r></is></c><c r="C3" t="b"><v>0</v></c><c r="D3" t="str"><f>"o"&amp;"k"</f><v>ok</v></c></row>',
+        tail: '<mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells><hyperlinks><hyperlink ref="F2" r:id="rIdLink"/></hyperlinks>',
+        hyperlinks: { rIdLink: "https://example.test/apac" },
+      },
+      {
+        name: "Archive",
+        state: "hidden",
+        sheetData: '<row r="1"><c r="A1" t="s"><v>7</v></c></row>',
+      },
+    ],
+    {
+      sharedStrings: [
+        "Region",
+        "Opened",
+        "Active",
+        "Total",
+        "Status",
+        "Site",
+        "APAC",
+        "closed-quarter",
+      ],
+    },
+  );
+  const fixture = writeFixture("semantics.xlsx", bytes);
+  const { body, called } = await sendWithFiles([fixture], {
+    formatStyle: "csv",
+  });
+  assert(called, "the request never reached the server, so nothing was sent");
+  const prompt = promptText(body);
+  assert(
+    prompt.includes("Region,Opened,Active,Total,Status,Site"),
+    "the shared-string header row did not arrive intact",
+  );
+  assert(
+    prompt.includes(
+      "APAC,2024-01-01T00:00:00.000Z,true,300,#N/A,https://example.test/apac",
+    ),
+    "a date, boolean, formula result, error code or empty-cell link was misread",
+  );
+  assert(
+    prompt.includes("APAC,Rich,false,ok"),
+    "the merged range was not filled down, or rich text / a string formula was misread",
+  );
+  const ledger = prompt.indexOf("### Sheet: Ledger");
+  const archive = prompt.indexOf("### Sheet: Archive");
+  assert(
+    ledger >= 0 && archive > ledger && prompt.includes("closed-quarter"),
+    "sheets were not all rendered in workbook tab order",
+  );
+});
+
+await test("XLSX edge cells read as Excel shows them: style-0 and ISO dates, an escaped literal format, inline escapes, phonetic runs, commented sheetData tags — generate()", async () => {
+  // Style 0 carries a date format; style 1 is `0.0\m`, whose `m` is a literal
+  // unit, not a month. The inline string spells `-` as `_x002D_`, the phonetic
+  // run is a reading guide that is not part of the value, and `t="d"` holds an
+  // ISO date as text. The comments spell sheetData tags without being them, so
+  // the merged range after the data must still be read. Row 2's blank B2 has
+  // no value but still advances the column of the cell after it, which names
+  // none; a row past Excel's last is not data.
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="0.0\\m"/></numFmts><cellXfs count="2"><xf numFmtId="164" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`;
+  const bytes = makeXlsxWorkbook(
+    [
+      {
+        name: "Edge",
+        head: "<!-- <sheetData> -->",
+        sheetData:
+          '<row r="1"><c r="A1" s="0"><v>45292</v></c><c r="B1" s="1"><v>12.5</v></c><c r="C1" t="inlineStr"><is><t>left_x002D_right</t></is></c><c r="D1" t="inlineStr"><is><t>Tokyo</t><rPh sb="0" eb="5"><t>PHONETIC</t></rPh></is></c><c r="E1" t="s"><v>0</v></c></row>' +
+          "<!-- </sheetData> -->" +
+          '<row r="2"><c r="A2" t="inlineStr"><is><t>Merged</t></is></c><c r="C2"/><c t="d"><v>2024-03-05</v></c></row>' +
+          '<row r="1048577"><c r="A1048577" t="inlineStr"><is><t>beyond-last-row</t></is></c></row>',
+        tail: '<mergeCells count="1"><mergeCell ref="A2:B2"/></mergeCells>',
+      },
+    ],
+    { sharedStrings: ["lit_x0041_eral"], styles },
+  );
+  const fixture = writeFixture("edge-cells.xlsx", bytes);
+  const { body, called } = await sendWithFiles([fixture], {
+    formatStyle: "csv",
+  });
+  assert(called, "the request never reached the server, so nothing was sent");
+  const prompt = promptText(body);
+  assert(
+    prompt.includes(
+      "2024-01-01T00:00:00.000Z,12.5,left-right,Tokyo,lit_x0041_eral",
+    ),
+    "a style-0 date, an escaped format literal, an inline escape, a phonetic run or a literal escape spelling was misread",
+  );
+  assert(
+    prompt.includes("Merged,Merged,,2024-03-05"),
+    "a commented sheetData tag stopped the merged ranges from being read, a blank cell did not advance the column, or an ISO date cell was misread",
+  );
+  assert(
+    !prompt.includes("beyond-last-row"),
+    "a row past Excel's last row must not be read as data",
+  );
+});
+
+await test("an xlsx merged range past Excel's last row and an oversized cell neither hang nor flood the request — generate()", async () => {
+  // A merged range to row two billion would walk every covered row, and a
+  // 50 MB cell would be held and sent whole. Excel's own limits bound both:
+  // rows stop at 1,048,576, the cells a merge may fill are capped, and a cell
+  // keeps at most 32,767 characters. The range is 234 columns wide, so it
+  // spends the fill budget before the row limit could end the scan; the
+  // oversized cell sits beside it, in column IA.
+  const bytes = makeXlsxWorkbook([
+    {
+      name: "Flood",
+      sheetData: `<row r="1"><c r="A1" t="inlineStr"><is><t>m</t></is></c><c r="IA1" t="inlineStr"><is><t>${"x".repeat(50 * 1024 * 1024)}</t></is></c></row>`,
+      tail: '<mergeCells count="2"><mergeCell ref="A1:HZ2000000000"/><mergeCell ref="IB5000000:IC9000000000"/></mergeCells>',
+    },
+  ]);
+  const fixture = writeFixture("merge-flood.xlsx", bytes);
+  const started = Date.now();
+  const { body, called } = await sendWithFiles([fixture]);
+  assert(called, "the request never reached the server, so nothing was sent");
+  assert(
+    Date.now() - started < 20_000,
+    "a merged range past Excel's last row must not walk every row it names",
+  );
+  assert(
+    promptText(body).includes("### Sheet: Flood"),
+    "the workbook was not extracted, so this test cannot judge its bounds",
+  );
+  assert(
+    body.length < 30_000_000,
+    "the outbound request body must stay bounded by the cell and merge limits",
+  );
+
+  const result = await excelProcessor.processFile({
+    id: "merge-flood",
+    name: "merge-flood.xlsx",
+    mimetype: "",
+    size: bytes.length,
+    buffer: bytes,
+  });
+  assert(
+    result.success && result.data?.truncatedSheets.includes("Flood") === true,
+    "a sheet whose merged ranges outran the fill cap must report itself truncated",
+  );
+  const oversized = result.data?.worksheets[0]?.rows[0]?.[234];
+  assert(
+    typeof oversized === "string" && oversized === "x".repeat(32_767),
+    "the oversized cell must be kept, cut to Excel's 32,767-character limit",
+  );
+});
+
+await test("an xlsx with more merged ranges or hyperlinks than a sheet may keep is read and reported truncated — ExcelProcessor", async () => {
+  // Each range or link costs memory however small it is, so a few MB of zip
+  // could otherwise hold tens of millions. Past the per-sheet cap the extras
+  // are dropped and the sheet says so; the data still arrives.
+  const readSheet = async (
+    name: string,
+    tail: string,
+    hyperlinks?: Record<string, string>,
+    sheetData = '<row r="1"><c r="A1" t="inlineStr"><is><t>kept</t></is></c></row>',
+  ): Promise<{ truncated: boolean; firstCell: unknown }> => {
+    const bytes = makeXlsxWorkbook([
+      {
+        name,
+        sheetData,
+        tail,
+        hyperlinks,
+      },
+    ]);
+    const result = await excelProcessor.processFile({
+      id: name,
+      name: `${name}.xlsx`,
+      mimetype: "",
+      size: bytes.length,
+      buffer: bytes,
+    });
+    assert(result.success, `the ${name} workbook could not be read at all`);
+    return {
+      truncated: result.data?.truncatedSheets.includes(name) === true,
+      firstCell: result.data?.worksheets[0]?.rows[0]?.[0],
+    };
+  };
+
+  const merges = await readSheet(
+    "Merges",
+    `<mergeCells>${'<mergeCell ref="C1:D2"/>'.repeat(200_000)}</mergeCells>`,
+  );
+  assert(
+    merges.firstCell === "kept",
+    "the cell data did not survive the merge flood",
+  );
+  assert(
+    merges.truncated,
+    "200,000 merged ranges must be capped and the sheet reported truncated",
+  );
+
+  let links = "";
+  for (let row = 1; row <= 70_000; row++) {
+    links += `<hyperlink ref="Z${row}" r:id="rIdLink"/>`;
+  }
+  const hyperlinks = await readSheet(
+    "Links",
+    `<hyperlinks>${links}</hyperlinks>`,
+    { rIdLink: "https://example.test/" },
+  );
+  assert(
+    hyperlinks.truncated,
+    "70,000 hyperlinks must be capped at Excel's 65,530 and the sheet reported truncated",
+  );
+
+  const longTarget = `https://example.test/${"p".repeat(40_000)}`;
+  const longLink = await readSheet(
+    "LongLink",
+    '<hyperlinks><hyperlink ref="A1" r:id="rIdLink"/></hyperlinks>',
+    { rIdLink: longTarget },
+    '<row r="1"><c r="A1"/></row>',
+  );
+  assert(
+    longLink.firstCell === longTarget.slice(0, 32_767),
+    "a link standing in for an empty cell must be cut to Excel's 32,767-character limit",
+  );
+
+  const ordinary = await readSheet(
+    "Ordinary",
+    '<mergeCells count="1"><mergeCell ref="C1:D2"/></mergeCells>',
+  );
+  assert(
+    !ordinary.truncated,
+    "a sheet inside every cap must not be reported truncated",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // OFFICE-017 — mixed input and the streaming surface
 // ---------------------------------------------------------------------------
 
 await test("a DOCX and an XLSX in one request both reach the model — generate()", async () => {
   await requireExtractor("mammoth");
-  await requireExtractor("exceljs");
   const docxFixture = writeFixture("mixed.docx", makeStructuredDocx());
   const xlsxFixture = await writeWorkbook("mixed.xlsx");
   const { body, called } = await sendWithFiles([docxFixture, xlsxFixture]);
