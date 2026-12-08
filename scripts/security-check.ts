@@ -87,18 +87,7 @@ type AcceptedRiskEntry = {
   readonly fixBlockedBy?: string;
 };
 
-const ACCEPTED_RISK_ADVISORIES: readonly AcceptedRiskEntry[] = [
-  {
-    ghsa: "GHSA-c6wh-w8c3-cv3g",
-    package: "glob",
-    path: ".>exceljs>unzipper>fstream>rimraf>glob",
-    expires: "2027-01-04",
-    reason:
-      "glob 7.2.3 reaches the package only through exceljs's streaming workbook reader (unzipper 0.10 > fstream > rimraf 2), which NeuroLink never calls: ExcelProcessor loads workbooks with workbook.xlsx.load (jszip). The advisory concerns absolute `ignore` patterns under a brace-containing root, and that rimraf call passes no ignore option.",
-    fixBlockedBy:
-      "No glob 7.x release carries the fix (first patched is 14.0.6), and rimraf 2 needs glob 7's callback API. unzipper 0.11 still depends on fstream, and every unzipper 0.12.x breaks exceljs 4.4.0's streaming reader (TypeError reading sheets). exceljs 4.4.0 is the latest release; drop this entry when exceljs moves off unzipper 0.10.",
-  },
-];
+const ACCEPTED_RISK_ADVISORIES: readonly AcceptedRiskEntry[] = [];
 
 /** GitHub advisory ids use a fixed alphabet; a typo here would accept nothing and warn forever. */
 const GHSA_ID_PATTERN =
