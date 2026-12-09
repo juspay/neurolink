@@ -869,15 +869,23 @@ function isMetadataLine(lines: string[]): boolean {
   const tableRows = lines
     .slice(1, 6)
     .filter((line) => !isDelimiterOnlyOrBlankLine(line));
+  // Field count shared by every row below line 1 on `delimiter`, or 0 if they differ.
+  const rowFields = (delimiter: string): number => {
+    const n = splitCSVFields(tableRows[0], delimiter).length;
+    return tableRows.every((r) => splitCSVFields(r, delimiter).length === n)
+      ? n
+      : 0;
+  };
   for (const delimiter of CANDIDATE_DELIMITERS) {
     const fields = splitCSVFields(lines[0], delimiter);
     const firstFields = fields.length;
     // A trailing delimiter alone (`Quarterly report\t`) is not a header row.
     if (
       fields.filter((field) => field.trim() !== "").length > 1 &&
-      tableRows.every(
-        (row) => splitCSVFields(row, delimiter).length === firstFields,
-      )
+      rowFields(delimiter) === firstFields &&
+      // A stray `;` in the title, header and rows each can match; if another
+      // delimiter splits the rows below into more columns, line 1 is a title.
+      !CANDIDATE_DELIMITERS.some((d) => rowFields(d) > firstFields)
     ) {
       return false;
     }

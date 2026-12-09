@@ -6990,9 +6990,22 @@ exit 127
         ),
         { formatStyle: "raw" },
       );
+      if (
+        typeof strayTitle.content !== "string" ||
+        !strayTitle.content.startsWith("id,description;notes,qty")
+      ) {
+        return false;
+      }
+      // Same, when the header and every data row also carry one semicolon.
+      const strayRows = await CSVProcessor.process(
+        Buffer.from(
+          "Report; June\nid,description;notes,qty\n1,widget;fresh,5\n2,gadget;blue,3",
+        ),
+        { formatStyle: "raw" },
+      );
       return (
-        typeof strayTitle.content === "string" &&
-        strayTitle.content.startsWith("id,description;notes,qty")
+        typeof strayRows.content === "string" &&
+        strayRows.content.startsWith("id,description;notes,qty")
       );
     },
   },
