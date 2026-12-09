@@ -859,6 +859,38 @@ function isMetadataLine(lines: string[]): boolean {
     return false;
   }
 
+  // The comma heuristics below cannot see a tab, semicolon or pipe table, so a
+  // comma inside its data (`widget;1,50`) made its real header look like a
+  // preamble. Line 1 is a row of that table when it and the next few rows all
+  // split into the same number of fields (>1) on one candidate delimiter; a
+  // stray semicolon in a title can match the header, but not the rows below.
+  // Rows go to splitCSVFields untrimmed: trimming strips a trailing tab and
+  // with it a trailing empty field (`bob\t`), which breaks the field count.
+  const tableRows = lines
+    .slice(1, 6)
+    .filter((line) => !isDelimiterOnlyOrBlankLine(line));
+  // Field count shared by every row below line 1 on `delimiter`, or 0 if they differ.
+  const rowFields = (delimiter: string): number => {
+    const n = splitCSVFields(tableRows[0], delimiter).length;
+    return tableRows.every((r) => splitCSVFields(r, delimiter).length === n)
+      ? n
+      : 0;
+  };
+  for (const delimiter of CANDIDATE_DELIMITERS) {
+    const fields = splitCSVFields(lines[0], delimiter);
+    const firstFields = fields.length;
+    // A trailing delimiter alone (`Quarterly report\t`) is not a header row.
+    if (
+      fields.filter((field) => field.trim() !== "").length > 1 &&
+      rowFields(delimiter) === firstFields &&
+      // A stray `;` in the title, header and rows each can match; if another
+      // delimiter splits the rows below into more columns, line 1 is a title.
+      !CANDIDATE_DELIMITERS.some((d) => rowFields(d) > firstFields)
+    ) {
+      return false;
+    }
+  }
+
   const firstCommaCount = countUnquotedCommas(firstLine);
   const secondCommaCount = countUnquotedCommas(secondLine);
 

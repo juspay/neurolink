@@ -6934,6 +6934,126 @@ exit 127
       }
     },
   },
+  {
+    name: "CSVProcessor: a comma inside semicolon or tab data does not drop the header as a metadata line",
+    category: "csv-processor",
+    fn: async () => {
+      // Decimal-comma exports (`1,50`) and free text in a TSV put commas in
+      // line 2 but not in the header, which the comma-only preamble check
+      // used to read as "line 1 is a title".
+      const semi = "name;price\nwidget;1,50\ngadget;2,75";
+      const semiJson = (await CSVProcessor.process(Buffer.from(semi), {
+        formatStyle: "json",
+      })) as { metadata: { detectedDelimiter?: string }; content: string };
+      const semiRows = JSON.parse(semiJson.content) as Array<
+        Record<string, string>
+      >;
+      if (
+        semiJson.metadata.detectedDelimiter !== ";" ||
+        semiRows.length !== 2 ||
+        semiRows[0].name !== "widget" ||
+        semiRows[0].price !== "1,50"
+      ) {
+        return false;
+      }
+      const tsv = "name\tnote\nalice\thello, world\nbob\tok";
+      const tsvJson = (await CSVProcessor.process(Buffer.from(tsv), {
+        formatStyle: "json",
+      })) as { content: string };
+      const tsvRows = JSON.parse(tsvJson.content) as Array<
+        Record<string, string>
+      >;
+      if (
+        tsvRows.length !== 2 ||
+        tsvRows[0].name !== "alice" ||
+        tsvRows[0].note !== "hello, world"
+      ) {
+        return false;
+      }
+      // A real title line above a comma header is still stripped.
+      const titled = await CSVProcessor.process(
+        Buffer.from("Quarterly report\nid,qty\n1,5\n2,3"),
+        { formatStyle: "raw" },
+      );
+      if (
+        titled.metadata.columnCount !== 2 ||
+        typeof titled.content !== "string" ||
+        !titled.content.startsWith("id,qty")
+      ) {
+        return false;
+      }
+      // A stray semicolon in the title that matches one in the header is not
+      // a semicolon table: the data rows below do not split that way.
+      const strayTitle = await CSVProcessor.process(
+        Buffer.from(
+          "Quarterly report; generated today\nid,description;notes,qty\n1,Widget,5\n2,Gadget,3",
+        ),
+        { formatStyle: "raw" },
+      );
+      if (
+        typeof strayTitle.content !== "string" ||
+        !strayTitle.content.startsWith("id,description;notes,qty")
+      ) {
+        return false;
+      }
+      // Same, when the header and every data row also carry one semicolon.
+      const strayRows = await CSVProcessor.process(
+        Buffer.from(
+          "Report; June\nid,description;notes,qty\n1,widget;fresh,5\n2,gadget;blue,3",
+        ),
+        { formatStyle: "raw" },
+      );
+      return (
+        typeof strayRows.content === "string" &&
+        strayRows.content.startsWith("id,description;notes,qty")
+      );
+    },
+  },
+  {
+    name: "CSVProcessor: a TSV row with a trailing empty field keeps its header",
+    category: "csv-processor",
+    fn: async () => {
+      // `bob\t` has a trailing empty field; trimming the row before the shape
+      // check dropped it, the tab candidate failed, and the real header was
+      // stripped as a title line.
+      const tsv = "name\tnote\nalice\thello, world\nbob\t\ncarol\tok";
+      const res = await CSVProcessor.process(Buffer.from(tsv), {
+        formatStyle: "json",
+      });
+      if (typeof res.content !== "string") {
+        return false;
+      }
+      const rows = JSON.parse(res.content) as Array<Record<string, string>>;
+      return (
+        rows.length === 3 &&
+        rows[0].name === "alice" &&
+        rows[1].name === "bob" &&
+        rows[1].note === ""
+      );
+    },
+  },
+  {
+    name: "CSVProcessor: a title line with only a trailing tab is still a title",
+    category: "csv-processor",
+    fn: async () => {
+      // `Quarterly report\t` splits into one real field plus a trailing empty
+      // one, which matched the comma rows below on field count and kept the
+      // title as the header.
+      const csv = "Quarterly report\t\nid,qty\t\n1,5\t\n2,7\t";
+      const res = await CSVProcessor.process(Buffer.from(csv), {
+        formatStyle: "json",
+      });
+      if (typeof res.content !== "string") {
+        return false;
+      }
+      const rows = JSON.parse(res.content) as Array<Record<string, string>>;
+      return (
+        rows.length === 2 &&
+        rows[0].id === "1" &&
+        !("Quarterly report" in rows[0])
+      );
+    },
+  },
   // ---------- #361 follow-up: `sep=` metadata line vs. delimiter detection ----------
   {
     name: "CSVProcessor: explicit sep=; metadata line wins over frequency-based tie-break (Excel semantics)",
