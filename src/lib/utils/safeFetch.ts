@@ -144,7 +144,7 @@ async function readDownloadResponse(
       `safeDownload(${options.label}): refused to follow redirect ${response.status} → ${response.headers.get("location") ?? "<no-location>"} (for ${url})`,
     );
   }
-  if (!response.ok) {
+  if (!response.ok && options.acceptErrorStatus !== true) {
     throw new Error(
       `safeDownload(${options.label}) failed: HTTP ${response.status} for ${url}`,
     );
@@ -182,6 +182,7 @@ async function prepareHop(
   const guard = {
     allowInsecure: options.allowInsecure === true,
     allowPrivateNetwork: options.allowPrivateNetwork === true,
+    allowedPrivateHosts: options.allowedPrivateHosts,
   };
   if (proxyDispatcher) {
     assertSafeUrlForProxy(url, guard);
@@ -287,6 +288,7 @@ export async function safeDownloadWithMeta(
           );
           // Release the redirect response before the next hop.
           await response.body?.cancel().catch(() => undefined);
+          await options.onRedirect?.(next, currentUrl);
           hops += 1;
           currentUrl = next;
           continue;
@@ -304,6 +306,7 @@ export async function safeDownloadWithMeta(
           contentEncoding: response.headers.get("content-encoding") ?? "",
           finalUrl: currentUrl,
           redirects: hops,
+          status: response.status,
         };
       } finally {
         if (owned) {

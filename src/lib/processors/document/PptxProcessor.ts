@@ -18,7 +18,7 @@
  * Uses `adm-zip` (already a project dependency) for ZIP extraction.
  *
  * **XML-entity attacks are not applicable here.** Unlike `WordProcessor`
- * (mammoth/@xmldom/xmldom) and `ExcelProcessor` (exceljs/saxes), this
+ * (mammoth/@xmldom/xmldom) and `ExcelProcessor` (sax, DOCTYPE refused), this
  * processor never hands slide XML to a DOM or SAX parser at all — extraction
  * is a single regex (`SLIDE_TOKEN_REGEX`, below) run over the raw decoded
  * bytes. There is no DOCTYPE/ENTITY resolution path for a payload to reach,

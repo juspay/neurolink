@@ -2,7 +2,7 @@
  * Compile-only: what a React consumer can do with `NeuroLinkProvider`.
  *
  * Not a suite and never run. `pnpm run check:tools-tests` type-checks it (CI's
- * `types` shard, after the build) against the built `./client` entry in `dist/`
+ * `test-types` job, on the built package) against the built `./client` entry in `dist/`
  * and the repo's own `@types/react` (a devDependency).
  *
  * Where each type is read from: `ClientReactElement`, `ClientReactProviderDescriptor`

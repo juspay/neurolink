@@ -24,7 +24,7 @@ The SheetJS maintainers no longer publish updated versions to npm. Patched versi
    ```
 
 2. **Alternative packages**:
-   - `exceljs` - Actively maintained, MIT licensed, full Excel support
+   - A purpose-built reader: NeuroLink now reads .xlsx with its own streaming reader (`src/lib/processors/document/xlsxReader.ts`, on `sax`), with no spreadsheet library dependency
    - `@e965/xlsx` - Community-maintained mirror with patches
 
 ### Current Status
@@ -32,7 +32,7 @@ The SheetJS maintainers no longer publish updated versions to npm. Patched versi
 - **Current version**: 0.18.5 (as specified in OFFICE-001)
 - **Risk level**: Medium to High for untrusted input
 - **Recommendation**: 
-  - For production use with untrusted files, consider migrating to `exceljs`
+  - Superseded: neither SheetJS nor exceljs is a dependency any more; see `xlsxReader.ts`
   - For internal use with trusted files, current version is acceptable
   - Validate and sanitize all Excel file inputs
   - Monitor for npm registry updates or consider CDN version

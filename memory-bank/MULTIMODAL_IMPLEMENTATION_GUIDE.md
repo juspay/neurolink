@@ -1248,7 +1248,7 @@ Based on the gap analysis, here's how to implement each missing feature using th
 
 ### 4. Office Documents - DOCX/PPTX/XLSX (High Priority)
 
-**Status**: Shipped without an ETL service. DOCX (mammoth), XLSX (exceljs) and PPTX (adm-zip) are read in-process and attached through the unified `input.files` array or the CLI `--file` flag, as text, for every provider. There are no `--office*` flags and no `officeFiles` input field; see `docs/features/office-documents.md` for the real behaviour. The proposal below is the original plan and is kept for the ETL options (Unstructured, Docling), which were not built.
+**Status**: Shipped without an ETL service. DOCX (mammoth), XLSX (built-in streaming reader on `sax`) and PPTX (adm-zip) are read in-process and attached through the unified `input.files` array or the CLI `--file` flag, as text, for every provider. There are no `--office*` flags and no `officeFiles` input field; see `docs/features/office-documents.md` for the real behaviour. The proposal below is the original plan and is kept for the ETL options (Unstructured, Docling), which were not built.
 
 **Original gap**: SurfSense uses Docling/Unstructured, NeuroLink had none
 

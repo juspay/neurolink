@@ -47,3 +47,11 @@ The URL that produced the body — differs from the request URL after a redirect
 > **redirects**: `number`
 
 Redirect hops that were followed.
+
+---
+
+### status
+
+> **status**: `number`
+
+HTTP status of the final response.

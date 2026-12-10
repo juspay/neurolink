@@ -21,15 +21,16 @@ on:
 # run whose result anyone actually wants.
 #
 # Keyed on the ref, not the PR number, so pushes to release are covered too.
-# That has a consequence worth knowing before debugging a cache miss: a
-# cancelled run saves no cache. When several merges land on release in quick
-# succession, only the surviving run writes the dist cache, so PRs opened in
-# the gap miss and build from scratch. That is correct but slower — and it
-# means a green run in that window is no evidence either way about the
-# restore-and-stamp path. The cache step itself still runs on a miss; it finds
-# no entry for the key and restores nothing, so the stamp step is skipped and
-# nothing depending on a restored dist was exercised. A cache step that ran is
-# not a cache that was restored.
+# That has a consequence worth knowing before debugging a cache miss in the
+# `build` job, the only job that reads or writes the dist cache: a cancelled
+# run saves no cache. When several merges land on release in quick succession,
+# only the surviving run writes it, so PRs opened in the gap miss and build
+# from scratch. That is correct but slower — and it means a green run in that
+# window is no evidence either way about the restore-and-stamp path. The cache
+# step itself still runs on a miss; it finds no entry for the key and restores
+# nothing, so the stamp step is skipped. A cache step that ran is not a cache
+# that was restored. Every other job takes dist/ from that job's artifact, so
+# a miss costs one build per run, not one per job.
 # Least privilege for every job in this workflow.
 #
 # Without this block jobs inherit the repository default, which is
@@ -59,29 +60,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The required check. Same reasoning as provider-safety-net below: `test` is
-  # required by both protection layers AND is a `needs:` of
-  # semantic-release-validation, so the name has to survive verbatim.
-  test:
-    needs: [test-shards]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require every shard to have passed
-        run: |
-          result="${{ needs.test-shards.result }}"
-          echo "shards result: $result"
-          if [ "$result" != "success" ]; then
-            echo "::error::test shards did not all succeed (result=$result)"
-            exit 1
-          fi
-          echo "All test shards passed."
-
-  test-shards:
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [lint, validate, types]
+  # Builds dist/ once. Every job that runs against the built package downloads
+  # this job's artifact instead of building its own copy: a run used to build
+  # the same tree eleven times (median, 30 runs), 75-100s each, because all the
+  # jobs started together and so all of them missed the cache.
+  #
+  # A job that reads dist/ must list this one in `needs:`. When this job fails
+  # those jobs are skipped, and the aggregators below (`test`,
+  # `provider-safety-net`, `security-suites`) fail on any result other than
+  # success, so a broken build still fails every required check.
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -94,7 +82,104 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: 🔄 SvelteKit Sync
+        run: |
+          echo "🔄 Running SvelteKit sync to generate TypeScript configs..."
+          pnpm exec svelte-kit sync
+
+      # Reuse dist when every input to the build is byte-identical.
+      #
+      # There are deliberately NO restore-keys. A partial-prefix match would
+      # serve a dist built from different sources, and a stale build that still
+      # reports green is the precise failure this repo has been removing. An
+      # exact hash miss just rebuilds, which costs what it costs today.
+      - name: Restore built dist
+        id: dist-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist
+          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+
+      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
+      # actions/checkout stamps src/ with checkout time — so the repo's
+      # assertDistFresh guard reads a genuinely current dist as stale and kills
+      # every suite that imports it. The key above hashes src/** and every
+      # build input, so a hit proves dist matches this exact tree; re-stamping
+      # its mtimes is truthful, not a freshness bypass.
+      #
+      # That truth DEPENDS on the key being exact: never add `restore-keys`
+      # to the cache step above. A prefix match would restore a dist built
+      # from DIFFERENT sources, and this touch would then make
+      # assertDistFresh certify stale code as fresh — converting the guard's
+      # loud, correct abort into silently testing the wrong build.
+      - name: Stamp restored dist as fresh
+        if: steps.dist-cache.outputs.cache-hit == 'true'
+        run: find dist -exec touch {} +
+
+      - name: Build package
+        if: steps.dist-cache.outputs.cache-hit != 'true'
+        run: pnpm run build
+
+      - name: Pack built dist
+        run: tar -cf dist.tar dist
+
+      - name: Upload built dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Seven days, not one: "Re-run failed jobs" does not re-run this job,
+        # so a retried job downloads the artifact of the attempt that built
+        # it, and with a one-day retention any retry after the first day
+        # failed at the download instead of running its suites. `overwrite`
+        # covers the other direction, a full re-run uploading the same name.
+        with:
+          name: dist
+          path: dist.tar
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  # The required check. Same reasoning as provider-safety-net below: `test` is
+  # required by both protection layers AND is a `needs:` of
+  # semantic-release-validation, so the name has to survive verbatim.
+  test:
+    needs: [test-shards, test-types]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to have passed
+        run: |
+          shards="${{ needs.test-shards.result }}"
+          types="${{ needs.test-types.result }}"
+          echo "shards result: $shards, types result: $types"
+          if [ "$shards" != "success" ] || [ "$types" != "success" ]; then
+            echo "::error::test jobs did not all succeed (shards=$shards, types=$types)"
+            exit 1
+          fi
+          echo "All test shards passed."
+
+  test-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [lint, validate]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.5"
           cache: "pnpm"
 
       # ffmpeg is deliberately NOT installed in this workflow. Nothing these
@@ -266,52 +351,64 @@ jobs:
           echo "🔍 Verifying no banned packages leaked into production dependencies..."
           pnpm run check:deps
 
+  # Everything `test` checks against the built package. It used to be the
+  # `types` group of test-shards; it is its own job so that lint and validate
+  # start at once instead of waiting for the build they never read.
+  test-types:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.5"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: 🔄 SvelteKit Sync
+        run: |
+          echo "🔄 Running SvelteKit sync to generate TypeScript configs..."
+          pnpm exec svelte-kit sync
+
       # test/ is excluded from tsconfig too, so `check` never looks at the
       # suites. A full typecheck there is 296 errors and a separate cleanup;
       # a parse check is free and catches the breakage that actually happens
       # when editing them — a stray backtick inside a generated-script template.
       - name: 🔎 Parse-check the test suites
-        if: matrix.group == 'types'
         run: pnpm run check:test-parse
 
-      # Reuse dist when every input to the build is byte-identical.
+      # dist/ comes from the `build` job of this same run, so every job tests
+      # one build of this exact tree. A missing artifact fails the step: there
+      # is no fallback build that could quietly test something else.
       #
-      # There are deliberately NO restore-keys. A partial-prefix match would
-      # serve a dist built from different sources, and a stale build that still
-      # reports green is the precise failure this repo has been removing. An
-      # exact hash miss just rebuilds, which costs what it costs today.
-      # Only the `types` shard builds, so only it may participate in the
-      # cache. Without this guard the lint and validate shards reach the
-      # post-job save with no dist/ on disk — and an empty entry saved under
-      # a valid key would make every later job restore nothing and skip the
-      # build, which is worse than never caching at all.
-      - name: Restore built dist
-        id: dist-cache
-        if: matrix.group == 'types'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # tar keeps the build job's mtimes while actions/checkout stamps src/
+      # with this job's checkout time, so the repo's assertDistFresh guard
+      # would read a current dist as stale. The artifact is this run's own
+      # build, so re-stamping it is truthful, not a freshness bypass.
+      - name: Download built dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+          name: dist
+        # v8.0.2 calls the deprecated Buffer() constructor, so every download
+        # printed a DEP0005 warning from inside the action. It is GitHub's
+        # code, not this repo's; the flag is scoped to this one step.
+        env:
+          NODE_OPTIONS: --no-deprecation
 
-      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
-      # actions/checkout stamps src/ with checkout time — so the repo's
-      # assertDistFresh guard reads a genuinely current dist as stale and kills
-      # every suite that imports it. The key above hashes src/** and every
-      # build input, so a hit proves dist matches this exact tree; re-stamping
-      # its mtimes is truthful, not a freshness bypass.
-      #
-      # That truth DEPENDS on the key being exact: never add `restore-keys`
-      # to the cache step above. A prefix match would restore a dist built
-      # from DIFFERENT sources, and this touch would then make
-      # assertDistFresh certify stale code as fresh — converting the guard's
-      # loud, correct abort into silently testing the wrong build.
-      - name: Stamp restored dist as fresh
-        if: matrix.group == 'types' && steps.dist-cache.outputs.cache-hit == 'true'
-        run: find dist -exec touch {} +
-
-      - name: Build package
-        if: matrix.group == 'types' && steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm run build
+      - name: Unpack built dist
+        run: |
+          tar -xf dist.tar
+          rm dist.tar
+          find dist -exec touch {} +
 
       # tools/ and scripts/ are excluded from the root tsconfig, so the files a
       # workflow actually depends on were never typechecked. That is how the
@@ -322,31 +419,26 @@ jobs:
       # the BUILT catalog (dist/providers/catalog/**). On an unbuilt tree those
       # imports do not resolve, which is a missing dist, not a type error.
       - name: 🔎 Typecheck CI-critical scripts and tools
-        if: matrix.group == 'types'
         run: pnpm run check:ci-scripts
 
       # After the build, deliberately: these suites import ../dist/index.js, so
       # on an unbuilt tree every such import fails and cascades to ~769 errors.
       - name: 🔎 Typecheck tools/ and test/
-        if: matrix.group == 'types'
         run: pnpm run check:tools-tests
 
       # The shipped-declaration guard reads dist/*.d.ts, so it belongs in the
       # one shard that builds. It was added in #1627 and hardened in #1632 and
       # until now ran only when someone ran it by hand.
       - name: 🔎 Check shipped declarations resolve
-        if: matrix.group == 'types'
         run: pnpm run check:dts
 
       # Every neurolink.<method>() the README and docs/ show must exist on the
       # built NeuroLink class. Reads dist/index.js and the same shipped
       # declarations as check:dts, so it belongs in this shard, after the build.
       - name: 🔎 Check documented NeuroLink methods exist
-        if: matrix.group == 'types'
         run: pnpm run test:docs-methods
 
       - name: Test CLI build
-        if: matrix.group == 'types'
         run: |
           pnpm run build:cli
           node dist/cli/index.js --help
@@ -376,14 +468,51 @@ jobs:
           fi
           echo "All provider-safety-net shards passed."
 
-  # The work. Split by measured duration: test:providers-mocked alone is
-  # 4m13s of this job's 10m14s; the remaining eight suites total roughly the
-  # same. Two shards therefore halve it rather than leaving one long tail; the observability shard runs beside them.
+  # The work, split by measured duration so that no group runs much past four
+  # minutes of suites. Before this split `rest` ran 699s of suites one after another and
+  # `observability` 475s, which made them two of the three longest jobs in a
+  # run:
+  #
+  #   contract            252s   test:providers-mocked and the Bedrock loop
+  #                              characterization
+  #   rules-mcp           216s   registry, rules, Ollama, MCP egress, small contracts
+  #   hitl-loops          230s   HITL, tool sites, the loop characterizations,
+  #                              plus the two short suites that used to share
+  #                              `contract` (decide contract, image download)
+  #   proxy-agents        232s   proxy telemetry and reliability, Codex, agents
+  #   observability       233s   test:observability, the core follow-ups and
+  #                              tool abort forwarding
+  #   observability-adv   200-265s   the four adv-* follow-ups, on their own:
+  #                              adv-setup alone took 145s on one run and 189s
+  #                              on the next, so this group is left with room
+  #
+  # Those are the suite seconds measured on this layout's first two runs
+  # (47827668805, 47830735898), after moving two suites out of hitl-loops,
+  # which had come in at 273s. A group's name describes most of it, not all of
+  # it: `contract` and `observability` carry one unrelated suite each purely
+  # to even out the durations.
+  #
+  # Every step keeps the `pnpm run` line it had; only its `if:` changed. When
+  # adding a suite, put it in the lightest group rather than a new one.
+  #
+  # A step whose `if:` names a group that is not in the matrix never runs and
+  # nothing goes red: three suites merged to release with the old `rest` group
+  # while this split was in review and would have stopped running on the
+  # rebase. test:security:supply-chain now fails on any such step.
   provider-safety-net-shards:
+    needs: [build]
     strategy:
       fail-fast: false
       matrix:
-        group: [contract, rest, observability]
+        group:
+          [
+            contract,
+            rules-mcp,
+            hitl-loops,
+            proxy-agents,
+            observability,
+            observability-adv,
+          ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -396,7 +525,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -407,157 +536,160 @@ jobs:
           echo "🔄 Running SvelteKit sync to generate TypeScript configs..."
           pnpm exec svelte-kit sync
 
-      # Reuse dist when every input to the build is byte-identical.
+      # dist/ comes from the `build` job of this same run, so every job tests
+      # one build of this exact tree. A missing artifact fails the step: there
+      # is no fallback build that could quietly test something else.
       #
-      # There are deliberately NO restore-keys. A partial-prefix match would
-      # serve a dist built from different sources, and a stale build that still
-      # reports green is the precise failure this repo has been removing. An
-      # exact hash miss just rebuilds, which costs what it costs today.
-      - name: Restore built dist
-        id: dist-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # tar keeps the build job's mtimes while actions/checkout stamps src/
+      # with this job's checkout time, so the repo's assertDistFresh guard
+      # would read a current dist as stale. The artifact is this run's own
+      # build, so re-stamping it is truthful, not a freshness bypass.
+      - name: Download built dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+          name: dist
+        # v8.0.2 calls the deprecated Buffer() constructor, so every download
+        # printed a DEP0005 warning from inside the action. It is GitHub's
+        # code, not this repo's; the flag is scoped to this one step.
+        env:
+          NODE_OPTIONS: --no-deprecation
 
-      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
-      # actions/checkout stamps src/ with checkout time — so the repo's
-      # assertDistFresh guard reads a genuinely current dist as stale and kills
-      # every suite that imports it. The key above hashes src/** and every
-      # build input, so a hit proves dist matches this exact tree; re-stamping
-      # its mtimes is truthful, not a freshness bypass.
-      #
-      # That truth DEPENDS on the key being exact: never add `restore-keys`
-      # to the cache step above. A prefix match would restore a dist built
-      # from DIFFERENT sources, and this touch would then make
-      # assertDistFresh certify stale code as fresh — converting the guard's
-      # loud, correct abort into silently testing the wrong build.
-      - name: Stamp restored dist as fresh
-        if: steps.dist-cache.outputs.cache-hit == 'true'
-        run: find dist -exec touch {} +
-
-      - name: Build package
-        if: steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm run build
+      - name: Unpack built dist
+        run: |
+          tar -xf dist.tar
+          rm dist.tar
+          find dist -exec touch {} +
 
       - name: Mocked provider contract tests (no API keys required)
         if: matrix.group == 'contract'
         run: pnpm run test:providers-mocked
 
       - name: Decide provider contract helper tests (no API keys required)
-        if: matrix.group == 'contract'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:decide-contract
 
       - name: Image download lookup containment (owned TLS fixture)
-        if: matrix.group == 'contract'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:image-download-transport
 
       - name: Provider structure tests (registry ↔ filesystem, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:provider-structure
 
       - name: Provider rules as JSON (schema, wire and no hand-written rules; local stand-ins)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:provider-rules
 
       - name: Ollama native diagnostic contracts (owned HTTP, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:ollama-diagnostics
 
       - name: MCP egress and recovery contracts (owned endpoints, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:mcp:egress && pnpm run test:mcp:deadline-health && pnpm run test:mcp:timeout-compat && pnpm run test:mcp:startup-readiness
 
       - name: Error classifier contract tests (TimeoutError classification per provider, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:error-classifier-contract
 
       - name: Retry-After header bounds (untrusted input, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:retry-after-parsing
 
       - name: Orchestrated provider selection contracts (owned JSON/SSE, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:orchestrated-provider-selection
 
       - name: MiMo and LongCat overflow budget contracts (owned endpoints, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:mimo-overflow-budget
 
       - name: Agent pricing and unknown-cost contracts (owned vendor endpoint)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'rules-mcp'
         run: pnpm run test:agent:cost
 
       - name: HITL confirm once (no timer, retry or breaker runs a tool before approval, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:confirm-once
 
       - name: Provider tool sites (every provider build is allowlisted with a reason; source scan, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:provider-tool-sites
 
       - name: Tool abort forwarding (a loop's abort reaches the tool, its card and its worker; local stand-ins, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'observability'
         run: pnpm run test:tool-abort-forwarding
 
       - name: HITL pausable deadline (a confirmation pauses the loop's per-tool deadline; local stand-ins, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:pausable-deadline
 
       - name: Bedrock inference-profile fallback (local HTTP/2 stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:bedrock-inference-profile
 
       - name: Bedrock loop characterization (local HTTP/2 stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'contract'
         run: pnpm run test:bedrock-loop-characterization
 
       - name: SageMaker streaming (local stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:sagemaker-streaming
 
       - name: Anthropic loop characterization (local SSE stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:anthropic-loop-characterization
 
       - name: Anthropic execution control contract (local SSE stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:anthropic-execution-control
 
+      - name: Anthropic direct API-key beta headers (no API keys required)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:anthropic-direct-betas
+
+      - name: Vertex media contract (loopback Vertex, Cloud Storage and token stand-in, no API keys required)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:vertex-media
+
+      - name: Search providers and tools (loopback vendor stand-in, no API keys required)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:search-providers-offline
+
       - name: HITL timeout consent exclusions (public registry, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:timeout-exclusions
 
       - name: HITL documented configuration (README examples against the built SDK, no credentials)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:documented-config
 
       - name: Proxy telemetry accuracy (isolated storage faults and HTTP fixtures)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:proxy-telemetry
 
       - name: Proxy lifecycle, accounting, spending and update regressions (isolated)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:proxy-reliability
 
       - name: Codex fallback contract (local SSE stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:codex
 
       - name: Agent session and platform routing contracts (owned vendor endpoints)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:agent:session-stream && pnpm run test:agent:platform-router
 
       - name: AI Studio loop characterization (local SSE stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:aistudio-loop-characterization
 
       - name: zod tool schemas on the wire (pinned shapes, local stand-in, no API keys required)
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run test:zod-wire-schemas
 
       - name: 🧩 Provider Onboarding Completeness
-        if: matrix.group == 'rest'
+        if: matrix.group == 'proxy-agents'
         run: pnpm run verify:provider-onboarding
 
       # The observability suites (BZ-6924) are credential-free: fake provider
@@ -565,16 +697,24 @@ jobs:
       # the working tree with the merged PR and its parent through `git show`,
       # and the checkout above is shallow, so those commits are fetched first.
       - name: Fetch the commits the observability suites compare against
-        if: matrix.group == 'observability'
+        if: startsWith(matrix.group, 'observability')
         run: git fetch --no-tags --depth=1 origin fc892bbb58087096594f7ab80d5105e62a94189c 2d394138094c3b89015975ea3fdce69e4a75a5c9
 
       - name: Observability suite (fake servers, no API keys required)
         if: matrix.group == 'observability'
         run: pnpm run test:observability
 
-      - name: Observability follow-up suites (local OTLP receivers, no API keys required)
+      # test:observability:followups is :core then :adv, in that order. The two
+      # halves run in separate groups here; package.json still defines the
+      # whole chain, so a suite added to either half is picked up without
+      # editing this file.
+      - name: Observability follow-up suites, core (local OTLP receivers, no API keys required)
         if: matrix.group == 'observability'
-        run: pnpm run test:observability:followups
+        run: pnpm run test:observability:followups:core
+
+      - name: Observability follow-up suites, adv (local OTLP receivers, no API keys required)
+        if: matrix.group == 'observability-adv'
+        run: pnpm run test:observability:followups:adv
 
   # REQUIRED. A red run here blocks the merge.
   #
@@ -612,7 +752,42 @@ jobs:
   # request at all.
   #
   # Both suites are credential-free by construction — they never call a model.
+  #
+  # `security-suites` is the required context, so the name has to survive
+  # verbatim: it is the aggregator, and the suites run in the matrix below. The
+  # same shape, and the same load-bearing `if: always()`, as `test` and
+  # `provider-safety-net`.
   security-suites:
+    needs: [security-suites-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to have passed
+        run: |
+          result="${{ needs.security-suites-shards.result }}"
+          echo "shards result: $result"
+          if [ "$result" != "success" ]; then
+            echo "::error::security-suites shards did not all succeed (result=$result)"
+            exit 1
+          fi
+          echo "All security-suites shards passed."
+
+  # The work. It was one job running 805s of suites one after another, the
+  # longest job in a run. Split by measured duration (run 47793252555):
+  #
+  #   hardening   200s   archive, office, docs MCP and the six test:security:*
+  #   unit-1      235s   test:bugfixes through test:decide
+  #   unit-2      225s   test:decide-catalog through test:model-pool
+  #   unit-3      143s   test:tool-routing-semantic through test:image-exif
+  #
+  # The three unit groups are the old "Credential-free suites" list cut in two
+  # places, in its original order.
+  security-suites-shards:
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [hardening, unit-1, unit-2, unit-3]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -628,7 +803,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -639,49 +814,44 @@ jobs:
           echo "🔄 Running SvelteKit sync to generate TypeScript configs..."
           pnpm exec svelte-kit sync
 
-      # Reuse dist when every input to the build is byte-identical.
+      # dist/ comes from the `build` job of this same run, so every job tests
+      # one build of this exact tree. A missing artifact fails the step: there
+      # is no fallback build that could quietly test something else.
       #
-      # There are deliberately NO restore-keys. A partial-prefix match would
-      # serve a dist built from different sources, and a stale build that still
-      # reports green is the precise failure this repo has been removing. An
-      # exact hash miss just rebuilds, which costs what it costs today.
-      - name: Restore built dist
-        id: dist-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # tar keeps the build job's mtimes while actions/checkout stamps src/
+      # with this job's checkout time, so the repo's assertDistFresh guard
+      # would read a current dist as stale. The artifact is this run's own
+      # build, so re-stamping it is truthful, not a freshness bypass.
+      - name: Download built dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+          name: dist
+        # v8.0.2 calls the deprecated Buffer() constructor, so every download
+        # printed a DEP0005 warning from inside the action. It is GitHub's
+        # code, not this repo's; the flag is scoped to this one step.
+        env:
+          NODE_OPTIONS: --no-deprecation
 
-      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
-      # actions/checkout stamps src/ with checkout time — so the repo's
-      # assertDistFresh guard reads a genuinely current dist as stale and kills
-      # every suite that imports it. The key above hashes src/** and every
-      # build input, so a hit proves dist matches this exact tree; re-stamping
-      # its mtimes is truthful, not a freshness bypass.
-      #
-      # That truth DEPENDS on the key being exact: never add `restore-keys`
-      # to the cache step above. A prefix match would restore a dist built
-      # from DIFFERENT sources, and this touch would then make
-      # assertDistFresh certify stale code as fresh — converting the guard's
-      # loud, correct abort into silently testing the wrong build.
-      - name: Stamp restored dist as fresh
-        if: steps.dist-cache.outputs.cache-hit == 'true'
-        run: find dist -exec touch {} +
-
-      - name: Build package
-        if: steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm run build
+      - name: Unpack built dist
+        run: |
+          tar -xf dist.tar
+          rm dist.tar
+          find dist -exec touch {} +
 
       - name: Archive security suite (zip bombs, traversal — no API keys required)
+        if: matrix.group == 'hardening'
         run: pnpm run test:archive:security
 
       - name: Office document suite (no API keys required)
+        if: matrix.group == 'hardening'
         run: pnpm run test:office
 
       - name: Office document security suite (no API keys required)
+        if: matrix.group == 'hardening'
         run: pnpm run test:office:security
 
       - name: Docs MCP server suite (no API keys required)
+        if: matrix.group == 'hardening'
         run: pnpm run test:docs-mcp
 
       # The rest of test:unit. Nothing in CI has ever invoked test:unit, so 71
@@ -745,6 +915,7 @@ jobs:
       #                   the dependency gate's accepted-risk table vs the live
       #                   audit, no APPROVE from the AI reviewer
       - name: Security hardening suites (2026-10 audit regressions)
+        if: matrix.group == 'hardening'
         run: |
           pnpm run test:security:cwd-trust
           pnpm run test:security:server
@@ -753,7 +924,8 @@ jobs:
           pnpm run test:security:ingestion
           pnpm run test:security:supply-chain
 
-      - name: Credential-free suites (the rest of test:unit)
+      - name: Credential-free suites (the rest of test:unit) 1/3
+        if: matrix.group == 'unit-1'
         run: |
           pnpm run test:bugfixes
           pnpm run test:file-tool-roots
@@ -770,6 +942,10 @@ jobs:
           pnpm run test:memory:hippocampus
           pnpm run test:security-check-filter
           pnpm run test:decide
+
+      - name: Credential-free suites (the rest of test:unit) 2/3
+        if: matrix.group == 'unit-2'
+        run: |
           pnpm run test:decide-catalog
           pnpm run test:mcp:infra
           pnpm run test:mcp:spans
@@ -783,6 +959,10 @@ jobs:
           pnpm run test:tool-routing-cli
           pnpm run test:tool-dedup
           pnpm run test:model-pool
+
+      - name: Credential-free suites (the rest of test:unit) 3/3
+        if: matrix.group == 'unit-3'
+        run: |
           pnpm run test:tool-routing-semantic
           pnpm run test:mcp-result-cache
           pnpm run test:workflow-deadlines
@@ -834,6 +1014,7 @@ jobs:
   # working, not the check being too strict.
   optional-deps-omitted-smoke-test:
     name: CLI Smoke Test (optional deps omitted)
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -846,7 +1027,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       # Build with a FULL install, then prune. The previous order installed
@@ -858,57 +1039,46 @@ jobs:
       #
       # What this job exists to prove is a RUNTIME property: that the built
       # CLI still starts when the optional runtime packages are absent. So the
-      # build gets everything it needs, and only the run is starved.
-      - name: Install dependencies (full, for the build)
+      # build gets everything it needs, and only the run is starved. The build
+      # itself now happens in the `build` job, with a full install; the full
+      # install here is kept so the prune below starts from the same tree it
+      # always has.
+      - name: Install dependencies (full, pruned below)
         run: pnpm install --frozen-lockfile
 
-      # The FULL build, not `build:cli`. `build:cli` alone is a
-      # developer-iteration shortcut that assumes a `vite build` output is
-      # already sitting in dist/: it runs tsc plus
+      # The dist/ this job runs is the FULL build (`pnpm run build`: `vite
+      # build`, then prepack, which itself runs build:cli), not `build:cli`
+      # alone. `build:cli` is a developer-iteration shortcut that assumes a
+      # `vite build` output is already sitting in dist/: it runs tsc plus
       # scripts/collapse-cli-lib-duplicate.mjs, and that script rewrites
       # dist/cli's "../../lib/x.js" specifiers to "../../x.js" and then
-      # verifies each one resolves. On a clean CI checkout the vite half of
-      # dist/ does not exist, so every rewritten specifier dangles and the
-      # script exits 1 by design — "the build is broken and must fail loudly
-      # instead of shipping a CLI with dangling imports".
+      # verifies each one resolves. Without the vite half of dist/ every
+      # rewritten specifier dangles and the script exits 1 by design. This job
+      # once built that way and failed at Build CLI on every run, so its three
+      # smoke steps had never once executed.
+      # dist/ comes from the `build` job of this same run, so every job tests
+      # one build of this exact tree. A missing artifact fails the step: there
+      # is no fallback build that could quietly test something else.
       #
-      # That is exactly what happened here: this job failed at Build CLI on
-      # every run since it was added, so the three smoke steps below had
-      # never once executed. `pnpm run build` runs `vite build` and then
-      # prepack, which itself runs build:cli — both halves, in the order the
-      # collapse script requires.
-      # Reuse dist when every input to the build is byte-identical.
-      #
-      # There are deliberately NO restore-keys. A partial-prefix match would
-      # serve a dist built from different sources, and a stale build that still
-      # reports green is the precise failure this repo has been removing. An
-      # exact hash miss just rebuilds, which costs what it costs today.
-      - name: Restore built dist
-        id: dist-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # tar keeps the build job's mtimes while actions/checkout stamps src/
+      # with this job's checkout time, so the repo's assertDistFresh guard
+      # would read a current dist as stale. The artifact is this run's own
+      # build, so re-stamping it is truthful, not a freshness bypass.
+      - name: Download built dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+          name: dist
+        # v8.0.2 calls the deprecated Buffer() constructor, so every download
+        # printed a DEP0005 warning from inside the action. It is GitHub's
+        # code, not this repo's; the flag is scoped to this one step.
+        env:
+          NODE_OPTIONS: --no-deprecation
 
-      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
-      # actions/checkout stamps src/ with checkout time — so the repo's
-      # assertDistFresh guard reads a genuinely current dist as stale and kills
-      # every suite that imports it. The key above hashes src/** and every
-      # build input, so a hit proves dist matches this exact tree; re-stamping
-      # its mtimes is truthful, not a freshness bypass.
-      #
-      # That truth DEPENDS on the key being exact: never add `restore-keys`
-      # to the cache step above. A prefix match would restore a dist built
-      # from DIFFERENT sources, and this touch would then make
-      # assertDistFresh certify stale code as fresh — converting the guard's
-      # loud, correct abort into silently testing the wrong build.
-      - name: Stamp restored dist as fresh
-        if: steps.dist-cache.outputs.cache-hit == 'true'
-        run: find dist -exec touch {} +
-
-      - name: Build (full — the CLI's collapse step needs the SDK output)
-        if: steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm run build
+      - name: Unpack built dist
+        run: |
+          tar -xf dist.tar
+          rm dist.tar
+          find dist -exec touch {} +
 
       # dist/ survives this: it lives outside node_modules, so the CLI below
       # is the artifact built above, now running against a pruned tree.
@@ -937,7 +1107,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -1003,6 +1173,7 @@ jobs:
   # GROQ_API_KEY), and nobody noticed — because nothing ran it. A suite wired
   # into nothing is documentation, not a test.
   extended-suites:
+    needs: [build]
     runs-on: ubuntu-latest
     strategy:
       # Every shard runs even if another fails, so one broken suite never
@@ -1027,7 +1198,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -1038,38 +1209,29 @@ jobs:
 
       # Every one of these suites imports from ../dist/index.js per rule 15, so
       # the built output is a prerequisite rather than an optimisation.
-      # Reuse dist when every input to the build is byte-identical.
+      # dist/ comes from the `build` job of this same run, so every job tests
+      # one build of this exact tree. A missing artifact fails the step: there
+      # is no fallback build that could quietly test something else.
       #
-      # There are deliberately NO restore-keys. A partial-prefix match would
-      # serve a dist built from different sources, and a stale build that still
-      # reports green is the precise failure this repo has been removing. An
-      # exact hash miss just rebuilds, which costs what it costs today.
-      - name: Restore built dist
-        id: dist-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # tar keeps the build job's mtimes while actions/checkout stamps src/
+      # with this job's checkout time, so the repo's assertDistFresh guard
+      # would read a current dist as stale. The artifact is this run's own
+      # build, so re-stamping it is truthful, not a freshness bypass.
+      - name: Download built dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
-          key: dist-${{ runner.os }}-${{ hashFiles('src/**', 'package.json', 'pnpm-lock.yaml', 'tsconfig*.json', 'vite.config.ts', 'scripts/build-browser.mjs', 'scripts/collapse-cli-lib-duplicate.mjs') }}
+          name: dist
+        # v8.0.2 calls the deprecated Buffer() constructor, so every download
+        # printed a DEP0005 warning from inside the action. It is GitHub's
+        # code, not this repo's; the flag is scoped to this one step.
+        env:
+          NODE_OPTIONS: --no-deprecation
 
-      # A cache HIT restores dist/ with the mtimes it was SAVED with, while
-      # actions/checkout stamps src/ with checkout time — so the repo's
-      # assertDistFresh guard reads a genuinely current dist as stale and kills
-      # every suite that imports it. The key above hashes src/** and every
-      # build input, so a hit proves dist matches this exact tree; re-stamping
-      # its mtimes is truthful, not a freshness bypass.
-      #
-      # That truth DEPENDS on the key being exact: never add `restore-keys`
-      # to the cache step above. A prefix match would restore a dist built
-      # from DIFFERENT sources, and this touch would then make
-      # assertDistFresh certify stale code as fresh — converting the guard's
-      # loud, correct abort into silently testing the wrong build.
-      - name: Stamp restored dist as fresh
-        if: steps.dist-cache.outputs.cache-hit == 'true'
-        run: find dist -exec touch {} +
-
-      - name: Build
-        if: steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm run build
+      - name: Unpack built dist
+        run: |
+          tar -xf dist.tar
+          rm dist.tar
+          find dist -exec touch {} +
 
       - name: Run extended suites
         run: |
@@ -1425,7 +1587,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -1448,7 +1610,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies
@@ -1664,7 +1826,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: "pnpm"
 
       - name: Install dependencies

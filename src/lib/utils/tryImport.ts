@@ -26,9 +26,9 @@
  *
  * @example
  * ```ts
- * const ExcelJS = await tryImport<typeof import("exceljs")>(
- *   "exceljs",
- *   "Excel file processing",
+ * const mammoth = await tryImport<typeof import("mammoth")>(
+ *   "mammoth",
+ *   "Word document processing",
  * );
  * ```
  */
@@ -79,7 +79,7 @@ function isMissingModule(err: unknown, pkg: string): boolean {
 }
 
 /**
- * True for specifiers that name an installable package — `exceljs`,
+ * True for specifiers that name an installable package — `mammoth`,
  * `@scope/pkg`, `pkg/sub/path`.
  *
  * False for the two things an install hint cannot help with: filesystem paths

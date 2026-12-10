@@ -170,6 +170,8 @@ pnpm run test:mcp:spans   # Issue#5 span attributes (mcp-spans.ts) — no API
 pnpm run test:mcp:full    # All mcp-* suites in dependency order
 pnpm run test:rag         # RAG suite
 pnpm run test:skills      # Native skills suite (mostly no-API; live test skips without keys)
+pnpm run test:web-toolkit # createWebTools: offline loopback cases, then live webExtract (skips without keys)
+pnpm run test:search-providers  # Opt-in web search providers + webSearch tool: offline against a loopback stand-in, then live (each vendor skips without its key)
 pnpm run test:providers   # Provider-specific feature tests
 pnpm run test:matrix      # Capability sweep across every registered provider
 pnpm run test:media       # Media generation suite
@@ -184,20 +186,28 @@ pnpm run test:evaluation  # Includes evaluation-scoring sub-suite
 pnpm run test:middleware
 pnpm run test:autoresearch       # E2E + live (live half skips without keys)
 pnpm run test:docs-snippets      # Docs' new NeuroLink({...}) options vs the built d.ts (no-API; needs a build; CI does NOT run it); :update regenerates its ledger
-pnpm run test:docs-methods       # Docs' neurolink.<method>() calls vs the built NeuroLink class (no-API; needs a build; CI runs it in the `types` shard); a block can be marked `planned` on its fence line
+pnpm run test:docs-methods       # Docs' neurolink.<method>() calls vs the built NeuroLink class (no-API; needs a build; CI runs it in the `test-types` job); a block can be marked `planned` on its fence line
 pnpm run test:provider-model-resolution  # Which model each registered provider name resolves from the environment (no-API; needs a build; CI does NOT run it)
 
 # What CI actually gates — NOT test:unit.
-# .github/workflows/ci.yml has two required jobs over test/, and both are
-# sharded behind an aggregator of the same name. Branch protection requires the
-# aggregator, so the required name is never a job that runs a suite:
-#   provider-safety-net → build, then `contract` (test:providers-mocked) and
-#     `rest` (test:provider-structure, test:error-classifier-contract, the
-#     bedrock/sagemaker/anthropic/aistudio characterization suites, and
-#     verify:provider-onboarding).
-#   test → `lint` (format-check, eslint), `validate` (validate:all, docs:api
-#     currency, check:deps), `types` (check:ci-scripts, check:test-parse,
-#     check:tools-tests, check:dts, test:docs-methods, both builds).
+# .github/workflows/ci.yml has three required jobs over test/, and each is an
+# aggregator in front of the jobs that do the work. Branch protection requires
+# the aggregator, so the required name is never a job that runs a suite. One
+# `build` job builds dist/ per run and every job below that reads dist/
+# downloads its artifact (`needs: [build]`); none of them builds its own:
+#   provider-safety-net → six groups: `contract` (test:providers-mocked),
+#     `rules-mcp`, `hitl-loops`, `proxy-agents` (the bedrock/sagemaker/
+#     anthropic/aistudio characterization suites, verify:provider-onboarding
+#     and the rest of the old `rest` group), `observability` and
+#     `observability-adv`.
+#   security-suites → four groups: `hardening` (archive, office, docs MCP,
+#     test:security:*) and `unit-1..3` (the credential-free suites).
+#   test → `lint` (format-check, eslint) and `validate` (validate:all, docs:api
+#     currency, check:deps), which need no build, plus the `test-types` job
+#     (check:ci-scripts, check:test-parse, check:tools-tests, check:dts,
+#     test:docs-methods, the CLI build) on the built package.
+# The groups are balanced by measured duration; add a suite to the lightest
+# group of its job, not to a new group.
 # The pre-push hook is a DIFFERENT set, not a subset: check:deps,
 # check:docs-api, build, test:provider-structure, test:model-manifests.
 # test:providers-mocked is deliberately not in it — 259s, and

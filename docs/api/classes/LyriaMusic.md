@@ -6,7 +6,7 @@
 
 # Class: LyriaMusic
 
-Google Lyria 3 Pro Music Handler.
+Google Lyria Music Handler.
 
 Auth: `Authorization: Bearer ${GOOGLE_API_KEY}` or query-string
 `?key=${GOOGLE_API_KEY}` (the latter is more compatible with the

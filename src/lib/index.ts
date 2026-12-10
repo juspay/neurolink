@@ -205,6 +205,23 @@ export {
 export { S3SkillStore } from "./skills/skillStoreS3.js";
 export { RedisSkillStore } from "./skills/skillStoreRedis.js";
 export { createSkillTools } from "./skills/skillTools.js";
+// Web toolkit — opt-in webFetch / webMap / webCrawl / webExtract tools and
+// the registry of fetcher backends they run on
+export { createWebTools } from "./web/webTools.js";
+export { WebFetcherRegistry } from "./web/webFetcherRegistry.js";
+
+// Opt-in search providers (Serper, SerpApi, Exa, Brave, Tavily) and the
+// webSearch / findSimilar tools. Not part of the default tool set.
+export { createSearchTools } from "./search/searchTools.js";
+export {
+  createSearchProvider,
+  SearchProviderRegistry,
+  SEARCH_PROVIDER_NAMES,
+} from "./search/searchProviderRegistry.js";
+export {
+  SearchProviderError,
+  isSearchProviderError,
+} from "./search/searchErrors.js";
 // Memory (Hippocampus) — condensation prompt template validation
 export { validateCondensationPrompt } from "./memory/condensationPrompt.js";
 // Export ALL types from the centralized type barrel

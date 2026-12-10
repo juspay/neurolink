@@ -45,11 +45,11 @@ pnpm exec tsx test/continuous-test-suite-<name>.ts [--provider=vertex] [--model=
 
 ## 2. Tiers
 
-| Tier               | Frequency         | Suites                                                                                                                                                                                                                                                   | Cost                  |
-| ------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| **`test:unit`**    | local only        | `bugfixes`, `mcp:infra`, `mcp:registry`, `mcp:spans`, `tool-routing`, `tool-routing-cli`, `tool-dedup`, `model-pool`, `tool-routing-semantic`, `mcp-result-cache`, `archive:security`, `office:security`, the three `vector-*` stores, `provider-wiring` | $0                    |
-| **`test:live`**    | when keys present | `providers`, `mcp:http`, `mcp:sdk`, `mcp:cli`, `observability`, `context`, `memory`, `tool-reliability`, `evaluation`, `autoresearch`, `model-not-found-retryable`                                                                                       | small per-call        |
-| **`test:product`** | release gate      | `media` (image+video), `tts`, `ppt`, `proxy`                                                                                                                                                                                                             | metered (image/video) |
+| Tier               | Frequency         | Suites                                                                                                                                                                                                                                                                               | Cost                  |
+| ------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| **`test:unit`**    | local only        | `bugfixes`, `mcp:infra`, `mcp:registry`, `mcp:spans`, `tool-routing`, `tool-routing-cli`, `tool-dedup`, `model-pool`, `tool-routing-semantic`, `mcp-result-cache`, `archive:security`, `office:security`, the three `vector-*` stores, `provider-wiring`, `search-providers-offline` | $0                    |
+| **`test:live`**    | when keys present | `providers`, `mcp:http`, `mcp:sdk`, `mcp:cli`, `observability`, `context`, `memory`, `tool-reliability`, `evaluation`, `autoresearch`, `model-not-found-retryable`, `search-providers-live`                                                                                          | small per-call        |
+| **`test:product`** | release gate      | `media` (image+video), `tts`, `ppt`, `proxy`                                                                                                                                                                                                                                         | metered (image/video) |
 
 **What CI actually runs.** Not `test:unit`. Two required jobs in
 `.github/workflows/ci.yml` cover this directory, and both are sharded behind an
@@ -94,7 +94,8 @@ without provider keys, but it is not invoked from `test:unit`. The separate
 unit     bugfixes, mcp:infra, mcp:registry, mcp:spans, tool-routing, tool-routing-cli,
          tool-dedup, model-pool, tool-routing-semantic, mcp-result-cache,
          archive:security, office:security,
-         vector-chroma / vector-pgvector / vector-pinecone, provider-wiring
+         vector-chroma / vector-pgvector / vector-pinecone, provider-wiring,
+         search-providers-offline (loopback vendor stand-ins)
 
 live     providers (incl. issue-03 fallback regression), mcp:http
          (HTTP-transport), mcp:sdk (SDK live API), mcp:cli (CLI
@@ -104,12 +105,13 @@ live     providers (incl. issue-03 fallback regression), mcp:http
          tool-reliability, evaluation (incl. evaluation-scoring absorbed),
          autoresearch (live half hits real providers),
          model-not-found-retryable (real generate() on Anthropic and OpenAI;
-         skips without both keys)
+         skips without both keys), search-providers-live (key-gated vendor
+         queries)
 
 product  media (image+video), tts, ppt, proxy
 
 others   workflow, auth, client, rag, tasks, servers, middleware,
-         new-providers, matrix, docs-snippets, docs-methods — run individually or as needed.
+         new-providers, matrix, docs-snippets, docs-methods, web-toolkit — run individually or as needed.
          provider-matrix is the canonical capability sweep.
 ```
 
@@ -143,11 +145,15 @@ continuous-test-suite-provider-matrix.ts     (canonical capability sweep)
 continuous-test-suite-providers.ts           (+ issue-03 absorbed; testAllProvider* removed)
 continuous-test-suite-proxy.ts
 continuous-test-suite-rag.ts
+continuous-test-suite-search-providers.ts    (offline: loopback vendor stand-ins)
+continuous-test-suite-search-providers-live.ts (key-gated live queries)
 continuous-test-suite-servers.ts
 continuous-test-suite-tasks.ts
 continuous-test-suite-tool-reliability.ts
 continuous-test-suite-tts.ts
 continuous-test-suite-voice.ts
+continuous-test-suite-web-toolkit.ts         (createWebTools, offline: loopback site + vendor mocks)
+continuous-test-suite-web-toolkit-live.ts    (webExtract against a live model; skips without keys)
 continuous-test-suite-workflow.ts
 ```
 

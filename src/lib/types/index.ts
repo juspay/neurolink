@@ -141,3 +141,7 @@ export * from "./ollamaDiagnostics.js";
 
 // Provider rules as JSON (src/lib/providers/rules/<id>.json)
 export * from "./providerRules.js";
+
+export * from "./webToolkit.js";
+// Opt-in web search providers (Serper, SerpApi, Exa, Brave, Tavily) and their tools
+export * from "./search.js";

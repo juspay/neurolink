@@ -200,9 +200,31 @@ Not served on Vertex (404, checked 2026-11-30). Use GEMINI_3_1_FLASH_LITE.
 
 ---
 
-### GEMINI_3_1_FLASH_IMAGE_PREVIEW
+### GEMINI_OMNI_1_2_FLASH
+
+> **GEMINI_OMNI_1_2_FLASH**: `"gemini-omni-1.2-flash"`
+
+---
+
+### GEMINI_3_1_FLASH_IMAGE
+
+> **GEMINI_3_1_FLASH_IMAGE**: `"gemini-3.1-flash-image"`
+
+---
+
+### GEMINI_3_PRO_IMAGE
+
+> **GEMINI_3_PRO_IMAGE**: `"gemini-3-pro-image"`
+
+---
+
+### ~~GEMINI_3_1_FLASH_IMAGE_PREVIEW~~
 
 > **GEMINI_3_1_FLASH_IMAGE_PREVIEW**: `"gemini-3.1-flash-image-preview"`
+
+#### Deprecated
+
+Vertex returns 404 for the preview id. Use GEMINI_3_1_FLASH_IMAGE.
 
 ---
 
@@ -218,9 +240,13 @@ Not served on Vertex (404, checked 2026-11-30). Use GEMINI_3_1_FLASH_LITE.
 
 ---
 
-### GEMINI_3_PRO_IMAGE_PREVIEW
+### ~~GEMINI_3_PRO_IMAGE_PREVIEW~~
 
 > **GEMINI_3_PRO_IMAGE_PREVIEW**: `"gemini-3-pro-image-preview"`
+
+#### Deprecated
+
+Vertex returns 404 for the preview id. Use GEMINI_3_PRO_IMAGE.
 
 ---
 

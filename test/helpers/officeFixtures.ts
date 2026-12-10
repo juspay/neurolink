@@ -1,15 +1,16 @@
 /**
  * Synthesised Office fixtures (DOCX / XLSX / PPTX) for the office suite.
  *
- * Built in memory rather than committed. A .docx and a .pptx are ZIPs of XML
- * parts and a .xlsx is written by the same exceljs the processor reads back, so
- * all three can be minted deterministically — and a generated fixture cannot
- * drift out of sync with the format the processor expects the way a checked-in
- * binary can.
+ * Built in memory rather than committed. A .docx, a .xlsx and a .pptx are all
+ * ZIPs of XML parts, so each can be minted deterministically — and a generated
+ * fixture cannot drift out of sync with the format the processor expects the
+ * way a checked-in binary can. The .xlsx parts follow what Excel itself writes
+ * (shared strings, a styles part, a date number format), so the reader is fed
+ * the same shapes it meets in real workbooks.
  *
- * `exceljs` and `mammoth` are optionalDependencies, exactly as the processors
- * treat them, so callers must skip when they are absent instead of failing.
- * `adm-zip` is a direct dependency and always present.
+ * `mammoth` is an optionalDependency, exactly as the processor treats it, so
+ * callers must skip when it is absent instead of failing. `adm-zip` is a
+ * direct dependency and always present.
  */
 
 import AdmZip from "adm-zip";
@@ -81,29 +82,196 @@ export function makeDocx(paragraphs: string[]): Buffer {
   return zip.toBuffer();
 }
 
-/** Build a real .xlsx via exceljs, normalising its CJS/ESM interop. */
+const XLSX_MAIN_NS =
+  "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const XLSX_REL_NS =
+  "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const XLSX_PACKAGE_REL_NS =
+  "http://schemas.openxmlformats.org/package/2006/relationships";
+
+/** One worksheet of {@link makeXlsxWorkbook}: raw `<sheetData>` children and what follows. */
+export type XlsxFixtureSheet = {
+  name: string;
+  /** Markup before `<sheetData>` (`<sheetViews>`, comments), verbatim. */
+  head?: string;
+  /** Rows, written inside `<sheetData>` verbatim. */
+  sheetData: string;
+  /** Elements after `</sheetData>` (`<mergeCells>`, `<hyperlinks>`), verbatim. */
+  tail?: string;
+  /** Hyperlink targets by relationship id, written to the sheet's `.rels`. */
+  hyperlinks?: Record<string, string>;
+  state?: "visible" | "hidden";
+};
+
+/** Cell styles every fixture workbook carries; `s="1"` formats a number as a date. */
+const XLSX_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="${XLSX_MAIN_NS}"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`;
+
+/**
+ * Assemble a complete .xlsx package — content types, workbook, relationships,
+ * styles, shared strings and one part per sheet — from raw sheet XML, for
+ * fixtures that need cell shapes a row-of-values writer cannot express (merged
+ * ranges, hyperlinks, rich text, formulas, error cells).
+ */
+export function makeXlsxWorkbook(
+  sheets: readonly XlsxFixtureSheet[],
+  options: {
+    sharedStrings?: readonly string[];
+    date1904?: boolean;
+    /** Raw `xl/styles.xml`, replacing the default General + date styles. */
+    styles?: string;
+  } = {},
+): Buffer {
+  const sharedStrings = options.sharedStrings ?? [];
+  const zip = new AdmZip();
+  const overrides = sheets
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+    )
+    .join("");
+  zip.addFile(
+    "[Content_Types].xml",
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>${overrides}</Types>`,
+      "utf8",
+    ),
+  );
+  zip.addFile(
+    "_rels/.rels",
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${XLSX_PACKAGE_REL_NS}"><Relationship Id="rId1" Type="${XLSX_REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+      "utf8",
+    ),
+  );
+  const sheetEntries = sheets
+    .map(
+      (sheet, i) =>
+        `<sheet name="${escapeXml(sheet.name)}" sheetId="${i + 1}"${sheet.state === "hidden" ? ' state="hidden"' : ""} r:id="rId${i + 1}"/>`,
+    )
+    .join("");
+  zip.addFile(
+    "xl/workbook.xml",
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="${XLSX_MAIN_NS}" xmlns:r="${XLSX_REL_NS}"><workbookPr${options.date1904 ? ' date1904="1"' : ""}/><sheets>${sheetEntries}</sheets></workbook>`,
+      "utf8",
+    ),
+  );
+  const sheetRels = sheets
+    .map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 1}" Type="${XLSX_REL_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`,
+    )
+    .join("");
+  zip.addFile(
+    "xl/_rels/workbook.xml.rels",
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${XLSX_PACKAGE_REL_NS}">${sheetRels}<Relationship Id="rIdStyles" Type="${XLSX_REL_NS}/styles" Target="styles.xml"/><Relationship Id="rIdStrings" Type="${XLSX_REL_NS}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+      "utf8",
+    ),
+  );
+  zip.addFile(
+    "xl/styles.xml",
+    Buffer.from(options.styles ?? XLSX_STYLES, "utf8"),
+  );
+  zip.addFile(
+    "xl/sharedStrings.xml",
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="${XLSX_MAIN_NS}" count="${sharedStrings.length}" uniqueCount="${sharedStrings.length}">${sharedStrings.map((text) => `<si><t xml:space="preserve">${escapeXml(escapeOoxml(text))}</t></si>`).join("")}</sst>`,
+      "utf8",
+    ),
+  );
+  sheets.forEach((sheet, i) => {
+    zip.addFile(
+      `xl/worksheets/sheet${i + 1}.xml`,
+      Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="${XLSX_MAIN_NS}" xmlns:r="${XLSX_REL_NS}">${sheet.head ?? ""}<sheetData>${sheet.sheetData}</sheetData>${sheet.tail ?? ""}</worksheet>`,
+        "utf8",
+      ),
+    );
+    if (sheet.hyperlinks) {
+      const links = Object.entries(sheet.hyperlinks)
+        .map(
+          ([id, target]) =>
+            `<Relationship Id="${id}" Type="${XLSX_REL_NS}/hyperlink" Target="${escapeXml(target)}" TargetMode="External"/>`,
+        )
+        .join("");
+      zip.addFile(
+        `xl/worksheets/_rels/sheet${i + 1}.xml.rels`,
+        Buffer.from(
+          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${XLSX_PACKAGE_REL_NS}">${links}</Relationships>`,
+          "utf8",
+        ),
+      );
+    }
+  });
+  return zip.toBuffer();
+}
+
+/** `1` → `A`, `27` → `AA`. */
+function columnLetters(column: number): string {
+  let letters = "";
+  for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) {
+    letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+  }
+  return letters;
+}
+
+/** Excel serial date (1900 system) for a JavaScript date. */
+function excelSerial(date: Date): number {
+  return date.getTime() / 86_400_000 + 25_569;
+}
+
+/**
+ * Build a .xlsx with one sheet per entry, each row written as Excel writes it:
+ * strings through the shared-string table, numbers as values, booleans as
+ * `t="b"`, dates as a serial under a date number format, and `null` /
+ * `undefined` as an absent cell.
+ */
 export async function makeXlsx(
   sheets: Record<string, unknown[][]>,
 ): Promise<Buffer> {
-  const mod = (await import("exceljs")) as unknown as {
-    Workbook?: new () => unknown;
-    default?: { Workbook: new () => unknown };
-  };
-  const Workbook = mod.Workbook ?? mod.default?.Workbook;
-  if (!Workbook) {
-    throw new Error("exceljs Workbook constructor unresolved");
-  }
-  const wb = new Workbook() as {
-    addWorksheet: (n: string) => { addRow: (r: unknown[]) => void };
-    xlsx: { writeBuffer: () => Promise<ArrayBuffer> };
-  };
-  for (const [name, rows] of Object.entries(sheets)) {
-    const ws = wb.addWorksheet(name);
-    for (const row of rows) {
-      ws.addRow(row);
+  const sharedStrings: string[] = [];
+  const stringIndex = new Map<string, number>();
+  const cellXml = (ref: string, value: unknown): string => {
+    if (value === null || value === undefined) {
+      return "";
     }
-  }
-  return Buffer.from(await wb.xlsx.writeBuffer());
+    if (typeof value === "number") {
+      return `<c r="${ref}"><v>${value}</v></c>`;
+    }
+    if (typeof value === "boolean") {
+      return `<c r="${ref}" t="b"><v>${value ? 1 : 0}</v></c>`;
+    }
+    if (value instanceof Date) {
+      return `<c r="${ref}" s="1"><v>${excelSerial(value)}</v></c>`;
+    }
+    const text = String(value);
+    let index = stringIndex.get(text);
+    if (index === undefined) {
+      index = sharedStrings.length;
+      sharedStrings.push(text);
+      stringIndex.set(text, index);
+    }
+    return `<c r="${ref}" t="s"><v>${index}</v></c>`;
+  };
+  const fixtureSheets = Object.entries(sheets).map(([name, rows]) => ({
+    name,
+    sheetData: rows
+      .map(
+        (row, r) =>
+          `<row r="${r + 1}">${row.map((value, c) => cellXml(`${columnLetters(c + 1)}${r + 1}`, value)).join("")}</row>`,
+      )
+      .join(""),
+  }));
+  return makeXlsxWorkbook(fixtureSheets, { sharedStrings });
 }
 
 /**
@@ -127,15 +295,14 @@ export function makeDocxRaw(documentXml: string): Buffer {
 }
 
 /**
- * Build a real, structurally valid .xlsx via exceljs (correct
- * `[Content_Types].xml`, `xl/workbook.xml`, relationships, styles, …), then
- * overwrite `xl/worksheets/sheet1.xml` with a raw, attacker-controlled XML
- * string.
+ * Build a structurally valid .xlsx (content types, workbook, relationships,
+ * styles, …), then overwrite `xl/worksheets/sheet1.xml` with a raw,
+ * attacker-controlled XML string.
  *
- * exceljs's own writer escapes anything written through its row/cell API, so
- * it cannot be used to embed a literal `<!DOCTYPE …>` — the injection has to
- * happen by patching the zip entry after the fact, which is also what a real
- * attacker modifying a legitimate spreadsheet would do.
+ * {@link makeXlsx} escapes everything it writes, so it cannot embed a literal
+ * `<!DOCTYPE …>` — the injection has to happen by patching the zip entry after
+ * the fact, which is also what a real attacker modifying a legitimate
+ * spreadsheet would do.
  */
 export async function makeXlsxRaw(sheetXml: string): Promise<Buffer> {
   const base = await makeXlsx({ Sheet1: [["placeholder"]] });
@@ -470,6 +637,11 @@ export async function makePptxgenDeck(): Promise<Buffer> {
 /** A structurally valid .docx with an empty body. */
 export function makeEmptyDocx(): Buffer {
   return makeDocx([]);
+}
+
+/** Spell a literal `_xHHHH_` so a reader decodes it back to itself (`_` as `_x005F_`). */
+function escapeOoxml(s: string): string {
+  return s.replace(/_(x[0-9A-Fa-f]{4}_)/g, "_x005F_$1");
 }
 
 function escapeXml(s: string): string {

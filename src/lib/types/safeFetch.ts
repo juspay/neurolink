@@ -42,8 +42,21 @@ export type SafeDownloadOptions = {
    * is still pinned to the resolved addresses. Default false.
    */
   allowPrivateNetwork?: boolean;
+  /** Hosts exempt from that range check; see `SsrfGuardOptions`. Default none. */
+  allowedPrivateHosts?: readonly string[];
+  /**
+   * Called with each redirect target before it is requested (the guard still
+   * validates the hop afterwards). Throwing refuses the redirect.
+   */
+  onRedirect?: (target: string, from: string) => void | Promise<void>;
   /** `HEAD` returns the headers with an empty body. Default `GET`. */
   method?: "GET" | "HEAD";
+  /**
+   * Return a non-2xx final response (its body still read under `maxBytes`)
+   * instead of throwing. The status is reported in `SafeDownloadResult.status`.
+   * Redirect and size rules are unchanged. Default false.
+   */
+  acceptErrorStatus?: boolean;
 };
 
 /** `safeDownloadWithMeta()` — the body plus what the response said about it. */
@@ -57,6 +70,8 @@ export type SafeDownloadResult = {
   finalUrl: string;
   /** Redirect hops that were followed. */
   redirects: number;
+  /** HTTP status of the final response. */
+  status: number;
 };
 
 /** Per-call switches for `validateAndResolveUrl()` / `assertSafeUrlForProxy()`. */
@@ -65,4 +80,9 @@ export type SsrfGuardOptions = {
   allowInsecure?: boolean;
   /** Skip the blocked-range check (addresses are still resolved and returned). Default false. */
   allowPrivateNetwork?: boolean;
+  /**
+   * Hosts exempt from the blocked-range check, as `host` (any port) or
+   * `host:port`, matched against the URL's host exactly. Default none.
+   */
+  allowedPrivateHosts?: readonly string[];
 };

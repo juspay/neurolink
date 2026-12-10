@@ -104,7 +104,7 @@ Text prompt describing desired video motion / content
 
 ##### options
 
-[`VideoOutputOptions`](../type-aliases/VideoOutputOptions.md)
+[`VideoHandlerOptions`](../type-aliases/VideoHandlerOptions.md)
 
 Resolution, length, aspect ratio, audio settings
 

@@ -4,15 +4,19 @@
 
 [NeuroLink API Reference](../README.md) / ExcelJSCell
 
-# Type Alias: ExcelJSCell
+# ~~Type Alias: ExcelJSCell~~
 
 > **ExcelJSCell** = `object`
 
 Structural types for exceljs objects.
-Defined here so the optional exceljs package is not required at typecheck time.
+
+## Deprecated
+
+NeuroLink no longer depends on exceljs; spreadsheets are read by
+its own reader. Kept so existing type imports keep compiling.
 
 ## Properties
 
-### value
+### ~~value~~
 
 > **value**: [`CellValue`](CellValue.md)

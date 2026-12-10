@@ -40,6 +40,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { findFfmpeg } from "./mediaFixtures.js";
+import { makeXlsx } from "./officeFixtures.js";
 
 const run = promisify(execFile);
 
@@ -645,19 +646,15 @@ const GENERATORS: Record<
   },
   ".docx": (d, t) => buildDocx(d, t),
   ".xlsx": async (d, t) => {
-    const ExcelJS = await import("exceljs").catch(() => null);
-    if (!ExcelJS) {
-      return null;
-    }
-    const workbook = new ExcelJS.default.Workbook();
-    const sheet = workbook.addWorksheet("Codes");
-    sheet.addRow(["field", "value"]);
-    sheet.addRow(["access code", t]);
+    const rows: unknown[][] = [
+      ["field", "value"],
+      ["access code", t],
+    ];
     for (let row = 0; row < 500; row++) {
-      sheet.addRow([`filler ${row}`, `row ${row * 7919} of realistic content`]);
+      rows.push([`filler ${row}`, `row ${row * 7919} of realistic content`]);
     }
     const out = path.join(d, "book.xlsx");
-    await workbook.xlsx.writeFile(out);
+    fs.writeFileSync(out, await makeXlsx({ Codes: rows }));
     return out;
   },
   ".pptx": async (d, t) => {

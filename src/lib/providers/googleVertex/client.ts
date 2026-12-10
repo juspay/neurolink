@@ -128,7 +128,10 @@ import {
   resolveGeminiMaxOutputTokens,
 } from "../../utils/thinkingConfig.js";
 import { TimeoutError, withTimeout } from "../../utils/async/index.js";
-import { parseTimeout } from "../../utils/timeout.js";
+import {
+  composeAbortSignalsScoped,
+  parseTimeout,
+} from "../../utils/timeout.js";
 import {
   appendStepText,
   buildContextCapMessage,
@@ -868,6 +871,8 @@ async function* v3StreamToNativeChunks(
 
 /** Byte budget above which an old tool response is previewed, not kept whole. */
 const TOOL_RESPONSE_PREVIEW_BYTES = 2048;
+/** Default deadline for one Vertex image-generation request when the caller sets no `timeout`. */
+const DEFAULT_VERTEX_IMAGE_TIMEOUT_MS = 120_000;
 
 /**
  * Reclaim context from a Gemini-shaped loop history IN PLACE.
@@ -2099,7 +2104,7 @@ export class GoogleVertexProvider extends BaseProvider {
     };
 
     // Cap maxOutputTokens for models with restricted output token limits (32768)
-    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image-preview)
+    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image)
     if (hasRestrictedOutputLimit(modelName)) {
       if (
         config.maxOutputTokens &&
@@ -3205,7 +3210,7 @@ export class GoogleVertexProvider extends BaseProvider {
     };
 
     // Cap maxOutputTokens for models with restricted output token limits (32768)
-    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image-preview)
+    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image)
     if (hasRestrictedOutputLimit(modelName)) {
       if (
         config.maxOutputTokens &&
@@ -7361,7 +7366,7 @@ export class GoogleVertexProvider extends BaseProvider {
         // Image-generation models route to executeImageGeneration without
         // tools. resolveRequestKind also carries the dual-mode exception:
         // an explicit non-image output.format keeps models like
-        // gemini-3.1-flash-image-preview on the text path.
+        // gemini-3.1-flash-image on the text path.
         if (requestKind === "image") {
           logger.info(
             "[GoogleVertex] Routing image generation model to executeImageGeneration",
@@ -8513,6 +8518,8 @@ export class GoogleVertexProvider extends BaseProvider {
             const modelSuggestions = this.getModelSuggestions(this.modelName);
             return (
               `Model '${this.modelName}' is not available in region ${this.location}. ` +
+              `It may be unavailable there, retired, or renamed (a -preview ID that went GA ` +
+              `drops the suffix, e.g. gemini-3-pro-image-preview → gemini-3-pro-image). ` +
               `Suggested alternatives: ${modelSuggestions}. ` +
               `Troubleshooting: 1. Check model name spelling and format ` +
               `2. Verify model is available in your region ` +
@@ -8823,7 +8830,7 @@ export class GoogleVertexProvider extends BaseProvider {
   /**
    * Overrides the BaseProvider's image generation method to implement it for Vertex AI.
    * Uses REST API approach with google-auth-library for authentication.
-   * Supports PDF input for image generation with gemini-3-pro-image-preview (Nano Banana Pro).
+   * Supports PDF input for image generation with gemini-3-pro-image.
    * @param options The generation options containing the prompt and optional PDF files.
    * @returns A promise that resolves to the generation result, including the image data.
    */
@@ -8853,17 +8860,17 @@ export class GoogleVertexProvider extends BaseProvider {
       );
     }
 
-    // Select appropriate model - use gemini-3-pro-image-preview for PDF input
+    // Select appropriate model - use gemini-3-pro-image for PDF input
     let imageModelName =
-      options.model || this.modelName || "gemini-3-pro-image-preview";
+      options.model || this.modelName || "gemini-3-pro-image";
 
     // If PDF files are provided, ensure we use a model that supports PDF input
     if (hasPdfInput && !imageModelName.includes("gemini-3-pro-image")) {
-      imageModelName = "gemini-3-pro-image-preview";
+      imageModelName = "gemini-3-pro-image";
     }
 
     // Determine location - some image models require 'global' location
-    // Check if the model is in GLOBAL_LOCATION_MODELS array (includes gemini-3-pro-image-preview, gemini-2.5-flash-image, etc.)
+    // Check if the model is in GLOBAL_LOCATION_MODELS array (includes gemini-3-pro-image, gemini-2.5-flash-image, etc.)
     const { imageEnv, global } = getVertexLocationRules();
     const imageLocation = process.env[imageEnv] || global;
     const requiresGlobalLocation = GLOBAL_LOCATION_MODELS.some(
@@ -8925,7 +8932,7 @@ export class GoogleVertexProvider extends BaseProvider {
         parts.push({ text: prompt });
       }
 
-      // Add PDF files as inline data (for gemini-3-pro-image-preview)
+      // Add PDF files as inline data (for gemini-3-pro-image)
       if (hasPdfInput) {
         for (const pdfFile of pdfFiles) {
           let pdfBase64: string;
@@ -9114,12 +9121,18 @@ export class GoogleVertexProvider extends BaseProvider {
           response_modalities: ["TEXT", "IMAGE"], // CRITICAL for image generation
           temperature: options.temperature || 0.7,
           candidate_count: 1,
+          ...(options.aspectRatio
+            ? { image_config: { aspect_ratio: options.aspectRatio } }
+            : {}),
         },
       };
 
       // Construct Vertex AI endpoint - use appropriate base URL for location
-      // Host from transport.json vertexHosts (global has no region prefix).
-      const url = `${vertexHost(location)}/v1/projects/${this.projectId}/locations/${location}/publishers/google/models/${imageModelName}:generateContent`;
+      // Host from transport.json vertexHosts (global has no region prefix),
+      // unless an endpoint override is set, as for the text paths.
+      const imageOrigin =
+        this.resolveBaseURL()?.replace(/\/+$/, "") ?? vertexHost(location);
+      const url = `${imageOrigin}/v1/projects/${this.projectId}/locations/${location}/publishers/google/models/${imageModelName}:generateContent`;
 
       logger.debug("Making REST API call to Vertex AI", {
         url,
@@ -9127,35 +9140,46 @@ export class GoogleVertexProvider extends BaseProvider {
         hasAccessToken: !!accessToken.token,
       });
 
-      // Add timeout protection (120 seconds for image generation)
-      // Note: Using Promise.race instead of createTimeoutController because:
-      // 1. This is a one-off REST API call (not streaming) where fetch completion is atomic
-      // 2. AbortController mid-request cancellation isn't beneficial for image generation
-      //    since the server generates the full image before responding
-      // 3. The simpler Promise.race pattern is sufficient for this use case
-      const timeoutMs = 120000;
+      // The caller's `timeout` wins over the 120 s default (4K images and
+      // edits can take longer). The timer and a caller abortSignal abort the fetch.
+      const timeoutMs =
+        parseTimeout(options.timeout) ?? DEFAULT_VERTEX_IMAGE_TIMEOUT_MS;
+      const timeoutController = new AbortController();
+      const timeoutTimer = setTimeout(
+        () => timeoutController.abort(),
+        timeoutMs,
+      );
+      // Scoped, not AbortSignal.any: a caller may reuse one long-lived signal
+      // across many image requests, and `any` leaves a dependent on it per call.
+      const { signal: requestSignal, dispose: disposeRequestSignal } =
+        composeAbortSignalsScoped(
+          options.abortSignal,
+          timeoutController.signal,
+        );
 
-      const fetchPromise = fetch(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(requestBody),
-      });
-
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
-          reject(
-            new TimeoutError(
-              `Vertex AI image generation timed out after ${timeoutMs}ms`,
-              timeoutMs,
-            ),
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(requestBody),
+          signal: requestSignal,
+        });
+      } catch (fetchError) {
+        if (timeoutController.signal.aborted && !options.abortSignal?.aborted) {
+          throw new TimeoutError(
+            `Vertex AI image generation timed out after ${timeoutMs}ms`,
+            timeoutMs,
           );
-        }, timeoutMs);
-      });
-
-      const response = await Promise.race([fetchPromise, timeoutPromise]);
+        }
+        throw fetchError;
+      } finally {
+        clearTimeout(timeoutTimer);
+        disposeRequestSignal();
+      }
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -9199,8 +9223,8 @@ export class GoogleVertexProvider extends BaseProvider {
       );
 
       if (!imagePart) {
-        // Dual-mode image models (gemini-3.1-flash-image-preview,
-        // gemini-2.5-flash-image, gemini-3-pro-image-preview) decide
+        // Dual-mode image models (gemini-3.1-flash-image,
+        // gemini-2.5-flash-image, gemini-3-pro-image) decide
         // per-request whether to emit inlineData (image bytes) or text.
         // For a text-only prompt the model legitimately answers with
         // text parts and no image. Treat this as a normal text fallback

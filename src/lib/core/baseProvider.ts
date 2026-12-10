@@ -93,6 +93,7 @@ import {
   composeAbortSignals,
   composeAbortSignalsScoped,
   createTimeoutController,
+  parseTimeout,
   TimeoutError,
 } from "../utils/timeout.js";
 import { shouldDisableBuiltinTools } from "../utils/toolUtils.js";
@@ -4040,9 +4041,15 @@ export abstract class BaseProvider implements AIProvider {
       }
     }
 
+    // Gemini Omni (Interactions API) also does text-to-video and
+    // edit / extend / upscale, so the input image is optional there.
+    const { isGeminiOmniVideoModel } =
+      await import("../constants/videoModels.js");
+    const isOmni = isGeminiOmniVideoModel(options.output?.video?.model);
+
     // Extract image from input
     const imageInput = options.input?.images?.[0];
-    if (!imageInput) {
+    if (!imageInput && !isOmni) {
       throw new VideoError({
         code: VIDEO_ERROR_CODES.INVALID_INPUT,
         message:
@@ -4055,9 +4062,12 @@ export abstract class BaseProvider implements AIProvider {
     // Timeout for image IO operations (15 seconds)
     const IMAGE_IO_TIMEOUT_MS = 15000;
 
-    // Load image buffer if path/URL
+    // Load image buffer if path/URL. An empty buffer means "no input image"
+    // (Omni text-to-video / edit); the Veo route rejects it.
     let imageBuffer: Buffer;
-    if (typeof imageInput === "string") {
+    if (!imageInput) {
+      imageBuffer = Buffer.alloc(0);
+    } else if (typeof imageInput === "string") {
       if (
         imageInput.startsWith("http://") ||
         imageInput.startsWith("https://")
@@ -4139,7 +4149,8 @@ export abstract class BaseProvider implements AIProvider {
     }
 
     // Validate image format and size (for Buffer inputs)
-    const imageValidation = validateImageForVideo(imageBuffer);
+    const imageValidation =
+      imageBuffer.length > 0 ? validateImageForVideo(imageBuffer) : null;
     if (imageValidation) {
       throw ErrorFactory.invalidParameters(
         "video-generation",
@@ -4199,6 +4210,11 @@ export abstract class BaseProvider implements AIProvider {
     // shared timeout helper so standard video gen honors the caller's
     // timeout the same way director mode does (see above ~Line 2062).
     const videoTimeout = options.timeout ?? 600_000; // 10 min default
+    const videoTimeoutMs = parseTimeout(videoTimeout) ?? 600_000;
+    const handlerBudgetMs = Math.max(
+      1_000,
+      videoTimeoutMs - Math.min(5_000, Math.round(videoTimeoutMs * 0.1)),
+    );
     // Thread the caller's cancellation signal into the handler chain —
     // output.video.abortSignal (video-scoped) wins over the request-level
     // options.abortSignal, matching the general per-field precedence.
@@ -4212,6 +4228,9 @@ export abstract class BaseProvider implements AIProvider {
           prompt,
           region: options.region,
           abortSignal: videoAbortSignal,
+          // Slightly under the request deadline, so a polling handler's own
+          // timeout error (it names the provider-side job) fires first.
+          timeoutMs: handlerBudgetMs,
         }),
       { timeout: videoTimeout, operationType: "generate" },
     );
@@ -4237,7 +4256,12 @@ export abstract class BaseProvider implements AIProvider {
       content: prompt, // Echo the prompt as content
       provider: requestedProvider,
       model: responseModel,
-      usage: { input: 0, output: 0, total: 0 },
+      // Gemini Omni reports token usage (video is billed as output tokens).
+      usage: videoResult.metadata?.tokenUsage ?? {
+        input: 0,
+        output: 0,
+        total: 0,
+      },
       video: videoResult,
     };
 

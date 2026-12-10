@@ -5,6 +5,7 @@
 
 import type { AIProviderName } from "../constants/enums.js";
 import { VIDEO_ERROR_CODES } from "../constants/videoErrors.js";
+import { isGeminiOmniVideoModel } from "../constants/videoModels.js";
 import { SYSTEM_LIMITS } from "../core/constants.js";
 import type {
   GenerateOptions,
@@ -775,8 +776,13 @@ const MAX_VIDEO_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
 export function validateVideoOutputOptions(
   options: VideoOutputOptions,
 ): NeuroLinkError | null {
+  // Gemini Omni has its own ranges (3-15 s in whole seconds, 360p-4k); the
+  // Omni handler checks them per model, so only the shared checks run here.
+  const isOmni = isGeminiOmniVideoModel(options.model);
+
   // Validate resolution
   if (
+    !isOmni &&
     options.resolution &&
     !VALID_VIDEO_RESOLUTIONS.includes(
       options.resolution as (typeof VALID_VIDEO_RESOLUTIONS)[number],
@@ -787,6 +793,7 @@ export function validateVideoOutputOptions(
 
   // Validate length
   if (
+    !isOmni &&
     options.length !== undefined &&
     !VALID_VIDEO_LENGTHS.includes(
       options.length as (typeof VALID_VIDEO_LENGTHS)[number],
@@ -930,9 +937,17 @@ export function validateVideoGenerationInput(
     errors.push(toValidationError(ErrorFactory.invalidVideoMode()));
   }
 
+  // Gemini Omni also does text-to-video and edit / extend / upscale, so the
+  // image is optional there, and its prompts are not held to Veo's cap.
+  const isOmni = isGeminiOmniVideoModel(options.output?.video?.model);
+  const isOmniUpscale =
+    isOmni && options.output?.video?.edit?.task === "upscale";
+
   // Must have at least one image
   if (!options.input?.images || options.input.images.length === 0) {
-    errors.push(toValidationError(ErrorFactory.missingVideoImage()));
+    if (!isOmni) {
+      errors.push(toValidationError(ErrorFactory.missingVideoImage()));
+    }
   } else if (options.input.images.length > 1) {
     // Warn if multiple images provided - only first will be used
     warnings.push(
@@ -962,8 +977,10 @@ export function validateVideoGenerationInput(
   // Validate prompt/text - trim once for consistency
   const trimmedPrompt = options.input?.text?.trim() || "";
   if (trimmedPrompt.length === 0) {
-    errors.push(toValidationError(ErrorFactory.emptyVideoPrompt()));
-  } else if (trimmedPrompt.length > MAX_VIDEO_PROMPT_LENGTH) {
+    if (!isOmniUpscale) {
+      errors.push(toValidationError(ErrorFactory.emptyVideoPrompt()));
+    }
+  } else if (!isOmni && trimmedPrompt.length > MAX_VIDEO_PROMPT_LENGTH) {
     errors.push(
       toValidationError(
         ErrorFactory.videoPromptTooLong(

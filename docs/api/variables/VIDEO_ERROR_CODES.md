@@ -48,6 +48,24 @@ Runtime I/O error during input processing.
 Used for: failed URL fetch, failed file read, corrupt/unreadable buffer.
 NOT for: missing options or invalid config shapes (use parameterValidation).
 
+### SAFETY_BLOCKED
+
+> `readonly` **SAFETY_BLOCKED**: `"VIDEO_SAFETY_BLOCKED"` = `"VIDEO_SAFETY_BLOCKED"`
+
+The provider's safety filters blocked the prompt, an input or the output.
+
+### QUOTA_EXCEEDED
+
+> `readonly` **QUOTA_EXCEEDED**: `"VIDEO_QUOTA_EXCEEDED"` = `"VIDEO_QUOTA_EXCEEDED"`
+
+Quota or rate limit hit (HTTP 429 / RESOURCE_EXHAUSTED). Retriable later.
+
+### MODEL_NOT_AVAILABLE
+
+> `readonly` **MODEL_NOT_AVAILABLE**: `"VIDEO_MODEL_NOT_AVAILABLE"` = `"VIDEO_MODEL_NOT_AVAILABLE"`
+
+Model not found or not enabled for the project / location (HTTP 404).
+
 ### DIRECTOR_SEGMENT_MISMATCH
 
 > `readonly` **DIRECTOR_SEGMENT_MISMATCH**: `"DIRECTOR_SEGMENT_MISMATCH"` = `"DIRECTOR_SEGMENT_MISMATCH"`

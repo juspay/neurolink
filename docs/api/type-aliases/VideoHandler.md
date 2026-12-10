@@ -66,7 +66,7 @@ Text prompt describing desired video motion / content
 
 ##### options
 
-[`VideoOutputOptions`](VideoOutputOptions.md)
+[`VideoHandlerOptions`](VideoHandlerOptions.md)
 
 Resolution, length, aspect ratio, audio settings
 
