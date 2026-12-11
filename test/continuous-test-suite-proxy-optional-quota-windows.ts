@@ -41,6 +41,10 @@ const WEEKLY_ONLY = {
   seven_day: { utilization: 40, resets_at: "2026-11-10T00:00:00Z" },
 };
 
+const NOW_S = Math.floor(NOW / 1000);
+const HOUR_S = 3600;
+const WEEK_S = 7 * 24 * 3600;
+
 function near(actual: number | undefined, expected: number): boolean {
   return actual !== undefined && Math.abs(actual - expected) < 1e-9;
 }
@@ -142,7 +146,7 @@ await test("parseQuotaHeaders returns null when neither window is present", () =
 
 await test("codexRateLimitsToQuota omits weekly fields without a secondary window", () => {
   const quota = codexRateLimitsToQuota(
-    { primary: { used_percent: 20, resets_at: 1900000000 } },
+    { primary: { used_percent: 20, resets_at: NOW_S + 2 * HOUR_S } },
     NOW,
   );
   assert(near(quota.sessionUsed, 0.2), "session utilization was not kept");
@@ -154,6 +158,137 @@ await test("codexRateLimitsToQuota omits both windows when none are reported", (
   const quota = codexRateLimitsToQuota({}, NOW);
   assertEqual(quota.sessionUsed, undefined, "sessionUsed should be absent");
   assertEqual(quota.weeklyUsed, undefined, "weeklyUsed should be absent");
+});
+
+await test("codexRateLimitsToQuota keeps a short primary and long secondary as session and weekly", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: {
+        used_percent: 10,
+        window_minutes: 300,
+        resets_at: NOW_S + 2 * HOUR_S,
+      },
+      secondary: {
+        used_percent: 30,
+        window_minutes: 10080,
+        resets_at: NOW_S + WEEK_S,
+      },
+    },
+    NOW,
+  );
+  assert(near(quota.sessionUsed, 0.1), "session utilization was not kept");
+  assert(near(quota.weeklyUsed, 0.3), "weekly utilization was not kept");
+  assertEqual(quota.windows?.[0]?.kind, "session", "first window kind");
+  assertEqual(quota.windows?.[1]?.kind, "weekly_all", "second window kind");
+});
+
+await test("codexRateLimitsToQuota files a lone long primary window as weekly only", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: {
+        used_percent: 25,
+        window_minutes: 10080,
+        resets_at: NOW_S + 146 * HOUR_S,
+      },
+    },
+    NOW,
+  );
+  assert(near(quota.weeklyUsed, 0.25), "weekly utilization was not kept");
+  assertEqual(quota.weeklyResetAt, NOW_S + 146 * HOUR_S, "weekly reset");
+  assertEqual(quota.sessionUsed, undefined, "sessionUsed should be absent");
+  assertEqual(quota.sessionStatus, undefined, "sessionStatus should be absent");
+  assertEqual(
+    quota.sessionResetAt,
+    undefined,
+    "sessionResetAt should be absent",
+  );
+  assertEqual(quota.windows?.length, 1, "window count");
+  assertEqual(quota.windows?.[0]?.kind, "weekly_all", "window kind");
+  assertEqual(quota.windows?.[0]?.group, "weekly", "window group");
+});
+
+await test("codexRateLimitsToQuota reads limit_window_seconds when present", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: {
+        used_percent: 25,
+        limit_window_seconds: WEEK_S,
+        reset_after_seconds: 2 * HOUR_S,
+      },
+    },
+    NOW,
+  );
+  assert(near(quota.weeklyUsed, 0.25), "weekly utilization was not kept");
+  assertEqual(quota.sessionUsed, undefined, "sessionUsed should be absent");
+});
+
+await test("codexRateLimitsToQuota infers weekly from a distant reset when no length is stated", () => {
+  const quota = codexRateLimitsToQuota(
+    { primary: { used_percent: 25, resets_at: NOW_S + 6 * 24 * HOUR_S } },
+    NOW,
+  );
+  assert(near(quota.weeklyUsed, 0.25), "weekly utilization was not kept");
+  assertEqual(quota.sessionUsed, undefined, "sessionUsed should be absent");
+  assertEqual(quota.windows?.length, 1, "window count");
+  assertEqual(quota.windows?.[0]?.kind, "weekly_all", "window kind");
+});
+
+await test("codexRateLimitsToQuota files a lone short window as session only", () => {
+  const quota = codexRateLimitsToQuota(
+    { primary: { used_percent: 20, window_minutes: 300 } },
+    NOW,
+  );
+  assert(near(quota.sessionUsed, 0.2), "session utilization was not kept");
+  assertEqual(quota.weeklyUsed, undefined, "weeklyUsed should be absent");
+  assertEqual(quota.windows?.[0]?.kind, "session", "window kind");
+});
+
+await test("codexRateLimitsToQuota keeps positional meaning for an unlabelled near reset", () => {
+  const quota = codexRateLimitsToQuota(
+    { primary: { used_percent: 20, resets_at: NOW_S + 2 * HOUR_S } },
+    NOW,
+  );
+  assert(near(quota.sessionUsed, 0.2), "session utilization was not kept");
+  assertEqual(quota.weeklyUsed, undefined, "weeklyUsed should be absent");
+});
+
+await test("codexRateLimitsToQuota falls back to position when both windows are long", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: { used_percent: 10, window_minutes: 10080 },
+      secondary: { used_percent: 30, window_minutes: 10080 },
+    },
+    NOW,
+  );
+  assert(near(quota.sessionUsed, 0.1), "primary was not kept as session");
+  assert(near(quota.weeklyUsed, 0.3), "secondary was not kept as weekly");
+});
+
+await test("codexRateLimitsToQuota keeps a stated weekly primary when the secondary states nothing", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: { used_percent: 10, window_minutes: 10080 },
+      secondary: { used_percent: 30 },
+    },
+    NOW,
+  );
+  assert(near(quota.weeklyUsed, 0.1), "stated weekly primary was relabelled");
+  assert(near(quota.sessionUsed, 0.3), "unlabelled sibling was not session");
+});
+
+await test("codexRateLimitsToQuota keeps a stated session secondary when the primary states nothing", () => {
+  const quota = codexRateLimitsToQuota(
+    {
+      primary: { used_percent: 10 },
+      secondary: { used_percent: 30, window_minutes: 300 },
+    },
+    NOW,
+  );
+  assert(
+    near(quota.sessionUsed, 0.3),
+    "stated session secondary was relabelled",
+  );
+  assert(near(quota.weeklyUsed, 0.1), "unlabelled sibling was not weekly");
 });
 
 // ---------------------------------------------------------------------------

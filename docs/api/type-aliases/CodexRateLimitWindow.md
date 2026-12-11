@@ -24,6 +24,15 @@ One rate-limit window as reported by the Codex backend (primary/secondary).
 
 ---
 
+### limit_window_seconds?
+
+> `optional` **limit_window_seconds?**: `number` \| `null`
+
+Window length in seconds, when the backend states it. Accepted
+defensively alongside `window_minutes`; neither field is guaranteed.
+
+---
+
 ### resets_in_seconds?
 
 > `optional` **resets_in_seconds?**: `number` \| `null`
