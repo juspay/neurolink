@@ -589,6 +589,159 @@ await test("browser artifact supplies callback timers when Node immediates are a
   assert.equal(result.exitCode, 0, "browser timer fixture failed");
 });
 
+await test("the bundle initialises in a host with no process or Buffer, and constructs NeuroLink", async () => {
+  // A browser has neither. The bundle's modules read `process.env` and build
+  // `Buffer` constants while they initialise: when that threw, the build's
+  // resilience patch skipped the module, and what it set up (the logger, the
+  // built-in tool table) was left undefined, so `new NeuroLink()` failed.
+  const script = `
+    const host = process;
+    const skipped = [];
+    console.warn = (...args) => skipped.push(args.map(String).join(" "));
+    // Node loads these lazily and its own loader needs Buffer: load them first,
+    // so only the bundle is left to fail on a missing Buffer.
+    void [globalThis.fetch, globalThis.Headers, globalThis.Request, globalThis.Response, globalThis.FormData];
+    delete globalThis.process;
+    delete globalThis.Buffer;
+    const bundle = await import(${JSON.stringify(bundleURL.href)});
+    const sdk = new bundle.NeuroLink({ conversationMemory: { enabled: false } });
+    const initSkips = skipped.filter((line) => line.includes("module init skipped"));
+    host.stdout.write(JSON.stringify({ constructed: sdk !== undefined, initSkips }));
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 60_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(
+    result.exitCode,
+    0,
+    "the bundle did not load without process/Buffer",
+  );
+  const outcome = JSON.parse(
+    result.stdout.trim().split("\n").pop() ?? "{}",
+  ) as {
+    constructed?: boolean;
+    initSkips?: string[];
+  };
+  assert.equal(outcome.constructed, true, "NeuroLink was not constructed");
+  assert.deepEqual(
+    outcome.initSkips,
+    [],
+    "a module init was skipped in a host with no process or Buffer",
+  );
+});
+
+await test("the injected Buffer stand-in covers the statics the bundle calls", async () => {
+  // The stand-in is injected where a host has no Buffer. A static it lacks
+  // throws where it is called: a tool's output preview calls byteLength.
+  const shimURL = new URL(
+    "../scripts/browser-process-shim.js",
+    import.meta.url,
+  );
+  const script = `
+    const host = process;
+    delete globalThis.Buffer;
+    delete globalThis.process;
+    const { Buffer: Stand, process: fake } = await import(${JSON.stringify(shimURL.href)});
+    // A clock that moves: elapsed time read through the stand-in is not zero.
+    const startedAt = fake.hrtime.bigint();
+    const startedPair = fake.hrtime();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const elapsedPair = fake.hrtime(startedPair);
+    const joined = Stand.concat([Stand.from("ab"), Stand.from([99])]);
+    host.stdout.write(JSON.stringify({
+      standIn: Stand.name,
+      byteLength: Stand.byteLength("h\u00e9llo"),
+      viewByteLength: Stand.byteLength(new Uint8Array(4)),
+      concat: joined.toString(),
+      hex: Stand.from("abc").toString("hex"),
+      base64: Stand.from("abc").toString("base64"),
+      isBuffer: Stand.isBuffer(joined),
+      plainIsBuffer: Stand.isBuffer(new Uint8Array(2)),
+      clockMoves: fake.hrtime.bigint() > startedAt,
+      elapsedIsSmallAndPositive:
+        elapsedPair[0] === 0 && elapsedPair[1] > 0 && elapsedPair[1] < 1e9,
+      // A range of the bytes in the requested encoding (a PNG header check).
+      asciiRange: Stand.from("0123456789abIHDRxx").toString("ascii", 12, 16),
+      // Searching for a string or a byte sequence (an Ogg page marker).
+      lastIndexOfString: Stand.from("OggS..OggS.").lastIndexOf("OggS"),
+      indexOfString: Stand.from("..OggS").indexOf("OggS"),
+      includesBytes: Stand.from("abcd").includes(Stand.from("cd")),
+      indexOfNumber: Stand.from([5, 6, 7]).indexOf(7),
+      missing: Stand.from("abcd").lastIndexOf("zz"),
+      readBigInt64LE: Number(Stand.from([2, 0, 0, 0, 0, 0, 0, 0]).readBigInt64LE(0)),
+      // A 3-byte integer (the VP8X canvas size in a WebP header).
+      readUIntLE3: Stand.from([9, 1, 2, 3]).readUIntLE(1, 3),
+      readUIntBE3: Stand.from([1, 2, 3]).readUIntBE(0, 3),
+      readIntLE3: Stand.from([255, 255, 255]).readIntLE(0, 3),
+      // One class for the page: the entry's own fallback must not add another.
+      installedAsGlobal: globalThis.Buffer === Stand,
+      // A range of an ArrayBuffer is that range, not the whole of it.
+      range: Stand.from(new Uint8Array([9, 1, 2, 9]).buffer, 1, 2).toString("hex"),
+      base64url: Stand.from([251, 255]).toString("base64url"),
+      fromBase64url: Stand.from("-_8", "base64url").toString("hex"),
+      latin1: Stand.from([0xe9]).toString("latin1"),
+      ascii: Stand.from([0xc1]).toString("ascii"),
+      readUInt32LE: Stand.from([1, 0, 0, 0]).readUInt32LE(0),
+      readUInt16BE: Stand.from([1, 2]).readUInt16BE(0),
+      equals: Stand.from([1, 2]).equals(Stand.from([1, 2])),
+      allocUnsafe: Stand.allocUnsafe(3).length,
+      json: JSON.stringify(Stand.from([7])),
+      isView: Stand.isView(joined),
+      // 256 KiB: a spread into one call overflows the stack.
+      largeBase64Length: Stand.from(new Uint8Array(262144)).toString("base64").length,
+    }));
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 30_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(result.exitCode, 0, "the shim did not load");
+  assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop() ?? "{}"), {
+    standIn: "BrowserBuffer",
+    byteLength: 6,
+    viewByteLength: 4,
+    concat: "abc",
+    hex: "616263",
+    base64: "YWJj",
+    isBuffer: true,
+    plainIsBuffer: false,
+    clockMoves: true,
+    elapsedIsSmallAndPositive: true,
+    asciiRange: "IHDR",
+    lastIndexOfString: 6,
+    indexOfString: 2,
+    includesBytes: true,
+    indexOfNumber: 2,
+    missing: -1,
+    readBigInt64LE: 2,
+    readUIntLE3: 197121,
+    readUIntBE3: 66051,
+    readIntLE3: -1,
+    installedAsGlobal: true,
+    range: "0102",
+    base64url: "-_8",
+    fromBase64url: "fbff",
+    latin1: "\u00e9",
+    ascii: "A",
+    readUInt32LE: 1,
+    readUInt16BE: 258,
+    equals: true,
+    allocUnsafe: 3,
+    json: '{"type":"Buffer","data":[7]}',
+    isView: true,
+    largeBase64Length: 349528,
+  });
+});
+
 await test("importing the bundle and exiting leaves no uncaught error", async () => {
   const { spawn } = await import("node:child_process");
   const script = `await import(${JSON.stringify(bundleURL.href)}); console.log("ok");`;

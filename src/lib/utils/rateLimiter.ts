@@ -61,7 +61,8 @@ export class TokenBucketRateLimiter {
     }, this.config.refillIntervalMs);
 
     // Unref to prevent keeping the process alive
-    this.refillTimer.unref();
+    // A browser's timer is a number: there is nothing to unref.
+    this.refillTimer.unref?.();
   }
 
   /**

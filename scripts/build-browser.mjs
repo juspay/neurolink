@@ -447,6 +447,8 @@ const result = await esbuild.build({
   minify: false,
   treeShaking: true,
   plugins: [catchAllPlugin],
+  // A browser has no `process`; see the shim for what that broke.
+  inject: ['./scripts/browser-process-shim.js'],
   loader: { '.ts': 'ts' },
   nodePaths: ['./node_modules'],
   write: false,
