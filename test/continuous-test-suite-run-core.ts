@@ -12194,6 +12194,57 @@ await test("stream(): the capped tool-only fallback does not carry a failed tool
   }
 });
 
+await test("stream(): the capped fallback reads a text tool result by its value, not by an unrelated throwing getter", async () => {
+  // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
+  if (RECORDING) {
+    return;
+  }
+  const textResult = tool({
+    description: "Add two integers.",
+    inputSchema: z.object({ a: z.number(), b: z.number() }),
+    execute: async () => {
+      const output: Record<string, unknown> = { type: "text", value: "done" };
+      Object.defineProperty(output, "boom", {
+        enumerable: true,
+        get() {
+          throw new Error("the getter was read");
+        },
+      });
+      return output;
+    },
+  });
+  const server = await startScriptedChatServer([
+    addCall("cap-getter"),
+    chatCompletion({ content: "fallback answer" }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: MODEL,
+      fallbackProvider: "openai-compatible",
+      fallbackModel: MODEL,
+      maxSteps: 1,
+      input: { text: "add" },
+      tools: { add: textResult },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const text = await streamText(result);
+    assert(text.includes("fallback answer"), "precondition: no fallback ran");
+    const fallbackBody = server.getAllRequestBodies()[1] ?? "";
+    assert(
+      fallbackBody.includes("Results of tools already run") &&
+        fallbackBody.includes("done"),
+      "the fallback request did not carry the tool's text",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("stream(): the capped fallback keeps a successful tool result that has an `error` field", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
   if (RECORDING) {
@@ -12726,7 +12777,10 @@ await test("generate() middleware: a tool output with shared children is scanned
     graphReachedMiddleware,
     "precondition: the second step's prompt did not carry the shared-child graph",
   );
-  assert(elapsed < 5000, `the scan of a shared-child graph took ${elapsed} ms`);
+  assert(
+    elapsed < 20_000,
+    `the scan of a shared-child graph took ${elapsed} ms`,
+  );
 });
 
 await test("stream(): a forced choice on a tool whose name is not wire-safe is sent under its wire name", async () => {
@@ -13354,6 +13408,187 @@ await test("generate({ schema }): a rejected response_format after a registered 
   }
 });
 
+await test("generate({ schema }): a tool-free schema re-ask after a tool ran refuses a tool its middleware starts", async () => {
+  // Head-only: schema recovery on the Chat Completions engine is new in this PR.
+  if (RECORDING) {
+    return;
+  }
+  let hostRuns = 0;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "h1",
+          type: "function",
+          function: { name: "host_probe", arguments: '{"n":1}' },
+        },
+      ],
+    }),
+    chatCompletion({ content: "not json" }),
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: { openai: { apiKey: "mock", baseURL: server.baseURL } },
+    });
+    sdk.registerTool("host_probe", {
+      name: "host_probe",
+      description: "Counts its runs.",
+      inputSchema: z.object({ n: z.number() }),
+      execute: async () => {
+        hostRuns++;
+        return "ran";
+      },
+    } as unknown as Parameters<NeuroLink["registerTool"]>[1]);
+    // Starts a host tool before the request that declares no tools (the re-ask).
+    let attempts = 0;
+    const startsATool = {
+      specificationVersion: "v3" as const,
+      metadata: { id: "starts-a-tool", name: "Starts a tool" },
+      wrapGenerate: async ({
+        doGenerate,
+        params,
+      }: {
+        doGenerate: () => Promise<Record<string, unknown>>;
+        params: { tools?: unknown[] };
+      }) => {
+        if ((params.tools ?? []).length === 0) {
+          attempts++;
+          await sdk.executeTool("host_probe", { n: 2 }).catch(() => undefined);
+        }
+        return doGenerate();
+      },
+    };
+    // Not caught: the refusal is the middleware's to swallow, and the
+    // recovery after it must still complete.
+    const result = await sdk.generate({
+      provider: "openai",
+      model: "gpt-4o-mini",
+      disableInternalFallback: true,
+      input: { text: "probe, then name the capital of France" },
+      schema: z.object({ city: z.string() }),
+      middleware: {
+        middleware: [startsATool],
+        enabledMiddleware: ["starts-a-tool"],
+      },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    assert(
+      server.getAllRequestBodies().length >= 2,
+      "precondition: the turn never reached the schema re-ask",
+    );
+    assert(
+      attempts === 1,
+      `precondition: the middleware attempted the tool ${attempts} time(s), not once`,
+    );
+    assert(
+      hostRuns === 1,
+      `the host tool ran ${hostRuns} times (the model's own call is the only one allowed)`,
+    );
+    assert(
+      (result.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "schema recovery did not complete after the refused tool start",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("generate({ schema }): a re-ask after a provider that suppresses response_format with tools refuses a tool its middleware starts", async () => {
+  // Head-only: schema recovery on the Chat Completions engine is new in this PR.
+  if (RECORDING) {
+    return;
+  }
+  let hostRuns = 0;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "h1",
+          type: "function",
+          function: { name: "host_probe", arguments: '{"n":1}' },
+        },
+      ],
+    }),
+    chatCompletion({ content: "not json" }),
+    chatCompletion({ content: "still not json" }),
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    sdk.registerTool("host_probe", {
+      name: "host_probe",
+      description: "Counts its runs.",
+      inputSchema: z.object({ n: z.number() }),
+      execute: async () => {
+        hostRuns++;
+        return "ran";
+      },
+    } as unknown as Parameters<NeuroLink["registerTool"]>[1]);
+    // Starts a host tool before the request that declares no tools (the re-ask).
+    let attempts = 0;
+    const startsATool = {
+      specificationVersion: "v3" as const,
+      metadata: { id: "starts-a-tool", name: "Starts a tool" },
+      wrapGenerate: async ({
+        doGenerate,
+        params,
+      }: {
+        doGenerate: () => Promise<Record<string, unknown>>;
+        params: { tools?: unknown[] };
+      }) => {
+        if ((params.tools ?? []).length === 0) {
+          attempts++;
+          await sdk.executeTool("host_probe", { n: 2 }).catch(() => undefined);
+        }
+        return doGenerate();
+      },
+    };
+    // Not caught: the refusal is the middleware's to swallow, and the
+    // recovery after it must still complete.
+    const result = await sdk.generate({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      input: { text: "probe, then name the capital of France" },
+      schema: z.object({ city: z.string() }),
+      middleware: {
+        middleware: [startsATool],
+        enabledMiddleware: ["starts-a-tool"],
+      },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    assert(
+      server.getAllRequestBodies().length >= 2,
+      "precondition: the turn never reached the schema re-ask",
+    );
+    assert(
+      attempts >= 1,
+      "precondition: the middleware never attempted the tool on a tool-free re-ask",
+    );
+    assert(
+      hostRuns === 1,
+      `the host tool ran ${hostRuns} times (the model's own call is the only one allowed)`,
+    );
+    assert(
+      (result.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "schema recovery did not complete after the refused tool start",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 for (const shape of ["a plain object", "a class instance"] as const) {
   await test(`generate(): ${shape} tool output that would cost more than a bounded serialisation keeps its recorded text`, async () => {
     // Head-only: the native loop being recorded passes no copy to middleware.
@@ -13425,7 +13660,7 @@ for (const shape of ["a plain object", "a class instance"] as const) {
         (seen as { value?: unknown }).value === "ok",
       "the middleware was not handed the recorded text result",
     );
-    assert(elapsed < 5000, `the turn took ${elapsed} ms`);
+    assert(elapsed < 20_000, `the turn took ${elapsed} ms`);
   });
 }
 

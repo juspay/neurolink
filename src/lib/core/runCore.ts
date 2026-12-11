@@ -248,7 +248,11 @@ function* toolEvents(
         ? { durationMs: execution.duration }
         : {}),
       ...(typeof startedAt === "number" ? { startedAt } : {}),
-      ...(details?.toolErrors?.[index] ? { isError: true } : {}),
+      // A record that carries its own status (Bedrock's `success: false`)
+      // is read by it, as the provider reports no `toolErrors` there.
+      ...(details?.toolErrors?.[index] || execution.success === false
+        ? { isError: true }
+        : {}),
     };
   }
 }

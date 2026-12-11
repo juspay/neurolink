@@ -241,6 +241,16 @@ export function readWithToolStartsRefused<T>(
 }
 
 /**
+ * Run work in an attempt that has already ended, so a tool that starts in it
+ * (a middleware calling `executeTool()`, which no tools-off request reaches) is
+ * refused instead of running a second time.
+ */
+export function runWithToolStartsRefused<T>(fn: () => Promise<T>): Promise<T> {
+  const scope: TurnAttemptScope = { ...startTurnAttempt(), abandoned: true };
+  return attemptStore.run(scope, fn);
+}
+
+/**
  * A result built from another (a re-wrap) answers for whatever attempt that
  * other result answers for, read live: if the source is later rebound (a
  * fallback candidate took over the stream), the re-wrap follows it.

@@ -23,6 +23,7 @@ import {
   schemaAccepts,
   schemaConfirms,
 } from "../utils/json/coerce.js";
+import { runWithToolStartsRefused } from "../utils/turnAttempt.js";
 import { STEP_FAILED_OUTSIDE_PROVIDER } from "./chatCompletionsStepLoop.js";
 import { recoverAction } from "./rules/topicRules.js";
 
@@ -483,12 +484,18 @@ export async function resolveGenerateWireStructuredOutput(
     // tool again (a write or a send would happen twice). The conversation
     // already carries the tool results the answer needs. Before any tool
     // ran, the whole turn reruns with its tools, as the native loop did.
+    // A tool-free rerun after a tool step also refuses a tool start from the
+    // middleware it runs (an `executeTool()` call), for the same reason.
+    const runRerun = (): ReturnType<typeof rerun> =>
+      rerun(
+        appendJsonSchemaInstruction(conversation, schemaJson),
+        undefined,
+        !args.toolRan,
+      );
     const retried = isCancelled()
       ? undefined
-      : await rerun(
-          appendJsonSchemaInstruction(conversation, schemaJson),
-          undefined,
-          !args.toolRan,
+      : await (
+          args.toolRan ? runWithToolStartsRefused(runRerun) : runRerun()
         ).catch((error: unknown) => {
           // The failure ends the recovery: its usage entry is taken here, so a
           // later failure with the same error object cannot pick it up.
@@ -541,6 +548,18 @@ export async function resolveGenerateWireStructuredOutput(
     // The loop's conversation carries the whole tool exchange and not the
     // answer, which the assistant turn below supplies.
     const reaskConversation = withReaskTurn(conversation, turn.finalStepText);
+    // These re-asks declare no tools: once a tool has run, a tool its
+    // middleware starts (an `executeTool()` call) is refused, as in the
+    // rerun above, so no tool runs a second time.
+    const rerunToolFree = (
+      conversationToSend: typeof reaskConversation,
+      format: Parameters<typeof rerun>[1],
+    ): ReturnType<typeof rerun> =>
+      args.toolRan
+        ? runWithToolStartsRefused(() =>
+            rerun(conversationToSend, format, false),
+          )
+        : rerun(conversationToSend, format, false);
     try {
       // Native format first; a vendor that rejects it gets the schema in the
       // prompt (the loop's own fallback for a rejected response_format, and
@@ -548,10 +567,9 @@ export async function resolveGenerateWireStructuredOutput(
       let reformatted: GenerateWireRerun;
       let schemaSpelledOut = false;
       try {
-        reformatted = await rerun(
+        reformatted = await rerunToolFree(
           reaskConversation,
           schemaResponseFormat,
-          false,
         );
         schemaSpelledOut = reformatted.responseFormatDropped;
       } catch (nativeFormatError) {
@@ -583,10 +601,9 @@ export async function resolveGenerateWireStructuredOutput(
                 : String(nativeFormatError),
           },
         );
-        reformatted = await rerun(
+        reformatted = await rerunToolFree(
           appendJsonSchemaInstruction(reaskConversation, schemaJson),
           undefined,
-          false,
         );
         schemaSpelledOut = true;
       }
@@ -606,10 +623,9 @@ export async function resolveGenerateWireStructuredOutput(
           `[${host.providerName}] the re-ask's response_format carried no schema — retrying with the schema in the prompt`,
           { provider: host.providerName, model: modelId },
         );
-        reformatted = await rerun(
+        reformatted = await rerunToolFree(
           appendJsonSchemaInstruction(reaskConversation, schemaJson),
           undefined,
-          false,
         );
         bill(reformatted);
       }

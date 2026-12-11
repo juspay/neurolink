@@ -471,6 +471,117 @@ await test("the streaming cap is exactly maxSteps, and reaching it returns", asy
   }
 });
 
+await test("a capped tool-only turn is answered from what its tools returned, with the tools off", async () => {
+  // The turn ends on the step cap with no text. The replacement request must
+  // carry the tool's result (Bedrock's stream result exposes it once the turn
+  // ends) and declare no tools, so nothing runs a second time.
+  const server = await startStandIn((i) =>
+    i === 0
+      ? toolUseFrames(BUILT_IN_TOOL, {}, "tool_0")
+      : textFrames("fallback answer"),
+  );
+  const restore = withEnv(server.port);
+  try {
+    const nl = new NeuroLink();
+    const result = await nl.stream({
+      input: { text: "what time is it" },
+      provider: "bedrock",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 1,
+      fallbackProvider: "bedrock",
+      fallbackModel: MODEL,
+      disableTools: false,
+    } as unknown as Parameters<InstanceType<typeof NeuroLink>["stream"]>[0]);
+    let text = "";
+    for await (const chunk of result.stream) {
+      const content = (chunk as { content?: unknown }).content;
+      if (typeof content === "string") {
+        text += content;
+      }
+    }
+    assert(
+      text.includes("fallback answer"),
+      "precondition: the capped turn was not answered by the replacement",
+    );
+    assert(
+      server.calls.length === 2,
+      `precondition: expected the tool turn and one replacement, saw ${server.calls.length} call(s)`,
+    );
+    assert(
+      JSON.stringify(server.calls[1]?.body ?? {}).includes(
+        "Results of tools already run",
+      ),
+      "the replacement request did not carry what the tool returned",
+    );
+    assert(
+      declaredToolNames(server.calls[1]).length === 0,
+      "the replacement request declared tools",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+for (const mode of ["throws", "returns isError: true", "returns"] as const) {
+  const fails = mode !== "returns";
+  await test(`run(): a Bedrock tool that ${mode} is reported as a ${fails ? "failed" : "successful"} tool result`, async () => {
+    // Bedrock reports no per-call error list: the status is on the record.
+    const server = await startStandIn((i) =>
+      i === 0 ? toolUseFrames("lookup", {}, "tool_1") : textFrames("after"),
+    );
+    const restore = withEnv(server.port);
+    try {
+      const nl = new NeuroLink();
+      const results: Array<{ isError?: boolean }> = [];
+      for await (const event of nl.run({
+        input: { text: "look something up" },
+        provider: "bedrock",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 3,
+        disableTools: false,
+        tools: {
+          lookup: {
+            description: "look a value up",
+            inputSchema: z.object({}).passthrough(),
+            execute: async () => {
+              if (mode === "throws") {
+                throw new Error("lookup exploded");
+              }
+              // A failure the tool returns instead of throwing.
+              return mode === "returns"
+                ? { found: true }
+                : {
+                    isError: true,
+                    content: [{ type: "text", text: "lookup refused" }],
+                  };
+            },
+          },
+        },
+      } as unknown as Parameters<InstanceType<typeof NeuroLink>["run"]>[0])) {
+        if (event.type === "tool-result") {
+          results.push(event as { isError?: boolean });
+        }
+      }
+      assert(
+        results.length === 1,
+        `precondition: expected one tool result, saw ${results.length}`,
+      );
+      assert(
+        (results[0]?.isError === true) === fails,
+        fails
+          ? "the failed call's result was not marked as an error"
+          : "the successful call's result was marked as an error",
+      );
+    } finally {
+      restore();
+      await server.close();
+    }
+  });
+}
+
 section("generate loop");
 
 await test("a text-only generate turn returns its text after one call", async () => {
