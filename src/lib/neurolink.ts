@@ -492,6 +492,7 @@ import {
 } from "./utils/lifecycleCallbacks.js";
 import {
   abandonResultAttempt,
+  assertCurrentAttemptLive,
   attemptContextAvailable,
   canRestartTurn,
   captureTurnAttempt,
@@ -836,6 +837,28 @@ const withStreamRoute = <T extends object>(
   return options;
 };
 
+/**
+ * What a tool's result reads as to the model: a text result is its `value`,
+ * as on the wire (an unrelated property on it, even a throwing getter, is not
+ * read); anything else is serialized, and an unreadable result is named.
+ */
+const toolResultText = (output: unknown): string => {
+  try {
+    const tagged = output as { type?: unknown; value?: unknown } | null;
+    if (
+      typeof tagged === "object" &&
+      tagged !== null &&
+      (tagged.type === "text" || tagged.type === "error-text") &&
+      typeof tagged.value === "string"
+    ) {
+      return tagged.value;
+    }
+    return safeStringify(output);
+  } catch {
+    return "[the result could not be read]";
+  }
+};
+
 /** A prompt followed by what the tools a failed attempt ran returned (each bounded). */
 const withToolResults = (
   text: string | undefined,
@@ -844,26 +867,37 @@ const withToolResults = (
   // A record that carries its status (`isError`) is read by it, so a result
   // that merely has an `error` field is kept; one without (another engine's)
   // is judged by a failed call's `{ error }` output.
+  // Another engine's records name the tool `tool`, the result `result`, and
+  // carry `success` (Bedrock's); each is read by the status it carries.
   const done = (
     (executions ?? []) as Array<{
       name?: string;
+      tool?: string;
       output?: unknown;
+      result?: unknown;
       isError?: boolean;
+      success?: boolean;
     }>
-  ).filter(
-    (e) =>
-      e.output !== undefined &&
-      !(
-        e.isError ??
-        (typeof e.output === "object" &&
-          e.output !== null &&
-          typeof (e.output as { error?: unknown }).error === "string")
-      ),
-  );
+  )
+    .map((e) => ({
+      name: e.name ?? e.tool,
+      output: e.output ?? e.result,
+      isError: e.isError ?? (e.success === undefined ? undefined : !e.success),
+    }))
+    .filter(
+      (e) =>
+        e.output !== undefined &&
+        !(
+          e.isError ??
+          (typeof e.output === "object" &&
+            e.output !== null &&
+            typeof (e.output as { error?: unknown }).error === "string")
+        ),
+    );
   return done.length === 0
     ? (text ?? "")
     : `${text ?? ""}\n\nResults of tools already run for this request:\n${done
-        .map((e) => `- ${e.name}: ${safeStringify(e.output).slice(0, 8000)}`)
+        .map((e) => `- ${e.name}: ${toolResultText(e.output).slice(0, 8000)}`)
         .join("\n")}`;
 };
 
@@ -16562,6 +16596,9 @@ Current user's request: ${currentInput}`;
       // approval could not be acted on. Non-mutating, so the half-open probe
       // is still taken by the execute below.
       prepared.circuitBreaker.assertAvailable();
+      // A call from an attempt that already ended is refused before it asks
+      // the human: an approval for it could not be acted on either.
+      assertCurrentAttemptLive();
       // Before the breaker, the retry loop and the attempt timeout: waiting
       // for a human can neither time an attempt out nor be retried, and only
       // an approved call reaches executeToolInternal.

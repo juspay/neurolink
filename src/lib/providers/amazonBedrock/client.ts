@@ -19,6 +19,7 @@ import { BaseProvider } from "../../core/baseProvider.js";
 import { DEFAULT_MAX_STEPS } from "../../core/constants.js";
 import { runAgenticLoop } from "../../core/loopEngine.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
+import { extractIsErrorTextFromContent } from "../../utils/toolResultStatus.js";
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { composeAbortSignals } from "../../utils/timeout.js";
 import { createBedrockLoopAdapter } from "./loopAdapter.js";
@@ -1856,7 +1857,33 @@ export class AmazonBedrockProvider extends BaseProvider {
     // `result.stream` would otherwise wait forever, because the generator
     // body — and its finally block — never runs. Resolving twice is
     // harmless; the first call wins.
+    // The tools the turn ran, readable by the caller once the turn ends (a
+    // capped tool-only turn is answered from what they returned).
+    let completedExecutions: StreamResult["toolExecutions"];
     void settled.then((outcome) => {
+      const endedAt = Date.now();
+      completedExecutions = outcome.result?.toolExecutions?.map((e) => ({
+        // `name` and `toolName` too: the agent's records read those.
+        name: e.name,
+        toolName: e.name,
+        input: e.input,
+        output: e.output,
+        tool: e.name,
+        // `startedAt` too: the agent's records read that name.
+        startedAt: startTime,
+        startTime,
+        endTime: endedAt,
+        duration: endedAt - startTime,
+        // A failure the tool returned (`isError: true`) is a failure too, as
+        // the tools wrapper reads it for `tool:end`. The loop records the
+        // returned value serialized, so the check reads the JSON text.
+        success:
+          e.error === undefined &&
+          extractIsErrorTextFromContent(e.output) === undefined,
+        result: e.output,
+        ...(e.error !== undefined && { error: e.error }),
+        executionId: e.id,
+      }));
       resolveAnalytics(
         createAnalytics(
           this.providerName,
@@ -1962,6 +1989,9 @@ export class AmazonBedrockProvider extends BaseProvider {
       provider: this.getProviderName(),
       analytics: analyticsPromise,
       metadata,
+      get toolExecutions() {
+        return completedExecutions;
+      },
     };
   }
 
