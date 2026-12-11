@@ -86,6 +86,9 @@ export type CodexTokenResponse = {
 export type CodexRateLimitWindow = {
   used_percent?: number | null;
   window_minutes?: number | null;
+  /** Window length in seconds, when the backend states it. Accepted
+   *  defensively alongside `window_minutes`; neither field is guaranteed. */
+  limit_window_seconds?: number | null;
   resets_in_seconds?: number | null;
   /** Seconds until reset. Observed alias of `resets_in_seconds` on some
    *  responses; accepted defensively so a cooldown lands on the real reset
@@ -96,6 +99,9 @@ export type CodexRateLimitWindow = {
   reset_after_seconds?: number | null;
   reset_at?: number | null;
 };
+
+/** Which quota window a Codex rate-limit window is, judged by its length. */
+export type CodexWindowClass = "session" | "weekly";
 
 /** Codex rate-limit block: a primary (short) and secondary (long) window. */
 export type CodexRateLimits = {

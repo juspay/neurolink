@@ -959,6 +959,7 @@ console.log(result.content);
 - [CodexImportTokenStore](type-aliases/CodexImportTokenStore.md)
 - [CodexTokenResponse](type-aliases/CodexTokenResponse.md)
 - [CodexRateLimitWindow](type-aliases/CodexRateLimitWindow.md)
+- [CodexWindowClass](type-aliases/CodexWindowClass.md)
 - [CodexRateLimits](type-aliases/CodexRateLimits.md)
 - [CodexUsageResponse](type-aliases/CodexUsageResponse.md)
 - [CodexUsageFetchResult](type-aliases/CodexUsageFetchResult.md)
