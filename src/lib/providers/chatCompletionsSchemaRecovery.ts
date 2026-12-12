@@ -566,46 +566,56 @@ export async function resolveGenerateWireStructuredOutput(
       // this catch for any other failure).
       let reformatted: GenerateWireRerun;
       let schemaSpelledOut = false;
-      try {
-        reformatted = await rerunToolFree(
-          reaskConversation,
-          schemaResponseFormat,
-        );
-        schemaSpelledOut = reformatted.responseFormatDropped;
-      } catch (nativeFormatError) {
-        billFailed(nativeFormatError);
-        // The loop already tried the schema in the prompt for this request,
-        // or the failure was not the provider's (a middleware that threw,
-        // possibly after a completed reply): keep the original answer (the
-        // catch below) rather than send another request.
-        // Only a classified response_format rejection earns the retry.
-        if (
-          isCancelled() ||
-          (typeof nativeFormatError === "object" &&
-            nativeFormatError !== null &&
-            (SCHEMA_FALLBACK_SENT.has(nativeFormatError) ||
-              STEP_FAILED_OUTSIDE_PROVIDER.has(nativeFormatError))) ||
-          recoverAction("openai-compatible", nativeFormatError) !==
-            "schemaInSystemPrompt"
-        ) {
-          throw nativeFormatError;
-        }
-        logger.warn(
-          `[${host.providerName}] the re-ask's response_format was rejected — retrying with the schema in the prompt`,
-          {
-            provider: host.providerName,
-            model: modelId,
-            error:
-              nativeFormatError instanceof Error
-                ? nativeFormatError.message
-                : String(nativeFormatError),
-          },
-        );
+      if (turn.responseFormatDropped) {
+        // A format this turn already had rejected is not sent again: the
+        // schema goes in the prompt straight away.
         reformatted = await rerunToolFree(
           appendJsonSchemaInstruction(reaskConversation, schemaJson),
           undefined,
         );
         schemaSpelledOut = true;
+      } else {
+        try {
+          reformatted = await rerunToolFree(
+            reaskConversation,
+            schemaResponseFormat,
+          );
+          schemaSpelledOut = reformatted.responseFormatDropped;
+        } catch (nativeFormatError) {
+          billFailed(nativeFormatError);
+          // The loop already tried the schema in the prompt for this request,
+          // or the failure was not the provider's (a middleware that threw,
+          // possibly after a completed reply): keep the original answer (the
+          // catch below) rather than send another request.
+          // Only a classified response_format rejection earns the retry.
+          if (
+            isCancelled() ||
+            (typeof nativeFormatError === "object" &&
+              nativeFormatError !== null &&
+              (SCHEMA_FALLBACK_SENT.has(nativeFormatError) ||
+                STEP_FAILED_OUTSIDE_PROVIDER.has(nativeFormatError))) ||
+            recoverAction("openai-compatible", nativeFormatError) !==
+              "schemaInSystemPrompt"
+          ) {
+            throw nativeFormatError;
+          }
+          logger.warn(
+            `[${host.providerName}] the re-ask's response_format was rejected — retrying with the schema in the prompt`,
+            {
+              provider: host.providerName,
+              model: modelId,
+              error:
+                nativeFormatError instanceof Error
+                  ? nativeFormatError.message
+                  : String(nativeFormatError),
+            },
+          );
+          reformatted = await rerunToolFree(
+            appendJsonSchemaInstruction(reaskConversation, schemaJson),
+            undefined,
+          );
+          schemaSpelledOut = true;
+        }
       }
       bill(reformatted);
       // A refusal the middleware answered itself is final: asking the

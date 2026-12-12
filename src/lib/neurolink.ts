@@ -859,6 +859,19 @@ const toolResultText = (output: unknown): string => {
   }
 };
 
+/** Whether two provider names name one provider: an alias is its provider. */
+const sameProvider = (a: unknown, b: unknown): boolean => {
+  // A provider still given as a resolver function is not a name yet.
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+  // The descriptor table, not the registry: it knows every built-in alias
+  // whether or not the provider has been registered yet.
+  const canonical = (name: string): string =>
+    findBuiltInDescriptor(name)?.name ?? name.toLowerCase();
+  return a === b || canonical(a) === canonical(b);
+};
+
 /** A prompt followed by what the tools a failed attempt ran returned (each bounded). */
 const withToolResults = (
   text: string | undefined,
@@ -5855,7 +5868,8 @@ Current user's request: ${currentInput}`;
               // replacement provider takes none of them (A's model may not
               // exist on B).
               ...(failed &&
-                (!next.provider || next.provider === failed.provider) && {
+                (!next.provider ||
+                  sameProvider(next.provider, failed.provider)) && {
                   provider: failed.provider,
                   region: failed.region,
                   model: failed.model,
@@ -5863,7 +5877,10 @@ Current user's request: ${currentInput}`;
               // Another provider takes neither the request's model nor its
               // region: they belong to the provider that failed.
               ...(next.provider &&
-                next.provider !== (failed?.provider ?? requestedProvider) && {
+                !sameProvider(
+                  next.provider,
+                  failed?.provider ?? requestedProvider,
+                ) && {
                   model: undefined,
                   region: undefined,
                 }),
@@ -10970,7 +10987,11 @@ Current user's request: ${currentInput}`;
     // Yield type is the original stream's element type, threaded through
     // as unknown — we forward chunks unchanged so structural identity is
     // preserved without a local type alias (CLAUDE.md rule 2).
-    const wrappedStream = (async function* (): AsyncGenerator<unknown> {
+    // Fired when the caller closes the stream: a `return()` sent while
+    // `next()` waits on the fallback callback would otherwise queue behind it
+    // and never settle.
+    const streamClosed = new AbortController();
+    const fallbackGenerator = (async function* (): AsyncGenerator<unknown> {
       let yielded = 0;
       let currentResult: StreamResult = result;
       // An omitted field of a retry is the attempt's: what it was dispatched
@@ -11056,18 +11077,41 @@ Current user's request: ${currentInput}`;
               attemptedRegion = attemptServed.region;
             }
             // A cancel that arrived while the failure was handled (a
-            // `stream:error` listener) must not start the callback.
+            // `stream:error` listener) must not start the callback. The
+            // caller's cancel is what they learn about, whenever it lands:
+            // the same error a cancel during the callback gives.
+            const cancelled = (): Error =>
+              Object.assign(new Error("Operation aborted"), {
+                name: "AbortError",
+              });
             if (options.abortSignal?.aborted) {
-              yield* fail(failure);
+              yield* fail(cancelled());
               return;
             }
             let next: { provider?: string; model?: string } | null;
+            // One signal for the wait: the caller's cancel or the stream's
+            // close. Its listeners are removed when the wait ends, so a
+            // caller's long-lived signal collects none from closed streams.
+            const waitEnded = new AbortController();
+            const stopWaiting = new AbortController();
+            for (const source of [options.abortSignal, streamClosed.signal]) {
+              if (source?.aborted) {
+                stopWaiting.abort();
+              }
+              source?.addEventListener("abort", () => stopWaiting.abort(), {
+                once: true,
+                signal: waitEnded.signal,
+              });
+            }
             try {
-              next = await raceWithAbort(
-                callback(failure),
-                options.abortSignal,
-              );
+              next = await raceWithAbort(callback(failure), stopWaiting.signal);
             } catch (cbErr) {
+              waitEnded.abort();
+              // The caller closed the stream: nothing more is delivered.
+              if (streamClosed.signal.aborted) {
+                abandonResultAttempt(currentResult);
+                return;
+              }
               logger.warn(
                 "[NeuroLink.stream] providerFallback callback threw during iteration",
                 {
@@ -11078,8 +11122,9 @@ Current user's request: ${currentInput}`;
               yield* fail(options.abortSignal?.aborted ? cbErr : failure);
               return;
             }
+            waitEnded.abort();
             if (!next || toolRan() || options.abortSignal?.aborted) {
-              yield* fail(failure);
+              yield* fail(options.abortSignal?.aborted ? cancelled() : failure);
               return;
             }
             try {
@@ -11107,19 +11152,21 @@ Current user's request: ${currentInput}`;
               model:
                 next.model ??
                 (next.provider === undefined ||
-                next.provider === attemptedRequestedProvider
+                sameProvider(next.provider, attemptedRequestedProvider)
                   ? attemptedRequestedModel
                   : undefined),
               region:
                 next.provider === undefined ||
-                next.provider === attemptedRequestedProvider
+                sameProvider(next.provider, attemptedRequestedProvider)
                   ? attemptedRegion
                   : undefined,
               // Strip the hooks so the inner orchestration doesn't double-fall-back.
               providerFallback: undefined,
               modelChain: undefined,
             } as StreamOptions;
-            if (retriedOptions.provider !== attemptedRequestedProvider) {
+            if (
+              !sameProvider(retriedOptions.provider, attemptedRequestedProvider)
+            ) {
               attemptedRegion = undefined;
             }
             attemptedRequestedProvider =
@@ -11170,6 +11217,20 @@ Current user's request: ${currentInput}`;
         `[NeuroLink.stream] iteration fallback exhausted ${maxAttempts} attempts`,
       );
     })();
+    const wrappedStream: AsyncIterableIterator<unknown> = {
+      next: (...args) => fallbackGenerator.next(...args),
+      return: (value) => {
+        streamClosed.abort();
+        return fallbackGenerator.return(value);
+      },
+      throw: (error) => {
+        streamClosed.abort();
+        return fallbackGenerator.throw(error);
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
 
     // Every field but `stream` is read from the active attempt at access
     // time: live getters stay live (a spread would freeze the array a

@@ -118,23 +118,42 @@ export function toStreamStepRecord(
   // record from the step result it returned.
   const text = stepResult.deliveredText ?? stepResult.text;
   const reasoning = stepResult.deliveredReasoning ?? stepResult.reasoning;
+  // What the model asked for: its own arguments, as parsed. The execution
+  // summary holds what the tool's schema made of them (a trimmed string, a
+  // default), which is what ran, not what was requested.
+  // Calls are matched in order within an id: a reply may repeat one.
+  const requested = new Map<string, Array<{ input: unknown } | undefined>>();
+  for (const call of stepResult.toolCalls.values()) {
+    let parsed: { input: unknown } | undefined;
+    try {
+      // Blank arguments are an empty input, as the executor reads them.
+      parsed = { input: JSON.parse(call.argsBuffered.trim() || "{}") };
+    } catch {
+      // Unparseable arguments: the summary's input stands.
+    }
+    requested.set(call.id, [...(requested.get(call.id) ?? []), parsed]);
+  }
+  const requestedInputs = executed.map((s) => {
+    const next = requested.get(s.toolCallId)?.shift();
+    return next ? next.input : s.input;
+  });
   return toPrepareStepRecord({
     stepNumber: step,
     content: [
       ...(reasoning ? [{ type: "reasoning", text: reasoning }] : []),
       ...(text ? [{ type: "text", text }] : []),
-      ...executed.map((s) => ({
+      ...executed.map((s, at) => ({
         type: "tool-call",
         toolCallId: s.toolCallId,
         toolName: s.toolName,
-        input: s.input,
+        input: requestedInputs[at],
       })),
     ],
     text,
-    toolCalls: executed.map((s) => ({
+    toolCalls: executed.map((s, at) => ({
       toolName: s.toolName,
       toolCallId: s.toolCallId,
-      input: s.input,
+      input: requestedInputs[at],
     })),
     toolResults: executed.map((s) => ({
       toolName: s.toolName,
@@ -197,8 +216,15 @@ function withoutRetrieveContextNotice<
  * another step's uncached tokens. A valid count passes unchanged.
  */
 export function withBoundedCacheRead(
-  usage: OpenAICompatUsage,
+  reported: OpenAICompatUsage,
 ): OpenAICompatUsage {
+  // A negative prompt total is a gateway's "unknown". Left in, it would be
+  // subtracted from another response's prompt count when the steps are added.
+  const { prompt_tokens: promptTotal, ...withoutPromptTotal } = reported;
+  const usage: OpenAICompatUsage =
+    typeof promptTotal === "number" && promptTotal < 0
+      ? withoutPromptTotal
+      : reported;
   const counts = readWireUsage(CHAT_USAGE, usage);
   // A response with no prompt total cannot say how much of it was cached, so
   // its cache count is dropped: merged in, it would reduce the uncached input
