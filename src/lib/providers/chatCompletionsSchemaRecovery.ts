@@ -22,6 +22,7 @@ import {
   recoverScalarRoot,
   schemaAccepts,
   schemaConfirms,
+  schemaRejectsOnceSettled,
 } from "../utils/json/coerce.js";
 import { runWithToolStartsRefused } from "../utils/turnAttempt.js";
 import { STEP_FAILED_OUTSIDE_PROVIDER } from "./chatCompletionsStepLoop.js";
@@ -97,10 +98,28 @@ const declaresNull = (schema: ValidationSchema): boolean => {
  * schema we cannot validate accepts everything, so it never forces a second
  * request.
  */
-const yieldsSchemaValidObject = (
+const yieldsSchemaValidObject = async (
   text: string,
   schema: ValidationSchema,
-): boolean => resolveAgainstSchema(text, schema) !== undefined;
+  signal?: AbortSignal,
+): Promise<boolean> =>
+  (await resolveAgainstSchemaSettled(text, schema, signal)) !== undefined;
+
+/**
+ * `resolveAgainstSchema`, then the verdict of an async `validate()`: a value
+ * it rejects is no answer. Where the caller can wait, this is the check.
+ */
+export const resolveAgainstSchemaSettled = async (
+  text: string,
+  schema: ValidationSchema,
+  signal?: AbortSignal,
+): Promise<unknown | undefined> => {
+  const value = resolveAgainstSchema(text, schema);
+  return value !== undefined &&
+    (await schemaRejectsOnceSettled(schema, value, signal))
+    ? undefined
+    : value;
+};
 
 /**
  * The conversation of a tool-free re-ask: the turn so far, the answer to
@@ -185,7 +204,11 @@ export async function resolveStreamStructuredData(
   // The happy path: the streamed answer already satisfies the schema (this
   // is what sending `response_format` on the wire was for), so no second
   // request.
-  const streamedValue = resolveAgainstSchema(text, schema);
+  const streamedValue = await resolveAgainstSchemaSettled(
+    text,
+    schema,
+    abortSignal,
+  );
   if (streamedValue !== undefined) {
     // A validator that cancelled the caller while it ran is a cancel.
     if (callerCancelled()) {
@@ -319,7 +342,11 @@ export async function resolveStreamStructuredData(
     }
     // Sending response_format is not the same as being obeyed: accept the
     // reformat only if it actually produced the object.
-    const reaskedValue = resolveAgainstSchema(reformatted.text, schema);
+    const reaskedValue = await resolveAgainstSchemaSettled(
+      reformatted.text,
+      schema,
+      abortSignal,
+    );
     // A validate() callback can cancel the caller's signal and still accept.
     if (isCancelled()) {
       throw abortSignal?.reason ?? new Error("The operation was aborted");
@@ -470,7 +497,7 @@ export async function resolveGenerateWireStructuredOutput(
     !filtered &&
     !turn.responseFormatDropped &&
     formatSent &&
-    !yieldsSchemaValidObject(turn.finalStepText, schema)
+    !(await yieldsSchemaValidObject(turn.finalStepText, schema, abortSignal))
   ) {
     // A turn that ended before the rerun starts cannot start middleware work
     // for it: the caller's cancel propagates, our own deadline keeps the answer.
@@ -539,7 +566,7 @@ export async function resolveGenerateWireStructuredOutput(
     !turn.answeredByMiddleware &&
     turn.finalStepText.trim().length > 0 &&
     !isCancelled() &&
-    !yieldsSchemaValidObject(turn.finalStepText, schema)
+    !(await yieldsSchemaValidObject(turn.finalStepText, schema, abortSignal))
   ) {
     logger.warn(
       `[${host.providerName}] tools suppressed response_format and the answer is not schema-valid — re-asking once without tools`,
@@ -627,7 +654,11 @@ export async function resolveGenerateWireStructuredOutput(
         // A filtered reply is the provider's answer, not a format it ignored.
         reformatted.finishReason !== "content_filter" &&
         !isCancelled() &&
-        !yieldsSchemaValidObject(reformatted.finalStepText, schema)
+        !(await yieldsSchemaValidObject(
+          reformatted.finalStepText,
+          schema,
+          abortSignal,
+        ))
       ) {
         logger.warn(
           `[${host.providerName}] the re-ask's response_format carried no schema — retrying with the schema in the prompt`,
@@ -641,7 +672,7 @@ export async function resolveGenerateWireStructuredOutput(
       }
       // Validated first: a validator that cancels the caller as it runs is a
       // cancel, whatever it says about the reply.
-      const reformattedValid = yieldsSchemaValidObject(
+      const reformattedValid = await yieldsSchemaValidObject(
         reformatted.finalStepText,
         schema,
       );

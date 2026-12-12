@@ -155,7 +155,7 @@ import {
   RERUN_FAILED_USAGE,
   PROVIDER_FORMAT_REJECTED,
   SCHEMA_FALLBACK_SENT,
-  resolveAgainstSchema,
+  resolveAgainstSchemaSettled,
   resolveGenerateWireStructuredOutput,
   resolveStreamStructuredData,
 } from "./chatCompletionsSchemaRecovery.js";
@@ -1861,9 +1861,10 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           rawFinishReason = generateTurn.finishReason;
           streamMetadata.rawFinishReason = rawFinishReason;
           // run()'s object event; generate() parses the answer itself.
-          const value = resolveAgainstSchema(
+          const value = await resolveAgainstSchemaSettled(
             generateTurn.finalStepText,
             options.schema as ValidationSchema,
+            abortSignal,
           );
           // A validator may cancel the caller as it runs: that is a cancel.
           if (callerSignal?.aborted) {

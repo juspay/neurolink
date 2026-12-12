@@ -10013,6 +10013,136 @@ await test("generate({ schema }): a schema that validates through validate() is 
   );
 });
 
+await test("generate({ schema }): a JSON Schema with no validator still rejects a reply of the wrong root type", async () => {
+  // Head-only: the native loop being recorded accepted any value here.
+  headOnly();
+  // No safeParse and no validate(): the declared root type is all there is.
+  const arrayOnly = {
+    _type: undefined as unknown,
+    jsonSchema: { type: "array", items: { type: "string" } },
+  };
+  const { bodies, result } = await generateThroughWrap(
+    async ({ doGenerate }) => doGenerate(),
+    { disableTools: true, schema: arrayOnly },
+    [
+      chatCompletion({ content: '{"name":"x"}' }),
+      chatCompletion({ content: '["a","b"]' }),
+    ],
+  );
+  assert(
+    bodies.length === 2,
+    "an object was accepted under a schema that declares an array root",
+  );
+  assert(
+    Array.isArray(result.structuredData) && result.structuredData.length === 2,
+    "the re-asked array is not the structured result",
+  );
+});
+
+await test("stream({ schema }): a value an async validate() rejects is not published, and the answer is re-asked", async () => {
+  // Head-only: the native loop being recorded did not read validate().
+  headOnly();
+  const asyncValidate = {
+    _type: undefined as unknown,
+    jsonSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    // Resolves later, as a validator that looks something up does.
+    validate: async (value: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return typeof value === "object" && value !== null && "city" in value
+        ? { success: true as const, value }
+        : { success: false as const, error: new Error("not a city object") };
+    },
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: '{"n":1}' }),
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-async-validate",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: asyncValidate,
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    const structured = (
+      result.metadata as { structuredData?: { city?: string; n?: number } }
+    )?.structuredData;
+    assert(
+      server.requestCount() === 2,
+      "the value the async validator rejected was not re-asked",
+    );
+    assert(
+      structured?.city === "Paris" && structured.n === undefined,
+      "the rejected value, or nothing, was published as the structured result",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("generate({ schema }): a formatter request rejected because the schema root must be an object falls back to the schema in the prompt", async () => {
+  // Head-only: schema recovery on the Chat Completions engine is new in this PR.
+  headOnly();
+  const server = await startScriptedChatServer([
+    // Tools ride along, so no response_format: the model answers in prose.
+    chatCompletion({ content: "Paris is the capital of France." }),
+    // The tool-free formatter request, with response_format, is rejected.
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "response_format JSON schema root must be an object",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).generate({
+      provider: "openai-compatible",
+      model: "scripted-model-formatter-rejected",
+      disableInternalFallback: true,
+      input: { text: "capital of France" },
+      tools: { add },
+      schema: CITY,
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const bodies = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as { response_format?: unknown });
+    assert(
+      bodies.length === 3 &&
+        bodies[1]?.response_format !== undefined &&
+        bodies[2]?.response_format === undefined,
+      "precondition: the formatter request was not rejected and resent without the format",
+    );
+    assert(
+      (result?.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "the rejected formatter request left the prose with no structured result",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("generate({ schema }): a validate()-only schema picks the candidate it accepts from a reply with two objects", async () => {
   // Head-only: the native loop being recorded did not read validate().
   headOnly();
