@@ -10013,6 +10013,327 @@ await test("generate({ schema }): a schema that validates through validate() is 
   );
 });
 
+await test("generate({ schema }): a JSON Schema with no validator still rejects a reply of the wrong root type", async () => {
+  // Head-only: the native loop being recorded accepted any value here.
+  headOnly();
+  // No safeParse and no validate(): the declared root type is all there is.
+  const arrayOnly = {
+    _type: undefined as unknown,
+    jsonSchema: { type: "array", items: { type: "string" } },
+  };
+  const { bodies, result } = await generateThroughWrap(
+    async ({ doGenerate }) => doGenerate(),
+    { disableTools: true, schema: arrayOnly },
+    [
+      chatCompletion({ content: '{"name":"x"}' }),
+      chatCompletion({ content: '["a","b"]' }),
+    ],
+  );
+  assert(
+    bodies.length === 2,
+    "an object was accepted under a schema that declares an array root",
+  );
+  assert(
+    Array.isArray(result.structuredData) && result.structuredData.length === 2,
+    "the re-asked array is not the structured result",
+  );
+});
+
+await test("stream({ schema }): a value an async validate() rejects is not published, and the answer is re-asked", async () => {
+  // Head-only: the native loop being recorded did not read validate().
+  headOnly();
+  const asyncValidate = {
+    _type: undefined as unknown,
+    jsonSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    // Resolves later, as a validator that looks something up does.
+    validate: async (value: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return typeof value === "object" && value !== null && "city" in value
+        ? { success: true as const, value }
+        : { success: false as const, error: new Error("not a city object") };
+    },
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: '{"n":1}' }),
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-async-validate",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: asyncValidate,
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    const structured = (
+      result.metadata as { structuredData?: { city?: string; n?: number } }
+    )?.structuredData;
+    assert(
+      server.requestCount() === 2,
+      "the value the async validator rejected was not re-asked",
+    );
+    assert(
+      structured?.city === "Paris" && structured.n === undefined,
+      "the rejected value, or nothing, was published as the structured result",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("stream({ schema }): a value whose async validate() the turn deadline interrupts is not published", async () => {
+  // Head-only: the native loop being recorded did not read validate().
+  headOnly();
+  let release: (() => void) | undefined;
+  const neverSettles = {
+    _type: undefined as unknown,
+    jsonSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    // Still looking the value up when the turn's deadline passes.
+    validate: (value: unknown) =>
+      new Promise<{ success: true; value: unknown }>((resolve) => {
+        release = () => resolve({ success: true, value });
+      }),
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const startedAt = Date.now();
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-validate-interrupted",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: neverSettles,
+      turnTimeoutMs: 1500,
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const text = await Promise.race([
+      streamText(result),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 8000),
+      ),
+    ]);
+    assert(text !== "<<hung>>", "the stream outlived its turn deadline");
+    assert(
+      release !== undefined,
+      "the async validator never ran, so the deadline interrupted nothing",
+    );
+    const elapsed = Date.now() - startedAt;
+    assert(
+      elapsed >= 1400 && elapsed < 4000,
+      `the turn ended after ${elapsed} ms, not at its 1500 ms deadline`,
+    );
+    assert(
+      text.includes("Paris"),
+      "the streamed text was lost with the unchecked value",
+    );
+    const metadata = (result.metadata ?? {}) as Record<string, unknown>;
+    assert(
+      !("structuredData" in metadata) || metadata.structuredData === undefined,
+      "a value the validator never finished checking was published",
+    );
+    assert(
+      server.requestCount() === 1,
+      "a re-ask was sent after the deadline had passed",
+    );
+  } finally {
+    release?.();
+    await server.close();
+  }
+});
+
+await test("stream({ schema }): an async validate() that never settles does not hold the stream past the per-call timeout", async () => {
+  // Head-only: the native loop being recorded did not read validate().
+  headOnly();
+  let asked = false;
+  const neverSettles = {
+    _type: undefined as unknown,
+    jsonSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    validate: () => {
+      asked = true;
+      return new Promise<never>(() => {});
+    },
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const startedAt = Date.now();
+    // No turnTimeoutMs and no caller signal: once the wire stream is done,
+    // the stream's own timer has ended, so only the validator's wait is left.
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-validate-never-settles",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: neverSettles,
+      timeout: 700,
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const text = await Promise.race([
+      streamText(result),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 8000),
+      ),
+    ]);
+    assert(
+      text !== "<<hung>>",
+      "the stream never ended: it is still waiting for the validator",
+    );
+    assert(asked, "the async validator never ran, so nothing was waited for");
+    const elapsed = Date.now() - startedAt;
+    assert(
+      elapsed >= 600 && elapsed < 5000,
+      `the stream ended after ${elapsed} ms, not once its 700 ms wait passed`,
+    );
+    assert(
+      text.includes("Paris"),
+      "the streamed text was lost with the unchecked value",
+    );
+    const metadata = (result.metadata ?? {}) as Record<string, unknown>;
+    assert(
+      !("structuredData" in metadata) || metadata.structuredData === undefined,
+      "a value the validator never finished checking was published",
+    );
+    assert(
+      server.requestCount() === 1,
+      "an interrupted check was treated as a rejection and re-asked",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("stream({ schema }): a synchronous approval is not overruled by an earlier async rejection of the same value", async () => {
+  // Head-only: the native loop being recorded did not read validate().
+  headOnly();
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "1" }),
+    chatCompletion({ content: "1" }),
+  ]);
+  // The same scalar twice: rejected through a promise while the first answer
+  // is being judged, approved synchronously once the re-ask has gone out.
+  const changesItsMind = {
+    _type: undefined as unknown,
+    jsonSchema: { type: "number" },
+    validate: (value: unknown) =>
+      server.requestCount() < 2
+        ? Promise.resolve({
+            success: false as const,
+            error: new Error("not yet"),
+          })
+        : { success: true as const, value },
+  };
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-validate-changes-mind",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "how many" },
+      schema: changesItsMind,
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    assert(
+      server.requestCount() === 2,
+      "precondition: the async rejection did not lead to one re-ask",
+    );
+    const metadata = (result.metadata ?? {}) as Record<string, unknown>;
+    assert(
+      metadata.structuredData === 1,
+      "the value the validator approved on the re-ask was not published",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("generate({ schema }): a formatter request rejected because the schema root must be an object falls back to the schema in the prompt", async () => {
+  // Head-only: schema recovery on the Chat Completions engine is new in this PR.
+  headOnly();
+  const server = await startScriptedChatServer([
+    // Tools ride along, so no response_format: the model answers in prose.
+    chatCompletion({ content: "Paris is the capital of France." }),
+    // The tool-free formatter request, with response_format, is rejected.
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "response_format JSON schema root must be an object",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).generate({
+      provider: "openai-compatible",
+      model: "scripted-model-formatter-rejected",
+      disableInternalFallback: true,
+      input: { text: "capital of France" },
+      tools: { add },
+      schema: CITY,
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const bodies = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as { response_format?: unknown });
+    assert(
+      bodies.length === 3 &&
+        bodies[1]?.response_format !== undefined &&
+        bodies[2]?.response_format === undefined,
+      "precondition: the formatter request was not rejected and resent without the format",
+    );
+    assert(
+      (result?.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "the rejected formatter request left the prose with no structured result",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("generate({ schema }): a validate()-only schema picks the candidate it accepts from a reply with two objects", async () => {
   // Head-only: the native loop being recorded did not read validate().
   headOnly();

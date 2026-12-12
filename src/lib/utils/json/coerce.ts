@@ -50,7 +50,9 @@ function schemaVerdict(
     }
     const validate = (schema as { validate?: unknown } | undefined)?.validate;
     if (typeof validate !== "function") {
-      return "accepts";
+      // No validator to ask: the one thing checked is the root type a JSON
+      // Schema declares, so an object is not published under an array schema.
+      return declaredRootAllows(schema, value) ? "accepts" : "rejects";
     }
     const verdict = (validate as (v: unknown) => unknown).call(schema, value);
     // A verdict that is not a recognised `{ success }` (a callback that
@@ -62,9 +64,15 @@ function schemaVerdict(
       return "unknown";
     }
     if (typeof (verdict as { then?: unknown }).then === "function") {
-      void Promise.resolve(verdict).then(undefined, () => undefined);
+      const pending = Promise.resolve(verdict);
+      void pending.then(undefined, () => undefined);
+      // Kept for a caller that can wait (`settledSchemaVerdict`).
+      rememberPendingVerdict(schema as object, value, pending);
       return "unknown";
     }
+    // A synchronous verdict is this value's verdict now: an older pending one
+    // for the same value (a validator may answer either way) no longer speaks.
+    forgetPendingVerdict(schema as object, value);
     const success = (verdict as { success?: unknown }).success;
     return success === false
       ? "rejects"
@@ -73,6 +81,146 @@ function schemaVerdict(
         : "unknown";
   } catch {
     return "rejects";
+  }
+}
+
+/** The JSON type names a value answers to (`integer` is also a `number`). */
+function jsonTypesOf(value: unknown): string[] {
+  if (value === null) {
+    return ["null"];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? ["integer", "number"] : ["number"];
+  }
+  return [typeof value];
+}
+
+/**
+ * Whether the root `type` a validator-less JSON Schema declares allows this
+ * value. A schema that declares none (or is not a plain JSON Schema object)
+ * allows everything, as before.
+ */
+function declaredRootAllows(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+): boolean {
+  const json = (schema as { jsonSchema?: unknown } | undefined)?.jsonSchema;
+  if (typeof json !== "object" || json === null) {
+    return true;
+  }
+  const declared = [(json as { type?: unknown }).type]
+    .flat()
+    .filter((type): type is string => typeof type === "string");
+  return (
+    declared.length === 0 ||
+    jsonTypesOf(value).some((type) => declared.includes(type))
+  );
+}
+
+/** The verdicts an async `validate()` has not settled yet, by schema and value. */
+const pendingVerdicts = new WeakMap<
+  object,
+  {
+    byObject: WeakMap<object, Promise<unknown>>;
+    scalar?: [unknown, Promise<unknown>];
+  }
+>();
+
+function rememberPendingVerdict(
+  schema: object,
+  value: unknown,
+  verdict: Promise<unknown>,
+): void {
+  const entry = pendingVerdicts.get(schema) ?? { byObject: new WeakMap() };
+  if (typeof value === "object" && value !== null) {
+    entry.byObject.set(value, verdict);
+  } else {
+    entry.scalar = [value, verdict];
+  }
+  pendingVerdicts.set(schema, entry);
+}
+
+function forgetPendingVerdict(schema: object, value: unknown): void {
+  const entry = pendingVerdicts.get(schema);
+  if (!entry) {
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    entry.byObject.delete(value);
+  } else if (entry.scalar && Object.is(entry.scalar[0], value)) {
+    entry.scalar = undefined;
+  }
+}
+
+/**
+ * The longest an async `validate()` is waited for. A validator that never
+ * settles would otherwise hold a turn whose own timers have already ended (a
+ * stream with no `turnTimeoutMs`, once its wire stream is done).
+ */
+export const ASYNC_VALIDATION_MAX_WAIT_MS = 30_000;
+
+/**
+ * For a caller that can wait: what the schema's async `validate()` said about
+ * this value. `schemaAccepts` cannot await, so it lets such a value through as
+ * unknown; an async boundary asks here before it accepts a complete answer.
+ * `"none"` when no async verdict is pending (the validator was synchronous and
+ * its verdict already stood). `"interrupted"` when `signal` aborts first or
+ * the wait outlasts `maxWaitMs`: the value was never checked, so it is not an
+ * approval. A validator that throws rejects.
+ */
+export async function settledSchemaVerdict(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+  signal?: AbortSignal,
+  maxWaitMs: number = ASYNC_VALIDATION_MAX_WAIT_MS,
+): Promise<"none" | "accepts" | "rejects" | "interrupted"> {
+  const entry =
+    typeof schema === "object" && schema !== null
+      ? pendingVerdicts.get(schema)
+      : undefined;
+  const pending =
+    typeof value === "object" && value !== null
+      ? entry?.byObject.get(value)
+      : entry?.scalar && Object.is(entry.scalar[0], value)
+        ? entry.scalar[1]
+        : undefined;
+  if (!pending) {
+    return "none";
+  }
+  let onAbort: (() => void) | undefined;
+  let waitTimer: ReturnType<typeof setTimeout> | undefined;
+  const aborted = new Promise<"aborted">((resolve) => {
+    if (signal?.aborted) {
+      resolve("aborted");
+      return;
+    }
+    onAbort = () => resolve("aborted");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    waitTimer = setTimeout(
+      () => resolve("aborted"),
+      Math.min(Math.max(maxWaitMs, 0), ASYNC_VALIDATION_MAX_WAIT_MS),
+    );
+  });
+  try {
+    const settled = await Promise.race([pending, aborted]);
+    if (settled === "aborted") {
+      return "interrupted";
+    }
+    return (settled as { success?: unknown } | null)?.success === false
+      ? "rejects"
+      : "accepts";
+  } catch {
+    return "rejects";
+  } finally {
+    if (waitTimer !== undefined) {
+      clearTimeout(waitTimer);
+    }
+    if (onAbort) {
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 }
 

@@ -155,7 +155,7 @@ import {
   RERUN_FAILED_USAGE,
   PROVIDER_FORMAT_REJECTED,
   SCHEMA_FALLBACK_SENT,
-  resolveAgainstSchema,
+  resolveAgainstSchemaSettled,
   resolveGenerateWireStructuredOutput,
   resolveStreamStructuredData,
 } from "./chatCompletionsSchemaRecovery.js";
@@ -1861,9 +1861,10 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           rawFinishReason = generateTurn.finishReason;
           streamMetadata.rawFinishReason = rawFinishReason;
           // run()'s object event; generate() parses the answer itself.
-          const value = resolveAgainstSchema(
+          const value = await resolveAgainstSchemaSettled(
             generateTurn.finalStepText,
             options.schema as ValidationSchema,
+            abortSignal,
           );
           // A validator may cancel the caller as it runs: that is a cancel.
           if (callerSignal?.aborted) {
@@ -1890,6 +1891,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
               options,
               responseFormatDropped:
                 loopOutcome?.responseFormatDropped === true,
+              // The stream's own timer ended with the wire stream: the
+              // per-call timeout bounds the validator's turn as well.
+              validationWaitMs: self.getTimeout(options, "stream"),
             })
             .catch((err: unknown) => {
               // A re-ask that fails after a tool ran must not let a layer that
