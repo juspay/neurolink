@@ -742,6 +742,64 @@ await test("the injected Buffer stand-in covers the statics the bundle calls", a
   });
 });
 
+await test("decide() reads an extended WebP's size in a host with no Buffer, so an oversized one is refused locally", async () => {
+  // A VP8X header keeps the canvas size in two 3-byte integers. With no host
+  // Buffer the read goes through the bundle's stand-in: without a
+  // variable-width reader it threw before the size limit was applied.
+  const fixtureURL = new URL(
+    "./fixtures/decide/perplexity-decider/too-large-1600x1310-alpha.webp",
+    import.meta.url,
+  );
+  const script = `
+    import { readFileSync } from "node:fs";
+    const host = process;
+    const dataUrl = "data:image/webp;base64," +
+      readFileSync(new URL(${JSON.stringify(fixtureURL.href)})).toString("base64");
+    // Node loads these lazily and its own loader needs Buffer: load them first.
+    void [globalThis.fetch, globalThis.Headers, globalThis.Request, globalThis.Response, globalThis.FormData];
+    delete globalThis.process;
+    delete globalThis.Buffer;
+    const bundle = await import(${JSON.stringify(bundleURL.href)});
+    const sdk = new bundle.NeuroLink({
+      credentials: {
+        // A dead local address: a request that got past the refusal fails.
+        perplexityDecider: { apiKey: "placeholder-key", baseURL: "http://127.0.0.1:9/dead-perplexity" },
+      },
+    });
+    let refusal = "";
+    try {
+      await sdk.decide({
+        provider: "perplexity-decider",
+        state: "x",
+        questions: { q: { type: "boolean", instructions: "Is this a test?" } },
+        images: [dataUrl],
+      });
+    } catch (error) {
+      refusal = String(error?.message ?? error);
+    }
+    host.stdout.write(JSON.stringify({
+      usedStandIn: globalThis.Buffer !== undefined,
+      saysSize: refusal.includes("1600x1310 pixels"),
+      saysResize: refusal.includes("Resize it first"),
+    }));
+    host.exit(0);
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 60_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(result.exitCode, 0, "the decide() fixture did not run");
+  assert.deepEqual(
+    JSON.parse(result.stdout.trim().split("\n").pop() ?? "{}"),
+    { usedStandIn: true, saysSize: true, saysResize: true },
+    "the oversized WebP was not refused with its size",
+  );
+});
+
 await test("importing the bundle and exiting leaves no uncaught error", async () => {
   const { spawn } = await import("node:child_process");
   const script = `await import(${JSON.stringify(bundleURL.href)}); console.log("ok");`;

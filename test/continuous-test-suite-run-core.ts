@@ -121,9 +121,24 @@ async function nativeOracle<T>(run: () => Promise<T>): Promise<T> {
   return structuredClone(golden[key]) as T;
 }
 
-// Cases a recording skipped: they failed on the build being recorded before
-// they asked for a native answer, so they assert head-only behaviour.
+// Cases a recording skipped: they are marked head-only (`headOnly()`), or
+// they failed on the build being recorded before they asked for a native
+// answer. Either way they assert head-only behaviour.
 const skippedInRecording: string[] = [];
+
+/** Thrown by a case that excludes itself from a recording. */
+class HeadOnlyCase extends Error {}
+
+/**
+ * Marks a case as asserting head-only behaviour: in a recording it is skipped
+ * and listed (never counted as a pass), so adding or removing the mark changes
+ * the reviewed `__headOnly` set. Outside a recording it does nothing.
+ */
+function headOnly(): void {
+  if (RECORDING) {
+    throw new HeadOnlyCase("head-only: excluded from the recording");
+  }
+}
 const test = (
   name: string,
   fn: Parameters<typeof suite.test>[1],
@@ -133,6 +148,10 @@ const test = (
       try {
         return await fn();
       } catch (error) {
+        if (error instanceof HeadOnlyCase) {
+          skippedInRecording.push(name);
+          throw new Skip(error.message);
+        }
         // A recording runs on the build that still has the native loop. A
         // case that fails there before it records anything has no native
         // answer to lose, so it does not fail the recording. The check at
@@ -351,9 +370,7 @@ await test("text: collect gives the generate path's result", async () => {
 await test("default: the stream engine answers generate() with no switch, and runCore: false is ignored", async () => {
   // A head-only assertion: a build that can record the native loop honours
   // runCore: false, so recording skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const previous = process.env.NEUROLINK_RUN_CORE;
   process.env.NEUROLINK_RUN_CORE = "0";
   try {
@@ -614,9 +631,7 @@ await test("schema: a scalar root under an object schema leaves structuredData u
 
 await test("stream(): a null answer the schema accepts is published without a second request", async () => {
   // Head-only on stream(): the native loop being recorded behaves differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     chatCompletion({ content: "null" }),
   ]);
@@ -652,9 +667,7 @@ await test("stream(): a null answer the schema accepts is published without a se
 
 await test("stream({ schema }): a null answer is accepted when a JSON Schema with no validator allows null", async () => {
   // Head-only: the stream engine's structured-output recovery is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     chatCompletion({ content: "null" }),
   ]);
@@ -921,9 +934,7 @@ await test("reasoning: same reasoning text and token count on both paths", async
   // A recording's merge-base collect path streams this request, and the plain
   // scripted server's SSE carries no reasoning text: the native answer is
   // saved, and the head-only comparison below does not apply.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   assert(
     comparable(today) === comparable(collected),
     "generate() with runCore on differs from the generate path",
@@ -1559,7 +1570,7 @@ await test("switch on, model pool: the next member answers on both engines", asy
   );
   assert(
     JSON.stringify(asked) === JSON.stringify(["missing-model", MODEL]),
-    `the pool did not move to its next member: ${JSON.stringify(asked)}`,
+    `the pool did not move to its next member`,
   );
 });
 
@@ -1701,9 +1712,7 @@ async function bothPaths(
 await test("stream(): toolTimeoutMs caps a wedged tool, as on generate()", async () => {
   // Head-only: the native loop being recorded behaves differently here, so a
   // recording skips this case rather than fail on it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // When each surface's call to the tool began: generate() runs first, then
   // stream(), so each surface's wait is measured on its own.
   const toolStarts: number[] = [];
@@ -1763,9 +1772,7 @@ await test("stream(): toolTimeoutMs caps a wedged tool, as on generate()", async
 
 await test("stream(): an empty tool_calls finish is re-asked with tool_choice none, as on generate()", async () => {
   // Head-only on stream(): the native loop being recorded behaves differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const run = await bothPaths(
     [
       chatCompletion({
@@ -1881,9 +1888,7 @@ await test("stream(): an empty tool_calls finish whose middleware supplied an an
 
 await test("stream(): an empty tool_calls finish a wrapStream turned into a content filter is not re-asked", async () => {
   // Head-only: the native loop being recorded has no such decision.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The same empty `tool_calls` reply, with a wrapStream that rewrites the
   // finish and with one that passes it through (the control).
   const requestsWith = async (rewrite: boolean): Promise<number> => {
@@ -1958,9 +1963,7 @@ await test("stream(): an empty tool_calls finish a wrapStream turned into a cont
 
 await test("stream(): a rejected response_format falls back to the schema in the system prompt, as on generate()", async () => {
   // Head-only on stream(): the native loop being recorded behaves differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const run = await bothPaths(
     [
       {
@@ -2189,9 +2192,7 @@ await test("generate() on the stream engine sends non-streaming requests with th
 await test("an oversized newest tool output is previewed on both paths and the turn completes", async () => {
   // A head-only assertion: the native loop at the merge base does not preview the newest protected tool result, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // About 72 KB of tool output against a 4,000-token window. Before, the
   // guard never touched the newest entries: stream() threw
   // ContextBudgetExceededError and generate() silently restarted the turn
@@ -2383,9 +2384,7 @@ await test("an oversized newest tool output is previewed on both paths and the t
 await test("generate() middleware: a tool output the context guard previewed stays a preview when the middleware edits the prompt", async () => {
   // Head-only: the native loop being recorded behaves differently here, so a
   // recording skips this case rather than fail on it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Runs after the oversized-output case, which teaches MODEL a 4,000-token
   // window, so the ~72 KB tool output below is always previewed. An
   // append-only middleware edit makes the adapter rebuild the request from
@@ -2667,9 +2666,7 @@ await test("generate(): when schema recovery replaces the answer, its reasoning 
 await test("middleware runs once per step on both paths; onFinish per step on generate(), once per turn on stream()", async () => {
   // The merge base wraps one doStream around the whole tool loop, so a
   // native recording cannot meet the two-wrapper assertion below.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // A two-step tool turn through a recording middleware. generate() always
   // ran the chain per step; stream() now does the same, so both see two
   // transformParams calls (the second with the tool exchange in its prompt),
@@ -2768,7 +2765,7 @@ await test("middleware runs once per step on both paths; onFinish per step on ge
           { type: mode, roles: "user" },
           { type: mode, roles: "user,assistant,tool" },
         ]),
-      `${mode}: transformParams did not see each step's prompt: ${JSON.stringify(seen.transformParams)}`,
+      `${mode}: transformParams did not see each step's prompt`,
     );
     const wrapper = mode === "generate" ? "wrapGenerate" : "wrapStream";
     assert(
@@ -2869,9 +2866,7 @@ await test("stream(): a middleware that answers the step itself sends no structu
 await test("stream(): a middleware that answers the final step after a tool step sends no structured-output re-ask", async () => {
   // A head-only assertion: the native loop answers this differently, so
   // recording skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 1 reaches the provider and calls a tool; step 2's wrapStream answers
   // itself without calling doStream. Its answer does not satisfy the schema,
   // but the provider never produced it, so asking the provider for the object
@@ -3289,9 +3284,7 @@ await test("a redacting middleware's rewrite is the answer on every surface of a
 await test("generate() on the stream engine rejects a 200 error body instead of returning an empty answer", async () => {
   // A head-only assertion: the native loop does not reject this, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Some gateways answer HTTP 200 with {"error": {...}} and no choices. The
   // SSE reader rejects that envelope as an error frame; the JSON wire must
   // too, rather than ending the turn with empty text and finish "stop".
@@ -3348,9 +3341,7 @@ await test("generate() on the stream engine rejects a 200 error body instead of 
 await test("generate() on the stream engine rejects a 200 error body that carries a placeholder choice", async () => {
   // A head-only assertion: the native loop does not reject this, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The same error envelope with an empty choice beside it. The SSE reader
   // rejects the frame before reading any choice; the JSON wire must too.
   const server = await startScriptedChatServer([
@@ -3473,9 +3464,7 @@ const passThroughOnce = (
 await test("stream(): the turn deadline ends a middleware that waits before calling doStream", async () => {
   // A head-only assertion: the native stream wraps the whole loop in one wrapStream call, so it never reaches the second wait, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 2's wrapStream waits on something that never settles. The stream's
   // own deadline must end the turn; before, it aborted a signal nothing was
   // listening to and the caller's next read never returned.
@@ -3619,9 +3608,7 @@ await test("stream(): a middleware editing a tool schema in place does not chang
 
 await test("prepareStep runs before the tools-off re-ask on both paths", async () => {
   // Head-only: the native loop being recorded behaves differently here.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // release's generate loop consults the hook on every step, the re-ask
   // included, and then sends tool_choice none regardless of its answer.
   const script = [
@@ -3977,9 +3964,7 @@ await test("generate(): a tool that throws with an empty message is reported as 
   // `isError: true` here by decision, so there is no native answer to
   // compare with, and a recording build (which has no engine to route to)
   // skips the case.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const result = await generateWith(true, script, options);
   assert(
     !tookGeneratePath(result),
@@ -4175,9 +4160,7 @@ await test("schema: a scalar root the schema accepts is kept without a retry", a
   // the native recording: the native generate loop at the merge base accepted
   // only object and array roots and asked again for a scalar, so recording
   // skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({ content: "42" }),
     chatCompletion({ content: "43" }),
@@ -4497,9 +4480,7 @@ const requestedModels = (server: ScriptedChatServer): string[] =>
 
 await test("stream(), modelChain: a missing first member falls back to the next before any content", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     modelNotFound("missing-model"),
     chatCompletion({ content: "pong" }),
@@ -4546,9 +4527,7 @@ await test("stream(), modelChain: a missing first member falls back to the next 
 
 await test("stream(), modelChain: no fallback once content reached the caller", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 1 streams text and calls a tool that is not registered, so no tool
   // runs; step 2's model is missing. The caller already has text, so the
   // error surfaces and nothing is resent: the text alone holds the chain.
@@ -4614,9 +4593,7 @@ await test("stream(), modelChain: no fallback once content reached the caller", 
 
 await test("stream(), modelChain: no fallback once a tool ran, even with no text yet", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 1 only calls a tool (no text reaches the caller); step 2's model is
   // missing. Falling back would re-run the turn and the tool.
   const server = await startScriptedStreamingChatServer([
@@ -4681,9 +4658,7 @@ await test("stream(), modelChain: no fallback once a tool ran, even with no text
 
 await test("modelChain: OpenRouter's 'is not a valid model ID' moves the chain on generate() and stream()", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const notValid: ScriptedReply = {
     status: 400,
     body: {
@@ -5294,6 +5269,300 @@ await test("generate() middleware: wrapGenerate sees the request and response bo
   );
 });
 
+await test("generate({ schema }): an object cut short in prose is returned as JSON text and marked repaired and truncated", async () => {
+  // The finish reason is "stop", not "length": the flags come from the text.
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: 'Sure! {"city":"Paris"' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).generate({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: CITY,
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    assert(
+      server.requestCount() === 1,
+      "precondition: the cut-short object was re-asked",
+    );
+    assert(
+      (result?.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "the object was not recovered",
+    );
+    assert(
+      result?.content === '{"city":"Paris"}',
+      "content kept the prose or the unclosed text",
+    );
+    const flags = result as
+      | { jsonRepaired?: boolean; jsonTruncated?: boolean }
+      | undefined;
+    assert(
+      flags?.jsonRepaired === true && flags.jsonTruncated === true,
+      "the salvaged object was not marked as repaired and truncated",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+for (const surface of ["generate", "stream"] as const) {
+  await test(`${surface}(): prepareStep sees the arguments the model sent, and the tool runs with what its schema made of them`, async () => {
+    // Head-only: the native loop being recorded built its own step records.
+    headOnly();
+    const server = await startScriptedChatServer([
+      chatCompletion({
+        content: null,
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "t1",
+            type: "function",
+            function: { name: "lookup", arguments: '{"city":" Paris "}' },
+          },
+        ],
+      }),
+      chatCompletion({ content: "done" }),
+    ]);
+    const ranWith: unknown[] = [];
+    const requested: unknown[] = [];
+    try {
+      const sdk = new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+        },
+      });
+      const request = {
+        provider: "openai-compatible",
+        // Its own model name: an earlier case teaches the shared one a small
+        // context window, which this tool-bearing stream would not fit.
+        model: "scripted-model-step-arguments",
+        disableInternalFallback: true,
+        input: { text: "look up Paris" },
+        tools: {
+          lookup: tool({
+            description: "Looks a city up.",
+            // The schema trims: what runs differs from what was asked for.
+            inputSchema: z.object({ city: z.string().trim() }),
+            execute: async ({ city }: { city: string }) => {
+              ranWith.push(city);
+              return "found";
+            },
+          }),
+        },
+        prepareStep: ({
+          steps,
+        }: {
+          steps: Array<{ toolCalls?: Array<{ input?: { city?: unknown } }> }>;
+        }) => {
+          for (const step of steps) {
+            for (const call of step.toolCalls ?? []) {
+              requested.push(call.input?.city);
+            }
+          }
+          return {};
+        },
+      };
+      if (surface === "generate") {
+        await sdk.generate(
+          request as unknown as Parameters<NeuroLink["generate"]>[0],
+        );
+      } else {
+        await streamText(
+          await sdk.stream(
+            request as unknown as Parameters<NeuroLink["stream"]>[0],
+          ),
+        );
+      }
+      assert(
+        ranWith.length === 1 && ranWith[0] === "Paris",
+        "precondition: the tool did not run once with the trimmed argument",
+      );
+      assert(
+        requested.length >= 1 && requested.every((city) => city === " Paris "),
+        "prepareStep was shown the transformed argument, not the model's own",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+await test("generate(), providerFallback: a provider given as a resolver function still falls back to another provider", async () => {
+  const primary = await startScriptedChatServer([modelNotFound("m0")]);
+  const replacement = await startScriptedChatServer([
+    chatCompletion({ content: "from the replacement" }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: primary.baseURL },
+        openai: { apiKey: "mock", baseURL: replacement.baseURL },
+      },
+      providerFallback: async () => ({
+        provider: "openai",
+        model: "gpt-4o-mini",
+      }),
+    } as unknown as ConstructorParameters<typeof NeuroLink>[0]).generate({
+      // Resolved per call: the request never holds the name as a string.
+      provider: async () => "openai-compatible",
+      model: "m0",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ping" },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    assert(
+      primary.requestCount() === 1,
+      "precondition: the resolved provider was not asked first",
+    );
+    assert(
+      replacement.requestCount() === 1 &&
+        String(result?.content).includes("from the replacement"),
+      "the fallback to another provider did not answer",
+    );
+  } finally {
+    await primary.close();
+    await replacement.close();
+  }
+});
+
+await test("generate(): prepareStep sees each call's own arguments when a reply repeats an id or sends blank arguments", async () => {
+  // Head-only: the native loop being recorded built its own step records.
+  headOnly();
+  const call = (id: string, name: string, args: string) => ({
+    id,
+    type: "function",
+    function: { name, arguments: args },
+  });
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        call("same", "lookup", '{"city":"Rome"}'),
+        call("same", "lookup", '{"city":"Oslo"}'),
+        call("blank", "lookup", " "),
+      ],
+    }),
+    chatCompletion({ content: "done" }),
+  ]);
+  const ranWith: string[] = [];
+  let requested: unknown[] = [];
+  try {
+    await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).generate({
+      provider: "openai-compatible",
+      model: "scripted-model-step-arguments",
+      disableInternalFallback: true,
+      input: { text: "look up three cities" },
+      tools: {
+        lookup: tool({
+          description: "Looks a city up.",
+          // The schema fills a default: what runs differs from what was sent.
+          inputSchema: z.object({ city: z.string().default("Paris") }),
+          execute: async ({ city }: { city: string }) => {
+            ranWith.push(city);
+            return "found";
+          },
+        }),
+      },
+      prepareStep: ({
+        steps,
+      }: {
+        steps: Array<{ toolCalls?: Array<{ input?: { city?: unknown } }> }>;
+      }) => {
+        requested = (steps[0]?.toolCalls ?? []).map(
+          (toolCall) => toolCall.input?.city,
+        );
+        return {};
+      },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    assert(
+      ranWith.slice().sort().join(",") === "Oslo,Paris,Rome",
+      "precondition: the three calls did not each run with their own argument",
+    );
+    assert(
+      requested.length === 3 &&
+        requested[0] === "Rome" &&
+        requested[1] === "Oslo",
+      "two calls that share an id were shown the same arguments",
+    );
+    assert(
+      requested[2] === undefined,
+      "blank arguments were shown as the schema's default, not as an empty input",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("usage: a step's negative prompt total is not subtracted from another step's count", async () => {
+  // A gateway reports an unknown prompt total as -1 on the tool step; the
+  // final step reports 10 prompt tokens, all of them cached.
+  const server = await startScriptedChatServer([
+    {
+      status: 200,
+      body: {
+        ...(addCall("c1") as Record<string, unknown>),
+        usage: { prompt_tokens: -1, completion_tokens: 1, total_tokens: 0 },
+      },
+    },
+    {
+      status: 200,
+      body: {
+        ...chatCompletion({ content: "5" }),
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 1,
+          total_tokens: 11,
+          prompt_tokens_details: { cached_tokens: 10 },
+        },
+      },
+    },
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    const result = await sdk.generate({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      input: { text: "add 2 and 3" },
+      tools: { add },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const usage = result?.usage as
+      | { input?: number; cacheReadTokens?: number }
+      | undefined;
+    assert(
+      server.requestCount() === 2,
+      "precondition: the turn did not take two requests",
+    );
+    assert(
+      usage?.cacheReadTokens === 10,
+      "the final step's cache reads were reduced by the other step's unknown total",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("usage: each response's cached tokens are bounded by its own prompt before the steps are added", async () => {
   const server = await startScriptedChatServer([
     {
@@ -5606,9 +5875,7 @@ await test("generate(): a middleware that throws a non-Error after a tool step d
 await test("generate(): the schema-in-prompt rerun after a tool step declares no tools and runs none", async () => {
   // The native loop sends tools on this rerun (see the parity case); the
   // tool-free rule is the engine's, so a native recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // OpenAI keeps response_format with tools; a prose answer gets the turn
   // rerun with the schema in the prompt. A tool already ran, so that rerun
   // must not declare tools: a reply that calls one is not run again.
@@ -5908,9 +6175,7 @@ await test("restart guard: a model pool member that fails after its tool ran is 
 
 await test("restart guard: stream() through a model pool does not move a turn whose tool ran to the next member", async () => {
   // Head-only: the native loop being recorded has no restart guard.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // generate() runs a tool turn through the MCP path, which no pool serves;
   // stream() runs every turn through the pool, so the guard is exercised here.
   // The members name models the call does not ask for: requests that carry
@@ -5951,7 +6216,7 @@ await test("restart guard: stream() through a model pool does not move a turn wh
     assert(
       models.length > 0 &&
         models.every((model) => model === "pool-first-model"),
-      `the pool did not serve the turn: ${JSON.stringify(models)}`,
+      `the pool did not serve the turn`,
     );
     assert(models.length >= 2, "precondition: step two was never sent");
     assert(counted.runs() === 1, "the next pool member ran the tool again");
@@ -6805,9 +7070,7 @@ await test("generate(): a turn whose only tool call was rejected is not committe
 
 await test("stream(), providerFallback: the iteration fallback stops at its attempt limit without opening another stream", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Every attempt fails before output with model-not-found and the callback
   // always offers another model. The last allowed attempt surfaces its error
   // instead of asking for (and opening) a stream nothing reads.
@@ -6859,9 +7122,7 @@ await test("stream(), providerFallback: the iteration fallback stops at its atte
 
 await test("stream(): a step whose only tool call was rejected leaves the catalog fallback available", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 1 calls an unregistered tool: no executor runs, so nothing a
   // restart would repeat happened, and only a step-finish marker reached the
   // stream. Step 2's invalid-model error then moves to a catalog fallback.
@@ -7323,7 +7584,7 @@ await test("generate() middleware: a tool choice it sets replaces the caller's n
   assert(
     JSON.stringify(bodies[0]?.tool_choice) ===
       JSON.stringify({ type: "function", function: { name: "add" } }),
-    `the middleware's tool choice was not sent: ${JSON.stringify(bodies[0]?.tool_choice)}`,
+    `the middleware's tool choice was not sent`,
   );
 });
 
@@ -7733,9 +7994,7 @@ await test("generate(): a tool whose input schema is lazy declares its arguments
 
 await test("generate({ schema }): a tools-off re-ask the provider rejects leaves its prompt edit out of the recovery request", async () => {
   // Head-only: the native loop being recorded has no such re-ask.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const bodies = await generateThroughTransform(
     (params) => {
       if (
@@ -7782,9 +8041,7 @@ await test("generate({ schema }): a tools-off re-ask the provider rejects leaves
 await test("generate() on a provider: the accepted object comes back as structuredData", async () => {
   // A head-only assertion: the native loop does not reject this, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({ content: '{"word":"zebra"}' }),
   ]);
@@ -7997,9 +8254,7 @@ await test("stream(): a stepWire option from the caller does not move the reques
 await test("stream({ schema }): a response_format rejected after a rejected tool call still declares the tools", async () => {
   // A head-only assertion: the native loop has no retry body for this 400, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     chatCompletion({
       content: null,
@@ -8072,9 +8327,7 @@ await test("stream({ schema }): a response_format rejected after a rejected tool
 await test("stream({ schema }): the schema resend keeps the prompt a middleware redacted once", async () => {
   // A head-only assertion: the native loop has no schema resend, so recording
   // skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The middleware redacts the secret on the second step only. The provider
   // rejects that request's response_format; the resend must start from the
   // redacted prompt, since the middleware will not redact again.
@@ -8159,9 +8412,7 @@ await test("stream({ schema }): the schema resend keeps the prompt a middleware 
 await test("generate({ schema }): a large response_format counts toward the context guard", async () => {
   // Head-only: the merge-base native loop and this build size the guard
   // differently, so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // OpenAI sends the format beside the tools (a compatible endpoint drops
   // it there), so it is real input. Teach the model a 8,000-token window the
   // way a backend does: a context-overflow 400 that states it.
@@ -8499,9 +8750,7 @@ await test("generate(): a middleware that edits the reply it received keeps its 
 await test("generate(): a finish a middleware set is its own answer, so recovery does not replace it", async () => {
   // Head-only: the native loop being recorded behaves differently here, so a
   // recording skips this case rather than fail on it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The wrapper keeps the text and marks the reply content-filtered. That
   // decision is the middleware's, however unchanged the text looks.
   const filter = {
@@ -8554,9 +8803,7 @@ await test("generate(): a finish a middleware set is its own answer, so recovery
 await test("stream(): a wrapStream that replaces a provider's off-schema text sends no structured-output re-ask", async () => {
   // A head-only assertion: the native loop answers this differently, so
   // recording skips it rather than fail the recording.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The provider answered, but its text never reached the caller: the
   // middleware replaced it with a refusal. Asking the provider for the object
   // would go around that middleware, so the turn is one request.
@@ -8774,9 +9021,7 @@ await test("generate(): a tool that returns a bigint does not break the next mid
 
 await test("generate({ schema }): the turn deadline during the schema re-ask keeps the answer", async () => {
   // Head-only: the native loop being recorded behaves differently here.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The deadline is the SDK's own, not the caller's: the tool turn's answer
   // stands while the tool-free re-ask is still pending.
   let calls = 0;
@@ -9126,9 +9371,7 @@ await test("generate(): a tool declared with strict: true is sent with strict: t
 await test("stream({ schema }): a re-ask whose middleware never answers ends at the turn deadline", async () => {
   // Head-only: the native loop being recorded behaves differently here, so a
   // recording skips this case rather than fail on it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let enteredFormatter = false;
   const hang = {
     specificationVersion: "v3" as const,
@@ -9250,7 +9493,7 @@ await test("generate(): a duration-string timeout is shown to middleware, which 
     );
     assert(
       shown.length > 0 && shown.every((ms) => ms === 1000),
-      `the middleware was shown ${JSON.stringify(shown)}, not the 1 s budget`,
+      "the middleware was not shown the 1 s budget",
     );
     const control = await call(false);
     assert(
@@ -9304,9 +9547,7 @@ await test("stream({ schema }): the re-ask keeps the image the prompt carried", 
 
 await test("generate() middleware: a wrapGenerate handler reads the vendor's body from a rejected request", async () => {
   // Head-only: the native loop being recorded has no wrapGenerate on this wire.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let seen: unknown;
   let leaked: unknown;
   await generateThroughWrap(
@@ -9345,9 +9586,7 @@ await test("generate() middleware: a wrapGenerate handler reads the vendor's bod
 
 await test("stream({ schema }): a caller's abort after the answer drained still ends the turn", async () => {
   // Head-only: the native loop being recorded does not check the signal here.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const controller = new AbortController();
   const reason = new Error("caller gave up late");
   // The caller aborts once the whole answer has arrived: it already satisfies
@@ -9413,9 +9652,7 @@ await test("stream({ schema }): a caller's abort after the answer drained still 
 
 await test("generate({ schema }): a turn deadline during the schema rerun keeps the first answer", async () => {
   // Head-only: the native loop being recorded does not bound the rerun.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startDelayedChatServer([
     {
       body: chatCompletion({ content: "not json" }) as Record<string, unknown>,
@@ -9446,10 +9683,7 @@ await test("generate({ schema }): a turn deadline during the schema rerun keeps 
       turnTimeoutMs: 1500,
     } as unknown as Parameters<NeuroLink["generate"]>[0]);
     assert(server.requestCount() === 2, "the rerun was never sent");
-    assert(
-      result.content === "not json",
-      `the first answer was lost: ${JSON.stringify(result.content)}`,
-    );
+    assert(result.content === "not json", `the first answer was lost`);
     assert(Date.now() - startedAt < 5000, "the turn outlived its deadline");
   } finally {
     await server.close();
@@ -9458,9 +9692,7 @@ await test("generate({ schema }): a turn deadline during the schema rerun keeps 
 
 await test("stream({ schema }): a content filter a wrapStream set is its own answer, so no structured re-ask answers for it", async () => {
   // Head-only: the native loop being recorded has no such decision.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const filter = {
     specificationVersion: "v3" as const,
     metadata: { id: "stream-filter-finish", name: "Stream filter finish" },
@@ -9525,9 +9757,7 @@ await test("stream({ schema }): a content filter a wrapStream set is its own ans
 
 await test("generate(): a middleware that sets the step timeout to 0 turns the per-step timer off", async () => {
   // Head-only: the native loop being recorded read the timeout differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const noTimer = {
     specificationVersion: "v3" as const,
     metadata: { id: "no-step-timer", name: "No step timer" },
@@ -9597,9 +9827,7 @@ await test("generate(): a middleware that sets the step timeout to 0 turns the p
 
 await test("generate() middleware: a tool output backed by shared memory is not changed by a middleware edit", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const shared = new Uint8Array(new SharedArrayBuffer(4));
   shared.set([1, 2, 3, 4]);
   const sharedTool = tool({
@@ -9683,7 +9911,7 @@ await test("generate() middleware: a tool output backed by shared memory is not 
     wrote > 0
       ? shown[0]?.join() === "1,2,3,4"
       : outputs[0] === JSON.stringify({ bytes: shared }),
-    `the middleware's tool output lost the original bytes: ${JSON.stringify(shown)}`,
+    `the middleware's tool output lost the original bytes`,
   );
   const wireTool = (
     (bodies[1] as { messages: Array<Record<string, unknown>> }).messages ?? []
@@ -9696,9 +9924,7 @@ await test("generate() middleware: a tool output backed by shared memory is not 
 
 await test("generate() middleware: a tool that returns undefined reaches middleware as undefined", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const nothing = tool({
     description: "Returns nothing.",
     inputSchema: z.object({}),
@@ -9750,15 +9976,13 @@ await test("generate() middleware: a tool that returns undefined reaches middlew
   assert(outputs.length > 0, "precondition: middleware saw no tool result");
   assert(
     outputs.every((output) => output === undefined),
-    `middleware saw ${JSON.stringify(outputs)}, not the tool's undefined`,
+    "the middleware did not see the tool's undefined output",
   );
 });
 
 await test("generate({ schema }): a schema that validates through validate() is checked, so an off-schema reply is re-asked", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const onlyValidate = {
     _type: undefined as unknown,
     jsonSchema: {
@@ -9791,9 +10015,7 @@ await test("generate({ schema }): a schema that validates through validate() is 
 
 await test("generate({ schema }): a validate()-only schema picks the candidate it accepts from a reply with two objects", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const onlyValidate = {
     _type: undefined as unknown,
     jsonSchema: {
@@ -9827,9 +10049,7 @@ await test("generate({ schema }): a validate()-only schema picks the candidate i
 
 await test("stream({ schema }): a validate() that throws does not end the stream with an error", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let validated = 0;
   const throwing = {
     _type: undefined as unknown,
@@ -9878,9 +10098,7 @@ await test("stream({ schema }): a validate() that throws does not end the stream
 
 await test("generate() middleware: an in-place edit that sets a tool output to a bigint does not fail the turn", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let edited = 0;
   const bigintEdit = {
     specificationVersion: "v3" as const,
@@ -9928,9 +10146,7 @@ await test("generate() middleware: an in-place edit that sets a tool output to a
 
 await test("generate({ schema }): a validate() that returns a callable thenable has its rejection observed", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const unhandled: unknown[] = [];
   let validated = 0;
   const onUnhandled = (reason: unknown) => void unhandled.push(reason);
@@ -9973,9 +10189,7 @@ await test("generate({ schema }): a validate() that returns a callable thenable 
 
 await test("generate({ schema }): a validate() that answers with a promise does not rank the longer object as the match", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The validator's promise is not awaited (release never read validate()),
   // so neither object is a confirmed match: the first parseable one stands,
   // not the longer one an unconfirmed verdict would have ranked first.
@@ -10005,9 +10219,7 @@ await test("generate({ schema }): a validate() that answers with a promise does 
 
 await test("generate() middleware: an in-place edit that sets a tool output to a circular object does not fail the turn", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let edited = 0;
   const circularEdit = {
     specificationVersion: "v3" as const,
@@ -10049,9 +10261,7 @@ await test("generate() middleware: an in-place edit that sets a tool output to a
 
 await test("generate() middleware: a tool result keeps its structured output after an earlier step's prompt edit", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const seen: Array<{ step: number; output: unknown }> = [];
   let calls = 0;
   const appendOnce = {
@@ -10114,9 +10324,7 @@ await test("generate() middleware: a tool result keeps its structured output aft
 
 await test("stream(): a tool call in a reply a wrapStream turned into a content filter does not run", async () => {
   // Head-only: the native loop being recorded has no such decision.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The same scripted tool call with the filter on and off: the wrapper must
   // see the step finish as "tool-calls" before it rewrites it, and a
   // pass-through must run the tool.
@@ -10204,7 +10412,7 @@ await test("stream(): a tool call in a reply a wrapStream turned into a content 
   const control = await run(false);
   assert(
     control.sawCall && control.runs === 1,
-    `precondition: unfiltered, the wrapper must see a tool-calls finish and the tool must run once, got ${JSON.stringify(control)}`,
+    `precondition: unfiltered, the wrapper must see a tool-calls finish and the tool must run once`,
   );
   const filtered = await run(true);
   assert(
@@ -10220,9 +10428,7 @@ await test("stream(): a tool call in a reply a wrapStream turned into a content 
 
 await test("generate({ schema }): the prompt fallback for a rejected format carries the schema that request sent", async () => {
   // Head-only: the native loop being recorded has no schema fallback to test.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const swapSchema = {
     specificationVersion: "v3" as const,
     metadata: { id: "swap-schema", name: "Swap schema" },
@@ -10301,9 +10507,7 @@ await test("generate({ schema }): the prompt fallback for a rejected format carr
 
 await test("generate(): an empty tool_calls finish the step cap forbids re-asking reports the step cap", async () => {
   // Head-only: the native loop being recorded reported this differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { result, bodies } = await generateThroughWrap(
     async ({ doGenerate }) => doGenerate(),
     { tools: { add: countingAdd().add }, maxSteps: 2 },
@@ -10326,9 +10530,7 @@ await test("generate(): an empty tool_calls finish the step cap forbids re-askin
 
 await test("generate(): a length finish on the last allowed step that ran a tool reports the step cap", async () => {
   // Head-only: the native loop being recorded reported this differently.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const { result, bodies } = await generateThroughWrap(
     async ({ doGenerate }) => doGenerate(),
@@ -10360,9 +10562,7 @@ await test("generate(): a length finish on the last allowed step that ran a tool
 
 await test("generate() middleware: a request a wrapGenerate drained and discarded is still counted in usage", async () => {
   // Head-only: the native loop being recorded counted only the answer's usage.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Distinct usage (2 and 5 tokens), so counting the returned reply twice, or
   // leaving the discarded one out, cannot sum to the same total.
   const secondReply = chatCompletion({ content: "second" }) as {
@@ -10394,9 +10594,7 @@ await test("generate() middleware: a request a wrapGenerate drained and discarde
 
 await test("generate() middleware: a wrapGenerate reply carrying cyclic file data still returns its text", async () => {
   // Head-only: the native loop being recorded did not fingerprint replies.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { result } = await generateThroughWrap(
     async ({ doGenerate }) => {
       const reply = await doGenerate();
@@ -10420,9 +10618,7 @@ await test("generate() middleware: a wrapGenerate reply carrying cyclic file dat
 
 await test("generate() middleware: a class instance a tool returned reaches the middleware as its recorded text", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   class Counter {
     constructor(public count: number) {}
     getCount(): number {
@@ -10488,9 +10684,7 @@ await test("generate() middleware: a class instance a tool returned reaches the 
 
 await test("modelPool: a typed authentication error that names a model does not move to the next member", async () => {
   // Head-only: the native loop being recorded has no pool classification here.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const attempt = async (status: number, message: string) => {
     const server = await startScriptedChatServer([
       { status, body: { error: { message } } },
@@ -10532,7 +10726,7 @@ await test("modelPool: a typed authentication error that names a model does not 
   );
   assert(
     auth.models.length > 0 && auth.models[0] === "pool-first-model",
-    `the pool did not serve the call: ${JSON.stringify(auth.models)}`,
+    `the pool did not serve the call`,
   );
   assert(
     !auth.models.includes("next-model"),
@@ -10550,7 +10744,7 @@ await test("modelPool: a typed authentication error that names a model does not 
   );
   assert(
     parameter.models.length === 1 && parameter.models[0] === "pool-first-model",
-    `the bad-parameter case did not stop at the first member: ${JSON.stringify(parameter.models)}`,
+    `the bad-parameter case did not stop at the first member`,
   );
   assert(
     /temperature is not a valid model parameter/i.test(
@@ -10577,9 +10771,7 @@ await test("modelPool: a typed authentication error that names a model does not 
 
 await test("generate() middleware: a content-filter finish that leaves a tool call in the reply runs no tool", async () => {
   // Head-only: the native loop being recorded dispatched the call.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const { result } = await generateThroughWrap(
     async ({ doGenerate }) => ({
@@ -10612,9 +10804,7 @@ await test("generate() middleware: a content-filter finish that leaves a tool ca
 
 await test("generate() middleware: a retryable failure a wrapGenerate raises before it sends a request is retried", async () => {
   // Head-only: the native loop being recorded retried the whole step.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let calls = 0;
   const { result, bodies } = await generateThroughWrap(
     async ({ doGenerate }) => {
@@ -10676,9 +10866,7 @@ await test("generate() middleware: a retryable failure a wrapGenerate raises bef
 
 await test("generate({ schema }): a null reply is re-asked under a schema that cannot validate it", async () => {
   // Head-only: the native loop being recorded did not read null replies here.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const unchecked = {
     _type: undefined as unknown,
     jsonSchema: { type: "object", properties: { city: { type: "string" } } },
@@ -10703,9 +10891,7 @@ await test("generate({ schema }): a null reply is re-asked under a schema that c
 
 await test("stream(), providerFallback: a field the callback omits is the failed attempt's, not the request's", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     modelNotFound("m0"),
     modelNotFound("m1"),
@@ -10735,7 +10921,7 @@ await test("stream(), providerFallback: a field the callback omits is the failed
     assert(
       JSON.stringify(requestedModels(server)) ===
         JSON.stringify(["m0", "m1", "m1"]),
-      `a provider-only answer reset the model: ${JSON.stringify(requestedModels(server))}`,
+      `a provider-only answer reset the model`,
     );
   } finally {
     await server.close();
@@ -10744,9 +10930,7 @@ await test("stream(), providerFallback: a field the callback omits is the failed
 
 await test("stream(), providerFallback: a model-only answer stays on the provider the request router chose", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     modelNotFound("m0"),
     chatCompletion({ content: "pong" }),
@@ -10775,7 +10959,7 @@ await test("stream(), providerFallback: a model-only answer stays on the provide
     assert(text === "pong", `the walk did not reach an answer: ${text}`);
     assert(
       JSON.stringify(requestedModels(server)) === JSON.stringify(["m0", "m1"]),
-      `the model-only answer left the routed provider: ${JSON.stringify(requestedModels(server))}`,
+      `the model-only answer left the routed provider`,
     );
   } finally {
     await server.close();
@@ -10784,9 +10968,7 @@ await test("stream(), providerFallback: a model-only answer stays on the provide
 
 await test("stream(), providerFallback: a caller's abort ends the wait for the callback", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([modelNotFound("m0")]);
   const controller = new AbortController();
   let release: (() => void) | undefined;
@@ -10858,9 +11040,7 @@ await test("stream(), providerFallback: a caller's abort ends the wait for the c
 
 await test("generate() middleware: a wrapGenerate sees a provider's 429 before any retry wait and may answer it", async () => {
   // Head-only: the native loop being recorded retries around the whole call.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { createServer } = await import("node:http");
   let requests = 0;
   const server = createServer((req, res) => {
@@ -10954,9 +11134,7 @@ await test("generate() middleware: a wrapGenerate sees a provider's 429 before a
 
 await test("generate() middleware: a tool it adds to a request with none still gets the empty tool_calls re-ask", async () => {
   // Head-only: the native loop being recorded decided on the loop's own tools.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const bodies = await generateThroughTransform(
     (params) => ({
       ...params,
@@ -10997,9 +11175,7 @@ await test("generate() middleware: a tool it adds to a request with none still g
 
 await test("generate(): the retry after a 429's Retry-After wait still has its own request timeout", async () => {
   // Head-only: the native loop being recorded keeps its own retry timing.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { createServer } = await import("node:http");
   let requests = 0;
   const server = createServer((req, res) => {
@@ -11061,9 +11237,7 @@ await test("generate(): the retry after a 429's Retry-After wait still has its o
 
 await test("generate(): a 429's Retry-After wait is not charged to the step's own timeout", async () => {
   // Head-only: the native loop being recorded keeps its own retry timing.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { createServer } = await import("node:http");
   let requests = 0;
   const arrivals: number[] = [];
@@ -11127,9 +11301,7 @@ await test("generate(): a 429's Retry-After wait is not charged to the step's ow
 
 await test("generate() middleware: reasoning a provider does not take back still reaches the next step's prompt", async () => {
   // Head-only: the native loop being recorded kept it in its own way.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const withReasoning = chatCompletion({
     content: null,
     finishReason: "tool_calls",
@@ -11179,7 +11351,7 @@ await test("generate() middleware: reasoning a provider does not take back still
   assert(seen.length === 2, `expected 2 prompts, got ${seen.length}`);
   assert(
     seen[1].includes("assistant:reasoning:KEPT-THINKING"),
-    `the second prompt lost the reasoning: ${JSON.stringify(seen[1])}`,
+    `the second prompt lost the reasoning`,
   );
   assert(
     !JSON.stringify(bodies[1]).includes("KEPT-THINKING"),
@@ -11189,9 +11361,7 @@ await test("generate() middleware: reasoning a provider does not take back still
 
 await test("generate() middleware: a Buffer tool output reaches the middleware as a Buffer", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const bufferTool = tool({
     description: "Returns a Buffer.",
     inputSchema: z.object({}),
@@ -11255,9 +11425,7 @@ await test("stream(), modelChain: two members the server rejects on first read a
   // This covers the iteration walk: on the chat wire the 404 surfaces when the
   // SDK first reads the replacement stream, not when its setup returns, so a
   // setup-time rejection is not reachable through a scripted HTTP server.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([
     modelNotFound("missing-a"),
     modelNotFound("missing-b"),
@@ -11292,9 +11460,7 @@ await test("stream(), modelChain: two members the server rejects on first read a
 
 await test("stream(): a content filter a wrapStream set on the empty-reply re-ask is the turn's finish", async () => {
   // Head-only: the native loop being recorded has no such decision.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The re-ask comes back empty and its finish is rewritten to a content
   // filter; the same turn with a pass-through wrapStream is the control.
   const finishWith = async (rewrite: boolean): Promise<string> => {
@@ -11384,9 +11550,7 @@ await test("stream(): a content filter a wrapStream set on the empty-reply re-as
 
 await test("generate() middleware: two tool results that share an id and a wire text keep their own outputs", async () => {
   // Head-only: the native loop being recorded passes no copy to middleware.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const one = tool({
     description: "Returns the number 1.",
     inputSchema: z.object({}),
@@ -11491,9 +11655,7 @@ const syntheticCall = (finish: string): Record<string, unknown> => ({
 
 await test("generate() middleware: a synthetic content-filter reply that keeps a tool call runs no tool", async () => {
   // Head-only: the native loop being recorded dispatched the call.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const filtered = countingAdd();
   const { result } = await generateThroughWrap(
     async () => syntheticCall("content-filter"),
@@ -11536,9 +11698,7 @@ await test("generate() middleware: a comparison request's usage is billed when t
   // Head-only: the native loop being recorded did not bill discarded requests.
   // Passes on the previous head too: the loop already sums every completed
   // request of a step, so this guards the behaviour and does not prove a fix.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const { result } = await generateThroughWrap(
     async ({ doGenerate }) => {
       await doGenerate();
@@ -11562,9 +11722,7 @@ await test("generate() middleware: a comparison request's usage is billed when t
 
 await test("stream(): a wrapStream that calls doGenerate to inspect a reply runs none of that reply's tool calls", async () => {
   // Head-only: the native loop being recorded has no such step adapter.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   let inspected = "";
   const inspector = {
@@ -11619,6 +11777,18 @@ await test("stream(): a wrapStream that calls doGenerate to inspect a reply runs
       server.requestCount() === 1 && inspected.includes("a1"),
       `precondition: the inspected reply did not carry the a1 call (${server.requestCount()} request(s))`,
     );
+    // The inspection request reached the server with the tool declared: a
+    // doGenerate() that did nothing would leave the tool unrun too.
+    const declared = (
+      JSON.parse(server.getAllRequestBodies()[0] ?? "{}") as {
+        tools?: Array<{ function?: { name?: string } }>;
+      }
+    ).tools;
+    assert(
+      Array.isArray(declared) &&
+        declared.some((tool) => tool.function?.name === "add"),
+      "precondition: the inspection request did not declare the add tool",
+    );
     assert(
       counted.runs() === 0,
       `the inspected reply's tool call ran: ${counted.runs()}`,
@@ -11668,9 +11838,7 @@ for (const [label, make, expectation, accepted] of [
 ] as const) {
   await test(`generate() middleware: a tool output that is ${label}`, async () => {
     // Head-only: the native loop being recorded passes no copy to middleware.
-    if (RECORDING) {
-      return;
-    }
+    headOnly();
     const original = make();
     const probe = tool({
       description: "Returns a value a copy cannot carry faithfully.",
@@ -11733,9 +11901,7 @@ for (const [label, make, expectation, accepted] of [
 
 await test("generate(): a wrapGenerate that throws NoOutputGeneratedError rejects, not an empty result", async () => {
   // Head-only: the native loop being recorded rejected with it as well.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const noOutput = Object.defineProperty(
     new Error("middleware produced no output"),
     Symbol.for("vercel.ai.error.AI_NoOutputGeneratedError"),
@@ -11771,9 +11937,7 @@ await test("generate(): a wrapGenerate that throws NoOutputGeneratedError reject
 
 await test("an async validate() does not publish null from run(), and generate({ schema }) keeps the first object of a reply", async () => {
   // Head-only: the native loop being recorded did not read validate().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const validated: unknown[] = [];
   const asyncRejects = (jsonSchema: Record<string, unknown>) => ({
     _type: undefined as unknown,
@@ -11860,9 +12024,7 @@ await test("an async validate() does not publish null from run(), and generate({
 
 await test("stream(), providerFallback: a ModelPool dispatches the target the callback chose", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     modelNotFound("pool-member-model"),
     chatCompletion({ content: "from the chosen target" }),
@@ -11898,11 +12060,137 @@ await test("stream(), providerFallback: a ModelPool dispatches the target the ca
   }
 });
 
+// The provider named again after a model-only retry, by its own name or by
+// an alias: it is the same provider, so the model of the last attempt stands.
+for (const named of ["openai-compatible", "compatible"] as const) {
+  await test(`stream(), providerFallback: the failed provider named again as "${named}" keeps the last model`, async () => {
+    // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
+    headOnly();
+    const server = await startScriptedChatServer([
+      modelNotFound("m0"),
+      modelNotFound("m1"),
+      chatCompletion({ content: "from m1 again" }),
+    ]);
+    let callbackCalls = 0;
+    try {
+      const sdk = new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+        },
+        // First a model-only retry, then the same provider under its alias.
+        providerFallback: async () =>
+          ++callbackCalls === 1 ? { model: "m1" } : { provider: named },
+      } as unknown as ConstructorParameters<typeof NeuroLink>[0]);
+      const text = await streamText(
+        await sdk.stream({
+          provider: "openai-compatible",
+          model: "m0",
+          disableInternalFallback: true,
+          disableTools: true,
+          input: { text: "ping" },
+        } as unknown as Parameters<NeuroLink["stream"]>[0]),
+      );
+      assert(
+        callbackCalls === 2,
+        "precondition: the callback did not run twice",
+      );
+      assert(
+        JSON.stringify(requestedModels(server)) ===
+          JSON.stringify(["m0", "m1", "m1"]),
+        "the alias was treated as another provider: the last model did not stand",
+      );
+      assert(text.includes("from m1 again"), "the retry delivered no answer");
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+await test("stream(), providerFallback: closing the stream while the callback is pending settles", async () => {
+  // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
+  headOnly();
+  const server = await startScriptedChatServer([modelNotFound("m0")]);
+  let callbackStarted = false;
+  // A caller's signal that outlives the stream, counting its abort listeners.
+  const callerSignal = new AbortController().signal;
+  let listeners = 0;
+  const add = callerSignal.addEventListener.bind(callerSignal);
+  const remove = callerSignal.removeEventListener.bind(callerSignal);
+  callerSignal.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: AddEventListenerOptions,
+  ) => {
+    if (type === "abort") {
+      listeners += 1;
+      options?.signal?.addEventListener("abort", () => (listeners -= 1), {
+        once: true,
+      });
+    }
+    add(type, listener, options);
+  }) as typeof callerSignal.addEventListener;
+  callerSignal.removeEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+  ) => {
+    if (type === "abort") {
+      listeners -= 1;
+    }
+    remove(type, listener);
+  }) as typeof callerSignal.removeEventListener;
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+      // Never settles: the caller gives up on the stream meanwhile.
+      providerFallback: () => {
+        callbackStarted = true;
+        return new Promise<never>(() => undefined);
+      },
+    } as unknown as ConstructorParameters<typeof NeuroLink>[0]).stream({
+      provider: "openai-compatible",
+      model: "m0",
+      disableInternalFallback: true,
+      disableTools: true,
+      abortSignal: callerSignal,
+      input: { text: "ping" },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const iterator = result.stream[Symbol.asyncIterator]();
+    const pendingNext = iterator.next().catch(() => undefined);
+    for (let waited = 0; waited < 100 && !callbackStarted; waited++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert(callbackStarted, "precondition: the fallback callback never ran");
+    const listenersWhilePending = listeners;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const closed = await Promise.race([
+      Promise.all([iterator.return?.(undefined), pendingNext]).then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 3000);
+      }),
+    ]);
+    clearTimeout(timer);
+    assert(closed, "return() did not settle while the callback was pending");
+    const whilePending = listenersWhilePending;
+    assert(
+      whilePending > 0,
+      "precondition: the wait never listened on the caller's signal",
+    );
+    assert(
+      listeners < whilePending,
+      "the closed stream left its listener on the caller's signal",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("stream(), providerFallback: a cancel that arrives while the failure is reported does not start the callback", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     modelNotFound("cancelled-model"),
     chatCompletion({ content: "must not be asked" }),
@@ -11921,6 +12209,7 @@ await test("stream(), providerFallback: a cancel that arrives while the failure 
       },
     } as unknown as ConstructorParameters<typeof NeuroLink>[0]);
     sdk.getEventEmitter().on("stream:error", () => controller.abort());
+    let caught: unknown;
     try {
       await streamText(
         await sdk.stream({
@@ -11932,10 +12221,15 @@ await test("stream(), providerFallback: a cancel that arrives while the failure 
           input: { text: "ping" },
         } as unknown as Parameters<NeuroLink["stream"]>[0]),
       );
-    } catch {
-      // The failure is the expected outcome.
+    } catch (error) {
+      caught = error;
     }
     assert(controller.signal.aborted, "precondition: the listener never ran");
+    // The caller cancelled: that is the error they get, not the provider's.
+    assert(
+      (caught as { name?: string } | undefined)?.name === "AbortError",
+      "the cancel surfaced as the provider's failure, not as an abort",
+    );
     assert(
       callbackCalls === 0,
       `the callback ran ${callbackCalls} time(s) after the cancel`,
@@ -11948,9 +12242,7 @@ await test("stream(), providerFallback: a cancel that arrives while the failure 
 
 await test("stream(): a turn that ran a tool and ended with an empty stop is not restarted by the zero-output fallback", async () => {
   // Head-only: at the merge base stream() did not run this fallback on a tool turn.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const server = await startScriptedChatServer([
     addCall("e1"),
@@ -11991,9 +12283,7 @@ await test("generate(): a re-ask that supplies no answer leaves the reasoning of
   // Head-only: the native loop being recorded restored its own saved reasoning.
   // Called on the provider directly: NeuroLink's own empty-answer retry would
   // otherwise replace this turn's result with a later attempt's.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const reasoned = (
     content: string | null,
     reasoning: string,
@@ -12050,9 +12340,7 @@ await test("stream(): a capped tool-only turn still falls back by default, and f
   // Head-only: the zero-output fallback on a Chat Completions stream is the
   // one a tool-free turn has always had; the cap exception keeps it for a
   // tool-only turn (a pinned release default).
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const run = async (optOut: boolean) => {
     const counted = countingAdd();
     const server = await startScriptedChatServer([
@@ -12096,9 +12384,7 @@ await test("stream(): a capped tool-only turn still falls back by default, and f
 
 await test("stream(): the capped tool-only fallback answers with the tools off, so no tool can run a second time", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const server = await startScriptedChatServer([
     addCall("cap-off"),
@@ -12150,9 +12436,7 @@ await test("stream(): the capped tool-only fallback answers with the tools off, 
 
 await test("stream(): the capped tool-only fallback does not carry a failed tool's error as a result", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const failing = tool({
     description: "Add two integers.",
     inputSchema: z.object({ a: z.number(), b: z.number() }),
@@ -12196,9 +12480,7 @@ await test("stream(): the capped tool-only fallback does not carry a failed tool
 
 await test("stream(): the capped fallback reads a text tool result by its value, not by an unrelated throwing getter", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const textResult = tool({
     description: "Add two integers.",
     inputSchema: z.object({ a: z.number(), b: z.number() }),
@@ -12247,9 +12529,7 @@ await test("stream(): the capped fallback reads a text tool result by its value,
 
 await test("stream(): the capped fallback keeps a successful tool result that has an `error` field", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const ok = tool({
     description: "Add two integers.",
     inputSchema: z.object({ a: z.number(), b: z.number() }),
@@ -12297,9 +12577,7 @@ await test("stream(): the capped fallback keeps a successful tool result that ha
 
 await test("stream(): a tool call the loop rejected (unknown name) does not block the zero-output fallback", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     addCall("rejected"),
     chatCompletion({ content: "" }),
@@ -12332,9 +12610,7 @@ await test("stream(): a tool call the loop rejected (unknown name) does not bloc
 
 await test("generate(): a response:end listener that throws after a tool ran is not offered to providerFallback, and one that throws with no tool is", async () => {
   // Head-only: the restart guard is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const listenerError = "late listener";
   const run = async (script: ScriptedReply[]) => {
     let fallbackCalls = 0;
@@ -12386,9 +12662,7 @@ await test("generate(): a response:end listener that throws after a tool ran is 
 
 await test("generate({ schema }): a reply the tool-free formatter's native request got filtered is final, so no prompt-based retry replaces it", async () => {
   // Head-only: the generate formatter on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // A tool turn first: the tools suppressed response_format, so the prose
   // answer goes to the tool-free formatter, whose native-format request is
   // the one that comes back filtered.
@@ -12445,9 +12719,7 @@ await test("generate({ schema }): a reply the tool-free formatter's native reque
 
 await test("generate({ schema }): a provider content filter is final, so no re-ask replaces it", async () => {
   // Head-only: the native loop being recorded re-asked on the filtered text.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({
       content: "I cannot say.",
@@ -12489,9 +12761,7 @@ await test("generate({ schema }): a provider content filter is final, so no re-a
 
 await test("generate() middleware: a provider content filter beside a tool call runs no tool, though a wrapGenerate passes the reply through", async () => {
   // Head-only: the native loop being recorded has no step middleware adapter.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const { result } = await generateThroughWrap(
     async ({ doGenerate }) => doGenerate(),
@@ -12522,9 +12792,7 @@ await test("generate() middleware: a provider content filter beside a tool call 
 
 await test("stream(): a request a wrapStream makes through doGenerate is billed to the turn", async () => {
   // Head-only: the native loop being recorded has no such step adapter.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const inspector = {
     specificationVersion: "v3" as const,
     metadata: { id: "inspect-usage", name: "Inspect usage" },
@@ -12579,7 +12847,7 @@ await test("stream(): a request a wrapStream makes through doGenerate is billed 
     const usage = (await Promise.resolve(result.analytics))?.tokenUsage;
     assert(
       usage?.input === 11 && usage?.output === 4,
-      `the inspection request's tokens were not billed: ${JSON.stringify(usage)}`,
+      `the inspection request's tokens were not billed`,
     );
   } finally {
     await server.close();
@@ -12588,9 +12856,7 @@ await test("stream(): a request a wrapStream makes through doGenerate is billed 
 
 await test("stream(), providerFallback: a model-only answer stays on the provider a ModelPool dispatched to", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     modelNotFound("pool-member-model"),
     chatCompletion({ content: "from the pool member's provider" }),
@@ -12630,9 +12896,7 @@ await test("stream(), providerFallback: a model-only answer stays on the provide
 
 await test("stream(), providerFallback: a provider-only answer does not carry the failed ModelPool member's model to the new provider", async () => {
   // Head-only: at the merge base this failure was not retried on stream().
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const member = await startScriptedChatServer([
     modelNotFound("pool-member-model"),
   ]);
@@ -12685,9 +12949,7 @@ await test("stream(), providerFallback: a provider-only answer does not carry th
 
 await test("a gateway's negative prompt_tokens gives generate() middleware no negative cache-read count", async () => {
   // Head-only: the native loop being recorded read the counts as sent.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let seen: { cacheRead?: number; total?: number } | undefined;
   await generateThroughWrap(
     async ({ doGenerate }) => {
@@ -12723,9 +12985,7 @@ await test("generate() middleware: a tool output with shared children is scanned
   // Head-only: the native loop being recorded passes no copy to middleware.
   // 26 Maps, each holding the next twice: 2^26 paths, 26 nodes. The wire text
   // of a Map is `{}`, so only the scan itself tells this graph apart.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let node: Map<string, unknown> = new Map();
   for (let level = 0; level < 26; level++) {
     node = new Map([
@@ -12751,7 +13011,12 @@ await test("generate() middleware: a tool output with shared children is scanned
       const g1 = parts.find(
         (part) => part.type === "tool-result" && part.toolCallId === "g1",
       )?.output;
-      if (g1 instanceof Map && g1.get("a") instanceof Map) {
+      // The Map itself, with its two entries still sharing one child.
+      if (
+        g1 instanceof Map &&
+        g1.get("a") instanceof Map &&
+        g1.get("a") === g1.get("b")
+      ) {
         graphReachedMiddleware = true;
       }
       return doGenerate();
@@ -12790,9 +13055,7 @@ await test("stream(): a forced choice on a tool whose name is not wire-safe is s
   // another tool's wire name already holds is not confused with it), and this
   // guards the translation for the names the turn starts with. The hydration
   // case itself needs search_tools, which this suite cannot reach.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({ content: "done" }),
   ]);
@@ -12836,9 +13099,7 @@ await test("stream(): a forced choice on a tool whose name is not wire-safe is s
 
 await test("stream(), providerFallback: a replacement that fails to start still delivers the primary's no-output diagnostic first", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedStreamingChatServer([modelNotFound("m0")]);
   let fallbackCalls = 0;
   try {
@@ -12927,9 +13188,7 @@ function cancellingSchema(controller: AbortController, reason: Error) {
 
 await test("stream({ schema }): a validate() that cancels the caller as it accepts the streamed answer ends the turn as a cancel", async () => {
   // Head-only: stream() recovery on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({ content: '{"city":"Paris"}' }),
   ]);
@@ -12968,9 +13227,7 @@ await test("stream({ schema }): a validate() that cancels the caller as it accep
 
 await test("generate({ schema }): a validate() that cancels the caller as it accepts the formatter's schema-in-prompt reply ends the turn as a cancel", async () => {
   // Head-only: the generate formatter on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const server = await startScriptedChatServer([
     addCall("v1"),
@@ -13032,9 +13289,7 @@ await test("generate({ schema }): a validate() that cancels the caller as it acc
 
 await test("stream(): a wrapStream's awaited doGenerate() is part of the turn's usage", async () => {
   // Head-only: the native loop being recorded passes no wrapper this request.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const reply = (prompt: number, completion: number, content: string) => ({
     ...chatCompletion({ content }),
     usage: {
@@ -13093,9 +13348,7 @@ await test("stream(): a wrapStream's awaited doGenerate() is part of the turn's 
 
 await test("generate(): a reply the provider filtered runs none of the tool calls it carries", async () => {
   // Head-only: the shared loop on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const counted = countingAdd();
   const server = await startScriptedChatServer([
     chatCompletion({
@@ -13133,9 +13386,7 @@ await test("generate(): a reply the provider filtered runs none of the tool call
 
 await test("stream(), modelChain: an iteration retry the chain chose is dispatched as chosen, not handed back to a ModelPool in cooldown", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     modelNotFound("pool-member-model"),
     chatCompletion({ content: "from the chain" }),
@@ -13174,9 +13425,7 @@ await test("stream(), modelChain: an iteration retry the chain chose is dispatch
 
 await test("stream(): a capped tool-only turn's text fallback does not let a wrapStream run a host tool again", async () => {
   // Head-only: the restart guard is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let hostRuns = 0;
   const server = await startScriptedChatServer([
     addCall("cap"),
@@ -13242,9 +13491,7 @@ await test("stream(): a capped tool-only turn's text fallback does not let a wra
 
 await test("stream(), modelChain: a model-only iteration retry stays on the provider the failed ModelPool member was dispatched to", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     modelNotFound("pool-member-model"),
     chatCompletion({ content: "from the chain" }),
@@ -13291,9 +13538,7 @@ await test("stream(), modelChain: a model-only iteration retry stays on the prov
 
 await test("stream(): a tool an onFinish callback runs counts, so the zero-output fallback does not start the turn again", async () => {
   // Head-only: the restart guard is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let hostRuns = 0;
   const server = await startScriptedChatServer([
     chatCompletion({ content: "" }),
@@ -13343,9 +13588,7 @@ await test("stream(): a tool an onFinish callback runs counts, so the zero-outpu
 
 await test("generate({ schema }): a rejected response_format after a registered tool ran resends without the tools", async () => {
   // Head-only: schema recovery on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let hostRuns = 0;
   const server = await startScriptedChatServer([
     chatCompletion({
@@ -13410,9 +13653,7 @@ await test("generate({ schema }): a rejected response_format after a registered 
 
 await test("generate({ schema }): a tool-free schema re-ask after a tool ran refuses a tool its middleware starts", async () => {
   // Head-only: schema recovery on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let hostRuns = 0;
   const server = await startScriptedChatServer([
     chatCompletion({
@@ -13499,9 +13740,7 @@ await test("generate({ schema }): a tool-free schema re-ask after a tool ran ref
 
 await test("generate({ schema }): a re-ask after a provider that suppresses response_format with tools refuses a tool its middleware starts", async () => {
   // Head-only: schema recovery on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   let hostRuns = 0;
   const server = await startScriptedChatServer([
     chatCompletion({
@@ -13592,9 +13831,7 @@ await test("generate({ schema }): a re-ask after a provider that suppresses resp
 for (const shape of ["a plain object", "a class instance"] as const) {
   await test(`generate(): ${shape} tool output that would cost more than a bounded serialisation keeps its recorded text`, async () => {
     // Head-only: the native loop being recorded passes no copy to middleware.
-    if (RECORDING) {
-      return;
-    }
+    headOnly();
     // 19 levels of plain objects, each holding the next twice: 2^19 paths for
     // JSON.stringify, 19 nodes for a scan that visits each node once.
     let node: Record<string, unknown> = { leaf: 1 };
@@ -13668,9 +13905,7 @@ for (const shape of ["a plain object", "a class instance"] as const) {
 for (const spelling of ["forwarded", "copied", "zeroed"] as const) {
   await test(`stream(): a wrapStream that answers with its own doGenerate's usage (${spelling}) is billed for that request once`, async () => {
     // Head-only: the native loop being recorded passes no wrapper this request.
-    if (RECORDING) {
-      return;
-    }
+    headOnly();
     const server = await startScriptedChatServer([
       {
         ...chatCompletion({ content: "inspected" }),
@@ -13748,9 +13983,7 @@ for (const spelling of ["forwarded", "copied", "zeroed"] as const) {
 
 await test("generate({ schema }): a validate() that cancels the caller as it accepts the first reply ends the turn as a cancel", async () => {
   // Head-only: the generate wire on the Chat Completions engine is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   const server = await startScriptedChatServer([
     chatCompletion({ content: '{"city":"Paris"}' }),
   ]);
@@ -13789,9 +14022,7 @@ await test("generate({ schema }): a validate() that cancels the caller as it acc
 
 await test("stream(), modelChain: a tool call that was only rejected does not hold the chain", async () => {
   // Head-only: at the merge base stream() did not retry this failure (a fix in this PR), so recording skips it.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // Step 1 calls an unregistered tool (no executor starts, no text); step 2's
   // model is missing. No tool ran, so the next chain model may answer.
   const server = await startScriptedStreamingChatServer([
@@ -13857,9 +14088,7 @@ await test("stream(), modelChain: a tool call that was only rejected does not ho
 
 await test("stream({ schema }): a middleware's own error worded like a format rejection is not resent as one", async () => {
   // Head-only: the stream engine's structured-output recovery is new in this PR.
-  if (RECORDING) {
-    return;
-  }
+  headOnly();
   // The formatter's wrapGenerate refuses a request that carries a response
   // format before anything is sent. Its message matches the provider-rejection
   // rule, but the provider rejected nothing: no second request may follow.
