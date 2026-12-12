@@ -144,6 +144,49 @@ export type AgenticLoopToolFailureBreaker = {
 };
 
 /**
+ * Opt-in changes to how the engine dispatches a step's tool calls. Every field
+ * is off by default, so an adapter that sets none behaves exactly as before.
+ *
+ * They exist for a `generate()` path moving onto the engine from the native
+ * generate loop, which did each of these things: an adapter turns on the ones
+ * its callers already rely on rather than changing what they observe.
+ */
+export type AgenticLoopToolDispatchHooks = {
+  /**
+   * Check a call's input before the tool runs. Returns the input to run with
+   * (a validator may convert it, such as a date string into a `Date`), or an
+   * `error` that refuses the call: the tool does not run and the model gets
+   * the error as the tool's result.
+   */
+  readonly validateInput?: (
+    tool: { execute?: unknown },
+    args: Record<string, unknown>,
+  ) => Promise<{ input: unknown; error?: string }>;
+  /**
+   * Told about a call the engine refused before running it: a tool that does
+   * not exist, or input `validateInput` rejected. Not called for a tool that
+   * ran and failed.
+   */
+  readonly onRejectedCall?: (
+    name: string,
+    error: string,
+    toolCallId: string,
+  ) => void;
+  /**
+   * A tool that throws goes back to the model as `{ error }` rather than
+   * `{ error, status: "failed" }`.
+   */
+  readonly bareFailurePayload?: boolean;
+  /**
+   * No per-tool deadline unless the caller set `toolTimeoutMs`. Without this
+   * the engine's default deadline applies when the caller set none.
+   */
+  readonly noDefaultToolTimeout?: boolean;
+  /** Record when each call started and ended on its `toolExecutions` entry. */
+  readonly recordToolTiming?: boolean;
+};
+
+/**
  * DESIGN DECISION — mid-turn tool-discovery hydration (Plan 08 blocker 2,
  * Task 7): resolved by the single optional `resolveToolOnMiss` field below,
  * NOT by a broader `dispatchTools?` full-dispatch override. A full-dispatch
@@ -203,6 +246,8 @@ export type AgenticLoopAdapter<TConversation = unknown, TRaw = unknown> = {
   // behaviour rather than a second, weaker one inside the engine.
   /** Set only for adapter instances whose client has the TOOL_NOT_FOUND strike breaker today: both Gemini adapters (AI Studio, Vertex+Gemini) AND the Vertex+Claude call to createAnthropicLoopAdapter — NOT the native-Anthropic call to that same factory, and not Bedrock. See Verified Fact 4. */
   readonly toolFailureBreaker?: AgenticLoopToolFailureBreaker;
+  /** Opt-in tool-dispatch behaviours; see `AgenticLoopToolDispatchHooks`. */
+  readonly toolDispatch?: AgenticLoopToolDispatchHooks;
   /**
    * Append a planning nudge to the conversation, in the provider's own message
    * type. Supplied only by adapters whose caller can pass a step-boundary
@@ -799,6 +844,9 @@ export type AgenticLoopResult<TConversation> = {
     input: Record<string, unknown>;
     output: unknown;
     error?: string;
+    /** Set only when the adapter turned `toolDispatch.recordToolTiming` on. */
+    startTime?: Date;
+    endTime?: Date;
   }>;
   usage: AgenticLoopUsage;
   finishReason: string;

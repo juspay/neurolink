@@ -79,6 +79,14 @@ Set only for adapter instances whose client has the TOOL_NOT_FOUND strike breake
 
 ---
 
+### toolDispatch?
+
+> `readonly` `optional` **toolDispatch?**: [`AgenticLoopToolDispatchHooks`](AgenticLoopToolDispatchHooks.md)
+
+Opt-in tool-dispatch behaviours; see `AgenticLoopToolDispatchHooks`.
+
+---
+
 ### appendPlanningNudge?
 
 > `readonly` `optional` **appendPlanningNudge?**: (`conversation`, `text`) => `TConversation`

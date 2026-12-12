@@ -1669,6 +1669,7 @@ console.log(result.content);
 - [AgenticLoopStepRequest](type-aliases/AgenticLoopStepRequest.md)
 - [AgenticLoopReclaimResult](type-aliases/AgenticLoopReclaimResult.md)
 - [AgenticLoopToolFailureBreaker](type-aliases/AgenticLoopToolFailureBreaker.md)
+- [AgenticLoopToolDispatchHooks](type-aliases/AgenticLoopToolDispatchHooks.md)
 - [AgenticLoopAdapter](type-aliases/AgenticLoopAdapter.md)
 - [AnthropicThreadRef](type-aliases/AnthropicThreadRef.md)
 - [AnthropicThreadPlan](type-aliases/AnthropicThreadPlan.md)

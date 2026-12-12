@@ -1497,4 +1497,279 @@ await test("runAgenticLoop: aborting at the last tool step takes priority over c
   );
 });
 
+// ---------------------------------------------------------------------------
+// toolDispatch hooks: opt-in dispatch behaviours, all off by default
+// ---------------------------------------------------------------------------
+
+type DispatchHooks = NonNullable<AgenticLoopAdapter<string[]>["toolDispatch"]>;
+
+/** One step that calls `calls`, then a final answer, with the hooks set. */
+function dispatchAdapter(
+  calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+  toolDispatch?: DispatchHooks,
+): AgenticLoopAdapter<string[]> {
+  return {
+    ...makeHydrationAdapter({ toolCallsByStep: [calls, []] }),
+    ...(toolDispatch ? { toolDispatch } : {}),
+  };
+}
+
+await test("with no toolDispatch hooks, dispatch is unchanged: failure shape, no timing, default deadline", async () => {
+  let sawPause: unknown = "not-called";
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter([
+      { id: "call_bad", name: "bad_tool", args: { when: "2026-01-02" } },
+      { id: "call_ok", name: "ok_tool", args: {} },
+    ]),
+    [],
+    {
+      tools: {
+        bad_tool: {
+          execute: async () => {
+            throw new Error("fixture failure");
+          },
+        },
+        ok_tool: {
+          execute: async (_args: unknown, opts: unknown) => {
+            sawPause = typeof (opts as { pauseDeadline?: unknown })
+              .pauseDeadline;
+            return { ok: true };
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  const bad = result.toolExecutions.find((e) => e.name === "bad_tool");
+  assertEqual(
+    JSON.stringify(bad?.output),
+    JSON.stringify({ error: "fixture failure", status: "failed" }),
+    "the default failure payload changed",
+  );
+  assert(
+    result.toolExecutions.every(
+      (e) => e.startTime === undefined && e.endTime === undefined,
+    ),
+    "tool timing was recorded without the adapter asking for it",
+  );
+  assertEqual(
+    sawPause,
+    "function",
+    "the default per-tool deadline no longer guards a call",
+  );
+});
+
+await test("toolDispatch.validateInput: converted input reaches the tool, and a refused call does not run", async () => {
+  const received: unknown[] = [];
+  const rejected: Array<[string, string, string]> = [];
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter(
+      [
+        { id: "call_ok", name: "book", args: { seats: "2" } },
+        { id: "call_bad", name: "book", args: { seats: "two" } },
+      ],
+      {
+        validateInput: async (_tool, args) => {
+          const seats = Number(args.seats);
+          return Number.isFinite(seats)
+            ? { input: { seats } }
+            : { input: args, error: "seats must be a number" };
+        },
+        onRejectedCall: (name, error, id) => rejected.push([name, error, id]),
+      },
+    ),
+    [],
+    {
+      tools: {
+        book: {
+          execute: async (args: unknown) => {
+            received.push(args);
+            return { booked: true };
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    JSON.stringify(received),
+    JSON.stringify([{ seats: 2 }]),
+    "the tool did not run exactly once, with the validator's converted input",
+  );
+  const refused = result.toolExecutions.find((e) => e.id === "call_bad");
+  assertEqual(
+    refused?.error,
+    "Tool book: seats must be a number",
+    "the refused call was not recorded with the validator's reason",
+  );
+  assertEqual(
+    JSON.stringify(refused?.input),
+    JSON.stringify({ seats: "two" }),
+    "the refused call's record lost the input the model sent",
+  );
+  assertEqual(
+    JSON.stringify(rejected),
+    JSON.stringify([["book", "Tool book: seats must be a number", "call_bad"]]),
+    "onRejectedCall was not told once about the refused call, and only it",
+  );
+});
+
+await test("toolDispatch.onRejectedCall: told about an unknown tool, not about a tool that ran and failed", async () => {
+  const rejected: Array<[string, string, string]> = [];
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter(
+      [
+        { id: "call_ghost", name: "ghost_tool", args: {} },
+        { id: "call_bad", name: "bad_tool", args: {} },
+      ],
+      { onRejectedCall: (name, error, id) => rejected.push([name, error, id]) },
+    ),
+    [],
+    {
+      tools: {
+        bad_tool: {
+          execute: async () => {
+            throw new Error("fixture failure");
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    result.toolExecutions.length,
+    2,
+    "precondition: both calls were dispatched",
+  );
+  assertEqual(
+    JSON.stringify(rejected),
+    JSON.stringify([
+      ["ghost_tool", "Tool not found: ghost_tool", "call_ghost"],
+    ]),
+    "onRejectedCall did not fire once, for the unknown tool only",
+  );
+});
+
+await test("toolDispatch.bareFailurePayload: a tool that throws goes back as { error } alone", async () => {
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter([{ id: "call_bad", name: "bad_tool", args: {} }], {
+      bareFailurePayload: true,
+    }),
+    [],
+    {
+      tools: {
+        bad_tool: {
+          execute: async () => {
+            throw new Error("fixture failure");
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    JSON.stringify(result.toolExecutions[0]?.output),
+    JSON.stringify({ error: "fixture failure" }),
+    "the failure payload still carries a status field",
+  );
+  assertEqual(
+    result.toolExecutions[0]?.error,
+    "fixture failure",
+    "the execution record lost its error",
+  );
+});
+
+await test("toolDispatch.noDefaultToolTimeout: no deadline unless the caller set one, and the caller's is still applied", async () => {
+  const run = async (toolTimeoutMs: number | undefined) => {
+    let sawPause: unknown = "not-called";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { resultPromise } = runAgenticLoop(
+      dispatchAdapter([{ id: "call_slow", name: "slow_tool", args: {} }], {
+        noDefaultToolTimeout: true,
+      }),
+      [],
+      {
+        ...(toolTimeoutMs !== undefined ? { toolTimeoutMs } : {}),
+        tools: {
+          slow_tool: {
+            execute: (_args: unknown, opts: unknown) => {
+              sawPause = typeof (opts as { pauseDeadline?: unknown })
+                .pauseDeadline;
+              return new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ done: true }), 400);
+              });
+            },
+          },
+        },
+      },
+    );
+    try {
+      return { result: await resultPromise, sawPause };
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+  const unbounded = await run(undefined);
+  assertEqual(
+    unbounded.sawPause,
+    "undefined",
+    "a deadline guarded the call although the caller set none",
+  );
+  assertEqual(
+    unbounded.result.toolExecutions[0]?.error,
+    undefined,
+    "the unbounded call did not run to its end",
+  );
+  const capped = await run(50);
+  assertEqual(
+    capped.sawPause,
+    "function",
+    "the caller's own toolTimeoutMs did not guard the call",
+  );
+  assert(
+    /timed out/i.test(capped.result.toolExecutions[0]?.error ?? ""),
+    "the caller's own toolTimeoutMs did not cut the slow tool off",
+  );
+});
+
+await test("toolDispatch.recordToolTiming: each call carries its own start and end", async () => {
+  const waits = (ms: number) => ({
+    execute: async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return { waited: ms };
+    },
+  });
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter(
+      [
+        { id: "call_quick", name: "quick", args: {} },
+        { id: "call_slow", name: "slow", args: {} },
+        { id: "call_ghost", name: "ghost_tool", args: {} },
+      ],
+      { recordToolTiming: true },
+    ),
+    [],
+    { tools: { quick: waits(10), slow: waits(300) } },
+  );
+  const result = await resultPromise;
+  const spent = (id: string): number => {
+    const e = result.toolExecutions.find((x) => x.id === id);
+    return e?.startTime instanceof Date && e.endTime instanceof Date
+      ? e.endTime.getTime() - e.startTime.getTime()
+      : Number.NaN;
+  };
+  const quick = spent("call_quick");
+  const slow = spent("call_slow");
+  assert(
+    quick >= 0 && quick < 200 && slow >= 280,
+    `the two calls recorded ${quick} ms and ${slow} ms; each must carry its own time`,
+  );
+  assert(
+    Number.isFinite(spent("call_ghost")),
+    "a refused call was recorded without its times",
+  );
+});
+
 await runSuite();
