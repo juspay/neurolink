@@ -107,10 +107,10 @@ import { runAgenticLoop } from "../../core/loopEngine.js";
 import {
   hasNativeDoGenerate,
   resolveStepToolChoice,
-  runNativeGenerateLoop,
   toNativeToolDeclaration,
   toPrepareStepRecord,
-} from "../../core/nativeGenerateLoop.js";
+} from "../../core/generateStepHelpers.js";
+import { runNativeGenerateLoop } from "../../core/nativeGenerateLoop.js";
 import { withProviderRetry } from "../../utils/providerRetry.js";
 import { resolveRequestKind } from "../../core/resolveRequestKind.js";
 import {

@@ -351,7 +351,7 @@ export default [
             // regression also needs a Zod 3 shaped schema, and this repo
             // installs only Zod 4.
             "test/continuous-test-suite-zod3-schema-native-path.ts",
-            // resolveStepToolChoice (src/lib/core/nativeGenerateLoop.ts) is
+            // resolveStepToolChoice (src/lib/core/generateStepHelpers.ts) is
             // exported from no package entry point. Whether a forced choice
             // for an undeclared tool is dropped, and that a warning said so,
             // is visible through generate() only as "the turn did not 400",

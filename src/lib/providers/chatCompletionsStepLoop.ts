@@ -34,7 +34,7 @@ import {
 import {
   appendJsonSchemaInstruction,
   toPrepareStepRecord,
-} from "../core/nativeGenerateLoop.js";
+} from "../core/generateStepHelpers.js";
 import {
   buildToolsForOpenAI,
   buildWireToolNameMaps,
