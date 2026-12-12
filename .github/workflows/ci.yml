@@ -636,6 +636,10 @@ jobs:
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:sagemaker-streaming
 
+      - name: SageMaker generate (local stand-in, no API keys required)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:sagemaker-generate
+
       - name: Anthropic loop characterization (local SSE stand-in, no API keys required)
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:anthropic-loop-characterization

@@ -60,6 +60,7 @@ name it requires is never the name of a job that runs a suite.
 `test:providers-mocked`. `rest` runs `test:provider-structure`,
 `test:error-classifier-contract`, `test:bedrock-inference-profile`,
 `test:bedrock-loop-characterization`, `test:sagemaker-streaming`,
+`test:sagemaker-generate`,
 `test:anthropic-loop-characterization`, `test:aistudio-loop-characterization`
 and `verify:provider-onboarding`.
 
