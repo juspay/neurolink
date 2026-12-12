@@ -423,7 +423,7 @@ export class ProviderRegistry {
         async (
           modelName?: string,
           _providerName?: string,
-          _sdk?: NeuroLink,
+          sdk?: NeuroLink,
           region?: string,
           credentials?: UnknownRecord,
         ) => {
@@ -431,11 +431,13 @@ export class ProviderRegistry {
             credentials as NeurolinkCredentials["sagemaker"];
           const { AmazonSageMakerProvider } =
             await import("../providers/amazonSagemaker.js");
+          // The SDK instance carries the event emitter: without it this
+          // provider's tools raise no tool:start / tool:end events.
           return new AmazonSageMakerProvider(
             modelName,
             undefined,
             region,
-            undefined,
+            sdk,
             sagemakerCreds,
           );
         },
