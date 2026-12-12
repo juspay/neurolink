@@ -27,11 +27,11 @@ import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
 import { resolveToolChoice } from "../utils/toolChoice.js";
 import { DEFAULT_MAX_STEPS } from "../core/constants.js";
+import { runNativeGenerateLoop } from "../core/nativeGenerateLoop.js";
 import {
   hasNativeDoGenerate,
-  runNativeGenerateLoop,
   toNativeToolDeclaration,
-} from "../core/nativeGenerateLoop.js";
+} from "../core/generateStepHelpers.js";
 import { generationName } from "../telemetry/observationNames.js";
 import { observeGeneration } from "../telemetry/observation.js";
 import { tracers } from "../telemetry/tracers.js";

@@ -25,7 +25,7 @@ import type {
 import { ErrorFactory } from "../utils/errorHandling.js";
 import { logger } from "../utils/logger.js";
 import { toToolExecutionRecords } from "../core/toolExecutionRecorder.js";
-import { validateToolInput } from "../core/nativeGenerateLoop.js";
+import { validateToolInput } from "../core/generateStepHelpers.js";
 
 /**
  * Agent - Wraps a NeuroLink instance with specialized behavior

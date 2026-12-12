@@ -15,8 +15,8 @@ import { logger } from "../utils/logger.js";
 import {
   appendJsonSchemaInstruction,
   hasNativeDoGenerate,
-  runSingleGenerateRequest,
-} from "../core/nativeGenerateLoop.js";
+} from "../core/generateStepHelpers.js";
+import { runSingleGenerateRequest } from "../core/nativeGenerateLoop.js";
 import {
   coerceJsonToSchema,
   recoverScalarRoot,

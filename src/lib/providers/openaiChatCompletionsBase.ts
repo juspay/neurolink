@@ -96,7 +96,7 @@ import {
   parseToolInput,
   resolveStepToolChoice,
   validateToolInput,
-} from "../core/nativeGenerateLoop.js";
+} from "../core/generateStepHelpers.js";
 import {
   resolveToolExecutionRecords,
   toolCallsFromSummaries,
