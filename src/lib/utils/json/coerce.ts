@@ -50,7 +50,9 @@ function schemaVerdict(
     }
     const validate = (schema as { validate?: unknown } | undefined)?.validate;
     if (typeof validate !== "function") {
-      return "accepts";
+      // No validator to ask: the one thing checked is the root type a JSON
+      // Schema declares, so an object is not published under an array schema.
+      return declaredRootAllows(schema, value) ? "accepts" : "rejects";
     }
     const verdict = (validate as (v: unknown) => unknown).call(schema, value);
     // A verdict that is not a recognised `{ success }` (a callback that
@@ -62,7 +64,10 @@ function schemaVerdict(
       return "unknown";
     }
     if (typeof (verdict as { then?: unknown }).then === "function") {
-      void Promise.resolve(verdict).then(undefined, () => undefined);
+      const pending = Promise.resolve(verdict);
+      void pending.then(undefined, () => undefined);
+      // Kept for a caller that can wait (`schemaRejectsOnceSettled`).
+      rememberPendingVerdict(schema as object, value, pending);
       return "unknown";
     }
     const success = (verdict as { success?: unknown }).success;
@@ -73,6 +78,115 @@ function schemaVerdict(
         : "unknown";
   } catch {
     return "rejects";
+  }
+}
+
+/** The JSON type names a value answers to (`integer` is also a `number`). */
+function jsonTypesOf(value: unknown): string[] {
+  if (value === null) {
+    return ["null"];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? ["integer", "number"] : ["number"];
+  }
+  return [typeof value];
+}
+
+/**
+ * Whether the root `type` a validator-less JSON Schema declares allows this
+ * value. A schema that declares none (or is not a plain JSON Schema object)
+ * allows everything, as before.
+ */
+function declaredRootAllows(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+): boolean {
+  const json = (schema as { jsonSchema?: unknown } | undefined)?.jsonSchema;
+  if (typeof json !== "object" || json === null) {
+    return true;
+  }
+  const declared = [(json as { type?: unknown }).type]
+    .flat()
+    .filter((type): type is string => typeof type === "string");
+  return (
+    declared.length === 0 ||
+    jsonTypesOf(value).some((type) => declared.includes(type))
+  );
+}
+
+/** The verdicts an async `validate()` has not settled yet, by schema and value. */
+const pendingVerdicts = new WeakMap<
+  object,
+  {
+    byObject: WeakMap<object, Promise<unknown>>;
+    scalar?: [unknown, Promise<unknown>];
+  }
+>();
+
+function rememberPendingVerdict(
+  schema: object,
+  value: unknown,
+  verdict: Promise<unknown>,
+): void {
+  const entry = pendingVerdicts.get(schema) ?? { byObject: new WeakMap() };
+  if (typeof value === "object" && value !== null) {
+    entry.byObject.set(value, verdict);
+  } else {
+    entry.scalar = [value, verdict];
+  }
+  pendingVerdicts.set(schema, entry);
+}
+
+/**
+ * For a caller that can wait: did the schema's async `validate()` reject this
+ * value? `schemaAccepts` cannot await, so it lets such a value through as
+ * unknown; an async boundary asks here before it accepts a complete answer.
+ * False when the validator was synchronous (its verdict already stood), when
+ * it approved, or when `signal` aborts first (the caller's own cancel handling
+ * then decides). A validator that throws rejects.
+ */
+export async function schemaRejectsOnceSettled(
+  schema: ValidationSchema | undefined,
+  value: unknown,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const entry =
+    typeof schema === "object" && schema !== null
+      ? pendingVerdicts.get(schema)
+      : undefined;
+  const pending =
+    typeof value === "object" && value !== null
+      ? entry?.byObject.get(value)
+      : entry?.scalar && Object.is(entry.scalar[0], value)
+        ? entry.scalar[1]
+        : undefined;
+  if (!pending) {
+    return false;
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<"aborted">((resolve) => {
+    if (signal?.aborted) {
+      resolve("aborted");
+      return;
+    }
+    onAbort = () => resolve("aborted");
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const settled = await Promise.race([pending, aborted]);
+    return (
+      settled !== "aborted" &&
+      (settled as { success?: unknown } | null)?.success === false
+    );
+  } catch {
+    return true;
+  } finally {
+    if (onAbort) {
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 }
 

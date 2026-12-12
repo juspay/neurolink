@@ -13,7 +13,8 @@
       "does not support[^.]{0,80}response[\\s_-]?format",
       "response[\\s_-]?format[^.]{0,60}(?:is )?not support",
       "unsupported response[\\s_-]?format",
-      "invalid json schema for response[\\s_-]?format[^.]{0,20}schema must have type ['\\\"]?object"
+      "invalid json schema for response[\\s_-]?format[^.]{0,20}schema must have type ['\\\"]?object",
+      "response[\\s_-]?format[^.]{0,40}schema[^.]{0,40}root must be an? object"
     ]
   },
   "errorSignalNotes": {
