@@ -110,6 +110,11 @@ export function captureTurnAttempt(
 ): <R>(fn: () => R) => R {
   const submitted = attemptStore.getStore();
   return (fn) => {
+    // Fresh work started inside a tools-off replacement (its `onError`) is
+    // still inside it: the turn's tool already ran, so it starts none.
+    if (notification === "fresh" && insideToolsRefused()) {
+      return attemptStore.run(refusingScope(), fn);
+    }
     let scope = (result && resultScope(result)) || submitted;
     while (notification === "fresh" && scope?.abandoned) {
       scope = scope.parent;
@@ -119,6 +124,21 @@ export function captureTurnAttempt(
     }
     return scope ? attemptStore.run(scope, fn) : attemptStore.exit(fn);
   };
+}
+
+/** A scope that has already ended and says so: any tool start in it is refused. */
+function refusingScope(): TurnAttemptScope {
+  return { ...startTurnAttempt(), abandoned: true, toolsRefused: true };
+}
+
+/** Whether the work running now is inside a scope made to refuse tool starts. */
+function insideToolsRefused(): boolean {
+  for (let scope = attemptStore.getStore(); scope; scope = scope.parent) {
+    if (scope.toolsRefused) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Executors that count their own start, once any confirmation is granted. */
@@ -236,7 +256,7 @@ export const readInAttempt = <T>(
 export function readWithToolStartsRefused<T>(
   source: AsyncIterable<T>,
 ): AsyncGenerator<T> {
-  const scope: TurnAttemptScope = { ...startTurnAttempt(), abandoned: true };
+  const scope = refusingScope();
   return readUnder(source, (fn) => attemptStore.run(scope, fn));
 }
 
@@ -246,8 +266,7 @@ export function readWithToolStartsRefused<T>(
  * refused instead of running a second time.
  */
 export function runWithToolStartsRefused<T>(fn: () => Promise<T>): Promise<T> {
-  const scope: TurnAttemptScope = { ...startTurnAttempt(), abandoned: true };
-  return attemptStore.run(scope, fn);
+  return attemptStore.run(refusingScope(), fn);
 }
 
 /**
