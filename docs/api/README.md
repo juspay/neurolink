@@ -2061,6 +2061,7 @@ console.log(result.content);
 - [GenerateWireRerun](type-aliases/GenerateWireRerun.md)
 - [OpenAICompatBuildBodyArgs](type-aliases/OpenAICompatBuildBodyArgs.md)
 - [OpenAICompatStreamLifecycleListeners](type-aliases/OpenAICompatStreamLifecycleListeners.md)
+- [OpenAICompatStreamRun](type-aliases/OpenAICompatStreamRun.md)
 - [PathSandboxResult](type-aliases/PathSandboxResult.md)
 - [ThemeOption](type-aliases/ThemeOption.md)
 - [AudienceOption](type-aliases/AudienceOption.md)
