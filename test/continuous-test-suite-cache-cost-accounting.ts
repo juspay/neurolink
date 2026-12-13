@@ -4,9 +4,9 @@ import "dotenv/config";
 /**
  * Continuous Test Suite — cached input tokens must not be billed twice
  *
- * `runNativeGenerateLoop` (`src/lib/core/nativeGenerateLoop.ts`) is the shared
- * multi-step tool loop behind the direct-Anthropic and OpenAI-compatible
- * `generate()` paths. It used to accumulate `inputTokens` from each step's
+ * The multi-step tool loop behind the direct-Anthropic `generate()` path
+ * (`runGenerateOnEngine`, `src/lib/core/generateOnEngine.ts`; before it, the
+ * native generate loop) used to accumulate `inputTokens` from each step's
  * shaped `usage.inputTokens.total` — which is cache-INCLUSIVE (uncached +
  * cache-read + cache-write) — while ALSO accumulating `cacheReadTokens` and
  * `cacheWriteTokens` from the same object. `calculateCost` (`pricing.ts`)

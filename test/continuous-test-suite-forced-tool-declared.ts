@@ -40,7 +40,7 @@
 
 import { defineSuite, assert, assertEqual } from "./helpers/harness.js";
 import { resolveStepToolChoice } from "../src/lib/core/generateStepHelpers.js";
-import { runNativeGenerateLoop } from "../src/lib/core/nativeGenerateLoop.js";
+import { runGenerateOnEngine } from "../src/lib/core/generateOnEngine.js";
 import { z } from "zod";
 import { z as z3 } from "zod/v3";
 import { logger } from "../src/lib/utils/logger.js";
@@ -442,7 +442,7 @@ void runSuite(async () => {
           };
     };
     const { warnings } = await captureWarnings(() =>
-      runNativeGenerateLoop(
+      runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -564,7 +564,7 @@ void runSuite(async () => {
             usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
           };
     const { warnings } = await captureWarnings(() =>
-      runNativeGenerateLoop(
+      runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -636,7 +636,7 @@ void runSuite(async () => {
               finishReason: { unified: "stop" },
               usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
             };
-      await runNativeGenerateLoop(
+      await runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -703,7 +703,7 @@ void runSuite(async () => {
             finishReason: { unified: "stop" },
             usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
           };
-    await runNativeGenerateLoop(
+    await runGenerateOnEngine(
       {
         provider: "probe",
         doGenerate,

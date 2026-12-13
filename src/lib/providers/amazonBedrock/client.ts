@@ -455,7 +455,7 @@ export class AmazonBedrockProvider extends BaseProvider {
       // tool: a name the model invented (TOOL_NOT_FOUND), one the breaker had
       // already given up on (TOOL_PERMANENTLY_FAILED), and one that threw.
       // Exactly those carry `error`; a call that reached the tool and got a
-      // value back does not. That is the same line `nativeGenerateLoop` draws
+      // value back does not. That is the same line `generateOnEngine` draws
       // — its `toolsUsed.push(name)` sits inside the try, after the guarded
       // call returns — so filtering here makes Bedrock's generate path report
       // what every other generate path reports, instead of inflating

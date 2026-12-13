@@ -16,7 +16,7 @@ import {
   appendJsonSchemaInstruction,
   hasNativeDoGenerate,
 } from "../core/generateStepHelpers.js";
-import { runSingleGenerateRequest } from "../core/nativeGenerateLoop.js";
+import { runSingleGenerateRequest } from "../core/singleGenerateRequest.js";
 import {
   coerceJsonToSchema,
   recoverScalarRoot,
