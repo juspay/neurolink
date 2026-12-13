@@ -110,7 +110,7 @@ import {
   toNativeToolDeclaration,
   toPrepareStepRecord,
 } from "../../core/generateStepHelpers.js";
-import { runNativeGenerateLoop } from "../../core/nativeGenerateLoop.js";
+import { runGenerateOnEngine } from "../../core/generateOnEngine.js";
 import { withProviderRetry } from "../../utils/providerRetry.js";
 import { resolveRequestKind } from "../../core/resolveRequestKind.js";
 import {
@@ -2325,7 +2325,7 @@ export class AnthropicProvider extends BaseProvider {
     // is a tool payload, not the text memory will hold.
     const threadState = this.createMessageThreadSession(options);
     const loop = await generateThreadScope.run(threadState?.session, () =>
-      runNativeGenerateLoop(
+      runGenerateOnEngine(
         {
           doGenerate,
           provider: this.providerName,

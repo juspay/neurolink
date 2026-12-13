@@ -214,6 +214,7 @@ async function dispatchStepTools(params: {
         output,
         error: output.error,
         permanentlyFailed: true,
+        ...timed(startTime),
       });
       executions.push({
         id: call.id,
@@ -221,6 +222,7 @@ async function dispatchStepTools(params: {
         input: call.args,
         output,
         error: output.error,
+        ...timed(startTime),
       });
       continue;
     }
@@ -257,6 +259,7 @@ async function dispatchStepTools(params: {
         output,
         error: output.error,
         permanentlyFailed: !!breaker,
+        ...timed(startTime),
       });
       executions.push({
         id: call.id,
@@ -272,9 +275,15 @@ async function dispatchStepTools(params: {
     // Opt-in: the adapter checks the input before the tool runs. A refusal is
     // an error tool-result, not a throw, so the model can correct the call on
     // its next step. It counts against the breaker as any failed call does.
+    // A hook that throws refuses that one call; it does not end the turn.
     let args = call.args;
     if (hooks?.validateInput) {
-      const validated = await hooks.validateInput(tool, call.args);
+      let validated: { input: unknown; error?: string };
+      try {
+        validated = await hooks.validateInput(tool, call.args, call);
+      } catch {
+        validated = { input: call.args, error: "input validation threw" };
+      }
       if (validated.error !== undefined) {
         const message = `Tool ${call.name}: ${validated.error}`;
         if (breaker) {
@@ -289,7 +298,12 @@ async function dispatchStepTools(params: {
         const output = hooks.bareFailurePayload
           ? { error: message }
           : { error: message, status: "failed" };
-        toolResults.push({ ...call, output, error: message });
+        toolResults.push({
+          ...call,
+          output,
+          error: message,
+          ...timed(startTime),
+        });
         executions.push({
           id: call.id,
           name: call.name,
@@ -301,6 +315,8 @@ async function dispatchStepTools(params: {
         hooks.onRejectedCall?.(call.name, message, call.id);
         continue;
       }
+      // What the tool runs with is what its record shows: a validator may
+      // have converted the input (a date string into a Date).
       args = validated.input as Record<string, unknown>;
     }
     try {
@@ -345,11 +361,11 @@ async function dispatchStepTools(params: {
           failedTools.delete(call.name);
         }
       }
-      toolResults.push({ ...call, output });
+      toolResults.push({ ...call, args, output, ...timed(startTime) });
       executions.push({
         id: call.id,
         name: call.name,
-        input: call.args,
+        input: args,
         output,
         ...timed(startTime),
       });
@@ -367,11 +383,17 @@ async function dispatchStepTools(params: {
       const output = hooks?.bareFailurePayload
         ? { error: message }
         : { error: message, status: "failed" };
-      toolResults.push({ ...call, output, error: message });
+      toolResults.push({
+        ...call,
+        args,
+        output,
+        error: message,
+        ...timed(startTime),
+      });
       executions.push({
         id: call.id,
         name: call.name,
-        input: call.args,
+        input: args,
         output,
         error: message,
         ...timed(startTime),
@@ -411,23 +433,29 @@ async function executeObservedStep<TConversation>(
   };
   return withGeneration(request.generation ?? {}, async (generationSpan) => {
     let result: AgenticLoopStepResult;
-    try {
-      result = await withProviderRetry(
-        async () => {
-          hasEmitted = false;
-          try {
-            return await adapter.executeStep(request, watchedChannel, signal);
-          } catch (err) {
-            throw hasEmitted ? new PostEmissionStepError(err) : err;
-          }
-        },
-        span,
-        `${adapter.providerLabel}.step`,
-        undefined,
-        signal,
-      );
-    } catch (err) {
-      throw err instanceof PostEmissionStepError ? err.cause : err;
+    if (adapter.ownsStepRetry) {
+      // The adapter retries its own request: wrapping it again here would
+      // multiply the attempts.
+      result = await adapter.executeStep(request, watchedChannel, signal);
+    } else {
+      try {
+        result = await withProviderRetry(
+          async () => {
+            hasEmitted = false;
+            try {
+              return await adapter.executeStep(request, watchedChannel, signal);
+            } catch (err) {
+              throw hasEmitted ? new PostEmissionStepError(err) : err;
+            }
+          },
+          span,
+          `${adapter.providerLabel}.step`,
+          undefined,
+          signal,
+        );
+      } catch (err) {
+        throw err instanceof PostEmissionStepError ? err.cause : err;
+      }
     }
     const observed = adapter.observedUsage?.(result.usage) ?? result.usage;
     observeGeneration(generationSpan, {

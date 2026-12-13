@@ -19,12 +19,14 @@ its callers already rely on rather than changing what they observe.
 
 ### validateInput?
 
-> `readonly` `optional` **validateInput?**: (`tool`, `args`) => `Promise`\<\{ `input`: `unknown`; `error?`: `string`; \}\>
+> `readonly` `optional` **validateInput?**: (`tool`, `args`, `call`) => `Promise`\<\{ `input`: `unknown`; `error?`: `string`; \}\>
 
 Check a call's input before the tool runs. Returns the input to run with
 (a validator may convert it, such as a date string into a `Date`), or an
 `error` that refuses the call: the tool does not run and the model gets
-the error as the tool's result.
+the error as the tool's result. The input it returns is what the call's
+execution record and tool result carry. A hook that throws refuses that
+call.
 
 #### Parameters
 
@@ -37,6 +39,10 @@ the error as the tool's result.
 ##### args
 
 `Record`\<`string`, `unknown`\>
+
+##### call
+
+[`AgenticLoopToolCall`](AgenticLoopToolCall.md)
 
 #### Returns
 
@@ -94,4 +100,5 @@ the engine's default deadline applies when the caller set none.
 
 > `readonly` `optional` **recordToolTiming?**: `boolean`
 
-Record when each call started and ended on its `toolExecutions` entry.
+Record when each call started and ended, on its `toolExecutions` entry and
+on the tool result handed to `buildToolResultMessages`.
