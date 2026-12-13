@@ -31,6 +31,7 @@ export enum AIProviderName {
   AMBIENT = "ambient",
   API_ROUTE = "api-route",
   ARCEE = "arcee",
+  ATLARA = "atlara",
   ATLAS_CLOUD = "atlas-cloud",
   AVIAN_IO = "avian-io",
   BAIDU_QIANFAN = "baidu-qianfan",
@@ -1380,6 +1381,15 @@ export enum ArceeModels {
   ZAI_ORG_GLM_5_3 = "zai-org/glm-5.3",
   MOONSHOTAI_KIMI_K3 = "moonshotai/kimi-k3",
   DEEPSEEK_DEEPSEEK_V4_1_FLASH = "deepseek/deepseek-v4.1-flash",
+}
+
+export enum AtlaraModels {
+  DEEPSEEK_V4_1_FLASH = "DeepSeek-V4.1-Flash",
+  GLM_5_3 = "GLM-5.3",
+  QWEN_QWEN3_8_27B = "qwen/qwen3.8-27b",
+  CLAUDE_HAIKU_5_5 = "claude-haiku-5.5",
+  SONNET_5_5 = "sonnet-5.5",
+  GEMINI_3_8_FLASH = "gemini-3.8-flash",
 }
 
 export enum AtlasCloudModels {

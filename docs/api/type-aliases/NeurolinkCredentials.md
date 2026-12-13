@@ -436,6 +436,20 @@ counts as unset.
 
 ---
 
+### atlara?
+
+> `optional` **atlara?**: `object`
+
+#### apiKey?
+
+> `optional` **apiKey?**: `string`
+
+#### baseURL?
+
+> `optional` **baseURL?**: `string`
+
+---
+
 ### atlasCloud?
 
 > `optional` **atlasCloud?**: `object`

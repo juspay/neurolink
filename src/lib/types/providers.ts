@@ -260,6 +260,7 @@ export type NeurolinkCredentials = {
   ambient?: { apiKey?: string; baseURL?: string };
   apiRoute?: { apiKey?: string; baseURL?: string };
   arcee?: { apiKey?: string; baseURL?: string };
+  atlara?: { apiKey?: string; baseURL?: string };
   atlasCloud?: { apiKey?: string; baseURL?: string };
   avianIo?: { apiKey?: string; baseURL?: string };
   baiduQianfan?: { apiKey?: string; baseURL?: string };
