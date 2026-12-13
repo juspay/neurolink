@@ -23,6 +23,7 @@ import type {
   OpenAICompatToolChoiceWire,
   StreamOptions,
   Tool,
+  OpenAICompatStreamRun,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -512,6 +513,18 @@ export function createChatCompletionsStepMiddleware(ctx: {
         fromWire: Map<string, string> | undefined;
         run: OpenAICompatStepRun;
         ran?: Promise<OpenAICompatSSEResult>;
+        /**
+         * The inner stream each finish part of THIS step came from, with the
+         * prompt rewrite that request was sent with. A middleware that starts
+         * more than one inner stream and passes one on hands back that
+         * stream's own finish part, so the part says which provider result,
+         * and which prompt, the step's answer goes with. Owned by the step: a
+         * finish part a middleware kept from an earlier step names nothing
+         * here.
+         */
+        finishRuns?: WeakMap<object, OpenAICompatStreamRun>;
+        /** Every inner stream the middleware started this step, in order. */
+        streamRuns?: OpenAICompatStreamRun[];
         // generate() only: the usage of every provider request this step's
         // middleware completed, so a wrapGenerate that called the model
         // more than once is billed for each call, not only the last.
@@ -1003,11 +1016,23 @@ export function createChatCompletionsStepMiddleware(ctx: {
         pushChunk: stepChannel.push,
       });
       step.ran = ran;
+      const streamRun: OpenAICompatStreamRun = {
+        ran,
+        // The rewrite this request went out with, as prepareStepCall left it.
+        rewrite: lastStepRewrite,
+        // A first step sends the loop's own conversation, which each request
+        // may have rewritten in place: what this one was sent is kept, so it
+        // can be put back if this is the stream passed on.
+        ...(step.first && options.stepWire !== "generate"
+          ? { loopConversation: step.loop.slice(0, step.loopLength) }
+          : {}),
+      };
+      (step.streamRuns ??= []).push(streamRun);
       const completion: Promise<LanguageModelV3StreamPart> = ran.then(
         (result) => {
           stepChannel.close();
           const counts = readWireUsage(CHAT_USAGE, result.usage);
-          return {
+          const finish = {
             type: "finish" as const,
             finishReason: {
               unified: toUnifiedFinishReason(result.finishReason),
@@ -1024,6 +1049,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
               },
             },
           };
+          (step.finishRuns ??= new WeakMap()).set(finish, streamRun);
+          return finish;
         },
         (error: unknown) => {
           stepChannel.close();
@@ -1297,6 +1324,17 @@ export function createChatCompletionsStepMiddleware(ctx: {
       // cancelled. An answer beside an unrelated successful request is not
       // a provider answer.
       let providerAnswered = true;
+      // The inner stream the middleware passed on: the one its finish part
+      // came from. A finish the middleware made itself names none, and the
+      // stream started last stands in, as before.
+      const named =
+        options.stepWire !== "generate" && shortCircuitFinish
+          ? step.finishRuns?.get(shortCircuitFinish)
+          : undefined;
+      const lastStarted = step.streamRuns?.at(-1);
+      step.streamRuns = undefined;
+      // With no stream named, the one started last stands in, as before.
+      const passedOnRun = named?.ran ?? step.ran;
       const providerSettled =
         options.stepWire === "generate"
           ? (() => {
@@ -1318,9 +1356,9 @@ export function createChatCompletionsStepMiddleware(ctx: {
                 ? { ok: true as const, value: chosen.run.settled.value }
                 : undefined;
             })()
-          : step.ran
+          : passedOnRun
             ? await untilAborted(
-                step.ran.then(
+                passedOnRun.then(
                   (value) => ({ ok: true as const, value }),
                   (error: unknown) => ({ ok: false as const, error }),
                 ),
@@ -1333,6 +1371,26 @@ export function createChatCompletionsStepMiddleware(ctx: {
         options.stepWire !== "generate"
       ) {
         throw providerSettled.error;
+      }
+      if (named && lastStarted && named !== lastStarted) {
+        // The stream passed on is not the one started last. The last one is
+        // still waited for, as it always was (its failure is its own, not the
+        // step's), and only then is the passed-on stream's prompt put back:
+        // as the recovery rewrite (later steps) or in the loop itself (a
+        // first step). After the wait, the last request can no longer retry
+        // with a conversation changed under it.
+        await untilAborted(
+          lastStarted.ran.then(
+            () => undefined,
+            () => undefined,
+          ),
+          abortSignal,
+        );
+        setStepRewrite(named.rewrite);
+        if (named.loopConversation) {
+          step.loop.splice(0, step.loopLength, ...named.loopConversation);
+          step.loopLength = named.loopConversation.length;
+        }
       }
       if (providerSettled?.ok) {
         // The step reached the provider: its own result is authoritative for the

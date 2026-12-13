@@ -608,3 +608,12 @@ export type OpenAICompatStreamLifecycleListeners = {
    */
   onFinish?: (reason: string, capturedError?: unknown) => void;
 };
+
+/** One inner stream a `wrapStream` started, and what its request was sent with. */
+export type OpenAICompatStreamRun = {
+  ran: Promise<OpenAICompatSSEResult>;
+  /** The step's prompt rewrite as this request left it (later steps). */
+  rewrite: OpenAICompatStepRewrite;
+  /** The conversation this request was sent on a first step, which sends the loop's own. */
+  loopConversation?: Array<Record<string, unknown>>;
+};
