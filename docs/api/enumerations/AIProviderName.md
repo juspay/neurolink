@@ -154,6 +154,12 @@ Supported AI Provider Names
 
 ---
 
+### ATLARA
+
+> **ATLARA**: `"atlara"`
+
+---
+
 ### ATLAS_CLOUD
 
 > **ATLAS_CLOUD**: `"atlas-cloud"`

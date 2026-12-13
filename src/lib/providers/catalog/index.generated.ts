@@ -10,6 +10,7 @@ import aionlabsJson from "./aionlabs.json" with { type: "json" };
 import ambientJson from "./ambient.json" with { type: "json" };
 import apiRouteJson from "./api-route.json" with { type: "json" };
 import arceeJson from "./arcee.json" with { type: "json" };
+import atlaraJson from "./atlara.json" with { type: "json" };
 import atlasCloudJson from "./atlas-cloud.json" with { type: "json" };
 import avianIoJson from "./avian-io.json" with { type: "json" };
 import baiduQianfanJson from "./baidu-qianfan.json" with { type: "json" };
@@ -120,6 +121,7 @@ export const CATALOG_JSON_ENTRIES: ProviderCatalogJson[] = [
   ambientJson as ProviderCatalogJson,
   apiRouteJson as ProviderCatalogJson,
   arceeJson as ProviderCatalogJson,
+  atlaraJson as ProviderCatalogJson,
   atlasCloudJson as ProviderCatalogJson,
   avianIoJson as ProviderCatalogJson,
   baiduQianfanJson as ProviderCatalogJson,
@@ -211,6 +213,7 @@ export const CATALOG_PROVIDER_IDS = [
   "ambient",
   "api-route",
   "arcee",
+  "atlara",
   "atlas-cloud",
   "avian-io",
   "baidu-qianfan",
