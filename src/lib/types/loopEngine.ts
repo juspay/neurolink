@@ -75,6 +75,9 @@ export type AgenticLoopToolCallResult = AgenticLoopToolCall & {
   output: unknown;
   error?: string;
   permanentlyFailed?: boolean;
+  /** Set only when the adapter turned `toolDispatch.recordToolTiming` on. */
+  startTime?: Date;
+  endTime?: Date;
 };
 
 export type AgenticLoopStepRequest = {
@@ -156,11 +159,14 @@ export type AgenticLoopToolDispatchHooks = {
    * Check a call's input before the tool runs. Returns the input to run with
    * (a validator may convert it, such as a date string into a `Date`), or an
    * `error` that refuses the call: the tool does not run and the model gets
-   * the error as the tool's result.
+   * the error as the tool's result. The input it returns is what the call's
+   * execution record and tool result carry. A hook that throws refuses that
+   * call.
    */
   readonly validateInput?: (
     tool: { execute?: unknown },
     args: Record<string, unknown>,
+    call: AgenticLoopToolCall,
   ) => Promise<{ input: unknown; error?: string }>;
   /**
    * Told about a call the engine refused before running it: a tool that does
@@ -182,7 +188,10 @@ export type AgenticLoopToolDispatchHooks = {
    * the engine's default deadline applies when the caller set none.
    */
   readonly noDefaultToolTimeout?: boolean;
-  /** Record when each call started and ended on its `toolExecutions` entry. */
+  /**
+   * Record when each call started and ended, on its `toolExecutions` entry and
+   * on the tool result handed to `buildToolResultMessages`.
+   */
   readonly recordToolTiming?: boolean;
 };
 
@@ -248,6 +257,11 @@ export type AgenticLoopAdapter<TConversation = unknown, TRaw = unknown> = {
   readonly toolFailureBreaker?: AgenticLoopToolFailureBreaker;
   /** Opt-in tool-dispatch behaviours; see `AgenticLoopToolDispatchHooks`. */
   readonly toolDispatch?: AgenticLoopToolDispatchHooks;
+  /**
+   * The adapter's `executeStep` retries its own request, so the engine does
+   * not wrap it in a second retry. Off by default: the engine retries.
+   */
+  readonly ownsStepRetry?: boolean;
   /**
    * Append a planning nudge to the conversation, in the provider's own message
    * type. Supplied only by adapters whose caller can pass a step-boundary

@@ -1915,4 +1915,174 @@ await test("generate(): each tool reports its own duration, not one time for the
   }
 });
 
+await test("generate(): a turn whose answer already arrived is returned, not thrown, when the caller's signal fires just after it", async () => {
+  // The signal fires inside the middleware, after the final response is back:
+  // the turn is complete, so there is nothing left to cancel.
+  const server = await startJsonStandIn(() =>
+    jsonTurn([textBlock("answer already here")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const controller = new AbortController();
+  const abortAfterAnswer = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "abort-after-answer", name: "Abort after answer" },
+    wrapGenerate: async ({ doGenerate }: { doGenerate: () => unknown }) => {
+      const answer = await doGenerate();
+      controller.abort();
+      return answer;
+    },
+  };
+  try {
+    let thrown: unknown;
+    let content: string | undefined;
+    try {
+      const result = await new NeuroLink().generate({
+        input: { text: "say it" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        disableTools: true,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        middleware: {
+          middleware: [abortAfterAnswer],
+          enabledMiddleware: ["abort-after-answer"],
+        },
+      } as unknown as GenerateOptions);
+      content = result.content;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      server.calls.length === 1 && controller.signal.aborted,
+      "precondition: the answer did not arrive before the signal fired",
+    );
+    assert(
+      thrown === undefined,
+      "a turn that had already finished was thrown away as cancelled",
+    );
+    assert(
+      content === "answer already here",
+      "the finished turn's answer was lost",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a cancel that interrupts the last allowed step's tool throws, it does not return the pre-tool text", async () => {
+  const server = await startJsonStandIn(() =>
+    jsonTurn(
+      [textBlock("Let me look that up."), toolUse("slow", {})],
+      "tool_use",
+    ),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const controller = new AbortController();
+  let toolStarted = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const startedAt = Date.now();
+    let thrown: unknown;
+    let returned = false;
+    try {
+      await new NeuroLink().generate({
+        input: { text: "run the slow tool" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 1,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        tools: {
+          slow: {
+            description: "takes too long",
+            inputSchema: jsonSchema({ type: "object", properties: {} }),
+            execute: () =>
+              new Promise((resolve) => {
+                toolStarted = true;
+                setTimeout(() => controller.abort(), 150);
+                timer = setTimeout(() => resolve({ done: true }), 5_000);
+              }),
+          },
+        },
+      } as unknown as GenerateOptions);
+      returned = true;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      toolStarted && controller.signal.aborted && server.calls.length === 1,
+      "precondition: the cancel did not arrive while the only step's tool was running",
+    );
+    assert(
+      !returned && thrown !== undefined,
+      "a turn cancelled during its last tool returned a result",
+    );
+    assert(
+      Date.now() - startedAt < 4_000,
+      "the cancelled turn waited for the tool instead of ending",
+    );
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a cancel that arrives during the re-ask throws, it does not return the earlier empty result", async () => {
+  const controller = new AbortController();
+  const server = await startJsonStandIn((i) => {
+    if (i === 0) {
+      return jsonTurn([], "tool_use");
+    }
+    // The re-ask is in flight: cancel, and answer long after.
+    setTimeout(() => controller.abort(), 150);
+    return {
+      ...jsonTurn([textBlock("too late")], "end_turn"),
+      delayMs: 3_000,
+    };
+  });
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  try {
+    const startedAt = Date.now();
+    let thrown: unknown;
+    let returned = false;
+    try {
+      await new NeuroLink().generate({
+        input: { text: "look it up" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 5,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        tools: customTool(counter),
+      } as unknown as GenerateOptions);
+      returned = true;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      server.calls.length === 2 && controller.signal.aborted,
+      "precondition: the cancel did not arrive while the re-ask was in flight",
+    );
+    assert(
+      !returned && thrown !== undefined,
+      "a turn cancelled during its re-ask returned a result",
+    );
+    assert(
+      Date.now() - startedAt < 2_500,
+      "the cancelled turn waited for the re-ask's answer",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
 await runSuite();

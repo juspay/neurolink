@@ -87,6 +87,15 @@ Opt-in tool-dispatch behaviours; see `AgenticLoopToolDispatchHooks`.
 
 ---
 
+### ownsStepRetry?
+
+> `readonly` `optional` **ownsStepRetry?**: `boolean`
+
+The adapter's `executeStep` retries its own request, so the engine does
+not wrap it in a second retry. Off by default: the engine retries.
+
+---
+
 ### appendPlanningNudge?
 
 > `readonly` `optional` **appendPlanningNudge?**: (`conversation`, `text`) => `TConversation`

@@ -1772,4 +1772,199 @@ await test("toolDispatch.recordToolTiming: each call carries its own start and e
   );
 });
 
+await test("toolDispatch.validateInput: the validated input is what the call's record and tool result carry", async () => {
+  const seenByAdapter: unknown[] = [];
+  const base = dispatchAdapter(
+    [{ id: "call_ok", name: "book", args: { seats: "2" } }],
+    {
+      validateInput: async (_tool, args) => ({
+        input: { seats: Number(args.seats) },
+      }),
+    },
+  );
+  const { resultPromise } = runAgenticLoop(
+    {
+      ...base,
+      buildToolResultMessages: (conversation, _step, toolResults) => {
+        seenByAdapter.push(...toolResults.map((r) => r.args));
+        return conversation;
+      },
+    },
+    [],
+    { tools: { book: { execute: async () => ({ booked: true }) } } },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    JSON.stringify(result.toolExecutions[0]?.input),
+    JSON.stringify({ seats: 2 }),
+    "the execution record carries the raw input, not the validated one",
+  );
+  assertEqual(
+    JSON.stringify(seenByAdapter),
+    JSON.stringify([{ seats: 2 }]),
+    "the tool result handed to the adapter carries the raw input",
+  );
+});
+
+await test("toolDispatch.validateInput: a hook that throws refuses that call and the turn goes on", async () => {
+  let ran = 0;
+  const rejected: string[] = [];
+  const { resultPromise } = runAgenticLoop(
+    dispatchAdapter(
+      [
+        { id: "call_bad", name: "book", args: { seats: "boom" } },
+        { id: "call_ok", name: "book", args: { seats: "2" } },
+      ],
+      {
+        validateInput: async (_tool, args) => {
+          if (args.seats === "boom") {
+            throw new Error("validator fixture failure");
+          }
+          return { input: args };
+        },
+        onRejectedCall: (_name, error) => rejected.push(error),
+        bareFailurePayload: true,
+      },
+    ),
+    [],
+    {
+      tools: {
+        book: {
+          execute: async () => {
+            ran++;
+            return { booked: true };
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    result.finishReason,
+    "stop",
+    "a throwing validator ended the turn instead of refusing one call",
+  );
+  assertEqual(ran, 1, "the call after the refused one did not run");
+  const refused = result.toolExecutions.find((e) => e.id === "call_bad");
+  assertEqual(
+    JSON.stringify(refused?.output),
+    JSON.stringify({ error: "Tool book: input validation threw" }),
+    "the refused call's payload is not a bare { error } with the refusal",
+  );
+  assertEqual(
+    JSON.stringify(rejected),
+    JSON.stringify(["Tool book: input validation threw"]),
+    "onRejectedCall was not told about the call the throwing validator refused",
+  );
+});
+
+await test("toolDispatch.recordToolTiming: tool results and the breaker's refusal carry times too", async () => {
+  const seenByAdapter: Array<{ id: string; timed: boolean }> = [];
+  const base = makeHydrationAdapter({
+    toolCallsByStep: [
+      [{ id: "call_1", name: "bad_tool", args: {} }],
+      [{ id: "call_2", name: "bad_tool", args: {} }],
+      [],
+    ],
+  });
+  const { resultPromise } = runAgenticLoop(
+    {
+      ...base,
+      toolFailureBreaker: { maxRetries: 1 },
+      toolDispatch: { recordToolTiming: true },
+      buildToolResultMessages: (conversation, _step, toolResults) => {
+        seenByAdapter.push(
+          ...toolResults.map((r) => ({
+            id: r.id,
+            timed: r.startTime instanceof Date && r.endTime instanceof Date,
+          })),
+        );
+        return conversation;
+      },
+    },
+    [],
+    {
+      tools: {
+        bad_tool: {
+          execute: async () => {
+            throw new Error("fixture failure");
+          },
+        },
+      },
+    },
+  );
+  const result = await resultPromise;
+  const refusedByBreaker = result.toolExecutions.find((e) => e.id === "call_2");
+  assert(
+    typeof refusedByBreaker?.error === "string" &&
+      refusedByBreaker.error.includes("TOOL_PERMANENTLY_FAILED"),
+    "precondition: the second call was not refused by the breaker",
+  );
+  assert(
+    refusedByBreaker?.startTime instanceof Date &&
+      refusedByBreaker.endTime instanceof Date,
+    "the breaker's refusal was recorded without its times",
+  );
+  assertEqual(
+    JSON.stringify(seenByAdapter),
+    JSON.stringify([
+      { id: "call_1", timed: true },
+      { id: "call_2", timed: true },
+    ]),
+    "a tool result reached the adapter without its times",
+  );
+});
+
+await test("ownsStepRetry: the engine does not retry a step whose adapter retries its own request", async () => {
+  const run = async (ownsStepRetry: boolean) => {
+    let calls = 0;
+    const adapter: AgenticLoopAdapter<FakeConversation> = {
+      ...fakeAdapter([
+        {
+          text: "recovered",
+          toolCalls: [],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          rawStopReason: "end_turn",
+          raw: undefined,
+        },
+      ]),
+      ...(ownsStepRetry ? { ownsStepRetry: true } : {}),
+      executeStep: async () => {
+        calls++;
+        if (calls === 1) {
+          throw Object.assign(new Error("rate limited"), {
+            statusCode: 429,
+            retryAfterMs: 0,
+          });
+        }
+        return {
+          text: "recovered",
+          toolCalls: [],
+          usage: { inputTokens: 1, outputTokens: 1 },
+          rawStopReason: "end_turn",
+          raw: undefined,
+        };
+      },
+    };
+    const { resultPromise } = runAgenticLoop(adapter, { turns: [] }, {});
+    const failed = await resultPromise.then(
+      () => false,
+      () => true,
+    );
+    return { calls, failed };
+  };
+  const engineRetries = await run(false);
+  assertEqual(
+    JSON.stringify(engineRetries),
+    JSON.stringify({ calls: 2, failed: false }),
+    "precondition: without the flag the engine no longer retries a 429",
+  );
+  const adapterRetries = await run(true);
+  assertEqual(
+    JSON.stringify(adapterRetries),
+    JSON.stringify({ calls: 1, failed: true }),
+    "the engine retried a step whose adapter owns the retry",
+  );
+});
+
 await runSuite();
