@@ -22,9 +22,11 @@ credential keys, or provider choices. Native providers remain registered using
 
 For the OpenAI-compatible family:
 
-- `generate()` runs `runNativeGenerateLoop` over the provider's `doGenerate`.
-  The ordinary wire request is JSON, not SSE; provider-specific streaming-wire
-  exceptions stay inside the delegating model.
+- `generate()` runs the stream engine's step loop on its own wire
+  (`stepWire: "generate"`). The engine sends each step itself, not through
+  the delegating model's `doGenerate`. A step's ordinary wire request is JSON,
+  not SSE; a provider opts into the streaming wire for generate with
+  `useStreamingWireForGenerate()`.
 - `stream()` drives the native HTTP/SSE loop in `executeStream`. It emits
   incremental content and reasoning, executes tool calls, and exposes usage.
 - Both modes must preserve credentials, abort signals, timeouts, tool-name

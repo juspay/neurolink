@@ -437,7 +437,7 @@ function declaredInputSchema(name: string, tool: Tool): object {
     return convertZodToJsonSchema(resolveToolInputSchema(schema));
   } catch (error) {
     logger.warn(
-      `[nativeGenerateLoop] input schema of tool "${name}" could not be resolved; declaring it with an empty object schema`,
+      `[generateStepHelpers] input schema of tool "${name}" could not be resolved; declaring it with an empty object schema`,
       { error: error instanceof Error ? error.message : String(error) },
     );
     return empty;
