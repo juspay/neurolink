@@ -4,13 +4,12 @@ import "./helpers/emptyWorkingDirectory.js";
 import "dotenv/config";
 
 /**
- * Continuous Test Suite — Amazon SageMaker generate(), pinned before it leaves
- * the native generate loop.
+ * Continuous Test Suite — Amazon SageMaker generate().
  *
- * SageMaker's generate() runs on `runNativeGenerateLoop`. That loop is being
- * retired, and SageMaker has no live endpoint in CI to check a move against.
- * Each case below pins one thing a caller of `new NeuroLink().generate()` can
- * see today, so the move has to keep it or change it on purpose.
+ * SageMaker has no live endpoint in CI. These cases were written while its
+ * generate() ran on the native generate loop, to pin what a caller could see
+ * before it moved onto the shared loop engine. It runs on the engine now, and
+ * each case still holds: a change to any of them is a change callers notice.
  *
  * Pinned elsewhere, not repeated here
  * (continuous-test-suite-sagemaker-streaming.ts): tool-result replay, usage
@@ -35,6 +34,11 @@ import "dotenv/config";
  */
 
 import { createServer, type Server } from "node:http";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import type { Socket } from "node:net";
 import { z } from "zod";
 import { assert, defineSuite } from "./helpers/harness.js";
@@ -52,6 +56,13 @@ const { test, runSuite } = defineSuite("SageMaker generate", {
 // public file from GitHub.
 const modelRegistry = await serveEmptyModelRegistry();
 process.env.MODEL_CONFIG_URL = modelRegistry.url;
+
+// Registered BEFORE NeuroLink is imported, so its tracers bind to this
+// provider. Only the trace case below reads the exporter.
+const spanExporter = new InMemorySpanExporter();
+new NodeTracerProvider({
+  spanProcessors: [new SimpleSpanProcessor(spanExporter)],
+}).register();
 
 const { NeuroLink, tool } = await import("../dist/index.js");
 
@@ -673,6 +684,82 @@ await test("generate(): a request that outlives its timeout is thrown as an erro
         `the turn ended after ${elapsed} ms, not at its 500 ms timeout`,
       );
     },
+  );
+});
+
+await test("generate(): tool arguments that are not valid JSON stay in the trace in their raw form", async () => {
+  const counter = { calls: 0 };
+  const MALFORMED = '{"key":"RAW_ARGS_MARKER"';
+  spanExporter.reset();
+  // A shell that turned input recording off would have telemetry strip tool
+  // arguments from spans, correctly, and this case would fail for that
+  // reason alone. Pin it on for the case and put the old value back.
+  const priorRecordInputs = process.env.NEUROLINK_RECORD_INPUTS;
+  process.env.NEUROLINK_RECORD_INPUTS = "true";
+  try {
+    await withEndpoint(
+      (i) =>
+        i === 0
+          ? {
+              body: {
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: "call_bad_json",
+                          type: "function",
+                          function: { name: "lookup", arguments: MALFORMED },
+                        },
+                      ],
+                    },
+                    finish_reason: "tool_calls",
+                  },
+                ],
+              },
+            }
+          : textReply("could not look it up"),
+      async ({ server, generate }) => {
+        await generate({
+          input: { text: "look it up" },
+          tools: { lookup: lookup(counter) },
+        });
+        assert(
+          server.bodies.length === 2 && counter.calls === 0,
+          "precondition: the malformed call was not refused as one error step",
+        );
+        assert(
+          (server.bodies[1] ?? "").includes("arguments were not valid JSON"),
+          "precondition: the model was not told its arguments were not valid JSON",
+        );
+      },
+    );
+  } finally {
+    if (priorRecordInputs === undefined) {
+      delete process.env.NEUROLINK_RECORD_INPUTS;
+    } else {
+      process.env.NEUROLINK_RECORD_INPUTS = priorRecordInputs;
+    }
+  }
+  // The raw text also reaches a later step's INPUT, as part of the replayed
+  // conversation. What matters here is the OUTPUT of the step that got it.
+  const holders = spanExporter.getFinishedSpans().flatMap((span) =>
+    Object.entries(span.attributes)
+      .filter(
+        ([, value]) =>
+          typeof value === "string" && value.includes("RAW_ARGS_MARKER"),
+      )
+      .map(([key]) => key),
+  );
+  console.log(
+    `    [diagnostic] attributes holding the raw arguments: ${[...new Set(holders)].join(", ")}`,
+  );
+  const recorded = holders.some((key) => /output|completion/i.test(key));
+  assert(
+    recorded,
+    "no span output kept the raw tool arguments the endpoint sent",
   );
 });
 

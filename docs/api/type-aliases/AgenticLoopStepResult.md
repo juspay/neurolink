@@ -56,6 +56,17 @@ Model the response says served it, when the API reports one.
 
 ---
 
+### observedToolCalls?
+
+> `optional` **observedToolCalls?**: [`AssistantToolCall`](AssistantToolCall.md)[]
+
+The step's tool calls as the provider sent them, for the generation span
+only. Set by an adapter whose `toolCalls` differ from the wire: parsed
+arguments in place of a raw string that was not valid JSON, or calls it
+chose not to run. Left out, the span records `toolCalls`.
+
+---
+
 ### raw
 
 > **raw**: `TRaw`
