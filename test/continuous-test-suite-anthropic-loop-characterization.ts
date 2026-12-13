@@ -2085,4 +2085,64 @@ await test("generate(): a cancel that arrives during the re-ask throws, it does 
   }
 });
 
+await test("generate(): a tool that throws with no message still goes back to the model as a failure, and a tool is handed a messages list", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn(
+          [
+            toolUse("silent", {}, "toolu_silent"),
+            toolUse("probe", {}, "toolu_probe"),
+          ],
+          "tool_use",
+        )
+      : jsonTurn([textBlock("done")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  let seenMessages: unknown = "not-called";
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "run both" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      tools: {
+        silent: {
+          description: "fails without saying why",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: async () => {
+            throw new Error();
+          },
+        },
+        probe: {
+          description: "reports what it was handed",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: async (_input: unknown, options: unknown) => {
+            seenMessages = (options as { messages?: unknown })?.messages;
+            return { ok: true };
+          },
+        },
+      },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2 && (result.content ?? "") === "done",
+      "precondition: the turn was not one tool step and one answer step",
+    );
+    const sent = toolResultTexts(server.calls[1]);
+    assert(
+      sent.length === 2 &&
+        sent[0] === JSON.stringify({ error: "Tool 'silent' failed." }),
+      "a tool that threw with no message did not go back to the model as a named failure",
+    );
+    assert(
+      Array.isArray(seenMessages),
+      "the tool was not handed a messages list in its options",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
 await runSuite();

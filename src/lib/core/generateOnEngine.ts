@@ -1,15 +1,16 @@
 /**
  * generate() on the shared loop engine.
  *
- * Takes the same arguments and returns the same result as
- * `runNativeGenerateLoop`, so a provider moves by changing which function it
- * calls. The engine owns the step loop and the tool dispatch; this file is
- * the adapter that tells it what a step is.
+ * The engine owns the step loop and the tool dispatch; this file is the
+ * adapter that tells it what a step is. It keeps the arguments and the result
+ * of the native generate loop it replaced, so a provider's call site did not
+ * change shape.
  *
  * A step is still one call to the provider's own `doGenerate`, never the
  * streaming path: `doGenerate` is where the JSON-versus-SSE wire choice, the
  * provider's retries and its structured-output handling live. That is the
- * lesson recorded at the top of `nativeGenerateLoop.ts`, and it holds here.
+ * lesson of an earlier attempt that looped around the streaming path and sent
+ * `stream: true` from generate().
  *
  * What a caller sees is kept as it was: the answer is the last step's text,
  * a failed tool goes back to the model as `{ error }`, tool input is checked

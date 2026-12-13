@@ -2,7 +2,7 @@
  * Per-step helpers shared by the native generate and stream loops: tool-choice
  * resolution, tool-input parsing and validation, tool declarations and the
  * JSON Schema instruction fallback. They were moved out of
- * `nativeGenerateLoop.ts` unchanged.
+ * the native generate loop's file unchanged, before that loop was retired.
  */
 
 import { logger } from "../utils/logger.js";

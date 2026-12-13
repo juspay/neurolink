@@ -2110,9 +2110,10 @@ export type StepToolChoiceInput = {
 };
 
 /**
- * Inputs to the shared native generate loop (`core/nativeGenerateLoop.ts`).
- * One loop serves every provider whose delegating model exposes a v3-shaped
- * `doGenerate`; the provider supplies the wire details.
+ * Inputs to a generate() turn that loops over a provider's own `doGenerate`
+ * (`core/generateOnEngine.ts`). One adapter serves every provider whose
+ * delegating model exposes a v3-shaped `doGenerate`; the provider supplies
+ * the wire details.
  */
 export type NativeGenerateLoopArgs = {
   /** Observed usage for calibrating the next step against the last request. */
