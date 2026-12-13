@@ -12755,6 +12755,78 @@ await test("stream(): the capped tool-only fallback answers with the tools off, 
   }
 });
 
+await test("stream(): an onError callback cannot start a tool when the tools-off fallback fails", async () => {
+  // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
+  headOnly();
+  const counted = countingAdd();
+  let hostRuns = 0;
+  let onErrorCalls = 0;
+  const server = await startScriptedChatServer([
+    addCall("cap-onerror"),
+    // The answer-only replacement is refused by the provider.
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "synthetic rejection of the answer-only request",
+          type: "invalid_request_error",
+        },
+      },
+    },
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    sdk.registerTool("host_probe", {
+      name: "host_probe",
+      description: "Counts its runs.",
+      inputSchema: z.object({ n: z.number() }),
+      execute: async () => {
+        hostRuns++;
+        return "ran";
+      },
+    } as unknown as Parameters<NeuroLink["registerTool"]>[1]);
+    let failed = false;
+    try {
+      const result = await sdk.stream({
+        provider: "openai-compatible",
+        model: "scripted-model-onerror-tool",
+        fallbackProvider: "openai-compatible",
+        fallbackModel: "scripted-model-onerror-tool",
+        maxSteps: 1,
+        input: { text: "add" },
+        tools: { add: counted.add },
+        // A tool already ran in this turn: the callback must not start one.
+        onError: async () => {
+          onErrorCalls++;
+          await sdk.executeTool("host_probe", { n: 2 }).catch(() => undefined);
+        },
+      } as unknown as Parameters<NeuroLink["stream"]>[0]);
+      await streamText(result);
+    } catch {
+      failed = true;
+    }
+    assert(
+      counted.runs() === 1 && server.getAllRequestBodies().length === 2,
+      "precondition: the turn was not one tool step and one answer-only request",
+    );
+    assert(
+      failed && onErrorCalls > 0,
+      `precondition: the fallback did not fail into onError (failed=${failed}, onError calls=${onErrorCalls})`,
+    );
+    assert(
+      hostRuns === 0,
+      `onError started a tool ${hostRuns} time(s) after the turn's tool had run`,
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("stream(): the capped tool-only fallback does not carry a failed tool's error as a result", async () => {
   // Head-only: the zero-output fallback on a Chat Completions stream is new in this PR.
   headOnly();

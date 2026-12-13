@@ -15,4 +15,10 @@ export type TurnAttemptScope = {
   commitFloor: number;
   /** Set when the attempt ended in an error: work still queued for it must not start a tool. */
   abandoned?: boolean;
+  /**
+   * Set on a scope made to refuse tool starts (a tools-off replacement after
+   * a tool ran). Unlike a plain ended attempt, work that asks for a fresh
+   * attempt while inside it is refused too.
+   */
+  toolsRefused?: boolean;
 };
