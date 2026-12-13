@@ -24,6 +24,7 @@ import type {
   AgenticLoopToolCall,
   NativeGenerateLoopArgs,
   NativeGenerateLoopResult,
+  SpanContent,
   StepResult,
   Tool,
   ToolExecutionSummaryInternal,
@@ -457,6 +458,14 @@ export async function runGenerateOnEngine(
         ...(typeof response?.modelId === "string"
           ? { model: response.modelId }
           : {}),
+        // The span shows what the provider sent: arguments in their raw form
+        // (a string that is not valid JSON explains the refusal that follows)
+        // and calls a re-ask returned but that were not run.
+        observedToolCalls: calls.map((call) => ({
+          id: String(call.toolCallId ?? ""),
+          name: String(call.toolName ?? ""),
+          args: call.input as SpanContent,
+        })),
         raw: parts,
       };
     },

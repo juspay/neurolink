@@ -1364,12 +1364,12 @@ await test("an abort is graded by what the stream delivered, not by what the con
 });
 
 // ---------------------------------------------------------------------------
-// generate() behaviour pinned before it leaves the native generate loop.
+// generate() behaviour, pinned when it left the native generate loop.
 //
-// Anthropic's generate() still runs on `runNativeGenerateLoop`; stream() runs
-// on the shared loop engine. The two differ in ways a caller can see, and each
-// case below pins one of them through `new NeuroLink().generate()`, so the
-// move onto the engine has to keep it or change it on purpose.
+// Anthropic's generate() and stream() both run on the shared loop engine now.
+// These cases were written while generate() ran on the older native loop, one
+// per behaviour in which the two differed, so the move had to keep each one.
+// They still hold: a change to any of them is a change callers notice.
 //
 // Pinned elsewhere, not repeated here: the context guard
 // (continuous-test-suite-anthropic-generate-guard.ts) and a timeout being

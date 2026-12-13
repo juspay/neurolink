@@ -1915,6 +1915,44 @@ await test("toolDispatch.recordToolTiming: tool results and the breaker's refusa
   );
 });
 
+await test("toolDispatch.validateInput: a refused call counts against the failure breaker like a failed one", async () => {
+  let validated = 0;
+  const base = makeHydrationAdapter({
+    toolCallsByStep: [
+      [{ id: "call_1", name: "book", args: { seats: "two" } }],
+      [{ id: "call_2", name: "book", args: { seats: "two" } }],
+      [],
+    ],
+  });
+  const { resultPromise } = runAgenticLoop(
+    {
+      ...base,
+      toolFailureBreaker: { maxRetries: 1 },
+      toolDispatch: {
+        validateInput: async (_tool, args) => {
+          validated++;
+          return { input: args, error: "seats must be a number" };
+        },
+      },
+    },
+    [],
+    { tools: { book: { execute: async () => ({ booked: true }) } } },
+  );
+  const result = await resultPromise;
+  assertEqual(
+    validated,
+    1,
+    "the breaker did not stop the second call before it was validated again",
+  );
+  const second = result.toolExecutions.find((e) => e.id === "call_2");
+  assert(
+    typeof second?.error === "string" &&
+      second.error.includes("TOOL_PERMANENTLY_FAILED") &&
+      second.error.includes("seats must be a number"),
+    "the refused call was not counted by the breaker with its reason",
+  );
+});
+
 await test("ownsStepRetry: the engine does not retry a step whose adapter retries its own request", async () => {
   const run = async (ownsStepRetry: boolean) => {
     let calls = 0;

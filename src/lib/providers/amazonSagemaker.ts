@@ -27,7 +27,7 @@ import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
 import { resolveToolChoice } from "../utils/toolChoice.js";
 import { DEFAULT_MAX_STEPS } from "../core/constants.js";
-import { runNativeGenerateLoop } from "../core/nativeGenerateLoop.js";
+import { runGenerateOnEngine } from "../core/generateOnEngine.js";
 import {
   hasNativeDoGenerate,
   toNativeToolDeclaration,
@@ -308,7 +308,7 @@ export class AmazonSageMakerProvider extends BaseProvider {
     )) as Array<Record<string, unknown>>;
 
     const toolExecutionSummaries: ToolExecutionSummaryInternal[] = [];
-    const loop = await runNativeGenerateLoop(
+    const loop = await runGenerateOnEngine(
       {
         doGenerate,
         provider: this.providerName,

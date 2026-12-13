@@ -4,7 +4,11 @@ import type { Tool } from "./tools.js";
 import type { GenerateStopReason } from "./generate.js";
 import type { UnknownRecord } from "./common.js";
 import type { AnthropicSamplingParams } from "./providers.js";
-import type { GenerationOperation, GenerationRecord } from "./observability.js";
+import type {
+  AssistantToolCall,
+  GenerationOperation,
+  GenerationRecord,
+} from "./observability.js";
 import type {
   CollectedChunkResult,
   NativeFunctionCall,
@@ -66,6 +70,13 @@ export type AgenticLoopStepResult<TRaw = unknown> = {
   rawStopReason: string | undefined;
   /** Model the response says served it, when the API reports one. */
   model?: string;
+  /**
+   * The step's tool calls as the provider sent them, for the generation span
+   * only. Set by an adapter whose `toolCalls` differ from the wire: parsed
+   * arguments in place of a raw string that was not valid JSON, or calls it
+   * chose not to run. Left out, the span records `toolCalls`.
+   */
+  observedToolCalls?: AssistantToolCall[];
   /** Adapter-private accumulated response data needed by buildToolResultMessages
    *  (e.g. Anthropic's ordered content blocks, Gemini's rawResponseParts). */
   raw: TRaw;

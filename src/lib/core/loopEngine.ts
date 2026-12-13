@@ -465,7 +465,9 @@ async function executeObservedStep<TConversation>(
       output: {
         text: result.text,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
-        ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}),
+        ...((result.observedToolCalls ?? result.toolCalls).length > 0
+          ? { toolCalls: result.observedToolCalls ?? result.toolCalls }
+          : {}),
       },
       usage: {
         inputTokens: observed.inputTokens,
