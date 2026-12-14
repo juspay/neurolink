@@ -138,6 +138,8 @@ jobs:
         env:
           YAMA_VERSION: "6.1.1"
           YAMA_GITHUB_TOKEN: ${{ secrets.YAMA_GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Fallback model only (.yama/config.json pair 1).
           LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
           LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
           PR_NUMBER: ${{ steps.target.outputs.pr }}

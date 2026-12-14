@@ -40,8 +40,10 @@
 # Required repository secrets:
 #   YAMA_GITHUB_TOKEN : real PAT (PRs read/write + contents read) — the hosted
 #                       GitHub MCP endpoint rejects the ephemeral Actions token.
-#   LITELLM_BASE_URL / LITELLM_API_KEY : the gateway the models in
-#                       .yama/config.json live on.
+#   ANTHROPIC_API_KEY : the primary model in .yama/config.json
+#                       (anthropic / claude-sonnet-5-5).
+#   LITELLM_BASE_URL / LITELLM_API_KEY : optional; the gateway the fallback
+#                       model in .yama/config.json lives on.
 #
 # Fork PRs (no secrets) pass cleanly so the required check never deadlocks.
 
@@ -76,16 +78,15 @@ jobs:
         id: gate
         env:
           PAT: ${{ secrets.YAMA_GITHUB_TOKEN }}
-          LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
-          LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           if [ "$IS_SAME_REPO" != "true" ]; then
             echo "::notice::Fork PR — secrets unavailable; skipping Yama review (check passes)."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ -z "$PAT" ] || [ -z "$LITELLM_BASE_URL" ] || [ -z "$LITELLM_API_KEY" ]; then
-            echo "::notice::Missing YAMA_GITHUB_TOKEN / LITELLM_* secrets; skipping Yama review (check passes)."
+          if [ -z "$PAT" ] || [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::Missing YAMA_GITHUB_TOKEN / ANTHROPIC_API_KEY secrets; skipping Yama review (check passes)."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
@@ -167,6 +168,8 @@ jobs:
         env:
           YAMA_VERSION: "6.1.1"
           YAMA_GITHUB_TOKEN: ${{ secrets.YAMA_GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Fallback model only (.yama/config.json pair 1).
           LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
           LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
           # Branch names are attacker-controllable; they go through env, never
