@@ -220,6 +220,19 @@ function sseAsChatResponse(
 }
 
 /**
+ * The messages of a request as they went on the wire, read back from the
+ * text that was sent. The body's own array is the live conversation, which
+ * may have been edited since.
+ */
+function messagesAsSent(
+  sent: string,
+  body: OpenAICompatChatRequest,
+): OpenAICompatChatRequest["messages"] {
+  const parsed: { messages?: unknown } = JSON.parse(sent);
+  return Array.isArray(parsed.messages) ? parsed.messages : body.messages;
+}
+
+/**
  * The wire sampling fields buildBody sends that StreamOptions does not
  * declare (`seed`, `presencePenalty`, `frequencyPenalty`), read from options
  * a caller passed them through, in V3 form.
@@ -2373,6 +2386,13 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         args.modelId,
       ),
     );
+    // The first request, in the text that went on the wire. The body holds
+    // the conversation array by reference, and a retry comes seconds later:
+    // by then a middleware may have rewritten that array for another request
+    // of the step. The text is made on the first attempt, where it always
+    // was, and every later attempt sends it again, so a retry is the request
+    // that was made, not whatever the conversation has become.
+    const firstRequest: { sent?: string } = {};
     // The body that actually went out (a 400 retry replaces it), kept for
     // generate() middleware that reads `request.body`.
     let sentBody: Record<string, unknown> = body;
@@ -2387,7 +2407,10 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     const retryFetch: typeof withProviderRetry = args.stepWire?.retriedOutside
       ? (operation) => operation()
       : withProviderRetry;
-    const sendWithRetry = (requestBody: OpenAICompatChatRequest) =>
+    const sendWithRetry = (
+      requestBody: OpenAICompatChatRequest,
+      wire: { sent?: string },
+    ) =>
       retryFetch(
         async (): Promise<Response> => {
           const signal = openAttemptSignal();
@@ -2397,7 +2420,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
               "Content-Type": "application/json",
               ...this.getAuthHeaders(),
             },
-            body: JSON.stringify(requestBody),
+            body: (wire.sent ??= JSON.stringify(requestBody)),
             ...(signal ? { signal } : {}),
           });
           if (!attemptRes.ok) {
@@ -2413,7 +2436,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
 
     let res: Response;
     try {
-      res = await sendWithRetry(body);
+      res = await sendWithRetry(body, firstRequest);
     } catch (err) {
       // The one-shot 400 context-overflow fallback lives outside
       // withProviderRetry (400 isn't retryable there anyway — see
@@ -2431,16 +2454,25 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // a model rejects them), so a body needing BOTH fixes gets both — a
       // plain `??` between the two would let whichever ran first silently
       // win and drop the other's fix.
+      // The corrected request carries the conversation that was rejected,
+      // not the conversation as it stands by now. Only the messages are read
+      // back from the wire text: every other field is still the body's own.
+      const rejectedBody: OpenAICompatChatRequest =
+        apiErr.statusCode === 400 && firstRequest.sent !== undefined
+          ? { ...body, messages: messagesAsSent(firstRequest.sent, body) }
+          : body;
       let retryBody =
         apiErr.statusCode === 400
           ? (() => {
               const overflowCorrected = this.correctBodyAfterContextOverflow(
-                body,
+                rejectedBody,
                 apiErr,
               );
               return (
-                this.adjustBodyAfter400(overflowCorrected ?? body, apiErr) ??
-                overflowCorrected
+                this.adjustBodyAfter400(
+                  overflowCorrected ?? rejectedBody,
+                  apiErr,
+                ) ?? overflowCorrected
               );
             })()
           : undefined;
@@ -2458,7 +2490,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           stream: _stream,
           stream_options: _streamOptions,
           ...jsonWireBody
-        } = body;
+        } = rejectedBody;
         retryBody = jsonWireBody;
         switchToJson();
       }
@@ -2466,7 +2498,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         throw apiErr;
       }
       sentBody = retryBody;
-      res = await sendWithRetry(retryBody);
+      res = await sendWithRetry(retryBody, {});
     }
     if (!isStreaming()) {
       return {

@@ -23,6 +23,7 @@ import {
   type ScriptedReply,
 } from "./helpers/mockChatServer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createServer } from "node:http";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AIProviderFactory, NeuroLink, logger, tool } from "../dist/index.js";
@@ -12039,6 +12040,298 @@ await test("generate() middleware: a comparison request's usage is billed when t
     result.usage?.input === 5,
     `the first request's five prompt tokens were not billed: ${String(result.usage?.input)}`,
   );
+});
+
+/**
+ * Wait until a scripted server has received `n` requests. The server hands out
+ * its replies in arrival order, so a test that needs one request to arrive
+ * before another is made waits here. It fails by name when the request never
+ * comes: going on would let the replies be handed out in the wrong order.
+ */
+async function untilServerSaw(
+  requestCount: () => number,
+  n: number,
+  timeoutMs = 5000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (requestCount() < n) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `untilServerSaw: the scripted server saw ${requestCount()} request(s), not ${n}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+await test("stream(): a request that is retried sends what it sent the first time, not a prompt edited since for another request", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  let wraps = 0;
+  const editsDuringBackoff = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "edits-in-backoff", name: "Edits during a retry backoff" },
+    wrapStream: async ({
+      doStream,
+      params,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+      params: {
+        prompt: Array<{
+          role: string;
+          content: string | Array<{ type: string; text?: string }>;
+        }>;
+      };
+    }) => {
+      wraps++;
+      if (wraps !== 1) {
+        return doStream();
+      }
+      // The first request is left to run: it is throttled and will retry.
+      await doStream();
+      await untilServerSaw(() => server.requestCount(), 1);
+      // Meanwhile the prompt is edited in place for a second request: the
+      // text of the message already sent is rewritten, and a message is added.
+      for (const message of params.prompt) {
+        if (message.role !== "user") {
+          continue;
+        }
+        if (typeof message.content === "string") {
+          message.content = `${message.content} REWRITTEN-FOR-SECOND`;
+          continue;
+        }
+        for (const part of message.content) {
+          if (typeof part.text === "string") {
+            part.text = `${part.text} REWRITTEN-FOR-SECOND`;
+          }
+        }
+      }
+      params.prompt.push({
+        role: "user",
+        content: [{ type: "text", text: "EDIT-FOR-SECOND" }],
+      });
+      const second = await doStream();
+      // Hold the step until the first request's retry has gone out.
+      await untilServerSaw(() => server.requestCount(), 3, 20000);
+      return second;
+    },
+  };
+  const server = await startScriptedChatServer([
+    // The first request: throttled.
+    {
+      status: 429,
+      body: { error: { message: "synthetic throttle fixture" } },
+    },
+    // The second request.
+    chatCompletion({ content: "second answer" }),
+    // The first request's retry.
+    chatCompletion({ content: "first answer, after its retry" }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-retry-snapshot",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ORIGINAL-QUESTION" },
+      middleware: {
+        middleware: [editsDuringBackoff],
+        enabledMiddleware: ["edits-in-backoff"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    const bodies = server.getAllRequestBodies();
+    const edited = (index: number): boolean =>
+      (bodies[index] ?? "").includes("EDIT-FOR-SECOND");
+    const rewritten = (index: number): boolean =>
+      (bodies[index] ?? "").includes("REWRITTEN-FOR-SECOND");
+    assert(
+      bodies.length === 3 &&
+        (bodies[0] ?? "").includes("ORIGINAL-QUESTION") &&
+        !edited(0) &&
+        !rewritten(0) &&
+        edited(1) &&
+        rewritten(1),
+      `precondition: the first request did not go out unedited and the second edited (${bodies.length} requests)`,
+    );
+    assert(
+      (bodies[2] ?? "").includes("ORIGINAL-QUESTION"),
+      "precondition: the third request is not the first request's retry",
+    );
+    assert(
+      !edited(2),
+      "the retry of the first request carried the edit made for the second",
+    );
+    assert(
+      !rewritten(2),
+      "the retry of the first request carried a message rewritten for the second",
+    );
+    assert(
+      bodies[2] === bodies[0],
+      "the retry is not the same request that was sent the first time",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+/**
+ * A chat server whose first reply is a context-overflow 400, held until the
+ * test releases it. Every later request is answered at once with a plain
+ * completion. Loopback only.
+ */
+async function startHeldRejectionServer(): Promise<{
+  baseURL: string;
+  bodies: string[];
+  release: () => void;
+  close: () => Promise<void>;
+}> {
+  const bodies: string[] = [];
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const http = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      const index = bodies.push(text);
+      if (index === 1) {
+        void released.then(() => {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: {
+                message:
+                  "This model's maximum context length is 8192 tokens. However, your messages resulted in 1100 tokens. Please reduce the length of the messages.",
+                code: "context_length_exceeded",
+              },
+            }),
+          );
+        });
+        return;
+      }
+      if (text.includes('"stream":true')) {
+        const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+          `data: ${JSON.stringify({
+            id: "held-fixture",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "scripted-model",
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(
+          `${chunk({ role: "assistant", content: "answered" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`,
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(chatCompletion({ content: "answered" })));
+    });
+  });
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    bodies,
+    release,
+    close: () =>
+      new Promise<void>((resolve) => {
+        release();
+        http.closeAllConnections();
+        http.close(() => resolve());
+      }),
+  };
+}
+
+await test("stream(): a request corrected after a 400 carries the conversation that was rejected, not a prompt edited since", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  let wraps = 0;
+  const editsBeforeRejection = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "edits-before-400", name: "Edits before a 400 arrives" },
+    wrapStream: async ({
+      doStream,
+      params,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+      params: { prompt: unknown[] };
+    }) => {
+      wraps++;
+      if (wraps !== 1) {
+        return doStream();
+      }
+      // The first request goes out and its reply is held.
+      await doStream();
+      await untilServerSaw(() => server.bodies.length, 1);
+      // Meanwhile the prompt is edited in place for a second request.
+      params.prompt.push({
+        role: "user",
+        content: [{ type: "text", text: "EDIT-FOR-SECOND" }],
+      });
+      const second = await doStream();
+      await untilServerSaw(() => server.bodies.length, 2);
+      // Now the first request is rejected, and is corrected and sent again.
+      server.release();
+      await untilServerSaw(() => server.bodies.length, 3);
+      return second;
+    },
+  };
+  const server = await startHeldRejectionServer();
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-rejected-snapshot",
+      disableInternalFallback: true,
+      disableTools: true,
+      maxTokens: 7000,
+      input: { text: "ORIGINAL-QUESTION" },
+      middleware: {
+        middleware: [editsBeforeRejection],
+        enabledMiddleware: ["edits-before-400"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    const requests = server.bodies.map(
+      (body) =>
+        JSON.parse(body) as { max_tokens?: unknown; messages?: unknown },
+    );
+    const messages = (index: number): string =>
+      JSON.stringify(requests[index]?.messages);
+    assert(
+      requests.length === 3 &&
+        requests[0]?.max_tokens === 7000 &&
+        messages(0).includes("ORIGINAL-QUESTION") &&
+        !messages(0).includes("EDIT-FOR-SECOND") &&
+        messages(1).includes("EDIT-FOR-SECOND"),
+      `precondition: the first request did not go out unedited and the second edited (${requests.length} requests)`,
+    );
+    assert(
+      typeof requests[2]?.max_tokens === "number" &&
+        requests[2].max_tokens < 7000,
+      "precondition: the third request is not the corrected first request",
+    );
+    assert(
+      messages(2) === messages(0),
+      "the corrected request did not carry the conversation that was rejected",
+    );
+  } finally {
+    await server.close();
+  }
 });
 
 await test("stream(): a wrapStream that calls doGenerate to inspect a reply runs none of that reply's tool calls", async () => {
