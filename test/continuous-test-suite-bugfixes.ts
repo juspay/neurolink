@@ -7003,9 +7003,23 @@ exit 127
         ),
         { formatStyle: "raw" },
       );
+      if (
+        typeof strayRows.content !== "string" ||
+        !strayRows.content.startsWith("id,description;notes,qty")
+      ) {
+        return false;
+      }
+      // Free text with commas under a valid semicolon header is data, not
+      // proof that the header is a title.
+      const wideData = await CSVProcessor.process(
+        Buffer.from("name;note\nalice;hi, there, friend\nbob;yo, a, b"),
+        { formatStyle: "raw" },
+      );
       return (
-        typeof strayRows.content === "string" &&
-        strayRows.content.startsWith("id,description;notes,qty")
+        typeof wideData.content === "string" &&
+        wideData.content.startsWith("name;note") &&
+        wideData.metadata.columnCount === 2 &&
+        wideData.metadata.rowCount === 2
       );
     },
   },

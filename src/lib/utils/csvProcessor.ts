@@ -876,6 +876,12 @@ function isMetadataLine(lines: string[]): boolean {
       ? n
       : 0;
   };
+  const isNumeric = (field: string): boolean => /^\s*[-+]?\d/.test(field);
+  const line2IsHeader = (delimiter: string): boolean =>
+    !splitCSVFields(tableRows[0], delimiter).some(isNumeric) &&
+    tableRows
+      .slice(1)
+      .some((r) => splitCSVFields(r, delimiter).some(isNumeric));
   for (const delimiter of CANDIDATE_DELIMITERS) {
     const fields = splitCSVFields(lines[0], delimiter);
     const firstFields = fields.length;
@@ -884,8 +890,11 @@ function isMetadataLine(lines: string[]): boolean {
       fields.filter((field) => field.trim() !== "").length > 1 &&
       rowFields(delimiter) === firstFields &&
       // A stray `;` in the title, header and rows each can match; if another
-      // delimiter splits the rows below into more columns, line 1 is a title.
-      !CANDIDATE_DELIMITERS.some((d) => rowFields(d) > firstFields)
+      // delimiter splits a header and its rows below into more columns, line 1
+      // is a title.
+      !CANDIDATE_DELIMITERS.some(
+        (d) => rowFields(d) > firstFields && line2IsHeader(d),
+      )
     ) {
       return false;
     }
