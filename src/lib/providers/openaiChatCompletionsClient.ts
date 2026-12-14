@@ -225,21 +225,70 @@ export const stringifyToolOutput = (output: unknown): string => {
   }
 };
 
+const BASE64_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * The image type that untyped base64 text names by how it starts. Only JPEG,
+ * GIF and WebP are recognised; anything else is labelled PNG, as all untyped
+ * image data was before. The text is compared as it is, never decoded: text
+ * that does not start with the image (leading white space, say) is PNG too.
+ */
+const untypedBase64MediaType = (base64: string): string => {
+  // FF D8 FF
+  if (base64.startsWith("/9j/")) {
+    return "image/jpeg";
+  }
+  // "GIF8"
+  if (base64.startsWith("R0lGOD")) {
+    return "image/gif";
+  }
+  // "RIFF", four size bytes, "WEBP". Characters 5 to 10 carry the size, but
+  // the fifth also holds the end of the last "F" and the tenth the start of
+  // the "W", so each is held to the values those bits allow.
+  if (
+    base64.startsWith("UklGR") &&
+    /^[g-v]$/.test(base64.charAt(5)) &&
+    BASE64_ALPHABET.indexOf(base64.charAt(10)) % 4 === 1 &&
+    base64.slice(11, 16) === "XRUJQ"
+  ) {
+    return "image/webp";
+  }
+  return "image/png";
+};
+
+/** The same, for untyped image bytes. */
+const untypedBytesMediaType = (bytes: Uint8Array): string => {
+  const at = (offset: number, ...expected: number[]): boolean =>
+    expected.every((byte, index) => bytes[offset + index] === byte);
+  if (at(0, 0xff, 0xd8, 0xff)) {
+    return "image/jpeg";
+  }
+  if (at(0, 0x47, 0x49, 0x46, 0x38)) {
+    return "image/gif";
+  }
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) {
+    return "image/webp";
+  }
+  return "image/png";
+};
+
 export const imageDataToURL = (
   data: unknown,
   mediaType?: string,
 ): string | undefined => {
-  const mime = mediaType && mediaType.includes("/") ? mediaType : "image/png";
+  const given = mediaType && mediaType.includes("/") ? mediaType : undefined;
   if (typeof data === "string") {
     if (data.startsWith("data:") || /^https?:\/\//i.test(data)) {
       return data;
     }
-    return `data:${mime};base64,${data}`;
+    return `data:${given ?? untypedBase64MediaType(data)};base64,${data}`;
   }
   if (data instanceof URL) {
     return data.toString();
   }
   if (data instanceof Uint8Array) {
+    const mime = given ?? untypedBytesMediaType(data);
     return `data:${mime};base64,${Buffer.from(data).toString("base64")}`;
   }
   return undefined;
@@ -343,6 +392,23 @@ export const openAIToMessageBuilder = (
           // pre-wire prompt. A remote URL carries none on the wire.
           const url = part.image_url.url;
           const mediaType = /^data:([^;,]+)[;,]/i.exec(url)?.[1];
+          // A base64 image is shown as its payload, as the pre-wire prompt
+          // showed it, so a middleware can decode `image` directly. Only when
+          // putting the prefix back gives this exact URL again: anything
+          // else (parameters, another encoding) stays as it is on the wire.
+          // So does a payload with white space where its type is read from
+          // (the first sixteen characters): the type could not be read back
+          // from how it starts if the part lost its label.
+          const prefix = `data:${mediaType};base64,`;
+          if (mediaType && url.startsWith(prefix)) {
+            const image = url.slice(prefix.length);
+            if (
+              !/\s/.test(image.slice(0, 16)) &&
+              imageDataToURL(image, mediaType) === url
+            ) {
+              return { type: "image", image, mediaType };
+            }
+          }
           return {
             type: "image",
             image: url,
