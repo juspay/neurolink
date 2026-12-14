@@ -484,6 +484,14 @@ export function startScriptedStreamingChatServer(
   const bodies: string[] = [];
 
   const server: Server = createServer((req, res) => {
+    // LiteLLM asks for model limits before its first completion: answered
+    // here, and not counted as a scripted request.
+    if (req.method === "GET" && req.url?.endsWith("/model/info")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+
     readBody(req)
       .then((bodyStr) => {
         bodies.push(bodyStr);
@@ -549,6 +557,15 @@ export function startScriptedStreamingChatServer(
           frame({ reasoning_content: points.slice(0, cut).join("") }, null);
           frame({ reasoning_content: points.slice(cut).join("") }, null);
         }
+        // A reasoning value that is not text goes out as it is, in one
+        // delta: a consumer has to ignore it, not turn it into text.
+        if (
+          message?.reasoning_content !== undefined &&
+          message.reasoning_content !== null &&
+          typeof message.reasoning_content !== "string"
+        ) {
+          frame({ reasoning_content: message.reasoning_content }, null);
+        }
         if (content) {
           frame({ content }, null);
         }
@@ -572,6 +589,12 @@ export function startScriptedStreamingChatServer(
               null,
             );
           });
+        }
+        // A reply with `streamError` fails after its deltas: an error frame
+        // instead of the finish frame, as a backend that rejects late sends.
+        if (body.streamError !== undefined) {
+          res.end(sseChunk({ error: body.streamError }));
+          return;
         }
         res.write(
           sseChunk({

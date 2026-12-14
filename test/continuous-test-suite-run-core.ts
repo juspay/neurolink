@@ -26,7 +26,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { AIProviderFactory, NeuroLink, logger, tool } from "../dist/index.js";
+import {
+  AIProviderFactory,
+  NeuroLink,
+  ProviderFactory,
+  logger,
+  tool,
+} from "../dist/index.js";
 import type {
   GenerateResult,
   NeuroLinkMiddleware,
@@ -2053,6 +2059,135 @@ await test("stream(): an empty tool_calls finish a wrapStream turned into a cont
     (await requestsWith(false)) === 2,
     "the control: a pass-through wrapStream no longer re-asks the empty reply",
   );
+});
+
+for (const [name, reasoningSent, reasoningExpected] of [
+  ["keeps its reasoning and text whole", "six times seven", "six times seven"],
+  [
+    "ignores a reasoning value that is not text",
+    { text: "six times seven" },
+    undefined,
+  ],
+] as const) {
+  await test(`generate(): LiteLLM's collected stream reply ${name}`, async () => {
+    if (process.env.NEUROLINK_LITELLM_SSE_GENERATE === "false") {
+      throw new Skip("LiteLLM SSE generate is disabled");
+    }
+    // The streaming server sends text reasoning in two deltas, a reasoning
+    // value that is not text in one, then the answer.
+    const server = await startScriptedStreamingChatServer([
+      {
+        id: "scripted-completion",
+        object: "chat.completion",
+        created: 1,
+        model: "scripted-model",
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: "forty-two",
+              reasoning_content: reasoningSent,
+            },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      },
+    ]);
+    try {
+      const result = await new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          litellm: { apiKey: "mock", baseURL: server.baseURL },
+        },
+      }).generate({
+        provider: "litellm",
+        model: `scripted-litellm-held-reply-${typeof reasoningSent}`,
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "6 x 7" },
+      });
+      const bodies = server
+        .getAllRequestBodies()
+        .map((body) => JSON.parse(body) as { stream?: boolean });
+      assert(
+        bodies.length === 1 && bodies[0]?.stream === true,
+        "precondition: the request did not go out once over the streaming wire",
+      );
+      assert(result.content === "forty-two", "the collected text is not whole");
+      assert(
+        (result.reasoning || undefined) === reasoningExpected,
+        "the collected reasoning is not what the text deltas carried",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+await test("generate({ schema }): LiteLLM discards a partial SSE reply before the schema resend", async () => {
+  if (process.env.NEUROLINK_LITELLM_SSE_GENERATE === "false") {
+    throw new Skip("LiteLLM SSE generate is disabled");
+  }
+  const server = await startScriptedStreamingChatServer([
+    {
+      ...chatCompletion({ content: "discarded prefix" }),
+      streamError: {
+        message: "This model does not support the response_format parameter",
+      },
+    },
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        litellm: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).generate({
+      provider: "litellm",
+      model: "scripted-litellm-partial-format-7ctenm",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "capital of France" },
+      schema: z.object({ city: z.string() }),
+    });
+    const bodies = server.getAllRequestBodies().map(
+      (body) =>
+        JSON.parse(body) as {
+          stream?: boolean;
+          response_format?: unknown;
+          messages?: Array<{ role?: string; content?: unknown }>;
+        },
+    );
+    assert(bodies.length === 2, "expected exactly one schema resend");
+    assert(
+      bodies.every((body) => body.stream === true) &&
+        bodies[0].response_format !== undefined &&
+        bodies[1].response_format === undefined &&
+        bodies[1].messages?.some(
+          (m) =>
+            m.role === "system" && JSON.stringify(m.content).includes("city"),
+        ) === true,
+      "the requests did not exercise SSE schema recovery",
+    );
+    assert(
+      result.content === '{"city":"Paris"}',
+      "partial text leaked into the answer",
+    );
+    assert(
+      (result.structuredData as { city?: string } | undefined)?.city ===
+        "Paris",
+      "the recovered object was missing",
+    );
+    assert(
+      result.usage?.input === 1,
+      "completion usage was counted incorrectly",
+    );
+  } finally {
+    await server.close();
+  }
 });
 
 await test("stream(): a rejected response_format falls back to the schema in the system prompt, as on generate()", async () => {
@@ -12380,6 +12515,66 @@ await test("generate() middleware: a Buffer tool output reaches the middleware a
   );
 });
 
+await test("stream(), modelChain: a replacement rejected during construction advances to the next model", async () => {
+  headOnly();
+  const provider = "run-core-chain-setup-7boz1g";
+  const first = "scripted-chain-read-7boz1g";
+  const missing = "scripted-chain-setup-7boz1g";
+  const working = "scripted-chain-working-7boz1g";
+  const server = await startScriptedStreamingChatServer([
+    modelNotFound(first),
+    chatCompletion({ content: "pong" }),
+  ]);
+  try {
+    const baseURL = server.baseURL;
+    ProviderFactory.registerProvider(
+      provider,
+      async (model, _name, sdk, region) => {
+        if (model === missing) {
+          throw new Error("model not found during chain construction 7boz1g");
+        }
+        return ProviderFactory.createProvider(
+          "openai-compatible",
+          model,
+          sdk,
+          region,
+          {
+            openaiCompatible: { apiKey: "mock", baseURL },
+          },
+        );
+      },
+    );
+    const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+    const fallbacks: Array<{ fallbackModel?: string; reason?: string }> = [];
+    sdk.getEventEmitter().on("model.fallback", (event: unknown) => {
+      fallbacks.push(event as { fallbackModel?: string; reason?: string });
+    });
+    const result = await sdk.stream({
+      provider,
+      model: first,
+      modelChain: [first, missing, working],
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ping" },
+    });
+    assert((await streamText(result)) === "pong", "the chain did not finish");
+    assert(
+      fallbacks.length === 2 &&
+        fallbacks[0].fallbackModel === missing &&
+        fallbacks[1].fallbackModel === working &&
+        fallbacks[1].reason?.includes("chain construction 7boz1g") === true,
+      "the replacement did not fail during construction",
+    );
+    assert(
+      JSON.stringify(requestedModels(server)) ===
+        JSON.stringify([first, working]),
+      "the rejected constructor sent a request or the chain skipped a member",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("stream(), modelChain: two members the server rejects on first read are walked in order", async () => {
   // Head-only: at the merge base stream() did not retry this failure.
   // This covers the iteration walk: on the chat wire the 404 surfaces when the
@@ -14410,6 +14605,83 @@ await test("an async validate() does not publish null from run(), and generate({
       "Paris",
     "an object with no verdict outranked the first one",
   );
+});
+
+await test("stream(), ModelPool: a model-only callback retries the member rejected during construction", async () => {
+  headOnly();
+  const provider = "run-core-pool-setup-7boz1g";
+  const missing = "scripted-pool-setup-7boz1g";
+  const working = "scripted-pool-working-7boz1g";
+  const server = await startScriptedStreamingChatServer([
+    chatCompletion({ content: "pong" }),
+  ]);
+  try {
+    const baseURL = server.baseURL;
+    ProviderFactory.registerProvider(
+      provider,
+      async (model, _name, sdk, region) => {
+        if (model === missing) {
+          throw new Error("model not found during pool construction 7boz1g");
+        }
+        return ProviderFactory.createProvider(
+          "openai-compatible",
+          model,
+          sdk,
+          region,
+          {
+            openaiCompatible: { apiKey: "mock", baseURL },
+          },
+        );
+      },
+    );
+    let setupFailures = 0;
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL },
+      },
+      modelPool: {
+        members: [{ provider, model: missing }],
+        strategy: "priority",
+        cooldownMs: 60_000,
+      },
+    });
+    const result = await sdk.stream({
+      provider: "openai-compatible",
+      model: "scripted-pool-requested-7boz1g",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ping" },
+      providerFallback: async (error) => {
+        if (
+          error instanceof Error &&
+          error.message.includes("pool construction 7boz1g")
+        ) {
+          setupFailures++;
+          return { model: working };
+        }
+        return null;
+      },
+    });
+    assert(
+      setupFailures === 1,
+      "the pool did not reject before returning a stream",
+    );
+    assert(
+      (await streamText(result)) === "pong",
+      "the replacement did not answer",
+    );
+    assert(
+      result.provider === provider,
+      "the retry left the failed pool provider",
+    );
+    assert(
+      JSON.stringify(requestedModels(server)) === JSON.stringify([working]),
+      "the pool constructor sent a request or the retry used the wrong model",
+    );
+  } finally {
+    await server.close();
+  }
 });
 
 await test("stream(), providerFallback: a ModelPool dispatches the target the callback chose", async () => {
