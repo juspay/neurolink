@@ -102,6 +102,19 @@ from this NeuroLink instance. Per-call credentials override these.
 
 ---
 
+### strictCredentials?
+
+> `optional` **strictCredentials?**: `boolean`
+
+Strict credentials: when true, a provider key, secret, token or
+credential-bearing base URL comes only from `credentials` (here or on the
+call). The process environment and `~/.neurolink/*` credential files are
+never read for them, and a call whose provider has no supplied
+credentials fails with a `MISSING_CREDENTIAL` error before any request is
+made. Default false: the environment stays the fallback.
+
+---
+
 ### providerFallback?
 
 > `optional` **providerFallback?**: [`ProviderFallbackCallback`](ProviderFallbackCallback.md)
@@ -292,6 +305,17 @@ Director Mode segment images). Unset: URLs must be HTTPS to a public host
 (redirects re-checked per hop), local paths are unrestricted but warn once.
 Set `allowedRoots` whenever the strings come from untrusted callers. See
 [AttachmentsConfig](AttachmentsConfig.md).
+
+---
+
+### stt?
+
+> `optional` **stt?**: [`STTInstanceConfig`](STTInstanceConfig.md)
+
+Speech-to-text defaults for `transcribe()` / `transcribeStream()` on this
+instance: provider, model, language, rewrite and output models, VAD. Each
+wins over its `NEUROLINK_STT_*` variable and loses to the same option on
+the call. See [STTInstanceConfig](STTInstanceConfig.md).
 
 ---
 

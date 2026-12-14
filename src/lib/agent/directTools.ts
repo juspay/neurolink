@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -935,7 +936,7 @@ const policyFreeTools = {
     }),
     execute: async ({ query, maxResults = 3, maxWords = 50 }) => {
       try {
-        const hasCredentials = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+        const hasCredentials = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
         const hasProjectId = process.env.GOOGLE_VERTEX_PROJECT;
         const projectLocation = resolveWebsearchLocation();
 

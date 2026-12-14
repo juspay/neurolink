@@ -24,6 +24,7 @@ import type {
   STTResult,
   WordTiming,
 } from "../../types/index.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 
 const PROVIDER = "elevenlabs-stt";
 const DEFAULT_BASE_URL = "https://api.elevenlabs.io/v1";
@@ -69,14 +70,14 @@ export class ElevenLabsSTT implements STTHandler {
         : (apiKeyOrCredentials ?? {});
     const resolvedKey = (
       slice.apiKey ??
-      process.env.ELEVENLABS_API_KEY ??
+      credentialEnv("ELEVENLABS_API_KEY") ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
     this.baseUrl = ElevenLabsSTT.normalizeBaseUrl(
       ("baseURL" in slice ? slice.baseURL : undefined) ??
-        process.env.ELEVENLABS_STT_BASE_URL ??
-        process.env.ELEVENLABS_BASE_URL ??
+        credentialEnv("ELEVENLABS_STT_BASE_URL") ??
+        credentialEnv("ELEVENLABS_BASE_URL") ??
         DEFAULT_BASE_URL,
     );
     const sliceTimeout = "timeoutMs" in slice ? slice.timeoutMs : undefined;

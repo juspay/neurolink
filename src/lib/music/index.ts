@@ -18,7 +18,8 @@
  * @module music
  */
 
-import type { MusicHandler } from "../types/index.js";
+import type { MediaCredentialFactory, MusicHandler } from "../types/index.js";
+import { withHostCredentialEnv } from "../utils/mediaCredentials.js";
 import { MEDIA_HANDLER_CATALOG } from "../factories/mediaHandlerCatalog.js";
 import { logger } from "../utils/logger.js";
 import { MusicProcessor } from "../utils/musicProcessor.js";
@@ -71,6 +72,30 @@ const MUSIC_HANDLER_FACTORIES: Readonly<Record<string, () => MusicHandler>> = {
   replicate: () => new ReplicateMusic(),
 };
 
+/**
+ * How each music provider is built from the caller's `credentials.music`
+ * slice, for a call that brings its own credentials or runs under
+ * `strictCredentials` (see `utils/mediaCredentials.ts`).
+ */
+const MUSIC_CREDENTIAL_FACTORIES: Readonly<
+  Record<string, MediaCredentialFactory<MusicHandler>>
+> = {
+  beatoven: {
+    sliceKey: "beatoven",
+    create: (slice) => new BeatovenMusic(slice ?? {}),
+  },
+  "elevenlabs-music": {
+    sliceKey: "elevenlabs",
+    create: (slice) => new ElevenLabsMusic(slice ?? {}),
+  },
+  lyria: { sliceKey: "lyria", create: (slice) => new LyriaMusic(slice ?? {}) },
+  replicate: {
+    sliceKey: "replicate",
+    required: [["apiToken"], ["apiKey"]],
+    create: (slice) => new ReplicateMusic(slice ?? {}),
+  },
+};
+
 const MUSIC_HANDLER_CANDIDATES: ReadonlyArray<{
   readonly name: string;
   readonly aliases?: readonly string[];
@@ -93,6 +118,29 @@ const MUSIC_HANDLER_CANDIDATES: ReadonlyArray<{
  * registrations are preserved.
  */
 export function registerDefaultMusicHandlers(): void {
+  registerMusicCredentialFactories();
+  // The shared handlers are the host's, built from its environment whatever
+  // call happens to trigger registration.
+  withHostCredentialEnv(registerEnvironmentMusicHandlers);
+}
+
+/**
+ * Register how each music provider is built from a `credentials.music` slice.
+ * Idempotent, and registers no shared handler.
+ */
+export function registerMusicCredentialFactories(): void {
+  for (const { name, aliases } of MUSIC_HANDLER_CANDIDATES) {
+    const credentialFactory = MUSIC_CREDENTIAL_FACTORIES[name];
+    if (credentialFactory) {
+      MusicProcessor.registerCredentialFactory(
+        [name, ...(aliases ?? [])],
+        credentialFactory,
+      );
+    }
+  }
+}
+
+function registerEnvironmentMusicHandlers(): void {
   for (const { name, aliases, factory } of MUSIC_HANDLER_CANDIDATES) {
     // Compute missingName / missingAliases separately so a pre-registered
     // primary doesn't block alias backfill — keeps "musicgen" reachable

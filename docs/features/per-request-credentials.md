@@ -85,7 +85,41 @@ const result = await neurolink.generate({
 | Instance    | All calls on instance | `new NeuroLink({ credentials })`                                                    |
 | Environment | Process-wide fallback | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, …                                            |
 
+With [`strictCredentials`](#strict-credentials) the environment level is removed.
+
 Unset providers at any level fall through to the next. You never need to repeat a credential at the per-call level if the instance default is correct.
+
+## Strict Credentials
+
+By default a provider whose credentials are not supplied falls back to the host's environment. A multi-tenant host that must never lend its own keys to a tenant sets `strictCredentials`:
+
+```typescript
+const neurolink = new NeuroLink({ strictCredentials: true });
+
+// Fails with a MISSING_CREDENTIAL error before any request is made,
+// even though the host has OPENAI_API_KEY set.
+await neurolink.generate({ input: { text: "Hello" }, provider: "openai" });
+
+// Uses exactly the supplied key.
+await neurolink.generate({
+  input: { text: "Hello" },
+  provider: "openai",
+  credentials: { openai: { apiKey: tenantKey } },
+});
+```
+
+In strict mode:
+
+- A provider key, secret or token is never read from `process.env`, and `~/.neurolink/anthropic-credentials.json` is neither read nor rewritten on a token refresh. The cloud SDKs' own default chains (AWS shared config and instance metadata, Google application-default credentials) are not used either: Bedrock and SageMaker need `accessKeyId` + `secretAccessKey`, Vertex needs `apiKey`, `serviceAccountKey` or `clientEmail` + `privateKey` + `projectId`.
+- A base URL or endpoint that decides where a key is sent (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `<PROVIDER>_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, a Cloudflare account id, a SageMaker endpoint) is not read from the environment: it comes from the credential slice, else the vendor default. A local runtime or keyless gateway (Ollama, LM Studio, llama.cpp, LiteLLM) needs `baseURL` in its slice.
+- Settings that are not credentials still come from the environment: model names, regions, timeouts and feature flags.
+- Automatic provider selection (`provider: "auto"`, `getBestProvider()`, `hasProviderEnvVars()`, provider health, the default `decide` provider, `FALLBACK_PROVIDER`) considers only providers whose credentials were supplied.
+- Helpers the SDK creates for a call (worker instances, isolated agents and delegates, the memory condenser, title and summary generation, evaluation and workflow judges) use the caller's credentials and are strict too. A `NeuroLink` instance constructed inside a strict call inherits both unless it sets `strictCredentials` itself.
+- Vertex video generation and video analysis authenticate with the host's Google credentials and take none per call, so they are unavailable in strict mode. The built-in web fetchers and the Kling and Runway video handlers take a key only through their own options.
+- Speech-to-text follows the same rule. `transcribe()` and `transcribeStream()` take an engine's key and base URL only from `credentials.stt`, the endpoints named in `NEUROLINK_STT_ENDPOINTS` are not read, and the rewrite, decision and output passes of the call run on the credentials given to it. The built-in local engine needs no credentials and stays available. Audio attached to `generate()` is transcribed with the call's own `credentials.stt` or by the local engine, never with the host's key.
+- `ProviderHealthChecker.checkProviderHealth(name, { credentials, strictCredentials })` answers for a tenant outside any call: with `strictCredentials` it reports whether those credentials configure the provider, reads nothing from the environment, probes nothing and caches nothing.
+
+The error is a `NeuroLinkError` with `code: "MISSING_CREDENTIAL"`; its message and `context` name the provider and the credential field (`credentials.openai.apiKey`), never a value. `isMissingCredentialError(error)` (exported from the package) recognises it through wrapping errors.
 
 ## Provider Credential Reference
 
@@ -99,7 +133,7 @@ All fields are optional — omit any field you want to fall through to a lower-p
 | Google Vertex AI     | `vertex`            | `projectId`, `location`, `apiKey` (Express Mode), `serviceAccountKey`, `clientEmail`, `privateKey`, `baseURL` |
 | Amazon Bedrock       | `bedrock`           | `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`                                                    |
 | Amazon SageMaker     | `sagemaker`         | `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, `endpoint`                                        |
-| Azure OpenAI         | `azure`             | `apiKey`, `resourceName`, `deploymentName`, `apiVersion`                                                      |
+| Azure OpenAI         | `azure`             | `apiKey`, `endpoint`, `resourceName`, `deploymentName`, `apiVersion`                                          |
 | Mistral              | `mistral`           | `apiKey`                                                                                                      |
 | Hugging Face         | `huggingFace`       | `apiKey`, `baseURL`                                                                                           |
 | OpenRouter           | `openrouter`        | `apiKey`, `baseURL`                                                                                           |
@@ -122,6 +156,24 @@ Cloudflare Clef needs both `apiKey` and `accountId`; the account id is part of t
 `credentials.openai` is the chat provider's slice and does **not** configure `decide`; OpenAI Decisions reads its own, `credentials.openaiDecisions`. The two providers read the same `OPENAI_API_KEY` variable from the environment, so an ambient key set for chat does configure `decide` as the default provider when none ahead of it is configured, unless `OPENAI_BASE_URL`, `OPENAI_API_BASE` or `credentials.openai.baseURL` names a host other than `https://api.openai.com` (then it is taken to be a gateway's; a `credentials.openaiDecisions` key or base URL, or `OPENAI_DECISIONS_BASE_URL`, lifts that), and `credentials.openai` does not; see [One key, two providers](../getting-started/providers/openai-decisions.md#one-key-two-providers).
 
 ScaleDown reads its own slice, `credentials.scaledown`, and its key is shared with no text provider: `SCALEDOWN_API_KEY` is read by nothing else. The key travels in an `x-api-key` header, never as a Bearer token. It is the last decision provider in the order, so a key set here does not become the default while any earlier provider is configured; see [When NeuroLink uses it](../getting-started/providers/scaledown.md#when-neurolink-uses-it).
+
+### Media credentials
+
+Speech, realtime voice, music and avatar providers read their own slices, in the same way speech-to-text reads `credentials.stt`. A chat slice does not configure them: `credentials.openai` is not `credentials.tts.openai`.
+
+| Feature        | Slice                  | Keys                                                                                               |
+| -------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
+| Text-to-speech | `credentials.tts`      | `openai`, `elevenlabs`, `azure` (`apiKey`, `region`), `fishAudio`, `sixtydb`, `cartesia`, `google` |
+| Realtime voice | `credentials.realtime` | `openai`, `gemini` (`baseURL` is the WebSocket endpoint)                                           |
+| Music          | `credentials.music`    | `beatoven`, `elevenlabs`, `lyria`, `replicate`                                                     |
+| Avatar         | `credentials.avatar`   | `did`, `heygen`, `replicate`                                                                       |
+| Image          | provider slices        | `stability`, `ideogram`, `recraft`, `replicate`, and the chat providers that generate images       |
+
+They apply from the constructor and per call (`generate({ tts, credentials })`, `stream({ tts, credentials })`), and the static processors take them as a trailing argument (`TTSProcessor.synthesize`, `RealtimeProcessor.connect`, `MusicProcessor.generate`, `AvatarProcessor.generate`) or through `ImageGenConfig.credentials` / `ImageGenOptions.credentials`. Music and avatar fall back to the top-level `credentials.replicate` when their own `replicate` key is absent. A per-call entry such as `tts.openai` replaces the instance's `tts.openai` whole, so it carries its own `baseURL` when it needs one. A static processor called outside a `NeuroLink` call is made strict with `runWithCredentialPolicy({ strict: true, credentials }, fn)`.
+
+Under strict credentials, `generate({ tts })` without a speech slice keeps its usual degraded result (text, no audio, `ttsMetadata.error.code === "MISSING_CREDENTIAL"`) and sends nothing; the static processors throw.
+
+Workflows take the same credentials: `generate({ workflow, credentials })` reaches every ensemble model, the judge and the conditioner, and `runWorkflow` / `runWorkflowWithStreaming` accept `credentials` and `strictCredentials` options.
 
 The full type definition is `NeurolinkCredentials` in `src/lib/types/providers.ts`.
 
@@ -239,6 +291,11 @@ const result = await neurolink.generate({
   credentials: {
     azure: {
       apiKey: "az-key-...",
+      // Wins over resourceName and AZURE_OPENAI_ENDPOINT. Needs apiKey.
+      endpoint: "https://my-azure-resource.openai.azure.com",
+      // Without endpoint, the endpoint is
+      // https://<resourceName>.openai.azure.com (wins over
+      // AZURE_OPENAI_ENDPOINT).
       resourceName: "my-azure-resource",
       deploymentName: "gpt-4o",
       apiVersion: "2024-02-01",
@@ -246,6 +303,13 @@ const result = await neurolink.generate({
   },
 });
 ```
+
+The endpoint and resource name only ever carry the key passed with them.
+An `endpoint` without `apiKey` is refused. A `resourceName` without `apiKey`
+is ignored, so the call uses `AZURE_OPENAI_ENDPOINT` and its key, as before
+(under `strictCredentials` it is refused). Earlier releases accepted
+`resourceName` but never read it; a call that passes it together with
+`apiKey` now goes to that resource instead of `AZURE_OPENAI_ENDPOINT`.
 
 ### Streaming with Credentials
 

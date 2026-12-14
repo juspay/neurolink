@@ -9,6 +9,7 @@
  */
 
 import type { ReplicateAuth } from "../../types/index.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 
 const DEFAULT_BASE_URL = "https://api.replicate.com";
 
@@ -16,7 +17,8 @@ const DEFAULT_BASE_URL = "https://api.replicate.com";
  * Resolve Replicate auth from override → env vars.
  *
  * Returns `null` when `REPLICATE_API_TOKEN` is missing AND no override is
- * provided. Handlers' `isConfigured()` check `auth !== null`.
+ * provided. Under `strictCredentials` the environment is not read at all, so
+ * only an override configures Replicate. Handlers' `isConfigured()` check `auth !== null`.
  *
  * @param override - per-call or instance-level credentials slice
  */
@@ -25,7 +27,7 @@ export function getReplicateAuth(
 ): ReplicateAuth | null {
   const apiToken = (
     override?.apiToken ??
-    process.env.REPLICATE_API_TOKEN ??
+    credentialEnv("REPLICATE_API_TOKEN") ??
     ""
   ).trim();
   if (!apiToken) {
@@ -35,7 +37,7 @@ export function getReplicateAuth(
     apiToken,
     baseUrl: (
       override?.baseUrl ??
-      process.env.REPLICATE_BASE_URL ??
+      credentialEnv("REPLICATE_BASE_URL") ??
       DEFAULT_BASE_URL
     ).replace(/\/$/, ""),
   };

@@ -19,6 +19,8 @@ import type {
   MusicResult,
 } from "../../types/index.js";
 import { getReplicateAuth } from "../../adapters/replicate/auth.js";
+import type { MediaReplicateCredentialSlice } from "../../types/index.js";
+import { toReplicateOverride } from "../../utils/mediaCredentials.js";
 import {
   downloadPredictionOutput,
   predict,
@@ -48,12 +50,24 @@ export class ReplicateMusic implements MusicHandler {
     "orchestral",
   ];
 
+  private readonly override:
+    | { apiToken?: string; baseUrl?: string }
+    | undefined;
+
+  /**
+   * @param credentials - The `credentials.music.replicate` slice (or the
+   *   top-level `credentials.replicate`); omitted, the environment is used.
+   */
+  constructor(credentials?: MediaReplicateCredentialSlice) {
+    this.override = toReplicateOverride(credentials);
+  }
+
   isConfigured(): boolean {
-    return getReplicateAuth() !== null;
+    return getReplicateAuth(this.override) !== null;
   }
 
   async generate(options: MusicOptions): Promise<MusicResult> {
-    const auth = getReplicateAuth();
+    const auth = getReplicateAuth(this.override);
     if (!auth) {
       throw new MusicError({
         code: MUSIC_ERROR_CODES.PROVIDER_NOT_CONFIGURED,

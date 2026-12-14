@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { TypeSafeModels } from "../constants/enums.js";
@@ -247,10 +248,10 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
 
     const directKey =
       credentials?.apiKey?.trim() ||
-      (process.env.TYPESAFE_API_KEY?.trim() ?? "");
+      (credentialEnv("TYPESAFE_API_KEY")?.trim() ?? "");
     const gatewayKey =
       credentials?.gatewayApiKey?.trim() ||
-      (process.env.AI_GATEWAY_API_KEY?.trim() ?? "");
+      (credentialEnv("AI_GATEWAY_API_KEY")?.trim() ?? "");
 
     // Explicit choice wins; otherwise the gateway is used only when it is the
     // ONLY key available. A host holding both keeps the direct transport,
@@ -272,12 +273,12 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     this.apiKey = this.transport === "gateway" ? gatewayKey : directKey;
     this.baseURL = (
       credentials?.baseURL ??
-      process.env.TYPESAFE_BASE_URL ??
+      credentialEnv("TYPESAFE_BASE_URL") ??
       TYPESAFE_DEFAULT_BASE_URL
     ).replace(/\/+$/, "");
     this.gatewayURL = (
       credentials?.gatewayURL?.trim() ||
-      process.env.TYPESAFE_GATEWAY_URL?.trim() ||
+      credentialEnv("TYPESAFE_GATEWAY_URL")?.trim() ||
       TYPESAFE_DEFAULT_GATEWAY_URL
     ).replace(/\/+$/, "");
 

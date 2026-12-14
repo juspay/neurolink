@@ -1,3 +1,4 @@
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import {
   authHeaders,
   getDefaultBaseURL,
@@ -103,7 +104,7 @@ export class OpenAIProvider extends OpenAIChatCompletionsProvider {
         : getOpenAIApiKey();
     const baseURL = resolveOpenAIBaseURL(
       credentials?.baseURL,
-      process.env.OPENAI_BASE_URL,
+      credentialEnv("OPENAI_BASE_URL"),
     );
 
     super(AIProviderNameEnum.OPENAI, modelName, sdk, { baseURL, apiKey });

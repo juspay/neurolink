@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { VoyageModels } from "../constants/enums.js";
@@ -66,7 +67,7 @@ export class VoyageProvider extends BaseProvider {
       overrideKey && overrideKey.length > 0 ? overrideKey : getVoyageApiKey();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.VOYAGE_BASE_URL ??
+      credentialEnv("VOYAGE_BASE_URL") ??
       VOYAGE_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 

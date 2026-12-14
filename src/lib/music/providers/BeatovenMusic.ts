@@ -18,6 +18,12 @@ import type {
   MusicResult,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { MUSIC_ERROR_CODES, MusicError } from "../../utils/musicProcessor.js";
 import { MAX_AUDIO_BYTES } from "../../utils/sizeGuard.js";
 import { safeDownload } from "../../utils/safeFetch.js";
@@ -55,13 +61,15 @@ export class BeatovenMusic implements MusicHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.BEATOVEN_API_KEY ?? "").trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (process.env.BEATOVEN_BASE_URL ?? DEFAULT_BASE_URL).replace(
-      /\/$/,
-      "",
-    );
+  /** @param credentials - An API key, or the `credentials.music.beatoven` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["BEATOVEN_API_KEY"]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["BEATOVEN_BASE_URL"],
+      DEFAULT_BASE_URL,
+    ).replace(/\/$/, "");
   }
 
   isConfigured(): boolean {

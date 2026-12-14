@@ -54,3 +54,14 @@ Set when the attempt ended in an error: work still queued for it must not start 
 Set on a scope made to refuse tool starts (a tools-off replacement after
 a tool ran). Unlike a plain ended attempt, work that asks for a fresh
 attempt while inside it is refused too.
+
+---
+
+### deadlinePauses?
+
+> `optional` **deadlinePauses?**: `Set`\<[`PauseDeadline`](PauseDeadline.md)\>
+
+The pauses of the whole-turn timers armed inside this attempt (a turn
+deadline, a stall watchdog, a stream's idle window). A tool call that
+waits for a person pauses every one of them, here and in each enclosing
+attempt, and resumes them with the time that was left.

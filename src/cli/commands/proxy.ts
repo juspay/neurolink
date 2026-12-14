@@ -48,7 +48,7 @@ import {
 } from "../proxy-clients/registry.js";
 import { resolveProxyConfigPath } from "../../lib/proxy/proxyConfig.js";
 import { readProxyRequestText } from "../../lib/proxy/requestBodyLimit.js";
-import { RawBodyTooLargeError } from "../../lib/server/utils/rawBody.js";
+import { RawBodyTooLargeError } from "../../lib/utils/rawBody.js";
 import {
   redactUrlsInText,
   sanitizeForLog,

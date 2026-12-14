@@ -1,3 +1,4 @@
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { getDefaultBaseURL, getFieldRejection } from "../rules/topicRules.js";
 import { AIProviderName, NvidiaNimModels } from "../../constants/enums.js";
 import type {
@@ -209,7 +210,7 @@ export class NvidiaNimProvider extends OpenAIChatCompletionsProvider {
         : getNimApiKey();
     const baseURL =
       credentials?.baseURL ??
-      process.env.NVIDIA_NIM_BASE_URL ??
+      credentialEnv("NVIDIA_NIM_BASE_URL") ??
       NVIDIA_NIM_DEFAULT_BASE_URL;
 
     super(AIProviderName.NVIDIA_NIM, modelName, sdk, { baseURL, apiKey });

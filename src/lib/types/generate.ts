@@ -529,6 +529,11 @@ export type GenerateOptions = {
    * `prepareStep` tool selection — and appends an honest time message that a
    * caller's `prepareStep` callback does not observe (it runs before the
    * wrap-up nudge is applied). An honest partial beats a discarded turn.
+   *
+   * Time a tool call of the turn spends waiting for a person is not the
+   * turn's: while a HITL confirmation is pending, or an MCP server's input
+   * form is with the handler set by `setMcpInputRequiredHandler`, the
+   * deadline is paused, and it resumes with the time that was left.
    */
   turnTimeoutMs?: number;
   /**
@@ -544,6 +549,10 @@ export type GenerateOptions = {
    * it finishes, times out some other way, or the caller aborts. The narrower
    * scope is stated here because the option itself is accepted everywhere:
    * without this note a caller would reasonably read silence as coverage.
+   *
+   * A tool call that waits for a person (a HITL confirmation, an MCP
+   * server's input form) is not a stall: the watchdog is paused for the wait
+   * and measures again from the answer.
    */
   stallTimeoutMs?: number;
   /**

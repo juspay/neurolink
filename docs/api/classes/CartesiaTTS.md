@@ -18,13 +18,15 @@ Auth: `X-API-Key: ${CARTESIA_API_KEY}` + `Cartesia-Version` header.
 
 ### Constructor
 
-> **new CartesiaTTS**(`apiKey?`): `CartesiaTTS`
+> **new CartesiaTTS**(`credentials?`): `CartesiaTTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.tts.cartesia` slice.
 
 #### Returns
 

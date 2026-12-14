@@ -101,6 +101,15 @@ export type NeurolinkConstructorConfig = {
    */
   credentials?: NeurolinkCredentials;
   /**
+   * Strict credentials: when true, a provider key, secret, token or
+   * credential-bearing base URL comes only from `credentials` (here or on the
+   * call). The process environment and `~/.neurolink/*` credential files are
+   * never read for them, and a call whose provider has no supplied
+   * credentials fails with a `MISSING_CREDENTIAL` error before any request is
+   * made. Default false: the environment stays the fallback.
+   */
+  strictCredentials?: boolean;
+  /**
    * Curator P2-3: callback invoked when a generate/stream call fails with
    * any error except a genuine caller cancel — i.e. the caller-supplied
    * `abortSignal` fired (network errors, 5xx, timeouts, auth failures,
@@ -242,6 +251,13 @@ export type NeurolinkConstructorConfig = {
    */
   attachments?: AttachmentsConfig;
   /**
+   * Speech-to-text defaults for `transcribe()` / `transcribeStream()` on this
+   * instance: provider, model, language, rewrite and output models, VAD. Each
+   * wins over its `NEUROLINK_STT_*` variable and loses to the same option on
+   * the call. See {@link STTInstanceConfig}.
+   */
+  stt?: STTInstanceConfig;
+  /**
    * @deprecated No effect. The Chat Completions providers (descriptor
    * `wire: "openai-chat"`) always answer `generate()` through their stream
    * engine now, and every other provider keeps its own generate path; the
@@ -263,6 +279,18 @@ export type NeurolinkConstructorConfig = {
  * - middleware: Global tool execution middleware chain (empty by default)
  */
 export type MCPEnhancementsConfig = {
+  /**
+   * The `_meta` provider of outgoing external MCP calls, installed before the
+   * instance can send one. The same as calling
+   * `neurolink.setMcpCallMetaProvider()` right after construction, without the
+   * window in which a call could go out with no `_meta`.
+   */
+  callMetaProvider?: McpCallMetaProvider;
+  /**
+   * The handler of an external MCP call whose result is `input_required`,
+   * installed at construction. See `neurolink.setMcpInputRequiredHandler()`.
+   */
+  inputRequiredHandler?: McpInputRequiredHandler;
   /**
    * Explicit path of a project MCP configuration (`.mcp-config.json` shape)
    * to load when MCP initialises. Relative paths resolve against the
@@ -671,6 +699,8 @@ import type {
 } from "./index.js";
 import type { ModelAliasConfig } from "./generate.js";
 import type { AttachmentsConfig } from "./attachments.js";
+import type { STTInstanceConfig } from "./transcribe.js";
+import type { McpCallMetaProvider, McpInputRequiredHandler } from "./mcp.js";
 
 /** Timeout category keys from TOOL_TIMEOUTS. */
 export type TimeoutCategory = keyof typeof TOOL_TIMEOUTS;

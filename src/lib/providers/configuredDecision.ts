@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import type { AIProviderName } from "../constants/enums.js";
 import type {
   DecideCatalogJson,
@@ -53,11 +54,11 @@ export class ConfiguredDecisionProvider extends SystemOneDecisionProvider {
     this.entry = entry;
     this.apiKey =
       readText(credentials?.apiKey) ||
-      readText(process.env[catalogEnvVar(entry, "apiKey")]);
+      readText(credentialEnv(catalogEnvVar(entry, "apiKey")));
     // `||`, not `??`, so a blank value counts as unset.
     this.baseURL = normalizeBaseURL(
       readText(credentials?.baseURL) ||
-        readText(process.env[catalogEnvVar(entry, "baseURL")]) ||
+        readText(credentialEnv(catalogEnvVar(entry, "baseURL"))) ||
         readText(entry.wire.baseURL),
       entry.decide.baseURLNormalize ?? [],
     );

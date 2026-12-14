@@ -22,6 +22,8 @@ import type {
   AvatarVideoFormat,
 } from "../../types/index.js";
 import { getReplicateAuth } from "../../adapters/replicate/auth.js";
+import type { MediaReplicateCredentialSlice } from "../../types/index.js";
+import { toReplicateOverride } from "../../utils/mediaCredentials.js";
 import {
   downloadPredictionOutput,
   predict,
@@ -46,12 +48,24 @@ export class ReplicateAvatar implements AvatarHandler {
   public readonly maxAudioDurationSeconds = 60;
   public readonly supportedFormats: readonly AvatarVideoFormat[] = ["mp4"];
 
+  private readonly override:
+    | { apiToken?: string; baseUrl?: string }
+    | undefined;
+
+  /**
+   * @param credentials - The `credentials.avatar.replicate` slice (or the
+   *   top-level `credentials.replicate`); omitted, the environment is used.
+   */
+  constructor(credentials?: MediaReplicateCredentialSlice) {
+    this.override = toReplicateOverride(credentials);
+  }
+
   isConfigured(): boolean {
-    return getReplicateAuth() !== null;
+    return getReplicateAuth(this.override) !== null;
   }
 
   async generate(options: AvatarOptions): Promise<AvatarResult> {
-    const auth = getReplicateAuth();
+    const auth = getReplicateAuth(this.override);
     if (!auth) {
       throw new AvatarError({
         code: AVATAR_ERROR_CODES.PROVIDER_NOT_CONFIGURED,

@@ -1,3 +1,5 @@
+import type { PauseDeadline } from "./tools.js";
+
 /**
  * One attempt at a generate() or stream() turn, as the restart guard sees it.
  * Every tool execution that starts inside it counts here and in each enclosing
@@ -21,4 +23,11 @@ export type TurnAttemptScope = {
    * attempt while inside it is refused too.
    */
   toolsRefused?: boolean;
+  /**
+   * The pauses of the whole-turn timers armed inside this attempt (a turn
+   * deadline, a stall watchdog, a stream's idle window). A tool call that
+   * waits for a person pauses every one of them, here and in each enclosing
+   * attempt, and resumes them with the time that was left.
+   */
+  deadlinePauses?: Set<PauseDeadline>;
 };

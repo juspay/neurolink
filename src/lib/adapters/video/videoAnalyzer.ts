@@ -8,6 +8,11 @@
  */
 
 import {
+  credentialEnv,
+  isStrictCredentials,
+  missingCredentialError,
+} from "../../utils/credentialPolicy.js";
+import {
   AIProviderName,
   ErrorSeverity,
   ErrorCategory,
@@ -158,6 +163,14 @@ export async function analyzeVideoWithVertexAI(
     model?: string;
   } = {},
 ): Promise<string> {
+  // Vertex video analysis signs with the host's Google credentials and takes
+  // none per call, so under strict credentials it is unavailable.
+  if (isStrictCredentials()) {
+    throw missingCredentialError(
+      "vertex",
+      "per-call credentials for video analysis, which Vertex video analysis does not accept",
+    );
+  }
   const startTime = Date.now();
   const { GoogleGenAI } = await import("@google/genai");
 
@@ -224,7 +237,7 @@ export async function analyzeVideoWithGeminiAPI(
   const startTime = Date.now();
   const { GoogleGenAI } = await import("@google/genai");
 
-  const apiKey = options.apiKey || process.env.GOOGLE_AI_API_KEY;
+  const apiKey = options.apiKey || credentialEnv("GOOGLE_AI_API_KEY");
   const model = options.model || DEFAULT_MODEL;
 
   if (!apiKey) {
@@ -287,11 +300,10 @@ async function getVertexConfig(): Promise<{
     process.env.VERTEX_PROJECT_ID;
 
   // Fallback: read from ADC credentials file
-  if (!project && process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  const adcPath = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
+  if (!project && adcPath) {
     try {
-      const credData = JSON.parse(
-        await readFile(process.env.GOOGLE_APPLICATION_CREDENTIALS, "utf-8"),
-      );
+      const credData = JSON.parse(await readFile(adcPath, "utf-8"));
       project = credData.quota_project_id || credData.project_id;
     } catch (e) {
       // Ignore read errors, will throw below if project still not found
@@ -348,7 +360,7 @@ export async function analyzeVideo(
   // Gemini API — when Google AI API key is available
   if (
     provider === AIProviderName.GOOGLE_AI ||
-    (provider === AIProviderName.AUTO && process.env.GOOGLE_AI_API_KEY)
+    (provider === AIProviderName.AUTO && credentialEnv("GOOGLE_AI_API_KEY"))
   ) {
     return analyzeVideoWithGeminiAPI(messages, options);
   }

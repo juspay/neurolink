@@ -17,6 +17,7 @@ import type {
   TTSVoice,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import { resolveMediaApiKey } from "../../utils/mediaCredentials.js";
 import { TTS_ERROR_CODES, TTSError } from "../../utils/ttsProcessor.js";
 
 /**
@@ -37,11 +38,24 @@ export class AzureTTS implements TTSHandler {
    */
   public readonly maxTextLength = 10000;
 
-  constructor(apiKey?: string, region?: string) {
-    const resolvedKey = (apiKey ?? process.env.AZURE_SPEECH_KEY ?? "").trim();
-    this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+  /**
+   * @param credentials - A Speech key, or the `credentials.tts.azure` slice.
+   * @param region - The resource's region, when the first argument is a key.
+   */
+  constructor(
+    credentials?: string | { apiKey?: string; region?: string },
+    region?: string,
+  ) {
+    const slice =
+      typeof credentials === "string"
+        ? { apiKey: credentials, region }
+        : { ...credentials, region: credentials?.region ?? region };
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["AZURE_SPEECH_KEY"]);
+    // The region is the host name the key is sent to, but it is not a
+    // secret and names no host of the caller's choosing, so the environment
+    // default stays available under strictCredentials.
     const resolvedRegion = (
-      region ??
+      slice.region ??
       process.env.AZURE_SPEECH_REGION ??
       ""
     ).trim();

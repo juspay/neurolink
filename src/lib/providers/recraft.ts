@@ -20,6 +20,7 @@ import {
   RateLimitError,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import {
   createRecraftConfig,
   getProviderModel,
@@ -67,7 +68,7 @@ export class RecraftProvider extends BaseProvider {
       overrideKey && overrideKey.length > 0 ? overrideKey : getRecraftApiKey();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.RECRAFT_BASE_URL ??
+      credentialEnv("RECRAFT_BASE_URL") ??
       RECRAFT_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 

@@ -1,13 +1,15 @@
 import WebSocket from "ws";
 import { EventEmitter } from "events";
 import { logger } from "../../utils/logger.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { assertWebSocketProxyPolicy } from "../../proxy/proxyFetch.js";
 import { withTimeout } from "../../utils/async/withTimeout.js";
 import type { CartesiaMessage } from "../../types/index.js";
 
 export function getCartesiaWsUrl(): string {
   const baseUrl =
-    process.env.CARTESIA_WS_BASE_URL ?? "wss://api.cartesia.ai/tts/websocket";
+    credentialEnv("CARTESIA_WS_BASE_URL") ??
+    "wss://api.cartesia.ai/tts/websocket";
   const cartesiaVersion = process.env.CARTESIA_API_VERSION ?? "2025-04-16";
 
   const wsUrl = new URL(baseUrl);
@@ -24,7 +26,7 @@ export class CartesiaStream extends EventEmitter {
     super();
     this.contextId = contextId;
 
-    const apiKey = process.env.CARTESIA_API_KEY;
+    const apiKey = credentialEnv("CARTESIA_API_KEY");
     if (!apiKey) {
       throw new Error("CARTESIA_API_KEY is not set in environment");
     }

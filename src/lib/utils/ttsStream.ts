@@ -1,10 +1,15 @@
 import type {
+  MediaCredentialsCarrier,
   TTSChunk,
   TTSMetadata,
   TTSOptions,
   TTSResult,
 } from "../types/index.js";
 import { NeuroLinkError } from "./errorHandling.js";
+import {
+  getCredentialPolicy,
+  runWithCredentialPolicy,
+} from "./credentialPolicy.js";
 import { sanitizeErrorCause } from "./logSanitize.js";
 import { logger } from "./logger.js";
 import {
@@ -180,18 +185,62 @@ function releaseGraceTimer(): Promise<void> {
  * Source chunks are yielded before their derived audio, and TTS failures degrade
  * to the unchanged source stream.
  */
-export async function* interleaveTTSStream<T>(params: {
+export function interleaveTTSStream<T>(params: {
   stream: AsyncIterable<T>;
   provider: string;
   options: TTSOptions;
+  /**
+   * Per-call credentials for the TTS handler (the `tts` slice). Omitted, the
+   * credentials of the NeuroLink call that built this stream apply.
+   */
+  credentials?: MediaCredentialsCarrier;
   onComplete?: (
     result: TTSResult | undefined,
     error?: NonNullable<TTSMetadata["error"]>,
   ) => void;
 }): AsyncGenerator<T | { type: "tts_audio"; audio: TTSChunk }> {
-  const { stream, provider, options, onComplete } = params;
+  // The body runs when the consumer pulls, outside the call's async scope.
+  // Capture the credential policy now and run every step under it, so the
+  // synthesis sees the caller's credentials and strictness, not the
+  // consumer's.
+  const policy = getCredentialPolicy();
+  const generator = interleaveTTSStreamBody({
+    ...params,
+    credentials: params.credentials ?? policy?.credentials,
+  });
+  if (!policy || (!policy.strict && !policy.credentials)) {
+    // Nothing to carry: the shared, environment-configured handler serves.
+    return generator;
+  }
+  const bound: AsyncGenerator<T | { type: "tts_audio"; audio: TTSChunk }> = {
+    next: (...args) =>
+      runWithCredentialPolicy(policy, () => generator.next(...args)),
+    return: (value) =>
+      runWithCredentialPolicy(policy, () => generator.return(value)),
+    throw: (error) =>
+      runWithCredentialPolicy(policy, () => generator.throw(error)),
+    [Symbol.asyncIterator]: () => bound,
+    [Symbol.asyncDispose]: () =>
+      runWithCredentialPolicy(policy, async () => {
+        await generator.return(undefined);
+      }),
+  };
+  return bound;
+}
 
-  if (!TTSProcessor.supports(provider)) {
+async function* interleaveTTSStreamBody<T>(params: {
+  stream: AsyncIterable<T>;
+  provider: string;
+  options: TTSOptions;
+  credentials?: MediaCredentialsCarrier;
+  onComplete?: (
+    result: TTSResult | undefined,
+    error?: NonNullable<TTSMetadata["error"]>,
+  ) => void;
+}): AsyncGenerator<T | { type: "tts_audio"; audio: TTSChunk }> {
+  const { stream, provider, options, credentials, onComplete } = params;
+
+  if (!TTSProcessor.isAvailable(provider, credentials)) {
     try {
       for await (const chunk of stream) {
         yield chunk;
@@ -210,6 +259,7 @@ export async function* interleaveTTSStream<T>(params: {
     provider,
     options,
     () => cancelled,
+    credentials,
   )[Symbol.asyncIterator]();
   const audioChunks: TTSChunk[] = [];
   let nextSource: ReturnType<typeof sourceEvent<T>> | undefined =

@@ -28,6 +28,10 @@ import type {
   VideoTransitionOptions,
 } from "../types/index.js";
 import { logger } from "./logger.js";
+import {
+  isStrictCredentials,
+  missingCredentialError,
+} from "./credentialPolicy.js";
 import { withTimeout } from "./async/withTimeout.js";
 
 // Video generation is legitimately minutes-long (Kling/Runway render queues),
@@ -58,6 +62,22 @@ export class VideoProcessor {
   /**
    * Register a video handler for a specific provider.
    */
+  /**
+   * Handlers the SDK built from the host's environment keys. A strict call
+   * never runs one: video generation takes no per-call credentials, so the
+   * only key such a handler holds is the host's.
+   */
+  private static hostEnvHandlers = new WeakSet<VideoHandler>();
+
+  /** Register a shipped handler built from the host's environment. @internal */
+  static registerHostEnvHandler(
+    providerName: string,
+    handler: VideoHandler,
+  ): void {
+    this.hostEnvHandlers.add(handler);
+    this.registerHandler(providerName, handler);
+  }
+
   static registerHandler(providerName: string, handler: VideoHandler): void {
     const key = providerName ? providerName.toLowerCase() : providerName;
     this.registry.register(providerName, handler);
@@ -79,7 +99,14 @@ export class VideoProcessor {
   }
 
   private static getHandler(providerName: string): VideoHandler | undefined {
-    return this.registry.get(providerName);
+    const handler = this.registry.get(providerName);
+    if (handler && isStrictCredentials() && this.hostEnvHandlers.has(handler)) {
+      throw missingCredentialError(
+        providerName,
+        "per-call video credentials, which video generation does not take yet",
+      );
+    }
+    return handler;
   }
 
   /**

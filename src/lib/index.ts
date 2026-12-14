@@ -43,6 +43,12 @@ export {
   PROVIDER_DESCRIPTORS_BY_NAME,
   PROVIDER_ALIAS_INDEX,
 } from "./factories/providerDescriptors.js";
+// What a host needs to list providers and models, check a provider's health
+// and reserve a token budget before a call, with the SDK's own functions.
+export { OPENAI_COMPAT_CATALOG } from "./providers/openaiCompatCatalog.js";
+export { getAllModels } from "./utils/modelChoices.js";
+export { ProviderHealthChecker } from "./utils/providerHealth.js";
+export { estimateTokens } from "./utils/tokenEstimation.js";
 
 // Config Manager export
 export { NeuroLinkConfigManager as ConfigManager } from "./config/configManager.js";
@@ -228,6 +234,16 @@ export { validateCondensationPrompt } from "./memory/condensationPrompt.js";
 export * from "./types/index.js";
 // Error utilities
 export { isAbortError } from "./utils/errorHandling.js";
+// Strict credentials (`new NeuroLink({ strictCredentials: true })`): tells a
+// missing-credential failure apart from any other, through wrapping errors.
+export {
+  isMissingCredentialError,
+  // Runs a callback under a credential policy. For the static media
+  // processors (`RealtimeProcessor.connect`, `TTSProcessor.synthesize`, ...)
+  // called without a NeuroLink instance: `runWithCredentialPolicy({ strict:
+  // true, credentials }, () => RealtimeProcessor.connect(...))`.
+  runWithCredentialPolicy,
+} from "./utils/credentialPolicy.js";
 // Pricing utilities
 export { calculateCost, hasPricing } from "./utils/pricing.js";
 // Utility exports
@@ -263,12 +279,22 @@ export { STTProcessor } from "./utils/sttProcessor.js";
 // transcript correction layer `neurolink.transcribe()` runs.
 export {
   describeSTTProviderKeys,
+  getSTTProviderDescriptor,
   isSTTProviderConfigured,
+  listConfiguredSTTProviders,
   resolveDefaultSTTProvider,
   STT_PROVIDER_DESCRIPTORS,
 } from "./factories/sttDescriptors.js";
 export { buildSpeakerTurns, listSpeakers } from "./utils/speakerTurns.js";
-export { correctTranscript } from "./voice/correction/index.js";
+export {
+  correctTranscript,
+  isCorrectionEnabled,
+} from "./voice/correction/index.js";
+export { rewriteTranscript } from "./voice/correction/rewrite.js";
+// File transcription through the streaming path, and the engine's own upload
+// ceiling, so a host's limit matches the one the SDK enforces.
+export { fileModeStreamOptions } from "./voice/transcribe.js";
+export { MAX_AUDIO_BYTES } from "./utils/sizeGuard.js";
 // Transcription sessions: several speakers, listeners in their own languages.
 export { TranscriptionSession } from "./voice/session/transcriptionSession.js";
 // STT_ERROR_CODES is surfaced via the types barrel (export * from "./types/index.js")
@@ -798,7 +824,7 @@ export { loadDotenv, loadProcessDotenv } from "./utils/dotenvBootstrap.js";
 export { computeToolSignature, dedupeTools } from "./core/toolDedup.js";
 
 export { logger } from "./utils/logger.js";
-export { getPoolStats } from "./utils/redis.js";
+export { getPoolStats, SESSION_ONLY_USER_ID } from "./utils/redis.js";
 
 // Pre-call tool routing cache (ITEM C: LRU+TTL cache + session stickiness)
 export { ToolRoutingCache } from "./core/toolRoutingCache.js";
@@ -1062,7 +1088,10 @@ export {
   registerWorkflow,
 } from "./workflow/core/workflowRegistry.js";
 // Workflow execution
-export { runWorkflow } from "./workflow/core/workflowRunner.js";
+export {
+  runWorkflow,
+  runWorkflowWithStreaming,
+} from "./workflow/core/workflowRunner.js";
 // Workflow constants
 export {
   DEFAULT_SCORE_SCALE,
@@ -1198,9 +1227,12 @@ export {
 export {
   estimateDecisionStateTokens,
   resolveDecisionLimitsReading,
+  unsupportedDecisionQuestion,
 } from "./utils/decisionLimits.js";
 export {
   DECISION_PROVIDERS,
+  describeDecisionProviderKeys,
+  isDecisionProviderConfigured,
   resolveDefaultDecisionProvider,
 } from "./factories/providerDescriptors.js";
 export {
@@ -1606,6 +1638,27 @@ export {
   // that a host shows its model when the run produced no text of its own
   buildMechanicalDigest,
 } from "./agent/index.js";
+// Sub-agents and background delegation as functions of a host instance, for a
+// caller that holds the instance but not its methods (`neurolink.runIsolatedAgent`,
+// `continueAgent`, `stopAgent`, `spawnDelegate` and `collectDelegates` are the
+// same calls). `continueAgent` and `stopAgent` are the names the instance
+// methods use for `continueIsolatedAgent` and `stopIsolatedAgent`.
+export {
+  continueIsolatedAgent,
+  continueIsolatedAgent as continueAgent,
+  runIsolatedAgent,
+  stopIsolatedAgent,
+  stopIsolatedAgent as stopAgent,
+} from "./agent/isolatedAgentRunner.js";
+export {
+  collectDelegates,
+  spawnDelegate,
+} from "./agent/backgroundDelegation.js";
+// Scheduling: the class behind `neurolink.tasks`, for a host that runs its own.
+export { TaskManager } from "./tasks/taskManager.js";
+// Telemetry: the SDK's tracers and span helper, so a host's spans join the
+// SDK's traces instead of starting their own.
+export { tracers, withSpan } from "./telemetry/index.js";
 
 // ============================================================================
 // Local usage exports

@@ -455,6 +455,11 @@ export type ToolEventPayload = {
   executionId?: string;
   /** The model's tool-call id when the loop supplied one, for pairing start/end. */
   toolCallId?: string;
+  /**
+   * The `context.sessionId` of the generate() or stream() turn that ran the
+   * tool. Absent when the turn has no session id, or the tool ran outside one.
+   */
+  sessionId?: string;
 };
 
 /**

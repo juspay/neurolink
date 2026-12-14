@@ -7,6 +7,10 @@ import { SpanStatusCode } from "@opentelemetry/api";
 import { AIProviderFactory } from "../../core/factory.js";
 import { logger } from "../../utils/logger.js";
 import {
+  withWorkflowCredentials,
+  workflowCredentials,
+} from "../utils/workflowCredentials.js";
+import {
   SpanSerializer,
   SpanType,
   SpanStatus,
@@ -51,7 +55,10 @@ export async function scoreEnsemble(
           options.judges.length > 1 ? "multi-judge" : "single-judge",
       },
     },
-    async (otelSpan) => scoreEnsembleInner(options, otelSpan),
+    async (otelSpan) =>
+      withWorkflowCredentials(options, () =>
+        scoreEnsembleInner(options, otelSpan),
+      ),
   );
 }
 
@@ -217,9 +224,15 @@ async function executeSingleJudge(
   );
 
   // Execute judge
+  // The caller's credentials, not the host environment's: see
+  // workflow/utils/workflowCredentials.ts.
   const provider = await AIProviderFactory.createProvider(
     judge.provider,
     judge.model,
+    true,
+    undefined,
+    undefined,
+    workflowCredentials(),
   );
 
   const result = await provider.generate({

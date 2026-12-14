@@ -9,10 +9,20 @@
  * can never resolve different endpoints.
  */
 import type { STTCredentials } from "../types/index.js";
+import {
+  isStrictCredentials,
+  scopedCredentials,
+} from "../utils/credentialPolicy.js";
 
 export function freshEnvSTTCredentials(
   credentialsKey: keyof STTCredentials,
 ): STTCredentials {
+  if (isStrictCredentials()) {
+    // A strict instance never builds a handler from the host's environment:
+    // the caller's own `credentials.stt` is the only source, and without a
+    // slice for this provider the strict gate refuses the call.
+    return { ...scopedCredentials()?.stt };
+  }
   const credentials: STTCredentials = {};
   if (credentialsKey === "whisper") {
     const baseURL =

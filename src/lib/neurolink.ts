@@ -108,6 +108,9 @@ import type {
   CompactionResult,
   ArtifactStore,
   ArtifactStorageConfig,
+  McpCallContext,
+  McpCallMetaProvider,
+  McpInputRequiredHandler,
   McpOutputNormalizerConfig,
   SpanData,
   ConfirmationResponseEvent,
@@ -150,6 +153,7 @@ import type {
   GenerateResult,
   AnalyticsData,
   EvaluationData,
+  CredentialPolicy,
   NeurolinkCredentials,
   OptionalValidationSchema,
   ProviderDescriptor,
@@ -253,6 +257,7 @@ import {
   descriptorHasHook,
   findBuiltInDescriptor,
   PROVIDER_ALIAS_INDEX,
+  PROVIDER_DESCRIPTORS,
   PROVIDER_DESCRIPTORS_BY_NAME,
   resolveDefaultDecisionProvider,
 } from "./factories/providerDescriptors.js";
@@ -293,6 +298,8 @@ import { resolveAttachmentPolicy } from "./utils/attachmentPolicy.js";
 import { createFileTools } from "./files/fileTools.js";
 import { HITLManager, DEFAULT_ALLOW_MODIFICATION } from "./hitl/hitlManager.js";
 import {
+  bindApprovalServer,
+  bindApprovalTarget,
   builtInToolAlwaysConfirmed,
   createHITLExecutionState,
   hitlStateRefused,
@@ -386,6 +393,7 @@ import { createToolExecutionId } from "./utils/toolExecutionId.js";
 import {
   TimeoutError,
   abortSignalOf,
+  createPausableDeadline,
   raceWithAbort,
 } from "./utils/async/index.js";
 import { composeAbortSignalsScoped } from "./utils/timeout.js";
@@ -451,7 +459,9 @@ import { recordJevRoutingAudit } from "./telemetry/jevRoutingAudit.js";
 const pendingJevRoutingAudits = new WeakMap<object, () => void>();
 // Voice integration imports
 import type {
+  STTCredentialSkippedPass,
   STTCredentials,
+  STTInstanceConfig,
   STTHandler,
   STTCorrectionDeps,
   STTResult,
@@ -549,6 +559,17 @@ import { resolveModel } from "./utils/modelAliasResolver.js";
 // Import orchestration components
 import { ModelRouter } from "./utils/modelRouter.js";
 import { getBestProvider } from "./utils/providerUtils.js";
+import {
+  bindAsyncGeneratorToCredentialPolicy,
+  callerDestinationMissingKey,
+  markCallerDestinationWithoutKey,
+  bindAsyncIterableToCredentialPolicy,
+  credentialEnv,
+  credentialScopesSupported,
+  getCredentialPolicy,
+  isMissingCredentialError,
+  runWithCredentialPolicy,
+} from "./utils/credentialPolicy.js";
 import {
   isZodSchema,
   convertZodToJsonSchema,
@@ -1002,12 +1023,45 @@ export function isNeuroLink(value: unknown): value is NeuroLink {
  * narrows the event-name/payload relationship for callers, so the widening
  * hop through `unknown` is contained here once.
  */
-function createTypedEmitter<
-  TEvents extends Record<string, unknown>,
->(): TypedEventEmitter<TEvents> {
-  const emitter: unknown = new EventEmitter();
+function createTypedEmitter<TEvents extends Record<string, unknown>>(
+  beforeEmit?: (event: string | symbol, payload: unknown) => void,
+): TypedEventEmitter<TEvents> {
+  const raw = new EventEmitter();
+  if (beforeEmit) {
+    // Every emit on this emitter passes its first argument through
+    // `beforeEmit`, whichever module holds the emitter (providers, the HITL
+    // manager and the task manager emit on it too).
+    const emit = raw.emit.bind(raw);
+    raw.emit = (event: string | symbol, ...args: unknown[]): boolean => {
+      if (args.length > 0) {
+        beforeEmit(event, args[0]);
+      }
+      return emit(event, ...args);
+    };
+  }
+  const emitter: unknown = raw;
   return emitter as TypedEventEmitter<TEvents>;
 }
+
+/**
+ * The events a turn emits about itself. Only these get the turn's session id:
+ * their payloads are objects built for the emit. Task, log, MCP lifecycle and
+ * host events pass objects that other code keeps, so they are never touched.
+ */
+const SESSION_TAGGED_EVENT_PREFIXES = [
+  "generation:",
+  "response:",
+  "stream:",
+  "tool:",
+  "turn:",
+  // Not `hitl:confirmation-response`: the host emits that one, with its own
+  // object, from whatever request the answer arrived on.
+  "hitl:confirmation-request",
+  "hitl:timeout",
+  "hitl:cancelled",
+  "compaction.",
+  "model.fallback",
+];
 
 function turnInput(
   optionsOrPrompt: GenerateOptions | StreamOptions | DynamicOptions | string,
@@ -1232,9 +1286,138 @@ export class NeuroLink {
   private mcpInitialized = false;
   private mcpSkipped = false;
   private mcpInitPromise: Promise<void> | null = null;
-  private emitter = createTypedEmitter<NeuroLinkEvents>();
+  private emitter = createTypedEmitter<NeuroLinkEvents>((event, payload) =>
+    this.tagEventWithSession(event, payload),
+  );
   /** Request ownership for conversation capture; unscoped emitter events are ignored. */
   private readonly conversationEventContext = new AsyncLocalStorage<symbol>();
+  /**
+   * Who each turn in flight belongs to (session, user and request id from the
+   * turn's `context`), by the turn's event scope. Read when an event is
+   * emitted and when an external MCP call is sent, so concurrent turns on one
+   * instance can be told apart. Weak: an entry goes when its turn's scope
+   * does. stream() uses this, because its scope is re-entered each time the
+   * caller reads the stream.
+   */
+  private readonly turnScopeIdentities = new WeakMap<symbol, McpCallContext>();
+  /**
+   * The same, for the generate() call in flight. generate() emits
+   * `generation:start` before its conversation scope exists, so the whole call
+   * runs inside this one. `scope` is the conversation scope the call started
+   * in (a stream's, when a tool calls generate() from inside one).
+   */
+  private readonly turnIdentityContext = new AsyncLocalStorage<{
+    identity: McpCallContext;
+    scope: symbol | undefined;
+  }>();
+
+  /** The ids a turn's `context` carries; undefined when it carries none. */
+  private turnIdentityOf(context: unknown): McpCallContext | undefined {
+    if (typeof context !== "object" || context === null) {
+      return undefined;
+    }
+    const given = (key: string): string | undefined => {
+      const value: unknown = Reflect.get(context, key);
+      return typeof value === "string" && value !== "" ? value : undefined;
+    };
+    const identity: McpCallContext = {};
+    const sessionId = given("sessionId");
+    const userId = given("userId");
+    const requestId = given("requestId");
+    if (sessionId !== undefined) {
+      identity.sessionId = sessionId;
+    }
+    if (userId !== undefined) {
+      identity.userId = userId;
+    }
+    if (requestId !== undefined) {
+      identity.requestId = requestId;
+    }
+    return Object.keys(identity).length > 0 ? identity : undefined;
+  }
+
+  /** The ids of the turn this code is running in, if it is in one that has any. */
+  private currentTurnIdentity(): McpCallContext | undefined {
+    const scope = this.conversationEventContext.getStore();
+    const generateEntry = this.turnIdentityContext.getStore();
+    // A generate() started inside this very scope is the innermost turn:
+    // its ids win over those of the stream whose scope it started in.
+    if (generateEntry !== undefined && generateEntry.scope === scope) {
+      return generateEntry.identity;
+    }
+    return (
+      (scope === undefined ? undefined : this.turnScopeIdentities.get(scope)) ??
+      generateEntry?.identity
+    );
+  }
+
+  /**
+   * Whose external MCP call this is: the running turn's ids, with the ids the
+   * call itself was given on top. Undefined when there are none at all.
+   */
+  private mcpCallContext(
+    call: McpCallContext | undefined,
+  ): McpCallContext | undefined {
+    const merged: McpCallContext = { ...this.currentTurnIdentity() };
+    for (const key of [
+      "sessionId",
+      "userId",
+      "requestId",
+      "toolCallId",
+      "executionId",
+    ] as const) {
+      const value: unknown = call?.[key];
+      if (typeof value === "string" && value !== "") {
+        merged[key] = value;
+      }
+    }
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  }
+
+  /**
+   * Add the emitting turn's `sessionId` to the payload of a turn event (see
+   * {@link SESSION_TAGGED_EVENT_PREFIXES}) that is a plain object and does
+   * not carry one. Every one of those payloads is built for the emit, so
+   * nothing a caller owns is changed. A payload that is a string, an `Error`
+   * or a class instance is left as it is, and so is every other event (task,
+   * log, MCP server lifecycle, host events), an event emitted outside a turn
+   * and one from a turn with no session id.
+   *
+   * Node only: the turn is found through AsyncLocalStorage, which the
+   * browser build does not have (its stub keeps no store, because one shared
+   * slot would tag overlapping turns' events with each other's session). In
+   * the browser no event is tagged; payloads are as they were before.
+   */
+  private tagEventWithSession(event: string | symbol, payload: unknown): void {
+    if (
+      typeof event !== "string" ||
+      !SESSION_TAGGED_EVENT_PREFIXES.some((prefix) => event.startsWith(prefix))
+    ) {
+      return;
+    }
+    const sessionId = this.currentTurnIdentity()?.sessionId;
+    if (
+      sessionId === undefined ||
+      typeof payload !== "object" ||
+      payload === null
+    ) {
+      return;
+    }
+    const prototype: unknown = Object.getPrototypeOf(payload);
+    if (
+      (prototype !== Object.prototype && prototype !== null) ||
+      !Object.isExtensible(payload) ||
+      "sessionId" in payload
+    ) {
+      return;
+    }
+    Object.defineProperty(payload, "sessionId", {
+      value: sessionId,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
 
   /**
    * Process-unique id used to attribute this instance's log events. The SDK
@@ -1439,6 +1622,14 @@ export class NeuroLink {
   // Per-provider credential overrides (instance-level default)
   private credentials?: NeurolinkCredentials;
 
+  // When true, credentials never come from the environment or ~/.neurolink.
+  private strictCredentials = false;
+
+  // Set on helpers this SDK builds for a caller (memory condenser, worker
+  // instances): the caller's per-call credentials then win over the copy of
+  // the instance credentials the helper was built with.
+  private inheritsCallerCredentials = false;
+
   // Curator P2-3: instance-level fallback policy. Read by
   // runWithFallbackOrchestration on model-access-denied.
   private readonly fallbackConfig: {
@@ -1491,23 +1682,146 @@ export class NeuroLink {
   private resolveCredentials(
     callCredentials?: NeurolinkCredentials,
   ): NeurolinkCredentials | undefined {
-    if (!this.credentials && !callCredentials) {
+    return this.markCallDestinationsWithoutKeys(
+      callCredentials,
+      this.resolveCredentialsUnmarked(callCredentials),
+    );
+  }
+
+  private resolveCredentialsUnmarked(
+    callCredentials?: NeurolinkCredentials,
+  ): NeurolinkCredentials | undefined {
+    // A helper this SDK built for the caller (`inheritsCallerCredentials`:
+    // a worker, the memory condenser) takes the caller's credentials over
+    // its own. Any other instance used inside a strict call with none of its
+    // own takes that call's, since it may not read the environment. Outside
+    // strict mode such an instance keeps the environment, as it always has:
+    // a host's own instance does not start sending its traffic on the key of
+    // whichever caller's turn it happens to run in.
+    const policy = getCredentialPolicy();
+    const callerCredentials = policy?.credentials;
+    // Inside one of this instance's own calls (a tool calling back into it),
+    // that call's credentials already hold this instance's merged with the
+    // call's: start from them.
+    if (policy !== undefined && this.ownPolicies.has(policy)) {
+      return NeuroLink.mergeCredentials(callerCredentials, callCredentials);
+    }
+    const base = this.inheritsCallerCredentials
+      ? NeuroLink.mergeCredentials(this.credentials, callerCredentials)
+      : (this.credentials ?? (policy?.strict ? callerCredentials : undefined));
+    return NeuroLink.mergeCredentials(base, callCredentials);
+  }
+
+  /**
+   * A call's slice that names its own destination must carry its own key:
+   * merged over the instance's, it would otherwise send the instance key (or
+   * the provider's environment key) to an address the caller chose. Each such
+   * slice of the resolved credentials is marked, and the provider factory
+   * refuses to build a provider from it (only then: a slice the call never
+   * builds a provider from is not refused).
+   */
+  private markCallDestinationsWithoutKeys(
+    callCredentials: NeurolinkCredentials | undefined,
+    resolved: NeurolinkCredentials | undefined,
+  ): NeurolinkCredentials | undefined {
+    if (!callCredentials || !resolved) {
+      return resolved;
+    }
+    const callSlices = callCredentials as Record<string, unknown>;
+    const resolvedSlices = resolved as Record<string, unknown>;
+    const ownSlices = (this.credentials ?? {}) as Record<string, unknown>;
+    for (const descriptor of PROVIDER_DESCRIPTORS) {
+      const key = descriptor.credentialsKey ?? descriptor.name;
+      const callSlice = callSlices[key];
+      const resolvedSlice = resolvedSlices[key];
+      if (
+        !callSlice ||
+        typeof callSlice !== "object" ||
+        !resolvedSlice ||
+        typeof resolvedSlice !== "object"
+      ) {
+        continue;
+      }
+      // A destination this instance was itself configured with is the
+      // host's, not the caller's (an internal call passes the instance's
+      // credentials back in as its own).
+      const own = ownSlices[key];
+      if (
+        own &&
+        typeof own === "object" &&
+        NeuroLink.sameDestination(
+          callSlice as Record<string, unknown>,
+          own as Record<string, unknown>,
+        )
+      ) {
+        continue;
+      }
+      const missing = callerDestinationMissingKey(
+        descriptor,
+        callSlice as Record<string, unknown>,
+      );
+      if (missing === undefined) {
+        continue;
+      }
+      // Refused when the key would be someone else's: this instance's own
+      // (merged under the call's slice), or, in a strict instance, any key
+      // at all. Outside strict mode a key from the host's environment is the
+      // host's choice, as it was before (`strictCredentials` is the mode for
+      // calls the host does not trust).
+      const field = missing.slice(missing.lastIndexOf(".") + 1);
+      const instanceSuppliesKey =
+        !!own &&
+        typeof own === "object" &&
+        NeuroLink.isNonEmptyCredentialValue(
+          (own as Record<string, unknown>)[field],
+        );
+      if (this.strictCredentials || instanceSuppliesKey) {
+        markCallerDestinationWithoutKey(resolvedSlice, missing);
+      }
+    }
+    return resolved;
+  }
+
+  /** Whether a credential field holds a usable value. */
+  private static isNonEmptyCredentialValue(value: unknown): boolean {
+    return typeof value === "string"
+      ? value.trim() !== ""
+      : value !== null && value !== undefined;
+  }
+
+  /** Whether a call slice names exactly the destination of `own`. */
+  private static sameDestination(
+    call: Record<string, unknown>,
+    own: Record<string, unknown>,
+  ): boolean {
+    return ["baseURL", "baseUrl", "endpoint", "resourceName"].every(
+      (field) => call[field] === undefined || call[field] === own[field],
+    );
+  }
+
+  /** Per-provider deep merge of two credential sets; `over` wins per field. */
+  private static mergeCredentials(
+    under?: NeurolinkCredentials,
+    over?: NeurolinkCredentials,
+  ): NeurolinkCredentials | undefined {
+    if (!under && !over) {
       return undefined;
     }
-    if (!this.credentials) {
-      return callCredentials;
+    if (!under) {
+      return over;
     }
-    if (!callCredentials) {
-      return this.credentials;
+    if (!over || over === under) {
+      return under;
     }
+    const callCredentials = over;
 
     // Per-provider deep merge: for each provider key in the per-call
     // override, merge its fields on top of the instance-level slice so
     // individual fields (e.g. baseURL) are preserved when only apiKey
     // is overridden per-call.
-    const merged = { ...this.credentials } as Record<string, unknown>;
+    const merged = { ...under } as Record<string, unknown>;
     for (const key of Object.keys(callCredentials)) {
-      const instanceSlice = (this.credentials as Record<string, unknown>)[key];
+      const instanceSlice = (under as Record<string, unknown>)[key];
       const callSlice = (callCredentials as Record<string, unknown>)[key];
       if (
         instanceSlice &&
@@ -1526,6 +1840,86 @@ export class NeuroLink {
     return merged as NeurolinkCredentials;
   }
 
+  /**
+   * True when a strict instance is entered outside its own strict scope. The
+   * entry points that take no per-call credentials (health, status,
+   * evaluation, compaction) re-enter themselves under the policy when so.
+   */
+  private needsCredentialPolicyScope(): boolean {
+    // Inside another instance's strict call this instance still enters its
+    // own policy, so it runs on its own credentials, not that instance's.
+    // Where no scope can be kept (the browser build), re-entering would
+    // never reach a scope this instance owns and would recurse without end.
+    return (
+      this.strictCredentials &&
+      credentialScopesSupported() &&
+      !this.ownsCurrentPolicy()
+    );
+  }
+
+  /**
+   * Run `fn` under this instance's credential policy when the instance is
+   * strict and the caller is not already inside a strict call; otherwise run
+   * it as it is. For the module-level functions that take a host instance
+   * (`runIsolatedAgent(host, ...)`, `spawnDelegate(host, ...)`), so calling
+   * them directly is as strict as calling the instance method.
+   * @internal
+   */
+  runInCredentialScope<T>(fn: () => T): T {
+    return this.needsCredentialPolicyScope()
+      ? this.withCredentialPolicy(undefined, fn)
+      : fn();
+  }
+
+  /**
+   * Run `fn` under this instance's credential policy: its strictness and the
+   * caller's resolved credentials. Every public entry point that can reach a
+   * provider or a media handler goes through here, so the layers underneath
+   * read one answer (see `utils/credentialPolicy.ts`).
+   */
+  private withCredentialPolicy<T>(
+    callCredentials: NeurolinkCredentials | undefined,
+    fn: () => T,
+  ): T {
+    // Re-entered from inside one of this instance's own calls (a tool that
+    // calls back into it) with no credentials of its own: the call in
+    // progress already holds this instance's credentials merged with that
+    // call's, so keep them rather than narrowing to the instance's alone.
+    if (callCredentials === undefined && this.ownsCurrentPolicy()) {
+      return fn();
+    }
+    return runWithCredentialPolicy(
+      this.credentialPolicyFor(callCredentials),
+      fn,
+    );
+  }
+
+  /**
+   * This instance's credential policy for a call: its strictness and the
+   * resolved credentials. Read by the provider factory so a strict instance
+   * stays strict outside the scope its entry points set.
+   * @internal
+   */
+  credentialPolicyFor(
+    callCredentials?: NeurolinkCredentials,
+  ): CredentialPolicy {
+    const policy: CredentialPolicy = {
+      strict: this.strictCredentials,
+      credentials: this.resolveCredentials(callCredentials),
+    };
+    this.ownPolicies.add(policy);
+    return policy;
+  }
+
+  /** The policies this instance's own calls entered. */
+  private readonly ownPolicies = new WeakSet<CredentialPolicy>();
+
+  /** Whether the policy in force was entered by one of this instance's calls. */
+  private ownsCurrentPolicy(): boolean {
+    const current = getCredentialPolicy();
+    return current !== undefined && this.ownPolicies.has(current);
+  }
+
   // HITL (Human-in-the-Loop) support
   private hitlManager?: HITLManager;
 
@@ -1541,6 +1935,9 @@ export class NeuroLink {
    * the loaders see the same answer. See `utils/attachmentPolicy.ts`.
    */
   private readonly attachmentPolicy: AttachmentPolicy;
+
+  /** Instance defaults for `transcribe()` / `transcribeStream()`; each wins over its `NEUROLINK_STT_*` variable. */
+  private readonly sttConfig?: STTInstanceConfig;
 
   // Cached file tools to avoid redundant createFileTools() calls per generate/stream
   private cachedFileTools: ReturnType<typeof createFileTools> | null = null;
@@ -2007,17 +2404,23 @@ export class NeuroLink {
     // log-event bridge) — so it is captured and put back as it was, rather
     // than pointed at the host.
     const previousSink = logger.getEventEmitter();
-    const credentials =
+    // Credentials the host set for the condenser itself are a decision about
+    // where condensation runs, so they are not replaced by a caller's.
+    const condenserCredentials =
       this.conversationMemoryConfig?.conversationMemory?.memory?.neurolink
-        ?.credentials ?? this.credentials;
+        ?.credentials;
+    const credentials = condenserCredentials ?? this.credentials;
     this.memoryCondenser = new NeuroLink({
       ...(credentials ? { credentials } : {}),
+      strictCredentials: this.strictCredentials,
       conversationMemory: { enabled: false },
       enableOrchestration: false,
       ...(this.observabilityConfig
         ? { observability: this.observabilityConfig }
         : {}),
     });
+    this.memoryCondenser.inheritsCallerCredentials =
+      condenserCredentials === undefined;
     if (previousSink) {
       logger.setEventEmitter(previousSink);
     } else {
@@ -2176,6 +2579,7 @@ export class NeuroLink {
     }
     this.fileRegistry = new FileReferenceRegistry();
     this.attachmentPolicy = resolveAttachmentPolicy(config?.attachments);
+    this.sttConfig = config?.stt;
     this.observabilityConfig = config?.observability;
     if (this.observabilityConfig) {
       ensureTelemetry(this.observabilityConfig);
@@ -2337,7 +2741,14 @@ export class NeuroLink {
       this.pendingAuthConfig = config.auth;
     }
 
-    // Store per-provider credential overrides
+    // Store per-provider credential overrides. An instance built inside a
+    // strict call (an internal helper, or host code run by a tool) with no
+    // setting of its own inherits that call's strictness. It does not keep
+    // that call's credentials: it reads the credentials of whichever strict
+    // call it is used in (`resolveCredentials`), so a helper cached across
+    // calls never serves one caller's keys to the next.
+    this.strictCredentials =
+      config?.strictCredentials ?? getCredentialPolicy()?.strict ?? false;
     if (config?.credentials) {
       this.credentials = config.credentials;
     }
@@ -2649,6 +3060,19 @@ export class NeuroLink {
   private initializeMCPEnhancements(config?: NeurolinkConstructorConfig): void {
     const mcpConfig = config?.mcp;
     this.mcpEnhancementsConfig = mcpConfig;
+    // Installed here, before the instance can send an external MCP call, so
+    // none goes out without the host's `_meta` or past its form handler.
+    if (mcpConfig?.callMetaProvider) {
+      this.externalServerManager.setCallMetaProvider(
+        mcpConfig.callMetaProvider,
+      );
+      this.mcpCallMetaProviderInstalled = true;
+    }
+    if (mcpConfig?.inputRequiredHandler) {
+      this.externalServerManager.setInputRequiredHandler(
+        mcpConfig.inputRequiredHandler,
+      );
+    }
 
     // BZ-664: ToolCache — enabled by default to prevent duplicate tool calls.
     // Callers can explicitly opt out via mcp.cache.enabled = false.
@@ -5466,10 +5890,27 @@ Current user's request: ${currentInput}`;
   async generate(
     optionsOrPrompt: GenerateOptions | DynamicOptions | string,
   ): Promise<GenerateResult> {
-    return logger.runInInstanceScope(this.logInstanceId, async () => {
-      this.holdTelemetry();
-      return this.generateInInstanceScope(optionsOrPrompt);
-    });
+    const run = (): Promise<GenerateResult> =>
+      this.withCredentialPolicy(
+        typeof optionsOrPrompt === "string"
+          ? undefined
+          : (optionsOrPrompt as GenerateOptions).credentials,
+        () =>
+          logger.runInInstanceScope(this.logInstanceId, async () => {
+            this.holdTelemetry();
+            return this.generateInInstanceScope(optionsOrPrompt);
+          }),
+      );
+    const identity =
+      typeof optionsOrPrompt === "string"
+        ? undefined
+        : this.turnIdentityOf((optionsOrPrompt as GenerateOptions).context);
+    return identity
+      ? this.turnIdentityContext.run(
+          { identity, scope: this.conversationEventContext.getStore() },
+          run,
+        )
+      : run();
   }
 
   /**
@@ -7479,10 +7920,14 @@ Current user's request: ${currentInput}`;
     const { registerDefaultMusicHandlers } = await import("./music/index.js");
     registerDefaultMusicHandlers();
     const { MusicProcessor } = await import("./utils/musicProcessor.js");
-    const musicResult = await MusicProcessor.generate(providerName, {
-      ...musicOptions,
-      prompt: musicOptions.prompt ?? options.input?.text ?? "",
-    });
+    const musicResult = await MusicProcessor.generate(
+      providerName,
+      {
+        ...musicOptions,
+        prompt: musicOptions.prompt ?? options.input?.text ?? "",
+      },
+      this.resolveCredentials(options.credentials),
+    );
     generateSpan.setAttribute("music.provider", providerName);
     generateSpan.setAttribute("music.bytes", musicResult.size);
     generateSpan.setStatus({ code: SpanStatusCode.OK });
@@ -7527,6 +7972,7 @@ Current user's request: ${currentInput}`;
     const avatarResult = await AvatarProcessor.generate(
       providerName,
       avatarOptions,
+      this.resolveCredentials(options.credentials),
     );
     generateSpan.setAttribute("avatar.provider", providerName);
     generateSpan.setAttribute("avatar.bytes", avatarResult.size);
@@ -7589,6 +8035,8 @@ Current user's request: ${currentInput}`;
           | undefined),
       timeout: options.timeout as number | undefined,
       verbose: false,
+      credentials: this.resolveCredentials(options.credentials),
+      strictCredentials: this.strictCredentials,
       metadata: options.context as Record<string, JsonValue> | undefined,
     });
 
@@ -7706,6 +8154,8 @@ Current user's request: ${currentInput}`;
           | undefined),
       timeout: options.timeout as number | undefined,
       verbose: false,
+      credentials: this.resolveCredentials(options.credentials),
+      strictCredentials: this.strictCredentials,
       metadata: options.context as Record<string, JsonValue> | undefined,
       streaming: true,
     });
@@ -7851,8 +8301,10 @@ Current user's request: ${currentInput}`;
   async generateText(
     options: TextGenerationOptions,
   ): Promise<TextGenerationResult> {
-    return logger.runInInstanceScope(this.logInstanceId, () =>
-      this.generateTextInInstanceScope(options),
+    return this.withCredentialPolicy(options.credentials, () =>
+      logger.runInInstanceScope(this.logInstanceId, () =>
+        this.generateTextInInstanceScope(options),
+      ),
     );
   }
 
@@ -10720,19 +11172,38 @@ Current user's request: ${currentInput}`;
       delete (options as { stepWire?: unknown }).stepWire;
     }
     const eventScope = Symbol("stream-conversation");
-    return this.conversationEventContext.run(eventScope, () =>
-      logger.runInInstanceScope(this.logInstanceId, async () => {
-        this.holdTelemetry();
-        const result = await this.streamInInstanceScope(options);
-        return preserveLiveStreamAccessors(
-          result,
-          {
-            ...result,
-            stream: this.bindConversationEventStream(result.stream, eventScope),
-          },
-          ["stream"],
-        );
-      }),
+    const streamIdentity = this.turnIdentityOf(
+      (options as StreamOptions).context,
+    );
+    if (streamIdentity) {
+      this.turnScopeIdentities.set(eventScope, streamIdentity);
+    }
+    // The stream body is resumed by the consumer, outside this call's async
+    // scope, so the iterable is bound to the credential policy as well.
+    const credentialPolicy = this.credentialPolicyFor(
+      (options as StreamOptions).credentials,
+    );
+    return runWithCredentialPolicy(credentialPolicy, () =>
+      this.conversationEventContext.run(eventScope, () =>
+        logger.runInInstanceScope(this.logInstanceId, async () => {
+          this.holdTelemetry();
+          const result = await this.streamInInstanceScope(options);
+          return preserveLiveStreamAccessors(
+            result,
+            {
+              ...result,
+              stream: this.bindConversationEventStream(
+                bindAsyncIterableToCredentialPolicy(
+                  result.stream,
+                  credentialPolicy,
+                ),
+                eventScope,
+              ),
+            },
+            ["stream"],
+          );
+        }),
+      ),
     );
   }
 
@@ -12543,6 +13014,7 @@ Current user's request: ${currentInput}`;
         await this.createIncrementalTTSStream({
           stream: mcpStream,
           ttsOptions: enhancedOptions.tts,
+          credentials: enhancedOptions.credentials,
           providerName,
           fallbackProvider: enhancedOptions.provider,
           onComplete: (result) => {
@@ -12919,6 +13391,7 @@ Current user's request: ${currentInput}`;
           await this.createIncrementalTTSStream({
             stream: fallbackStream,
             ttsOptions: enhancedOptions.tts,
+            credentials: enhancedOptions.credentials,
             providerName,
             fallbackProvider: enhancedOptions.provider,
             ttsMetadata: streamTtsMetadata,
@@ -13168,6 +13641,8 @@ Current user's request: ${currentInput}`;
   private async createIncrementalTTSStream(params: {
     stream: AsyncIterable<ProviderStreamChunk>;
     ttsOptions: TTSOptions | undefined;
+    /** The call's own credentials; the handler reads their `tts` slice. */
+    credentials?: NeurolinkCredentials;
     providerName: string;
     fallbackProvider?: string;
     ttsMetadata?: TTSMetadata;
@@ -13188,8 +13663,12 @@ Current user's request: ${currentInput}`;
     const concreteFallback =
       fallbackProvider === "auto" ? undefined : fallbackProvider;
     const candidate = ttsOptions.provider ?? concreteFallback ?? providerName;
-    const ttsProvider =
-      candidate && TTSProcessor.supports(candidate) ? candidate : undefined;
+    // This can run from a stream body the consumer resumes, outside the
+    // call's async scope, so the credential policy is re-entered here: the
+    // synthesis must see the caller's credentials and strictness.
+    const ttsProvider = this.withCredentialPolicy(params.credentials, () =>
+      candidate && TTSProcessor.isAvailable(candidate) ? candidate : undefined,
+    );
     const ttsMetadata = params.ttsMetadata ?? {
       attempted: ttsProvider !== undefined,
       success: false,
@@ -13226,12 +13705,14 @@ Current user's request: ${currentInput}`;
     }
 
     return {
-      stream: interleaveTTSStream({
-        stream,
-        provider: ttsProvider,
-        options: ttsOptions,
-        onComplete: recordCompletion,
-      }),
+      stream: this.withCredentialPolicy(params.credentials, () =>
+        interleaveTTSStream({
+          stream,
+          provider: ttsProvider,
+          options: ttsOptions,
+          onComplete: recordCompletion,
+        }),
+      ),
       ttsMetadata,
     };
   }
@@ -13661,8 +14142,10 @@ Current user's request: ${currentInput}`;
     const optFallbackProvider =
       enhancedOptions.fallbackProvider?.trim() || undefined;
     const optFallbackModel = enhancedOptions.fallbackModel?.trim() || undefined;
+    // Under strict credentials the host's FALLBACK_PROVIDER is not consulted:
+    // a fallback is only ever a provider the caller named or supplied.
     const envFallbackProvider =
-      process.env.FALLBACK_PROVIDER?.trim() || undefined;
+      credentialEnv("FALLBACK_PROVIDER")?.trim() || undefined;
     const envFallbackModel = process.env.FALLBACK_MODEL?.trim() || undefined;
 
     const modelConfigRoute = ModelRouter.getFallbackRoute(
@@ -16282,6 +16765,15 @@ Current user's request: ${currentInput}`;
       };
     },
   ): Promise<T> {
+    // A direct call on a strict instance (a host's tool route, outside any
+    // generate()) runs under the instance's credential policy too: a tool
+    // that reaches a provider, a media handler or a fetcher must not find
+    // the host's keys.
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.executeTool<T>(toolName, params, options),
+      );
+    }
     // A call that needs a human's confirmation is never batched: the gate in
     // runPreparedToolExecution must ask before any timer (a batch has its
     // own), before the result cache, and with the caller's abortSignal. Nor
@@ -16289,11 +16781,16 @@ Current user's request: ${currentInput}`;
     // confirmation, the attempts and the tool. Nor is an agent tool's: only
     // this path's attempt signal stops its worker run when the call ends.
     // Nor is a call made with no retries: the batch drops the call's
-    // options, and only this path keeps it to one run.
+    // options, and only this path keeps it to one run. Nor is a call with an
+    // identity (its own authContext, or a turn's session and user): the
+    // batch runs it from whichever call flushes, so its hooks would see that
+    // call's identity instead.
     if (
       this.mcpToolBatcher &&
       !options?.bypassBatcher &&
       options?.maxRetries !== 0 &&
+      options?.authContext === undefined &&
+      this.currentTurnIdentity() === undefined &&
       !(options?.abortSignal ?? abortSignalOf(options?.authContext)) &&
       !this.toolRegistry.isToolUnbatchable(toolName) &&
       !this.callNeedsConfirmation(toolName, params)
@@ -16706,7 +17203,8 @@ Current user's request: ${currentInput}`;
       const maxAttempts = prepared.finalOptions.maxRetries + 1;
       const totalTimeout = prepared.finalOptions.totalTimeout;
       const budgetStart = Date.now();
-      const deadline = budgetStart + totalTimeout;
+      // Moves out by the time an attempt spends paused (see pauseAttempt).
+      let deadline = budgetStart + totalTimeout;
       let attemptNumber = 0;
       // Kept out of the breaker once the call is under way: the abort that
       // stops a retry from starting, and any outcome after a caller's cancel
@@ -16768,8 +17266,37 @@ Current user's request: ${currentInput}`;
               abortSignal,
               prepared.finalOptions.authContext,
             );
+            // The attempt's timer is a clock the call can pause while it
+            // waits for a person after it was sent (an MCP server's input
+            // form, put to the host's handler): that wait is neither the
+            // attempt's time nor the whole execution's, and resuming keeps
+            // what was left. The caller's own deadline pauses with it.
+            let rejectAttempt: (error: Error) => void = () => undefined;
+            const attemptExpired = new Promise<never>((_, reject) => {
+              rejectAttempt = reject;
+            });
+            const attemptClock = createPausableDeadline(attemptTimeout, () =>
+              rejectAttempt(attemptTimeoutError),
+            );
+            const pauseAttempt: PauseDeadline = () => {
+              const pausedAt = Date.now();
+              const resumeOwn = attemptClock.pause();
+              const resumeOuter = prepared.finalOptions.pauseDeadline?.();
+              let resumed = false;
+              return () => {
+                if (resumed) {
+                  return;
+                }
+                resumed = true;
+                deadline += Date.now() - pausedAt;
+                resumeOuter?.();
+                resumeOwn();
+              };
+            };
             try {
-              return await withTimeout(
+              // `Promise.race` subscribes to both, so an attempt that rejects
+              // after its timer already won is not an unhandled rejection.
+              return await Promise.race([
                 this.executeToolInternal<T>(
                   toolName,
                   approvedParams,
@@ -16777,12 +17304,13 @@ Current user's request: ${currentInput}`;
                     ...prepared.finalOptions,
                     abortSignal: attempt.callSignal,
                     toolAbortSignal: attempt.toolSignal,
+                    pauseDeadline: pauseAttempt,
+                    executionId: executionContext.executionId,
                   },
                   executionContext.hitlState,
                 ),
-                attemptTimeout,
-                attemptTimeoutError,
-              );
+                attemptExpired,
+              ]);
             } catch (error) {
               if (error === attemptTimeoutError) {
                 attempt.abort(
@@ -16794,6 +17322,7 @@ Current user's request: ${currentInput}`;
               }
               throw error;
             } finally {
+              attemptClock.clear();
               attempt.dispose();
             }
           },
@@ -16887,6 +17416,13 @@ Current user's request: ${currentInput}`;
         ? identity.userId
         : getAmbientAuthContext()?.user?.id;
     const startedAt = Date.now();
+    // The registration the human is asked about. Their approval is bound to
+    // it, and the registry refuses to run a tool registered again or changed
+    // in place since on that approval. An external tool's approval is for
+    // the server and tool the card names.
+    const askedAbout = ctx.external
+      ? undefined
+      : this.toolRegistry.approvalTargetFor(toolName);
 
     const action = await resolveToolCallConfirmation(
       hitl,
@@ -16907,6 +17443,10 @@ Current user's request: ${currentInput}`;
       },
     );
     if (action.run) {
+      bindApprovalTarget(ctx.state, askedAbout);
+      if (ctx.external) {
+        bindApprovalServer(ctx.state, ctx.serverId);
+      }
       return { params: action.args };
     }
     return {
@@ -17431,6 +17971,10 @@ Current user's request: ${currentInput}`;
       disableToolCache?: boolean;
       abortSignal?: AbortSignal;
       toolAbortSignal?: AbortSignal; // see attemptSignals
+      /** Pauses the attempt's timer while the call waits for a person */
+      pauseDeadline?: PauseDeadline;
+      /** `executeTool`'s per-invocation id, for the MCP hooks' context. */
+      executionId?: string;
       authContext?: {
         userId?: string;
         sessionId?: string;
@@ -17523,6 +18067,10 @@ Current user's request: ${currentInput}`;
       return (await next()) as T;
     };
 
+    // A server's input form, or a person's answer to it, is for this call
+    // only and is never cached (see executeExternalMCPTool).
+    let answeredInputForm = false;
+
     // === Execute the tool (with middleware wrapper) ===
     const executeCore = async (): Promise<T> => {
       // Check external MCP servers
@@ -17584,7 +18132,21 @@ Current user's request: ${currentInput}`;
             externalTool.serverId,
             toolName,
             params as JsonObject,
-            { timeout: options.timeout, hitlState, signal: abortSignal },
+            {
+              timeout: options.timeout,
+              hitlState,
+              signal: abortSignal,
+              pauseDeadline: options.pauseDeadline,
+              onInputRequired: () => {
+                answeredInputForm = true;
+              },
+              callContext: this.mcpCallContext({
+                ...options.authContext,
+                ...(options.executionId
+                  ? { executionId: options.executionId }
+                  : {}),
+              }),
+            },
           );
 
           logger.debug(
@@ -17678,6 +18240,7 @@ Current user's request: ${currentInput}`;
         result !== undefined &&
         !hitlStateRefused(hitlState) &&
         !isRefusalResult(result) &&
+        !answeredInputForm &&
         !abortSignal?.aborted
       ) {
         toolResultCache.cacheResult(toolName, cacheParams, result);
@@ -17710,6 +18273,7 @@ Current user's request: ${currentInput}`;
             retryResult !== undefined &&
             !hitlStateRefused(hitlState) &&
             !isRefusalResult(retryResult) &&
+            !answeredInputForm &&
             !abortSignal?.aborted
           ) {
             toolResultCache.cacheResult(toolName, cacheParams, retryResult);
@@ -18082,6 +18646,11 @@ Current user's request: ${currentInput}`;
   async getProviderStatus(options?: {
     quiet?: boolean;
   }): Promise<ProviderStatus[]> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.getProviderStatus(options),
+      );
+    }
     // Track memory and timing for provider status checks
     const { MemoryManager } = await import("./utils/performance.js");
     const startMemory = MemoryManager.getMemoryUsageMB();
@@ -18316,7 +18885,9 @@ Current user's request: ${currentInput}`;
    */
   async testProvider(providerName: string): Promise<boolean> {
     try {
-      await this.testProviderConnection(providerName);
+      await this.withCredentialPolicy(undefined, () =>
+        this.testProviderConnection(providerName),
+      );
       return true;
     } catch {
       return false;
@@ -18355,7 +18926,9 @@ Current user's request: ${currentInput}`;
    */
   async getBestProvider(requestedProvider?: string): Promise<string> {
     const { getBestProvider } = await import("./utils/providerUtils.js");
-    return getBestProvider(requestedProvider);
+    return this.withCredentialPolicy(undefined, () =>
+      getBestProvider(requestedProvider),
+    );
   }
 
   /**
@@ -18512,6 +19085,11 @@ Current user's request: ${currentInput}`;
    * @returns Promise resolving to true if provider has required env vars
    */
   async hasProviderEnvVars(providerName: string): Promise<boolean> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.hasProviderEnvVars(providerName),
+      );
+    }
     const { ProviderHealthChecker } = await import("./utils/providerHealth.js");
 
     try {
@@ -18557,6 +19135,11 @@ Current user's request: ${currentInput}`;
     configurationIssues: string[];
     recommendations: string[];
   }> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.checkProviderHealth(providerName, options),
+      );
+    }
     const { ProviderHealthChecker } = await import("./utils/providerHealth.js");
 
     const health = await ProviderHealthChecker.checkProviderHealth(
@@ -18604,6 +19187,11 @@ Current user's request: ${currentInput}`;
       recommendations: string[];
     }>
   > {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.checkAllProvidersHealth(options),
+      );
+    }
     const { ProviderHealthChecker } = await import("./utils/providerHealth.js");
 
     const healthStatuses =
@@ -18636,6 +19224,11 @@ Current user's request: ${currentInput}`;
     unhealthyProviders: string[];
     recommendations: string[];
   }> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.getProviderHealthSummary(),
+      );
+    }
     const { ProviderHealthChecker } = await import("./utils/providerHealth.js");
 
     const healthStatuses = await ProviderHealthChecker.checkAllProvidersHealth({
@@ -19947,6 +20540,69 @@ Current user's request: ${currentInput}`;
   }
 
   /**
+   * Install the provider of each outgoing external MCP `tools/call`'s
+   * `_meta`, or remove it with `undefined`.
+   *
+   * The provider is called once per call sent to an external MCP server (a
+   * resend included), after the arguments were coerced and validated, with
+   * `{ serverId, toolName, args }`. The object it returns is sent as
+   * `params._meta`; returning `undefined` sends no `_meta`. With a provider
+   * installed the arguments are normalised by a JSON round-trip first, so the
+   * `args` it sees (and may sign) are exactly what is sent. A provider that
+   * throws fails the call before anything is sent to the server.
+   *
+   * @param provider - The provider, or `undefined` to remove it
+   *
+   * @example
+   * ```typescript
+   * neurolink.setMcpCallMetaProvider(({ serverId, toolName, args }) => ({
+   *   "example.com/signature": sign(serverId, toolName, args),
+   * }));
+   * ```
+   */
+  setMcpCallMetaProvider(provider: McpCallMetaProvider | undefined): void {
+    this.externalServerManager.setCallMetaProvider(provider);
+    this.mcpCallMetaProviderInstalled = provider !== undefined;
+  }
+
+  /**
+   * Whether a call-meta provider is installed. Each call then carries its own
+   * `_meta` (a tenant's token, a trace id), so its result belongs to that call
+   * and is never served from, or stored in, the shared tool-result cache.
+   */
+  private mcpCallMetaProviderInstalled = false;
+
+  /**
+   * Install the handler of an external MCP call whose result asks for input
+   * (`resultType: "input_required"`, a server's form elicitation), or remove
+   * it with `undefined`.
+   *
+   * The handler is called with `{ serverId, toolName, args, result, resend,
+   * signal }` and what it returns becomes the call's result. `resend()` sends
+   * the same call again (the call-meta provider is asked again) and returns
+   * that send's result. The time the handler takes is not charged to the
+   * call: the deadlines around it (a model loop's per-tool bound, the turn's
+   * deadline and stall watchdog, an `executeTool` attempt's timeout) are
+   * paused for the wait. Without a handler the `input_required` result is
+   * returned as it is.
+   *
+   * @param handler - The handler, or `undefined` to remove it
+   *
+   * @example
+   * ```typescript
+   * neurolink.setMcpInputRequiredHandler(async ({ result, resend }) => {
+   *   await askThePerson(result);
+   *   return resend();
+   * });
+   * ```
+   */
+  setMcpInputRequiredHandler(
+    handler: McpInputRequiredHandler | undefined,
+  ): void {
+    this.externalServerManager.setInputRequiredHandler(handler);
+  }
+
+  /**
    * Execute a tool from an external MCP server
    * @param serverId - ID of the server
    * @param toolName - Name of the tool
@@ -19955,8 +20611,10 @@ Current user's request: ${currentInput}`;
    *   call's pending confirmation; a call whose signal has already fired is
    *   never sent to the server and rejects with an abort error, except that
    *   a result already in the tool-result cache for this call is returned
-   *   first. `pauseDeadline` pauses the caller's deadline while that
-   *   confirmation waits.
+   *   first. A call that needs a human's confirmation never reads that
+   *   cache: it asks, and runs when approved. A result that arrives after
+   *   the signal fired is dropped. `pauseDeadline` pauses the caller's
+   *   deadline while that confirmation (or a server's input form) waits.
    * @returns Tool execution result
    */
   async executeExternalMCPTool(
@@ -19968,8 +20626,23 @@ Current user's request: ${currentInput}`;
       abortSignal?: AbortSignal;
       pauseDeadline?: PauseDeadline;
       onToolStart?: () => void;
+      /**
+       * Whose call this is, for the call-meta provider and the
+       * input-required handler. Ids given here win over the running turn's.
+       */
+      context?: McpCallContext;
     },
   ): Promise<unknown> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.executeExternalMCPTool(
+          serverId,
+          requestedToolName,
+          parameters,
+          options,
+        ),
+      );
+    }
     // Falls back to the requested name so the catch block below still has
     // something meaningful to log if resolution itself is what throws.
     let toolName = requestedToolName;
@@ -19995,13 +20668,23 @@ Current user's request: ${currentInput}`;
       const cacheEnabled =
         !!this.mcpToolResultCache &&
         !this._disableToolCacheForCurrentRequest &&
+        !this.mcpCallMetaProviderInstalled &&
         !toolAnnotations?.destructiveHint;
+      // Whose call this is (session and user, from the call or its turn) is
+      // part of the key: two callers with the same tool and arguments must
+      // not share a result.
+      const callContext = this.mcpCallContext(options?.context);
+      const callOwner =
+        callContext?.sessionId || callContext?.userId
+          ? { sessionId: callContext.sessionId, userId: callContext.userId }
+          : undefined;
       const cacheKeyArgs = {
         __serverId: serverId,
         __args: parameters,
         ...(this.toolExecutionContext
           ? { __ctx: this.toolExecutionContext }
           : {}),
+        ...(callOwner ? { __who: callOwner } : {}),
       };
       // Same repeat-within-request bypass as executeToolInternal: a model
       // re-calling the identical tool+args in one turn wants fresh state.
@@ -20014,10 +20697,17 @@ Current user's request: ${currentInput}`;
       if (externalRepeatKey !== undefined) {
         this._toolCacheKeysServedThisRequest.add(externalRepeatKey);
       }
+      // A call a human must confirm never takes a cached result in place of
+      // the confirmation: an earlier approval covered that call only.
+      const needsConfirmation =
+        this.externalServerManager
+          .getHITLManager()
+          ?.requiresConfirmation(toolName, parameters) === true;
       if (
         cacheEnabled &&
         this.mcpToolResultCache &&
-        !isExternalRepeatThisRequest
+        !isExternalRepeatThisRequest &&
+        !needsConfirmation
       ) {
         const cached = this.mcpToolResultCache.getCachedResult(
           toolName,
@@ -20031,15 +20721,23 @@ Current user's request: ${currentInput}`;
         }
       }
 
+      // A server's input form, or a person's answer to it, is for this call
+      // only: the identical call must reach the server (and the person)
+      // again, so it is never cached.
+      let answeredInputForm = false;
       const result = await this.externalServerManager.executeTool(
         serverId,
         toolName,
         parameters,
-        options && {
-          timeout: options.timeout,
-          signal: options.abortSignal,
-          pauseDeadline: options.pauseDeadline,
-          onToolStart: options.onToolStart,
+        {
+          timeout: options?.timeout,
+          signal: options?.abortSignal,
+          pauseDeadline: options?.pauseDeadline,
+          onToolStart: options?.onToolStart,
+          onInputRequired: () => {
+            answeredInputForm = true;
+          },
+          callContext: this.mcpCallContext(options?.context),
         },
       );
 
@@ -20066,6 +20764,7 @@ Current user's request: ${currentInput}`;
         cacheEnabled &&
         this.mcpToolResultCache &&
         !isErrorResult &&
+        !answeredInputForm &&
         result !== undefined
       ) {
         this.mcpToolResultCache.cacheResult(toolName, cacheKeyArgs, result);
@@ -20629,7 +21328,11 @@ Current user's request: ${currentInput}`;
                 tool.serverId,
                 tool.name,
                 params as JsonObject,
-                { timeout: 30000, signal: abortSignalOf(execOptions) },
+                {
+                  timeout: 30000,
+                  signal: abortSignalOf(execOptions),
+                  callContext: this.mcpCallContext(undefined),
+                },
               );
               mcpLogger.debug(
                 `[NeuroLink] External MCP tool execution result: ${tool.name}`,
@@ -20904,13 +21607,15 @@ Current user's request: ${currentInput}`;
   async decide(options: DecisionOptions): Promise<DecisionResult> {
     const { sessionId, requestId }: DecisionCallerOptions = options;
     this.holdTelemetry();
-    return setLangfuseContext(
-      {
-        ...options.context,
-        sessionId: sessionId ?? options.context?.sessionId,
-        requestId: requestId ?? options.context?.requestId,
-      },
-      () => this.runDecide(options),
+    return this.withCredentialPolicy(options.credentials, () =>
+      setLangfuseContext(
+        {
+          ...options.context,
+          sessionId: sessionId ?? options.context?.sessionId,
+          requestId: requestId ?? options.context?.requestId,
+        },
+        () => this.runDecide(options),
+      ),
     );
   }
 
@@ -21608,7 +22313,9 @@ Current user's request: ${currentInput}`;
     options: DecisionCallerOptions,
   ): Promise<DecisionResult | null> {
     this.holdTelemetry();
-    return this.siteDecide(options);
+    return this.withCredentialPolicy(options.credentials, () =>
+      this.siteDecide(options),
+    );
   }
 
   // ==========================================================================
@@ -21622,10 +22329,11 @@ Current user's request: ${currentInput}`;
    * fact behind a `tryDecide` guard), an LLM rewrite, a second-opinion
    * engine, and a fallback engine for audio the primary cannot read.
    *
-   * The provider defaults to `NEUROLINK_STT_PROVIDER`, then the first
-   * configured STT provider, then the built-in local engine, so an instance
-   * with no STT configuration still transcribes. Per-call
-   * `credentials.stt` beats the instance's, which beats the environment.
+   * The provider defaults to the instance's `stt.provider`, then
+   * `NEUROLINK_STT_PROVIDER`, then the first configured STT provider, then
+   * the built-in local engine, so an instance with no STT configuration
+   * still transcribes. Per-call options and `credentials.stt` beat the
+   * instance's (`stt`, `credentials.stt`), which beat the environment.
    *
    * @example
    * ```typescript
@@ -21640,15 +22348,20 @@ Current user's request: ${currentInput}`;
    *   or the engine fails with no fallback that covers errors
    */
   async transcribe(options: TranscribeOptions): Promise<TranscribeResult> {
-    const [deps, { runTranscribe }] = await Promise.all([
-      this.buildTranscribeDeps(options.credentials?.stt),
-      import("./voice/transcribe.js"),
-    ]);
-    try {
-      return await runTranscribe(options, deps);
-    } finally {
-      await deps.release?.();
-    }
+    return this.withCredentialPolicy(options.credentials, async () => {
+      const [deps, { runTranscribe }] = await Promise.all([
+        this.buildTranscribeDeps(options.credentials),
+        import("./voice/transcribe.js"),
+      ]);
+      try {
+        const result = await runTranscribe(this.withSTTDefaults(options), deps);
+        return deps.missingCredentials?.size
+          ? { ...result, missingCredentials: [...deps.missingCredentials] }
+          : result;
+      } finally {
+        await deps.release?.();
+      }
+    });
   }
 
   /**
@@ -21666,18 +22379,83 @@ Current user's request: ${currentInput}`;
    * }
    * ```
    */
-  async *transcribeStream(
+  transcribeStream(
     options: TranscribeStreamOptions,
   ): AsyncIterable<TranscribeStreamEvent> {
+    // The caller resumes the stream outside this call's async scope, so the
+    // iterable itself is bound to the credential policy.
+    // Still an async generator, as before: callers that drive it by hand
+    // (`next()`, `return()`, `throw()`) keep working.
+    return bindAsyncGeneratorToCredentialPolicy(
+      this.transcribeStreamInScope(options),
+      this.credentialPolicyFor(options.credentials),
+    );
+  }
+
+  private async *transcribeStreamInScope(
+    options: TranscribeStreamOptions,
+  ): AsyncGenerator<TranscribeStreamEvent> {
     const [deps, { runTranscribeStream }] = await Promise.all([
-      this.buildTranscribeDeps(options.credentials?.stt),
+      this.buildTranscribeDeps(options.credentials),
       import("./voice/transcribeStream.js"),
     ]);
     try {
-      yield* runTranscribeStream(options, deps);
+      yield* runTranscribeStream(this.withSTTDefaults(options), deps);
+      if (deps.missingCredentials?.size) {
+        const passes = [...deps.missingCredentials];
+        yield {
+          type: "error",
+          message: `Correction skipped: no credentials were given for the ${passes.join(" and ")} model, and this instance does not read the host's (strictCredentials).`,
+          recoverable: true,
+          code: "MISSING_CREDENTIAL",
+          missingCredentials: passes,
+        };
+      }
     } finally {
       await deps.release?.();
     }
+  }
+
+  /**
+   * The call's options with this instance's `stt` defaults filled in where
+   * the call is silent: provider, model, language and the speech detector.
+   * A trimmed-empty value counts as unset on either side, so `provider: ""`
+   * keeps meaning "the default". The instance model only applies when the
+   * call names no provider: a call that picks its own engine gets the model
+   * it names and nothing else, the rule `NEUROLINK_STT_MODEL` follows.
+   * Returns the same object when there is nothing to add.
+   */
+  private withSTTDefaults<
+    T extends Pick<
+      TranscribeOptions,
+      "provider" | "model" | "language" | "streaming" | "fallback"
+    >,
+  >(options: T): T {
+    const defaults = this.sttConfig;
+    if (!defaults) {
+      return options;
+    }
+    const given = (value: string | undefined): string | undefined =>
+      value?.trim() ? value : undefined;
+    const callProvider = given(options.provider);
+    const provider = callProvider ?? given(defaults.provider);
+    const model =
+      given(options.model) ??
+      (callProvider ? undefined : given(defaults.model));
+    const language = given(options.language) ?? given(defaults.language);
+    const vad = defaults.vad
+      ? { ...defaults.vad, ...options.streaming?.vad }
+      : undefined;
+    return {
+      ...options,
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(language !== undefined ? { language } : {}),
+      ...(vad ? { streaming: { ...options.streaming, vad } } : {}),
+      ...(options.fallback === undefined && defaults.fallback !== undefined
+        ? { fallback: defaults.fallback }
+        : {}),
+    };
   }
 
   /**
@@ -21728,8 +22506,9 @@ Current user's request: ${currentInput}`;
    * the fail-open decision model and a rewrite model.
    */
   private async buildTranscribeDeps(
-    callCredentials?: STTCredentials,
+    callerCredentials?: NeurolinkCredentials,
   ): Promise<TranscribeDeps> {
+    const callCredentials = callerCredentials?.stt;
     await ProviderRegistry.registerAllProviders();
     const [{ STTProcessor }, { createSTTHandler }, { STTError }] =
       await Promise.all([
@@ -21771,13 +22550,18 @@ Current user's request: ${currentInput}`;
         return build(name, credentials);
       }
       const descriptor = getSTTProviderDescriptor(name);
+      // `getHandlerForCall`: a strict instance never takes a handler that
+      // was built from the host's environment.
       if (!descriptor) {
-        return STTProcessor.getHandler(name);
+        return STTProcessor.getHandlerForCall(name, credentials);
       }
       if (credentials?.[descriptor.credentialsKey] !== undefined) {
         return build(descriptor.name, credentials);
       }
-      return STTProcessor.getHandler(descriptor.name) ?? build(descriptor.name);
+      return (
+        STTProcessor.getHandlerForCall(descriptor.name, credentials) ??
+        build(descriptor.name)
+      );
     };
     const release = async () => {
       const results = await Promise.allSettled(
@@ -21798,13 +22582,18 @@ Current user's request: ${currentInput}`;
       }
     };
 
+    const missingCredentials = new Set<STTCredentialSkippedPass>();
     return {
-      ...this.buildSTTCorrectionDeps(),
+      ...this.buildSTTCorrectionDeps(callerCredentials, missingCredentials),
+      missingCredentials,
       transcribe: (audio, provider, options) =>
         STTProcessor.transcribe(audio, provider, options, credentials),
       resolveProvider,
       getHandler,
       attachmentPolicy: this.attachmentPolicy,
+      ...(this.sttConfig?.wholeTranscript !== undefined
+        ? { defaults: { wholeTranscript: this.sttConfig.wholeTranscript } }
+        : {}),
       release,
     };
   }
@@ -21816,7 +22605,37 @@ Current user's request: ${currentInput}`;
    * text once — see the note inside on why it is not streamed) and aborted
    * at its timeout.
    */
-  private buildSTTCorrectionDeps(): STTCorrectionDeps {
+  private buildSTTCorrectionDeps(
+    callCredentials?: NeurolinkCredentials,
+    missingCredentials?: Set<STTCredentialSkippedPass>,
+  ): STTCorrectionDeps {
+    // The correction layer fails open, so a strict instance's refusal would
+    // otherwise be invisible: note which pass it was before it is swallowed.
+    const noting = async <T>(
+      pass: STTCredentialSkippedPass,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (isMissingCredentialError(error)) {
+          missingCredentials?.add(pass);
+        }
+        throw error;
+      }
+    };
+    // The decision, rewrite and output passes are calls of their own, so the
+    // transcription's per-call credentials are handed to each: a tenant's
+    // rewrite runs on the tenant's key, and a strict instance refuses it
+    // (MISSING_CREDENTIAL) rather than fall back to the host's.
+    const credentials = callCredentials ? { credentials: callCredentials } : {};
+    // Read at call time: the instance's `stt.rewrite`, else the variable.
+    const rewriteDefault = (field: "provider" | "model"): string | undefined =>
+      this.sttConfig?.rewrite?.[field]?.trim() ||
+      (field === "provider"
+        ? process.env.NEUROLINK_STT_REWRITE_PROVIDER?.trim()
+        : process.env.NEUROLINK_STT_REWRITE_MODEL?.trim()) ||
+      undefined;
     return {
       decide: async (o) => {
         // The correction layer builds plain JSON states and question maps;
@@ -21825,6 +22644,7 @@ Current user's request: ${currentInput}`;
           state: o.state as DecisionCallerOptions["state"],
           questions: o.questions as DecisionCallerOptions["questions"],
           ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+          ...credentials,
         });
         return result ? { answers: result.answers } : null;
       },
@@ -21832,12 +22652,11 @@ Current user's request: ${currentInput}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), o.timeoutMs);
         // A server runs many transcriptions with one rewrite model, so the
-        // model is configurable once, in the environment; a request's own
+        // model is configurable once: on the instance (`stt.rewrite`), else
+        // in the environment; a request's own
         // `correction.rewrite.provider/model` still wins.
-        const provider =
-          o.provider ?? process.env.NEUROLINK_STT_REWRITE_PROVIDER?.trim();
-        const model =
-          o.model ?? process.env.NEUROLINK_STT_REWRITE_MODEL?.trim();
+        const provider = o.provider ?? rewriteDefault("provider");
+        const model = o.model ?? rewriteDefault("model");
         const request = {
           input: { text: o.user },
           systemPrompt: o.system,
@@ -21848,6 +22667,7 @@ Current user's request: ${currentInput}`;
           disableTools: true,
           memory: { enabled: false },
           abortSignal: controller.signal,
+          ...credentials,
         };
         try {
           // Always `generate()`. Measured on the same rewrite against the same
@@ -21856,7 +22676,9 @@ Current user's request: ${currentInput}`;
           // and delivers it in one burst anyway, so a "streamed" rewrite only
           // risked the 12 s timeout. `onPartial` still fires once with the
           // full text so a live caller replaces the sentence the same way.
-          const generated = await this.generate(request);
+          const generated = await noting("rewrite", () =>
+            this.generate(request),
+          );
           const text = generated.content ?? "";
           if (o.onPartial && text) {
             o.onPartial(text);
@@ -21871,27 +22693,34 @@ Current user's request: ${currentInput}`;
         const timer = setTimeout(() => controller.abort(), o.timeoutMs);
         // Output rendering is translation, often worth a stronger model than
         // the rewrite; it has its own setting and falls back to the rewrite's.
+        // Each level's own output setting beats the rewrite's, and the
+        // instance (`stt.output`) beats the environment at both.
         const provider =
           o.provider ??
-          (process.env.NEUROLINK_STT_OUTPUT_PROVIDER?.trim() ||
-            process.env.NEUROLINK_STT_REWRITE_PROVIDER?.trim());
+          (this.sttConfig?.output?.provider?.trim() ||
+            process.env.NEUROLINK_STT_OUTPUT_PROVIDER?.trim() ||
+            rewriteDefault("provider"));
         const model =
           o.model ??
-          (process.env.NEUROLINK_STT_OUTPUT_MODEL?.trim() ||
-            process.env.NEUROLINK_STT_REWRITE_MODEL?.trim());
+          (this.sttConfig?.output?.model?.trim() ||
+            process.env.NEUROLINK_STT_OUTPUT_MODEL?.trim() ||
+            rewriteDefault("model"));
         try {
-          const generated = await this.generate({
-            input: { text: o.user },
-            systemPrompt: o.system,
-            schema: o.schema,
-            ...(provider ? { provider } : {}),
-            ...(model ? { model } : {}),
-            maxTokens: o.maxTokens,
-            temperature: 0,
-            disableTools: true,
-            memory: { enabled: false },
-            abortSignal: controller.signal,
-          });
+          const generated = await noting("output", () =>
+            this.generate({
+              input: { text: o.user },
+              systemPrompt: o.system,
+              schema: o.schema,
+              ...(provider ? { provider } : {}),
+              ...(model ? { model } : {}),
+              maxTokens: o.maxTokens,
+              temperature: 0,
+              disableTools: true,
+              memory: { enabled: false },
+              abortSignal: controller.signal,
+              ...credentials,
+            }),
+          );
           return generated.structuredData ?? generated.content ?? "";
         } finally {
           clearTimeout(timer);
@@ -22066,6 +22895,11 @@ Current user's request: ${currentInput}`;
       timeoutMs?: number;
     },
   ): Promise<import("./types/index.js").PipelineResult> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.evaluate(input, options),
+      );
+    }
     const { EvaluationPipeline, getPreset } = await withTimeout(
       import("./evaluation/pipeline/index.js"),
       10000,
@@ -22184,6 +23018,11 @@ Current user's request: ${currentInput}`;
     input: import("./types/index.js").ScorerInput,
     config?: import("./types/index.js").ScorerConfig,
   ): Promise<import("./types/index.js").ScoreResult> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.score(scorerId, input, config),
+      );
+    }
     const { ScorerRegistry } = await withTimeout(
       import("./evaluation/scorers/index.js"),
       10000,
@@ -22484,7 +23323,10 @@ Current user's request: ${currentInput}`;
     const workerConfig = {
       ...(this.credentials ? { credentials: this.credentials } : {}),
       ...configOverrides,
-      // Worker-mode fields always win over the config merge.
+      // Worker-mode fields always win over the config merge. A strict host's
+      // worker is strict: it never falls back to an environment its host
+      // may not use.
+      ...(this.strictCredentials ? { strictCredentials: true } : {}),
       conversationMemory: { enabled: false },
       enableOrchestration: false,
       observability: this.observabilityConfig,
@@ -22499,6 +23341,7 @@ Current user's request: ${currentInput}`;
     const worker = new NeuroLink(
       workerTools ? { ...workerConfig, tools: workerTools } : workerConfig,
     );
+    worker.inheritsCallerCredentials = true;
 
     // The cacheable:false flag lives BESIDE the registry, not in it, so a
     // shared registry alone would re-enable caching on the worker for exactly
@@ -22601,7 +23444,9 @@ Current user's request: ${currentInput}`;
     options?: AgentRunOptions,
   ): Promise<AgentRunOutcome> {
     const { runIsolatedAgent } = await import("./agent/isolatedAgentRunner.js");
-    return runIsolatedAgent(this, definition, input, options);
+    return this.withCredentialPolicy(undefined, () =>
+      runIsolatedAgent(this, definition, input, options),
+    );
   }
 
   /**
@@ -22620,7 +23465,9 @@ Current user's request: ${currentInput}`;
   ): Promise<AgentRunOutcome> {
     const { continueIsolatedAgent } =
       await import("./agent/isolatedAgentRunner.js");
-    return continueIsolatedAgent(this, handle, guidance);
+    return this.withCredentialPolicy(undefined, () =>
+      continueIsolatedAgent(this, handle, guidance),
+    );
   }
 
   /**
@@ -22633,7 +23480,7 @@ Current user's request: ${currentInput}`;
   async stopAgent(handle: string): Promise<AgentRunOutcome> {
     const { stopIsolatedAgent } =
       await import("./agent/isolatedAgentRunner.js");
-    return stopIsolatedAgent(this, handle);
+    return this.runInCredentialScope(() => stopIsolatedAgent(this, handle));
   }
 
   /**
@@ -22795,7 +23642,9 @@ Current user's request: ${currentInput}`;
    * @throws when the task is empty or the caller is at the depth ceiling
    */
   async spawnDelegate(options: DelegateSpawnOptions): Promise<DelegateHandle> {
-    return spawnBackgroundDelegate(this, options);
+    return this.withCredentialPolicy(undefined, () =>
+      spawnBackgroundDelegate(this, options),
+    );
   }
 
   /**
@@ -23196,7 +24045,9 @@ Current user's request: ${currentInput}`;
       networkName: network.name,
       hasContext: !!input.context,
     });
-    return network.execute(input, options);
+    return this.withCredentialPolicy(undefined, () =>
+      network.execute(input, options),
+    );
   }
 
   /**
@@ -23220,7 +24071,14 @@ Current user's request: ${currentInput}`;
       networkName: network.name,
       hasContext: !!input.context,
     });
-    yield* network.stream(input, options);
+    // The caller resumes this generator outside the call's async scope, so
+    // the network's stream is bound to the instance's credential policy.
+    yield* this.strictCredentials
+      ? bindAsyncIterableToCredentialPolicy(
+          network.stream(input, options),
+          this.credentialPolicyFor(),
+        )
+      : network.stream(input, options);
   }
 
   // ============================================================================
@@ -23561,6 +24419,11 @@ Current user's request: ${currentInput}`;
     sessionId: string,
     config?: CompactionConfig,
   ): Promise<CompactionResult | null> {
+    if (this.needsCredentialPolicyScope()) {
+      return this.withCredentialPolicy(undefined, () =>
+        this.compactSession(sessionId, config),
+      );
+    }
     if (!this.conversationMemory) {
       return null;
     }

@@ -1,3 +1,7 @@
+import {
+  credentialEnv,
+  isStrictCredentials,
+} from "../../utils/credentialPolicy.js";
 import { authClearHeaders, authHeaders } from "../rules/topicRules.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { trace } from "@opentelemetry/api";
@@ -182,6 +186,9 @@ import {
   translateFinishReason,
 } from "../rules/finishReasons.js";
 
+/** What the SDK itself defaults to when no base URL is given or found. */
+const ANTHROPIC_DEFAULT_SDK_BASE_URL = "https://api.anthropic.com";
+
 const ANTHROPIC_FINISH_REASONS = getFinishReasonMap("anthropic", "messages");
 
 const ANTHROPIC_ERROR_RULES = getProviderErrorRules("anthropic");
@@ -236,6 +243,11 @@ function normalizeAnthropicBaseURL(
  * 2. Environment variables (ANTHROPIC_OAUTH_TOKEN or CLAUDE_OAUTH_TOKEN)
  */
 const getOAuthToken = (): OAuthToken | null => {
+  // Strict credentials: neither the stored file nor the environment is the
+  // caller's, so there is no token to find here.
+  if (isStrictCredentials()) {
+    return null;
+  }
   // First, check stored credentials file (highest priority)
   try {
     const credentialsPath = join(
@@ -262,7 +274,8 @@ const getOAuthToken = (): OAuthToken | null => {
 
   // Fallback to environment variables
   const tokenString =
-    process.env.ANTHROPIC_OAUTH_TOKEN || process.env.CLAUDE_OAUTH_TOKEN;
+    credentialEnv("ANTHROPIC_OAUTH_TOKEN") ||
+    credentialEnv("CLAUDE_OAUTH_TOKEN");
   if (!tokenString) {
     return null;
   }
@@ -874,6 +887,8 @@ export class AnthropicProvider extends BaseProvider {
    * honoured the same way the environment one always was.
    */
   private readonly baseURL: string | undefined;
+  /** True when built by a `strictCredentials` instance; see the constructor. */
+  private readonly strictCredentials: boolean;
   private oauthToken: OAuthToken | null;
   private lastResponseMetadata: AnthropicResponseMetadata | null = null;
   private usageInfo: ClaudeUsageInfo | null = null;
@@ -921,7 +936,9 @@ export class AnthropicProvider extends BaseProvider {
     // credentials win over the config, which wins over the environment —
     // the same precedence `apiKey` has.
     const baseURL = normalizeAnthropicBaseURL(
-      credentials?.baseURL ?? config?.baseURL ?? process.env.ANTHROPIC_BASE_URL,
+      credentials?.baseURL ??
+        config?.baseURL ??
+        credentialEnv("ANTHROPIC_BASE_URL"),
     );
 
     // Determine effective model based on tier access.
@@ -959,6 +976,17 @@ export class AnthropicProvider extends BaseProvider {
     this.oauthToken = oauthToken;
     this.subscriptionTier = subscriptionTier;
     this.baseURL = baseURL;
+    // Captured here because a token refresh and `isAvailable()` can run
+    // later, outside the scope the provider was built in.
+    this.strictCredentials = isStrictCredentials();
+    // The SDK itself reads ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN when
+    // they are not given. Under strict credentials both are stated, so a
+    // caller's key can only go to the vendor or to the caller's own gateway.
+    const sdkEndpoint = this.baseURL
+      ? { baseURL: this.baseURL }
+      : this.strictCredentials
+        ? { baseURL: ANTHROPIC_DEFAULT_SDK_BASE_URL, authToken: null }
+        : {};
 
     // Use the auth method already resolved above (before tier computation)
     this.authMethod = authMethod;
@@ -1012,7 +1040,7 @@ export class AnthropicProvider extends BaseProvider {
         defaultHeaders: { "anthropic-version": ANTHROPIC_API_VERSION },
         // The same gateway the API-key branch honours: without it, OAuth
         // credentials that also name a base URL would still reach the vendor.
-        ...(this.baseURL && { baseURL: this.baseURL }),
+        ...sdkEndpoint,
         // Note: No headers passed - fetch wrapper sets oauth-2025-04-20 beta header
         // Limit capture wraps the OAuth fetch so subscription quota headers
         // (anthropic-ratelimit-unified-*) are recorded on every request —
@@ -1064,7 +1092,7 @@ export class AnthropicProvider extends BaseProvider {
             : {}),
           ...headers,
         },
-        ...(this.baseURL && { baseURL: this.baseURL }),
+        ...sdkEndpoint,
         // Same capture as the OAuth branch: works for direct API-key traffic
         // (legacy requests/tokens counters) and for the NeuroLink Claude proxy
         // (verbatim unified quota plus x-neurolink-* account/pool state).
@@ -1501,39 +1529,10 @@ export class AnthropicProvider extends BaseProvider {
 
       // Persist the refreshed token to disk atomically (tmp + rename) so
       // subsequent provider instances and the CLI pick up the new credentials.
-      try {
-        const credentialsDir = join(homedir(), ".neurolink");
-        if (!existsSync(credentialsDir)) {
-          mkdirSync(credentialsDir, { recursive: true });
-        }
-        const credentialsPath = join(
-          credentialsDir,
-          "anthropic-credentials.json",
-        );
-        const tmpPath = `${credentialsPath}.tmp`;
-        const existingRaw = existsSync(credentialsPath)
-          ? JSON.parse(readFileSync(credentialsPath, "utf-8"))
-          : {};
-        const updated = {
-          ...existingRaw,
-          type: "oauth",
-          oauth: updatedToken,
-          updatedAt: Date.now(),
-        };
-        writeFileSync(tmpPath, JSON.stringify(updated, null, 2), {
-          mode: 0o600,
-        });
-        renameSync(tmpPath, credentialsPath);
-        logger.debug("Refreshed OAuth credentials persisted to disk");
-      } catch (persistError) {
-        // Non-fatal: in-memory token is already updated; next CLI start will
-        // need a manual refresh but the current session will work.
-        logger.warn("Failed to persist refreshed OAuth token to disk", {
-          error:
-            persistError instanceof Error
-              ? persistError.message
-              : String(persistError),
-        });
+      // Never under strict credentials: the token is the caller's, and the
+      // host's file must not come to hold it.
+      if (!this.strictCredentials) {
+        this.persistRefreshedToken(updatedToken);
       }
 
       logger.info("OAuth token refreshed successfully", {
@@ -3542,7 +3541,49 @@ export class AnthropicProvider extends BaseProvider {
     return result;
   }
 
+  /** Write a refreshed OAuth token to ~/.neurolink (never in strict mode). */
+  private persistRefreshedToken(updatedToken: OAuthToken): void {
+    try {
+      const credentialsDir = join(homedir(), ".neurolink");
+      if (!existsSync(credentialsDir)) {
+        mkdirSync(credentialsDir, { recursive: true });
+      }
+      const credentialsPath = join(
+        credentialsDir,
+        "anthropic-credentials.json",
+      );
+      const tmpPath = `${credentialsPath}.tmp`;
+      const existingRaw = existsSync(credentialsPath)
+        ? JSON.parse(readFileSync(credentialsPath, "utf-8"))
+        : {};
+      const updated = {
+        ...existingRaw,
+        type: "oauth",
+        oauth: updatedToken,
+        updatedAt: Date.now(),
+      };
+      writeFileSync(tmpPath, JSON.stringify(updated, null, 2), {
+        mode: 0o600,
+      });
+      renameSync(tmpPath, credentialsPath);
+      logger.debug("Refreshed OAuth credentials persisted to disk");
+    } catch (persistError) {
+      // Non-fatal: in-memory token is already updated; next CLI start will
+      // need a manual refresh but the current session will work.
+      logger.warn("Failed to persist refreshed OAuth token to disk", {
+        error:
+          persistError instanceof Error
+            ? persistError.message
+            : String(persistError),
+      });
+    }
+  }
+
   async isAvailable(): Promise<boolean> {
+    if (this.strictCredentials) {
+      // Only what the caller supplied counts.
+      return !!(this.oauthToken?.accessToken || this.apiKeyForThreads);
+    }
     try {
       // Check OAuth token first
       const oauthToken = getOAuthToken();

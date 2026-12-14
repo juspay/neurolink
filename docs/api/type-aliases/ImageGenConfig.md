@@ -81,3 +81,25 @@ Maximum number of reference images allowed
 > `optional` **maxReferencePdfs?**: `number`
 
 Maximum number of reference PDFs allowed
+
+---
+
+### credentials?
+
+> `optional` **credentials?**: [`NeurolinkCredentials`](NeurolinkCredentials.md)
+
+Provider credentials for every image this service generates
+(`credentials.vertex`, `credentials.openai`, `credentials.stability`, ...).
+A request's own `credentials` are merged over these, slice by slice. When
+neither is set, the credentials of the NeuroLink call the service is
+running inside (an image tool call) apply.
+
+---
+
+### strictCredentials?
+
+> `optional` **strictCredentials?**: `boolean`
+
+Strict credentials: never read a provider key from the environment (see
+`NeurolinkConstructorConfig.strictCredentials`). Unset, the service is
+strict exactly when the NeuroLink call it is running inside is.

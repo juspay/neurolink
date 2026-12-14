@@ -13,6 +13,7 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { SearchProviderError } from "./searchErrors.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 
 /**
  * Rank of each built-in in the default order. Keyed by `SearchProviderName`,
@@ -156,7 +157,7 @@ export class SearchProviderRegistry {
     if (!descriptor.envVar) {
       return true;
     }
-    return Boolean(process.env[descriptor.envVar]?.trim());
+    return Boolean(credentialEnv(descriptor.envVar)?.trim());
   }
 }
 

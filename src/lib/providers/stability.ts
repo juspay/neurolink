@@ -24,6 +24,7 @@ import {
   RateLimitError,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { getProviderModel } from "../utils/providerConfig.js";
 import type { LanguageModel } from "../types/index.js";
 
@@ -39,8 +40,8 @@ const REQUEST_TIMEOUT_MS = 120_000;
  */
 const getStabilityApiKeyOptional = (): string | undefined =>
   (
-    process.env.STABILITY_API_KEY ??
-    process.env.STABILITY_AI_API_KEY ??
+    credentialEnv("STABILITY_API_KEY") ??
+    credentialEnv("STABILITY_AI_API_KEY") ??
     ""
   ).trim() || undefined;
 
@@ -81,7 +82,7 @@ export class StabilityProvider extends BaseProvider {
         : getStabilityApiKeyOptional();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.STABILITY_BASE_URL ??
+      credentialEnv("STABILITY_BASE_URL") ??
       STABILITY_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 

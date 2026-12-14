@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import type { NeurolinkCredentials } from "../types/index.js";
@@ -13,7 +14,7 @@ const LLAMACPP_DEFAULT_BASE_URL = getDefaultBaseURL("llamacpp");
 const LLAMACPP_PLACEHOLDER_KEY = "llamacpp";
 
 const getLlamaCppBaseURL = (): string => {
-  return process.env.LLAMACPP_BASE_URL || LLAMACPP_DEFAULT_BASE_URL;
+  return credentialEnv("LLAMACPP_BASE_URL") || LLAMACPP_DEFAULT_BASE_URL;
 };
 
 /**
@@ -41,7 +42,7 @@ export class LlamaCppProvider extends OpenAIChatCompletionsProvider {
     // llama-server behind an auth-proxying reverse-proxy.
     const apiKey =
       credentials?.apiKey?.trim() ||
-      process.env.LLAMACPP_API_KEY ||
+      credentialEnv("LLAMACPP_API_KEY") ||
       LLAMACPP_PLACEHOLDER_KEY;
 
     super("llamacpp" as AIProviderName, modelName, sdk, { baseURL, apiKey });

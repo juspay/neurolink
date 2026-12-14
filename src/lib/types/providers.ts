@@ -23,6 +23,12 @@ import {
 import type { ValidationSchema } from "./aliases.js";
 import type { STTCredentials } from "./transcribe.js";
 import type {
+  AvatarCredentials,
+  MusicCredentials,
+  RealtimeCredentials,
+  TTSCredentials,
+} from "./mediaCredentials.js";
+import type {
   DecideAmbientKeyGuard,
   DecisionLimits,
   DecisionRequest,
@@ -190,6 +196,14 @@ export type NeurolinkCredentials = {
    * `stt`). One slice per STT provider; see `STTCredentials`.
    */
   stt?: STTCredentials;
+  /** Text-to-speech handlers (`generate`/`stream` with `tts`, `TTSProcessor`). */
+  tts?: TTSCredentials;
+  /** Realtime voice handlers (`RealtimeProcessor.connect`). */
+  realtime?: RealtimeCredentials;
+  /** Music handlers (`output.mode: "music"`, `MusicProcessor`). */
+  music?: MusicCredentials;
+  /** Avatar handlers (`output.mode: "avatar"`, `AvatarProcessor`). */
+  avatar?: AvatarCredentials;
   /**
    * Anthropic. `baseURL` points the official SDK client at a gateway or proxy
    * instead of `api.anthropic.com` (with or without a trailing `/v1`); it
@@ -231,7 +245,18 @@ export type NeurolinkCredentials = {
   };
   azure?: {
     apiKey?: string;
+    /**
+     * Azure resource name; the endpoint becomes
+     * `https://<resourceName>.openai.azure.com` (wins over
+     * `AZURE_OPENAI_ENDPOINT`). Used only together with `apiKey`: without
+     * one it is ignored, or refused under `strictCredentials`.
+     */
     resourceName?: string;
+    /**
+     * Full Azure OpenAI endpoint (`https://<resource>.openai.azure.com`).
+     * Wins over `resourceName` and over `AZURE_OPENAI_ENDPOINT`.
+     */
+    endpoint?: string;
     deploymentName?: string;
     apiVersion?: string;
     // Force `max_completion_tokens` instead of `max_tokens` (reasoning / o-series
@@ -1498,6 +1523,8 @@ export type GoogleGenAIClass = new (
         project: string;
         location: string;
         httpOptions?: GoogleGenAIHttpOptions;
+        /** Explicit service-account auth, in place of ambient ADC. */
+        googleAuthOptions?: VertexGoogleAuthOptions;
       },
 ) => GenAIClient;
 
@@ -1577,6 +1604,26 @@ export type AnthropicVertexSettings = {
    * names nothing useful. `authClient` is the option that actually works.
    */
   authClient?: VertexAnthropicAuthClient;
+  /**
+   * A `GoogleAuth` built from explicit service-account credentials, in place
+   * of the Application Default Credentials the SDK would otherwise resolve.
+   */
+  googleAuth?: object;
+};
+
+/** Service-account credentials held on a Vertex provider instance. */
+export type VertexServiceAccount = {
+  type: "service_account";
+  client_email: string;
+  private_key: string;
+  project_id?: string;
+};
+
+/** `google-auth-library` options built from a per-call service account. */
+export type VertexGoogleAuthOptions = {
+  credentials: VertexServiceAccount;
+  projectId?: string;
+  scopes: string[];
 };
 
 // ============================================================================
@@ -2202,6 +2249,19 @@ export type ProviderHealthCheckOptions = {
    * independent of any caller's `maxCacheAge`.
    */
   maxCacheAge?: number;
+  /**
+   * Whose credentials the check is about, for a host that asks on behalf of
+   * a tenant outside any NeuroLink call. With `strictCredentials` the answer
+   * is whether these credentials configure the provider: the host's
+   * environment is not read, nothing is probed and nothing is cached.
+   */
+  credentials?: NeurolinkCredentials;
+  /**
+   * Check under the strict credential policy (see
+   * `NeurolinkConstructorConfig.strictCredentials`). Defaults to the policy
+   * of the call the check is made from, and to false outside any call.
+   */
+  strictCredentials?: boolean;
 };
 
 /**

@@ -8,6 +8,7 @@
  * checks only the URL it is handed; self-hosted, it needs its own egress policy.
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import type {
   WebFetcher,
   WebFetcherOptions,
@@ -38,9 +39,9 @@ function firstString(value: unknown): string | undefined {
 
 export function createFirecrawlFetcher(options: WebFetcherOptions): WebFetcher {
   const baseUrl = trimSlash(
-    options.baseUrl ?? process.env.FIRECRAWL_BASE_URL ?? DEFAULT_BASE_URL,
+    options.baseUrl ?? credentialEnv("FIRECRAWL_BASE_URL") ?? DEFAULT_BASE_URL,
   );
-  const apiKey = options.apiKey ?? process.env.FIRECRAWL_API_KEY;
+  const apiKey = options.apiKey ?? credentialEnv("FIRECRAWL_API_KEY");
   return {
     name: "firecrawl",
     async fetch(request: WebFetcherRequest): Promise<WebFetcherResponse> {

@@ -15,7 +15,33 @@ Supports both API key (Google AI Studio) and Vertex AI configurations
 
 ### cfg
 
-\{ `apiKey`: `string`; `httpOptions?`: [`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md); \} \| \{ `vertexai`: `boolean`; `project`: `string`; `location`: `string`; `httpOptions?`: [`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md); \}
+\{ `apiKey`: `string`; `httpOptions?`: [`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md); \} \| \{ `vertexai`: `boolean`; `project`: `string`; `location`: `string`; `httpOptions?`: [`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md); `googleAuthOptions?`: [`VertexGoogleAuthOptions`](VertexGoogleAuthOptions.md); \}
+
+#### Type Literal
+
+\{ `vertexai`: `boolean`; `project`: `string`; `location`: `string`; `httpOptions?`: [`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md); `googleAuthOptions?`: [`VertexGoogleAuthOptions`](VertexGoogleAuthOptions.md); \}
+
+##### vertexai
+
+`boolean`
+
+##### project
+
+`string`
+
+##### location
+
+`string`
+
+##### httpOptions?
+
+[`GoogleGenAIHttpOptions`](GoogleGenAIHttpOptions.md)
+
+##### googleAuthOptions?
+
+[`VertexGoogleAuthOptions`](VertexGoogleAuthOptions.md)
+
+Explicit service-account auth, in place of ambient ADC.
 
 ## Returns
 

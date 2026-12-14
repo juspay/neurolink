@@ -38,6 +38,7 @@ export const ERROR_CODES = {
   // Configuration errors
   INVALID_CONFIGURATION: "INVALID_CONFIGURATION",
   MISSING_CONFIGURATION: "MISSING_CONFIGURATION",
+  MISSING_CREDENTIAL: "MISSING_CREDENTIAL",
 
   // Video validation errors
   INVALID_VIDEO_RESOLUTION: "INVALID_VIDEO_RESOLUTION",
@@ -352,6 +353,24 @@ export class ErrorFactory {
       severity: ErrorSeverity.HIGH,
       retriable: false,
       context: context || {},
+    });
+  }
+
+  /**
+   * A credential that strict mode requires was not supplied. Names the
+   * provider and the credential field, never a value.
+   */
+  static missingCredential(provider: string, field: string): NeuroLinkError {
+    return new NeuroLinkError({
+      code: ERROR_CODES.MISSING_CREDENTIAL,
+      message:
+        `Missing credential in strict mode: provider "${provider}" requires ` +
+        `${field}. With strictCredentials set, credentials come only from ` +
+        `the NeuroLink constructor or the call, never from the environment.`,
+      category: ErrorCategory.CONFIGURATION,
+      severity: ErrorSeverity.HIGH,
+      retriable: false,
+      context: { provider, field },
     });
   }
 

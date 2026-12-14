@@ -44,7 +44,7 @@ has no delete, and the thread expires within an hour.
 
 #### Get Signature
 
-> **get** **tasks**(): `TaskManager`
+> **get** **tasks**(): [`TaskManager`](TaskManager.md)
 
 TaskManager — scheduled and self-running tasks.
 Lazy-initialized on first access. Configurable via constructor `tasks` option.
@@ -53,7 +53,7 @@ lazily inside TaskManager on first operation.
 
 ##### Returns
 
-`TaskManager`
+[`TaskManager`](TaskManager.md)
 
 ## Methods
 
@@ -2493,6 +2493,83 @@ Server instance or undefined if not found
 
 ---
 
+#### setMcpCallMetaProvider()
+
+> **setMcpCallMetaProvider**(`provider`): `void`
+
+Install the provider of each outgoing external MCP `tools/call`'s
+`_meta`, or remove it with `undefined`.
+
+The provider is called once per call sent to an external MCP server (a
+resend included), after the arguments were coerced and validated, with
+`{ serverId, toolName, args }`. The object it returns is sent as
+`params._meta`; returning `undefined` sends no `_meta`. With a provider
+installed the arguments are normalised by a JSON round-trip first, so the
+`args` it sees (and may sign) are exactly what is sent. A provider that
+throws fails the call before anything is sent to the server.
+
+##### Parameters
+
+###### provider
+
+[`McpCallMetaProvider`](../type-aliases/McpCallMetaProvider.md) \| `undefined`
+
+The provider, or `undefined` to remove it
+
+##### Returns
+
+`void`
+
+##### Example
+
+```typescript
+neurolink.setMcpCallMetaProvider(({ serverId, toolName, args }) => ({
+  "example.com/signature": sign(serverId, toolName, args),
+}));
+```
+
+---
+
+#### setMcpInputRequiredHandler()
+
+> **setMcpInputRequiredHandler**(`handler`): `void`
+
+Install the handler of an external MCP call whose result asks for input
+(`resultType: "input_required"`, a server's form elicitation), or remove
+it with `undefined`.
+
+The handler is called with `{ serverId, toolName, args, result, resend,
+signal }` and what it returns becomes the call's result. `resend()` sends
+the same call again (the call-meta provider is asked again) and returns
+that send's result. The time the handler takes is not charged to the
+call: the deadlines around it (a model loop's per-tool bound, the turn's
+deadline and stall watchdog, an `executeTool` attempt's timeout) are
+paused for the wait. Without a handler the `input_required` result is
+returned as it is.
+
+##### Parameters
+
+###### handler
+
+[`McpInputRequiredHandler`](../type-aliases/McpInputRequiredHandler.md) \| `undefined`
+
+The handler, or `undefined` to remove it
+
+##### Returns
+
+`void`
+
+##### Example
+
+```typescript
+neurolink.setMcpInputRequiredHandler(async ({ result, resend }) => {
+  await askThePerson(result);
+  return resend();
+});
+```
+
+---
+
 #### executeExternalMCPTool()
 
 > **executeExternalMCPTool**(`serverId`, `requestedToolName`, `parameters`, `options?`): `Promise`\<`unknown`\>
@@ -2523,8 +2600,10 @@ Execution options. Aborting `abortSignal` withdraws the
 call's pending confirmation; a call whose signal has already fired is
 never sent to the server and rejects with an abort error, except that
 a result already in the tool-result cache for this call is returned
-first. `pauseDeadline` pauses the caller's deadline while that
-confirmation waits.
+first. A call that needs a human's confirmation never reads that
+cache: it asks, and runs when approved. A result that arrives after
+the signal fired is dropped. `pauseDeadline` pauses the caller's
+deadline while that confirmation (or a server's input form) waits.
 
 ###### timeout?
 
@@ -2541,6 +2620,13 @@ confirmation waits.
 ###### onToolStart?
 
 () => `void`
+
+###### context?
+
+[`McpCallContext`](../type-aliases/McpCallContext.md)
+
+Whose call this is, for the call-meta provider and the
+input-required handler. Ids given here win over the running turn's.
 
 ##### Returns
 
@@ -3281,10 +3367,11 @@ names and jargon (sent to the engine as context, then repaired after the
 fact behind a `tryDecide` guard), an LLM rewrite, a second-opinion
 engine, and a fallback engine for audio the primary cannot read.
 
-The provider defaults to `NEUROLINK_STT_PROVIDER`, then the first
-configured STT provider, then the built-in local engine, so an instance
-with no STT configuration still transcribes. Per-call
-`credentials.stt` beats the instance's, which beats the environment.
+The provider defaults to the instance's `stt.provider`, then
+`NEUROLINK_STT_PROVIDER`, then the first configured STT provider, then
+the built-in local engine, so an instance with no STT configuration
+still transcribes. Per-call options and `credentials.stt` beat the
+instance's (`stt`, `credentials.stt`), which beat the environment.
 
 ##### Parameters
 

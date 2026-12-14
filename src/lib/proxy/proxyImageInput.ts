@@ -61,10 +61,7 @@
  * @module proxy/proxyImageInput
  */
 
-import {
-  AgentInputError,
-  resolveAgentInput,
-} from "../server/utils/agentInput.js";
+import { AgentInputError, resolveAgentInput } from "../utils/agentInput.js";
 import { sniffInputImageMimeType } from "../utils/imageDetection.js";
 import { logger } from "../utils/logger.js";
 import { ProxyContextPreflightError } from "./proxyContextPreflight.js";

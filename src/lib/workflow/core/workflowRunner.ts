@@ -14,6 +14,7 @@
 
 import { SpanStatusCode, type Span } from "@opentelemetry/api";
 import { logger } from "../../utils/logger.js";
+import { getCredentialPolicy } from "../../utils/credentialPolicy.js";
 import {
   SpanSerializer,
   SpanType,
@@ -42,6 +43,11 @@ import {
   usesModelGroups,
 } from "../config.js";
 import { validateWorkflow } from "../utils/workflowValidation.js";
+import {
+  inCredentialPolicy,
+  resolveWorkflowCredentialPolicy,
+  withWorkflowCredentials,
+} from "../utils/workflowCredentials.js";
 import { executeEnsemble, executeModelGroups } from "./ensembleExecutor.js";
 import { scoreEnsemble } from "./judgeScorer.js";
 import { conditionResponse } from "./responseConditioner.js";
@@ -73,6 +79,17 @@ import { conditionResponse } from "./responseConditioner.js";
  * ```
  */
 export async function runWorkflow(
+  config: WorkflowConfig,
+  options: RunWorkflowOptions,
+): Promise<WorkflowResult> {
+  // Every provider the run builds takes the caller's credentials
+  // (`options.credentials`, else the enclosing NeuroLink call's).
+  return withWorkflowCredentials(options, () =>
+    runWorkflowInScope(config, options),
+  );
+}
+
+async function runWorkflowInScope(
   config: WorkflowConfig,
   options: RunWorkflowOptions,
 ): Promise<WorkflowResult> {
@@ -353,6 +370,10 @@ async function executeModels(
       executionConfig,
       undefined, // systemPrompt override
       config.defaultSystemPrompt, // workflow default
+      {
+        credentials: options.credentials,
+        strictCredentials: options.strictCredentials,
+      },
     );
   }
 
@@ -369,6 +390,8 @@ async function executeModels(
     workflowDefaults: {
       systemPrompt: config.defaultSystemPrompt,
     },
+    credentials: options.credentials,
+    strictCredentials: options.strictCredentials,
   });
 }
 
@@ -430,6 +453,8 @@ async function scoreResponses(
     workflowDefaults: {
       judgePrompt: config.defaultJudgePrompt,
     },
+    credentials: options.credentials,
+    strictCredentials: options.strictCredentials,
   });
 }
 
@@ -540,6 +565,8 @@ async function conditionFinalResponse(
       judgeScores: scores,
       config: config.conditioning,
       originalPrompt: options.prompt,
+      credentials: options.credentials,
+      strictCredentials: options.strictCredentials,
     });
   }
 
@@ -663,7 +690,21 @@ function calculateTotalTokens(responses: EnsembleResponse[]): number {
  * }
  * ```
  */
-export async function* runWorkflowWithStreaming(
+export function runWorkflowWithStreaming(
+  config: WorkflowConfig,
+  options: RunWorkflowOptions,
+): AsyncGenerator<WorkflowStreamChunk, void, undefined> {
+  // The credential policy is fixed here, when the workflow is started, and
+  // every step of the generator is then driven inside it: a generator body
+  // runs in the async context of whoever calls next(), which for a stream is
+  // a later consumer outside the call that started it.
+  const policy =
+    resolveWorkflowCredentialPolicy(options) ?? getCredentialPolicy();
+  const generator = runWorkflowStreamingSpan(config, options);
+  return policy ? inCredentialPolicy(generator, policy) : generator;
+}
+
+async function* runWorkflowStreamingSpan(
   config: WorkflowConfig,
   options: RunWorkflowOptions,
 ): AsyncGenerator<WorkflowStreamChunk, void, undefined> {

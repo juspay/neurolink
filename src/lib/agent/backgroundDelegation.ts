@@ -619,6 +619,13 @@ export async function spawnDelegate(
   host: NeuroLink,
   options: DelegateSpawnOptions,
 ): Promise<DelegateHandle> {
+  return host.runInCredentialScope(() => spawnDelegateInScope(host, options));
+}
+
+async function spawnDelegateInScope(
+  host: NeuroLink,
+  options: DelegateSpawnOptions,
+): Promise<DelegateHandle> {
   const task = options.task?.trim() ?? "";
   if (!task) {
     throw new Error(

@@ -1,3 +1,4 @@
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { getDefaultBaseURL } from "../rules/topicRules.js";
 import type { AIProviderName } from "../../constants/enums.js";
 import { modelConfig } from "../../core/modelConfiguration.js";
@@ -46,7 +47,7 @@ const getDefaultOllamaModel = (): string =>
 const resolveOllamaBaseURL = (override?: string): string => {
   const raw =
     override?.trim() ||
-    process.env.OLLAMA_BASE_URL?.trim() ||
+    credentialEnv("OLLAMA_BASE_URL")?.trim() ||
     OLLAMA_DEFAULT_BASE_URL;
   const trimmed = stripTrailingSlash(raw);
   return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
@@ -83,7 +84,7 @@ export class OllamaProvider extends OpenAIChatCompletionsProvider {
     const baseURL = resolveOllamaBaseURL(credentials?.baseURL);
     const apiKey =
       credentials?.apiKey?.trim() ||
-      process.env.OLLAMA_API_KEY?.trim() ||
+      credentialEnv("OLLAMA_API_KEY")?.trim() ||
       OLLAMA_PLACEHOLDER_KEY;
 
     super("ollama" as AIProviderName, modelName, sdk, { baseURL, apiKey });

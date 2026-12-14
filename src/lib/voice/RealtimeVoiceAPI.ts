@@ -9,6 +9,8 @@
 
 import { logger } from "../utils/logger.js";
 import type {
+  MediaCredentialFactory,
+  MediaCredentialsCarrier,
   TTSAudioFormat,
   RealtimeAudioChunk,
   RealtimeConfig,
@@ -24,6 +26,8 @@ import {
 } from "../types/index.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
+import { MediaCredentialFactories } from "../utils/mediaCredentials.js";
+import { getCredentialPolicy } from "../utils/credentialPolicy.js";
 
 /**
  * Realtime Processor class for orchestrating realtime voice operations
@@ -62,6 +66,69 @@ export class RealtimeProcessor {
    * Active sessions by provider
    */
   private static readonly sessions = new Map<string, RealtimeSession>();
+
+  /**
+   * Credential-aware constructors, by provider name. A `connect()` that
+   * brings a `credentials.realtime` slice (or `config.apiKey`), or runs under
+   * `strictCredentials`, gets a handler built from it instead of the shared
+   * one.
+   */
+  private static readonly credentialFactories =
+    new MediaCredentialFactories<RealtimeHandler>("realtime", false);
+
+  /**
+   * Handlers built for one session from the caller's credentials, by
+   * provider name. While one is connected it is the provider's handler, so
+   * `sendAudio` / `disconnect` / the rest reach the session `connect()`
+   * opened. Removed on disconnect.
+   */
+  private static readonly sessionHandlers = new Map<string, RealtimeHandler>();
+
+  /** Register how a provider is built from a `credentials.realtime` slice. */
+  static registerCredentialFactory(
+    names: readonly string[],
+    factory: MediaCredentialFactory<RealtimeHandler>,
+  ): void {
+    this.credentialFactories.register(names, factory);
+  }
+
+  /**
+   * Who opened each credential-owned session: the credential policy in force
+   * at `connect()` and the slice it was built from.
+   */
+  private static readonly sessionOwners = new Map<
+    string,
+    { policy: unknown; fingerprint: string | undefined }
+  >();
+
+  /**
+   * Whether the current scope may use the credential-owned session on this
+   * provider. Host code (no credential scope) may; a call in a credential
+   * scope may only if it is the scope that opened the session or brings the
+   * same credentials. Another tenant's scope must not reach the session.
+   */
+  private static mayUseSession(provider: string): boolean {
+    const owner = this.sessionOwners.get(provider.toLowerCase());
+    const policy = getCredentialPolicy();
+    if (!owner || policy === undefined || policy === owner.policy) {
+      return true;
+    }
+    const current = this.credentialFactories.sliceFingerprint(provider);
+    return current !== undefined && current === owner.fingerprint;
+  }
+
+  /**
+   * The handler holding this provider's session, else the shared one. A
+   * session opened from another credential scope is not visible: the shared
+   * handler (with no session of that caller's) is returned instead.
+   */
+  private static activeHandler(provider: string): RealtimeHandler | undefined {
+    const owned = this.sessionHandlers.get(provider.toLowerCase());
+    if (owned && this.mayUseSession(provider)) {
+      return owned;
+    }
+    return this.getHandler(provider);
+  }
 
   /**
    * Register a Realtime handler for a specific provider
@@ -109,14 +176,68 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    * @param config - Session configuration
    * @param handlers - Event handlers
+   * @param credentials - Per-call credentials; the `realtime` slice reaches
+   *   the handler and beats the environment, and `config.apiKey` beats the
+   *   slice's key. Omitted, the credentials of the NeuroLink call in
+   *   progress apply. Under `strictCredentials` a missing key is the
+   *   `MISSING_CREDENTIAL` error, thrown before any connection is opened.
    * @returns Session information
    */
   static async connect(
     provider: string,
     config: RealtimeConfig,
     handlers?: RealtimeEventHandlers,
+    credentials?: MediaCredentialsCarrier,
   ): Promise<RealtimeSession> {
-    const handler = this.getHandler(provider);
+    const key = provider.toLowerCase();
+    // One session per provider name: a second connect is refused whichever
+    // handler holds the first, including while the first is still opening
+    // (its handler does not report connected until the socket is up, and a
+    // second call would otherwise replace it and orphan the first session).
+    if (
+      this.connecting.has(key) ||
+      this.sessionHandlers.get(key)?.isConnected() ||
+      this.getHandler(provider)?.isConnected()
+    ) {
+      throw RealtimeError.sessionAlreadyActive(provider);
+    }
+    this.connecting.add(key);
+    try {
+      return await this.connectReserved(
+        provider,
+        key,
+        config,
+        handlers,
+        credentials,
+      );
+    } finally {
+      this.connecting.delete(key);
+    }
+  }
+
+  /** Provider names with a connect in progress. */
+  private static connecting = new Set<string>();
+
+  private static async connectReserved(
+    provider: string,
+    key: string,
+    config: RealtimeConfig,
+    handlers: RealtimeEventHandlers | undefined,
+    credentials: MediaCredentialsCarrier | undefined,
+  ): Promise<RealtimeSession> {
+    if (!this.credentialFactories.has(provider)) {
+      // Reached without ProviderRegistry: load the credential-aware
+      // constructors. Registers no shared handler.
+      const { registerRealtimeCredentialFactories } =
+        await import("./index.js");
+      registerRealtimeCredentialFactories();
+    }
+    const owned = this.credentialFactories.resolve(
+      provider,
+      credentials,
+      config.apiKey ? { apiKey: config.apiKey } : undefined,
+    );
+    const handler = owned ?? this.getHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -129,6 +250,23 @@ export class RealtimeProcessor {
     // Check for existing session
     if (handler.isConnected()) {
       throw RealtimeError.sessionAlreadyActive(provider);
+    }
+
+    // Recorded only once the checks above passed: a handler that is not
+    // configured, or a refused connect, leaves nothing behind.
+    if (owned) {
+      this.sessionHandlers.set(key, owned);
+      this.sessionOwners.set(key, {
+        policy: getCredentialPolicy(),
+        fingerprint: this.credentialFactories.sliceFingerprint(
+          provider,
+          credentials,
+          config.apiKey ? { apiKey: config.apiKey } : undefined,
+        ),
+      });
+    } else {
+      this.sessionHandlers.delete(key);
+      this.sessionOwners.delete(key);
     }
 
     // Merge with defaults
@@ -146,7 +284,7 @@ export class RealtimeProcessor {
       logger.debug(`[RealtimeProcessor] Connecting to provider: ${provider}`);
 
       const session = await handler.connect(mergedConfig);
-      this.sessions.set(provider.toLowerCase(), session);
+      this.sessions.set(key, session);
 
       logger.info(
         `[RealtimeProcessor] Connected to ${provider} session: ${session.id}`,
@@ -156,6 +294,10 @@ export class RealtimeProcessor {
     } catch (err: unknown) {
       if (handlers) {
         handler.off();
+      }
+      if (owned) {
+        this.sessionHandlers.delete(key);
+        this.sessionOwners.delete(key);
       }
 
       if (err instanceof RealtimeError) {
@@ -178,7 +320,7 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    */
   static async disconnect(provider: string): Promise<void> {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -194,6 +336,10 @@ export class RealtimeProcessor {
     try {
       await handler.disconnect();
       this.sessions.delete(provider.toLowerCase());
+      if (this.sessionHandlers.get(provider.toLowerCase()) === handler) {
+        this.sessionHandlers.delete(provider.toLowerCase());
+        this.sessionOwners.delete(provider.toLowerCase());
+      }
       handler.off();
 
       logger.info(`[RealtimeProcessor] Disconnected from ${provider}`);
@@ -222,7 +368,7 @@ export class RealtimeProcessor {
     provider: string,
     audio: Buffer | RealtimeAudioChunk,
   ): Promise<void> {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -252,7 +398,7 @@ export class RealtimeProcessor {
    * @param text - Text to send
    */
   static async sendText(provider: string, text: string): Promise<void> {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -300,7 +446,7 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    */
   static async triggerResponse(provider: string): Promise<void> {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -336,7 +482,7 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    */
   static async cancelResponse(provider: string): Promise<void> {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
 
     if (!handler) {
       throw RealtimeError.providerNotSupported(provider, this.registry.list());
@@ -373,7 +519,7 @@ export class RealtimeProcessor {
    * @returns Session or null
    */
   static getSession(provider: string): RealtimeSession | null {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
     return handler?.getSession() ?? null;
   }
 
@@ -383,7 +529,7 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    */
   static isConnected(provider: string): boolean {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
     return handler?.isConnected() ?? false;
   }
 
@@ -393,7 +539,7 @@ export class RealtimeProcessor {
    * @param provider - Provider identifier
    */
   static getSupportedFormats(provider: string): TTSAudioFormat[] {
-    const handler = this.getHandler(provider);
+    const handler = this.activeHandler(provider);
     return handler?.getSupportedFormats() ?? [];
   }
 
@@ -403,7 +549,7 @@ export class RealtimeProcessor {
   static clearHandlers(): void {
     // Disconnect all active sessions
     for (const [provider] of this.sessions) {
-      const handler = this.registry.get(provider);
+      const handler = this.activeHandler(provider);
       if (handler?.isConnected()) {
         handler.disconnect().catch(() => {
           // Ignore errors during cleanup
@@ -412,6 +558,8 @@ export class RealtimeProcessor {
     }
 
     this.sessions.clear();
+    this.sessionHandlers.clear();
+    this.sessionOwners.clear();
     this.registry.clear();
     logger.debug("[RealtimeProcessor] Cleared all handlers and sessions");
   }

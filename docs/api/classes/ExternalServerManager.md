@@ -79,6 +79,45 @@ surrogates before being returned to callers.
 
 ---
 
+### setCallMetaProvider()
+
+> **setCallMetaProvider**(`provider`): `void`
+
+Install (or, with `undefined`, remove) the provider of each outgoing
+`tools/call`'s `_meta` (see `NeuroLink.setMcpCallMetaProvider`).
+
+#### Parameters
+
+##### provider
+
+[`McpCallMetaProvider`](../type-aliases/McpCallMetaProvider.md) \| `undefined`
+
+#### Returns
+
+`void`
+
+---
+
+### setInputRequiredHandler()
+
+> **setInputRequiredHandler**(`handler`): `void`
+
+Install (or, with `undefined`, remove) the handler of a call whose result
+is a server's `input_required` form (see
+`NeuroLink.setMcpInputRequiredHandler`).
+
+#### Parameters
+
+##### handler
+
+[`McpInputRequiredHandler`](../type-aliases/McpInputRequiredHandler.md) \| `undefined`
+
+#### Returns
+
+`void`
+
+---
+
 ### setHITLManager()
 
 > **setHITLManager**(`hitlManager?`): `void`
@@ -482,6 +521,20 @@ Pauses the caller's deadline while an inline confirmation waits
 () => `void`
 
 Called once the call is about to be sent (a loop with no async context hears it here)
+
+###### onInputRequired?
+
+() => `void`
+
+Called when the server answered with its input form (`resultType:
+"input_required"`): what the call returns is then that form or a
+person's answer to it, which a result cache must not keep.
+
+###### callContext?
+
+[`McpCallContext`](../type-aliases/McpCallContext.md)
+
+Whose call this is, handed to the call-meta provider and the input-required handler
 
 #### Returns
 

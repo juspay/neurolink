@@ -136,10 +136,9 @@ jobs:
         #
         # Exact version, same pin as yama-review.yml; bump both together.
         env:
-          YAMA_VERSION: "6.1.1"
+          YAMA_VERSION: "6.1.4"
           YAMA_GITHUB_TOKEN: ${{ secrets.YAMA_GITHUB_TOKEN }}
-          LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
-          LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           PR_NUMBER: ${{ steps.target.outputs.pr }}
         working-directory: .yama
         run: |

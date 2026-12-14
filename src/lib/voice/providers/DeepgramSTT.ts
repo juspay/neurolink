@@ -22,6 +22,7 @@ import type {
   TranscriptionSegment,
   WordTiming,
 } from "../../types/index.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 
 const DEFAULT_BASE_URL = "https://api.deepgram.com/v1";
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -65,13 +66,13 @@ export class DeepgramSTT implements STTHandler {
     // contract (other voice providers all do this — Deepgram was missed).
     const resolvedKey = (
       slice.apiKey ??
-      process.env.DEEPGRAM_API_KEY ??
+      credentialEnv("DEEPGRAM_API_KEY") ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
     const baseURL =
       ("baseURL" in slice ? slice.baseURL : undefined) ??
-      process.env.DEEPGRAM_BASE_URL ??
+      credentialEnv("DEEPGRAM_BASE_URL") ??
       DEFAULT_BASE_URL;
     // Linear trailing-slash strip; a `/\/+$/` regex is quadratic on a long
     // run of slashes in a caller-supplied URL (CodeQL js/polynomial-redos).

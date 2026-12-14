@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { PerplexityDeciderModels } from "../constants/enums.js";
@@ -292,11 +293,11 @@ export class PerplexityDeciderProvider extends SystemOneDecisionProvider {
     super(modelName, "perplexity-decider" as AIProviderName, sdk);
     this.apiKey =
       credentials?.apiKey?.trim() ||
-      (process.env.PERPLEXITY_API_KEY?.trim() ?? "");
+      (credentialEnv("PERPLEXITY_API_KEY")?.trim() ?? "");
     // `||`, not `??`, so a blank override counts as unset.
     this.baseURL = normalizeBaseURL(
       credentials?.baseURL?.trim() ||
-        process.env.PERPLEXITY_DECIDER_BASE_URL?.trim() ||
+        credentialEnv("PERPLEXITY_DECIDER_BASE_URL")?.trim() ||
         PERPLEXITY_DEFAULT_BASE_URL,
     );
 

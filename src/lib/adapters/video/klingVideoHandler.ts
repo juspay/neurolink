@@ -14,6 +14,7 @@
  * @see https://piapi.ai/docs/kling-api
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { VIDEO_ERROR_CODES } from "../../constants/videoErrors.js";
 import { logger } from "../../utils/logger.js";
@@ -52,7 +53,7 @@ export class KlingVideoHandler implements VideoHandler {
   private readonly baseUrl: string;
 
   constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.KLING_API_KEY ?? "").trim();
+    const resolved = (apiKey ?? credentialEnv("KLING_API_KEY") ?? "").trim();
     this.apiKey = resolved.length > 0 ? resolved : null;
     this.baseUrl = (process.env.KLING_BASE_URL ?? DEFAULT_BASE_URL).replace(
       /\/$/,

@@ -19,6 +19,7 @@
  */
 
 import type { VideoHandler } from "../../types/index.js";
+import { withHostCredentialEnv } from "../../utils/mediaCredentials.js";
 import { MEDIA_HANDLER_CATALOG } from "../../factories/mediaHandlerCatalog.js";
 import { logger } from "../../utils/logger.js";
 import { VideoProcessor } from "../../utils/videoProcessor.js";
@@ -80,6 +81,14 @@ const VIDEO_HANDLER_CANDIDATES: ReadonlyArray<{
  * registrations are preserved.
  */
 export function registerDefaultVideoHandlers(): void {
+  // Built from the host's environment even when the first registration
+  // happens inside a strict call (otherwise every handler would come out
+  // unconfigured and the once-only registry would skip them for good), and
+  // marked so a strict call never runs one.
+  withHostCredentialEnv(registerFromHostEnv);
+}
+
+function registerFromHostEnv(): void {
   for (const { name, factory } of VIDEO_HANDLER_CANDIDATES) {
     if (VideoProcessor.supports(name)) {
       continue;
@@ -89,7 +98,7 @@ export function registerDefaultVideoHandlers(): void {
       if (!handler.isConfigured()) {
         continue;
       }
-      VideoProcessor.registerHandler(name, handler);
+      VideoProcessor.registerHostEnvHandler(name, handler);
     } catch (err) {
       logger.debug(
         `[video] ${name} auto-registration skipped: ${err instanceof Error ? err.message : String(err)}`,

@@ -17,6 +17,7 @@ import type {
   ExecuteLayerOptions,
   ExecuteModelOptions,
   LayerExecutionResult,
+  NeurolinkCredentials,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
 import {
@@ -28,6 +29,10 @@ import {
 import { WorkflowError } from "../../types/index.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
+import {
+  withWorkflowCredentials,
+  workflowCredentials,
+} from "../utils/workflowCredentials.js";
 const functionTag = "EnsembleExecutor";
 
 // ============================================================================
@@ -52,7 +57,10 @@ export async function executeEnsemble(
         "workflow.parallelism": options.executionConfig?.parallelism ?? 10,
       },
     },
-    async (otelSpan) => executeEnsembleInner(options, otelSpan),
+    async (otelSpan) =>
+      withWorkflowCredentials(options, () =>
+        executeEnsembleInner(options, otelSpan),
+      ),
   );
 }
 
@@ -281,7 +289,16 @@ async function executeModel(
  * @returns Provider instance
  */
 async function createProvider(model: WorkflowModelConfig): Promise<AIProvider> {
-  return await AIProviderFactory.createProvider(model.provider, model.model);
+  // The caller's credentials, not the host environment's: see
+  // workflow/utils/workflowCredentials.ts.
+  return await AIProviderFactory.createProvider(
+    model.provider,
+    model.model,
+    true,
+    undefined,
+    undefined,
+    workflowCredentials(),
+  );
 }
 
 /**
@@ -427,6 +444,10 @@ export async function executeModelGroups(
   _executionConfig?: ExecutionConfig,
   systemPrompt?: string,
   workflowDefaultSystemPrompt?: string,
+  credentialOptions: {
+    credentials?: NeurolinkCredentials;
+    strictCredentials?: boolean;
+  } = {},
 ): Promise<EnsembleExecutionResult> {
   return withSpan(
     {
@@ -442,13 +463,15 @@ export async function executeModelGroups(
       },
     },
     async (otelSpan) =>
-      executeModelGroupsInner(
-        groups,
-        prompt,
-        _executionConfig,
-        systemPrompt,
-        workflowDefaultSystemPrompt,
-        otelSpan,
+      withWorkflowCredentials(credentialOptions, () =>
+        executeModelGroupsInner(
+          groups,
+          prompt,
+          _executionConfig,
+          systemPrompt,
+          workflowDefaultSystemPrompt,
+          otelSpan,
+        ),
       ),
   );
 }

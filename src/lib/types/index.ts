@@ -63,6 +63,8 @@ export * from "./processor.js";
 export * from "./providerCatalog.js";
 export * from "./providerCatalog.generated.js";
 export * from "./providers.js";
+export * from "./credentialPolicy.js";
+export * from "./mediaCredentials.js";
 export * from "./proxy.js";
 export * from "./proxyIR.js";
 export * from "./proxyClient.js";

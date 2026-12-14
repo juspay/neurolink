@@ -20,6 +20,11 @@ import type {
 
 import { logger } from "./logger.js";
 import {
+  credentialEnv,
+  isStrictCredentials,
+  missingCredentialError,
+} from "./credentialPolicy.js";
+import {
   getCatalogJsonEntries,
   buildCatalogConfigOptions,
 } from "../providers/catalog/loader.js";
@@ -129,12 +134,12 @@ export function validateApiKeyEnhanced(
   enableFormatValidation: boolean = false,
 ): APIValidationResult {
   // Check primary environment variable
-  let apiKey = process.env[config.envVarName];
+  let apiKey = credentialEnv(config.envVarName);
 
   // Check fallback environment variables if provided
   if (!apiKey && config.fallbackEnvVars) {
     for (const fallbackVar of config.fallbackEnvVars) {
-      apiKey = process.env[fallbackVar];
+      apiKey = credentialEnv(fallbackVar);
       if (apiKey) {
         break;
       }
@@ -145,6 +150,11 @@ export function validateApiKeyEnhanced(
     if (config.optional) {
       // Local providers — base URL defaulted; treat as valid with empty value.
       return { isValid: true, apiKey: "" };
+    }
+    if (isStrictCredentials()) {
+      // Reached only when a provider asks the environment for a key its
+      // caller did not supply: never answer from the host.
+      throw missingCredentialError(config.providerName, "an API key");
     }
     return {
       isValid: false,
@@ -184,12 +194,12 @@ export function validateApiKeyEnhanced(
  */
 export function validateApiKey(config: ProviderConfigOptions): string {
   // Check primary environment variable
-  let apiKey = process.env[config.envVarName];
+  let apiKey = credentialEnv(config.envVarName);
 
   // Check fallback environment variables if provided
   if (!apiKey && config.fallbackEnvVars) {
     for (const fallbackVar of config.fallbackEnvVars) {
-      apiKey = process.env[fallbackVar];
+      apiKey = credentialEnv(fallbackVar);
       if (apiKey) {
         break;
       }
@@ -202,6 +212,11 @@ export function validateApiKey(config: ProviderConfigOptions): string {
     // documented default URL without raising a configuration error.
     if (config.optional) {
       return "";
+    }
+    if (isStrictCredentials()) {
+      // Reached only when a provider asks the environment for a key its
+      // caller did not supply: never answer from the host.
+      throw missingCredentialError(config.providerName, "an API key");
     }
     throw new Error(createConfigErrorMessage(config));
   }
@@ -250,7 +265,7 @@ export function getProviderModel(envVar: string, defaultModel: string): string {
  * @returns True if one of the credentials is available
  */
 export function hasProviderCredentials(envVars: string[]): boolean {
-  return envVars.some((envVar) => !!process.env[envVar]);
+  return envVars.some((envVar) => !!credentialEnv(envVar));
 }
 
 /**
@@ -783,7 +798,7 @@ export function getAWSRegion(): string {
  * Gets AWS Session Token if available
  */
 export function getAWSSessionToken(): string | undefined {
-  return process.env.AWS_SESSION_TOKEN;
+  return credentialEnv("AWS_SESSION_TOKEN");
 }
 
 /**
@@ -871,13 +886,13 @@ export function detectAnthropicAuth(): AnthropicAuthConfigResult {
 
   // Check for OAuth tokens — canonical + fallbacks for backward compatibility
   const accessToken =
-    process.env.ANTHROPIC_OAUTH_TOKEN ??
-    process.env.CLAUDE_OAUTH_TOKEN ??
-    process.env.ANTHROPIC_OAUTH_ACCESS_TOKEN;
-  const refreshToken = process.env.ANTHROPIC_OAUTH_REFRESH_TOKEN;
+    credentialEnv("ANTHROPIC_OAUTH_TOKEN") ??
+    credentialEnv("CLAUDE_OAUTH_TOKEN") ??
+    credentialEnv("ANTHROPIC_OAUTH_ACCESS_TOKEN");
+  const refreshToken = credentialEnv("ANTHROPIC_OAUTH_REFRESH_TOKEN");
 
   // Check for API key
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = credentialEnv("ANTHROPIC_API_KEY");
 
   // If explicit method is set, use it
   if (explicitMethod === "oauth") {
@@ -1199,9 +1214,9 @@ export function getAnthropicAuthConfig(): AnthropicAuthConfig {
   const tier = detectSubscriptionTier();
 
   if (method === "oauth") {
-    const accessToken = process.env[ANTHROPIC_ENV_VARS.OAUTH_ACCESS_TOKEN];
-    const refreshToken = process.env[ANTHROPIC_ENV_VARS.OAUTH_REFRESH_TOKEN];
-    const tokenExpiryStr = process.env[ANTHROPIC_ENV_VARS.OAUTH_TOKEN_EXPIRY];
+    const accessToken = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_ACCESS_TOKEN);
+    const refreshToken = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_REFRESH_TOKEN);
+    const tokenExpiryStr = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_TOKEN_EXPIRY);
 
     // Parse token expiry if provided
     let expiresAt: number | undefined;
@@ -1234,7 +1249,7 @@ export function getAnthropicAuthConfig(): AnthropicAuthConfig {
   }
 
   // API key authentication
-  const apiKey = process.env[ANTHROPIC_ENV_VARS.API_KEY];
+  const apiKey = credentialEnv(ANTHROPIC_ENV_VARS.API_KEY);
 
   return {
     method: "api_key",
@@ -1497,7 +1512,7 @@ export function resolveOpenAICompatConfig(
     }
     const extraValue = (
       credentials?.accountId ??
-      process.env[envVar] ??
+      credentialEnv(envVar) ??
       ""
     ).trim();
     if (!extraValue) {
@@ -1508,7 +1523,7 @@ export function resolveOpenAICompatConfig(
 
   const overrideBaseURL = credentials?.baseURL?.trim();
   const envBaseURL = entry.baseURLEnvVar
-    ? process.env[entry.baseURLEnvVar]?.trim()
+    ? credentialEnv(entry.baseURLEnvVar)?.trim()
     : undefined;
   const baseURL =
     (overrideBaseURL && overrideBaseURL.length > 0

@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { CloudflareClefModels } from "../constants/enums.js";
@@ -291,14 +292,14 @@ export class CloudflareClefProvider extends SystemOneDecisionProvider {
     const ownEndpoint = Boolean(credentials?.baseURL?.trim());
     this.apiKey =
       credentials?.apiKey?.trim() ||
-      (ownEndpoint ? "" : (process.env.CLOUDFLARE_API_KEY?.trim() ?? ""));
+      (ownEndpoint ? "" : (credentialEnv("CLOUDFLARE_API_KEY")?.trim() ?? ""));
     this.accountId =
       credentials?.accountId?.trim() ||
-      (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() ?? "");
+      (credentialEnv("CLOUDFLARE_ACCOUNT_ID")?.trim() ?? "");
     // `||`, not `??`, so a blank override counts as unset.
     this.baseURL = normalizeBaseURL(
       credentials?.baseURL?.trim() ||
-        process.env.CLOUDFLARE_CLEF_BASE_URL?.trim() ||
+        credentialEnv("CLOUDFLARE_CLEF_BASE_URL")?.trim() ||
         CLOUDFLARE_DEFAULT_BASE_URL,
     );
 

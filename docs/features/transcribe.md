@@ -114,6 +114,54 @@ only when none is.
 | `NEUROLINK_WHISTLE_AUTO_DOWNLOAD` | `0` forbids fetching the files into `~/.neurolink/models/whistle`; with the bundled copy present nothing is ever fetched.              |
 | `FFMPEG_PATH`                     | ffmpeg binary for compressed input to Whistle and for `--stream` on non-WAV files.                                                     |
 
+### Settings as options, not environment
+
+Every variable on this page is a fallback. A host that serves several tenants
+from one process sets the same things on the instance or on the call, and
+nothing is written to `process.env`. Precedence is always: the call, then the
+constructor, then the variable.
+
+```typescript
+const tenant = new NeuroLink({
+  stt: {
+    provider: "indic", // over NEUROLINK_STT_PROVIDER
+    model: "indic-conformer", // over NEUROLINK_STT_MODEL
+    language: "hi", // over NEUROLINK_STT_LANGUAGE
+    rewrite: { provider: "openai", model: "gpt-4o-mini" }, // over NEUROLINK_STT_REWRITE_*
+    output: { provider: "openai", model: "gpt-4o" }, // over NEUROLINK_STT_OUTPUT_*
+    wholeTranscript: false, // over NEUROLINK_STT_CORRECT_WHOLE
+    vad: { engine: "silero" }, // over NEUROLINK_STT_VAD
+    fallback: { provider: "whisper" }, // no variable: the call's `fallback` replaces it
+  },
+  credentials: {
+    stt: {
+      // Over NEUROLINK_STT_ENDPOINTS, name by name.
+      endpoints: { indic: { baseURL: "http://gpu-box:8007/v1" } },
+      // Over the OPENAI_STT_* variables, field by field.
+      whisper: { baseURL: "http://gpu-box:8004/v1", model: "qwen3-asr" },
+    },
+  },
+});
+```
+
+| Variable                                                                                                               | On the call                                                         | On the constructor                |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------- |
+| `NEUROLINK_STT_PROVIDER`                                                                                               | `provider`                                                          | `stt.provider`                    |
+| `NEUROLINK_STT_MODEL`                                                                                                  | `model`                                                             | `stt.model`                       |
+| `NEUROLINK_STT_LANGUAGE`                                                                                               | `language`                                                          | `stt.language`                    |
+| `NEUROLINK_STT_REWRITE_PROVIDER` / `_MODEL`                                                                            | `correction.rewrite.provider` / `.model`                            | `stt.rewrite.provider` / `.model` |
+| `NEUROLINK_STT_OUTPUT_PROVIDER` / `_MODEL`                                                                             | `output.provider` / `.model`                                        | `stt.output.provider` / `.model`  |
+| `NEUROLINK_STT_CORRECT_WHOLE`                                                                                          | `correction.wholeTranscript`                                        | `stt.wholeTranscript`             |
+| `NEUROLINK_STT_VAD`                                                                                                    | `streaming.vad.engine`                                              | `stt.vad.engine`                  |
+| `NEUROLINK_STT_ENDPOINTS`                                                                                              | `credentials.stt.endpoints`                                         | `credentials.stt.endpoints`       |
+| `OPENAI_STT_BASE_URL`, `_API_KEY`, `_MODEL`, `_TIMEOUT_MS`, `_LID_MODEL`, `_PRIOR_LANGUAGE_FORM`, `_VOCABULARY_PROMPT` | `credentials.stt.whisper.*`, or the same field of an endpoint entry | `credentials.stt.whisper.*`       |
+| `ELEVENLABS_STT_BASE_URL`, `DEEPGRAM_BASE_URL`                                                                         | `credentials.stt.elevenlabs.baseURL` / `.deepgram.baseURL`          | the same slices                   |
+
+`stt.model` follows the same rule as `NEUROLINK_STT_MODEL`: it applies only
+when the call names no provider, so a call that picks its own engine gets the
+model it names and nothing else. An unknown `stt.provider` fails the call,
+as an unknown per-call `provider` does.
+
 ## Dictionary
 
 A dictionary teaches the pipeline the words an engine cannot know — product
@@ -572,8 +620,8 @@ multipart route and the JSON body limit (10 MB) on the envelope route, so send l
 recordings as multipart, or raise the limit. Correction then runs
 **per segment line** (the engine's segments, or sentences), so a dictionary
 term found in minute four is judged on its own sentence, not on five minutes
-of context; set `NEUROLINK_STT_CORRECT_WHOLE=1` to correct the whole text in
-one pass instead.
+of context; set `correction.wholeTranscript: true` (or
+`NEUROLINK_STT_CORRECT_WHOLE=1`) to correct the whole text in one pass instead.
 
 `transcribeStream()` and the WebSocket are what the demo's **Live** page uses,
 and they work differently: audio arrives as 20 ms blocks, a speech detector

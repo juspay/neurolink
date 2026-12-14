@@ -406,6 +406,23 @@ export type HITLExecutionState = {
   readonly triggered?: boolean;
 };
 
+/**
+ * The tool registration an approval was given for: the registry entry and
+ * its implementation as they stood when the human was asked. An approved
+ * call runs only while the registry still resolves the tool to exactly this
+ * (the same entry, the same implementation and `execute`, the same name and
+ * server); a tool registered again or changed in place since is not run on
+ * the old approval.
+ */
+export type HITLApprovalTarget = {
+  toolId: string;
+  info: object;
+  implementation: object;
+  execute: unknown;
+  name: string;
+  serverId: string | undefined;
+};
+
 /** Where, and for whom, a confirmation is requested */
 export type HITLConfirmationContext = {
   /** MCP server ID (if this is an external tool) */
@@ -451,6 +468,8 @@ export type HITLOutcomeAction =
       run: true;
       /** The approver's modified arguments, else the requested ones */
       args: unknown;
+      /** `true` when this resolution asked a human and was approved. */
+      asked?: boolean;
     }
   | {
       run: false;

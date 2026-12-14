@@ -10,6 +10,11 @@
  * @see https://cloud.google.com/vertex-ai/generative-ai/docs/video/generate-videos
  */
 
+import {
+  credentialEnv,
+  isStrictCredentials,
+  missingCredentialError,
+} from "../../utils/credentialPolicy.js";
 import { readFile } from "node:fs/promises";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { TIMEOUTS } from "../../constants/timeouts.js";
@@ -118,6 +123,9 @@ export function vertexApiOrigin(location: string): string {
  * ```
  */
 export function isVertexVideoConfigured(): boolean {
+  if (isStrictCredentials()) {
+    return false;
+  }
   // Same credential detection as googleVertex.ts hasGoogleCredentials().
   // GoogleAuth (used by getAccessToken) also supports ADC from
   // `gcloud auth application-default login` automatically, so we only
@@ -125,11 +133,11 @@ export function isVertexVideoConfigured(): boolean {
   // allow the call through and let GoogleAuth resolve ADC at runtime.
   // This avoids duplicating GoogleAuth's discovery logic.
   return !!(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-    process.env.GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_KEY ||
+    credentialEnv("GOOGLE_APPLICATION_CREDENTIALS") ||
+    credentialEnv("GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK") ||
+    credentialEnv("GOOGLE_SERVICE_ACCOUNT_KEY") ||
     (process.env.GOOGLE_AUTH_CLIENT_EMAIL &&
-      process.env.GOOGLE_AUTH_PRIVATE_KEY)
+      credentialEnv("GOOGLE_AUTH_PRIVATE_KEY"))
   );
 }
 
@@ -163,11 +171,10 @@ export async function getVertexConfig(): Promise<{
     process.env.VERTEX_PROJECT_ID;
 
   // Fallback: read from ADC credentials file
-  if (!project && process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  const adcPath = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
+  if (!project && adcPath) {
     try {
-      const credData = JSON.parse(
-        await readFile(process.env.GOOGLE_APPLICATION_CREDENTIALS, "utf-8"),
-      );
+      const credData = JSON.parse(await readFile(adcPath, "utf-8"));
       project = credData.quota_project_id || credData.project_id;
     } catch (e) {
       // Ignore read errors, will throw below if project still not found
@@ -211,6 +218,15 @@ export async function getVertexConfig(): Promise<{
  * @throws VideoError if authentication fails
  */
 export async function getAccessToken(): Promise<string> {
+  // Vertex video authenticates with the host's Google credentials (the key
+  // file named in the environment, or application-default credentials) and
+  // takes none per call, so under strict credentials it is unavailable.
+  if (isStrictCredentials()) {
+    throw missingCredentialError(
+      "vertex",
+      "per-call credentials for video generation, which Vertex video does not accept",
+    );
+  }
   try {
     // google-auth-library is a transitive dependency from @google-cloud/vertexai
     // Using dynamic import with type assertion for runtime resolution
@@ -228,7 +244,7 @@ export async function getAccessToken(): Promise<string> {
     };
 
     const auth = new googleAuthLib.GoogleAuth({
-      keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+      keyFilename: credentialEnv("GOOGLE_APPLICATION_CREDENTIALS"),
       scopes: ["https://www.googleapis.com/auth/cloud-platform"],
     });
 

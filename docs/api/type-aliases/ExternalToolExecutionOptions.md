@@ -63,3 +63,11 @@ Called once the call is validated and about to be sent.
 #### Returns
 
 `void`
+
+---
+
+### callContext?
+
+> `optional` **callContext?**: [`McpCallContext`](McpCallContext.md)
+
+Whose call this is, handed to the call-meta provider.
