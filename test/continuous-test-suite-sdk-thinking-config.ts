@@ -63,7 +63,7 @@ assertDistFresh();
 const { test, runSuite } = defineSuite("SDK thinkingConfig passthrough (live)");
 
 const PROVIDER = "anthropic";
-const MODEL = "claude-sonnet-4-5-20250929";
+const MODEL = "claude-sonnet-4-6";
 const PROMPT = "What is 17 * 24? Work it out step by step.";
 const BUDGET = 5000;
 
