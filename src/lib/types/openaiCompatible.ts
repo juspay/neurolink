@@ -372,6 +372,12 @@ export type StepWire = {
   retriedOutside?: boolean;
 };
 
+export type OpenAICompatStepFailure = {
+  error: unknown;
+  format: OpenAICompatResponseFormat | undefined;
+  prompt: OpenAICompatChatMessage[];
+};
+
 /**
  * One step's wire call, run with the prompt and sampling a middleware chose
  * for that step. `conversation` is absent when the middleware left the prompt

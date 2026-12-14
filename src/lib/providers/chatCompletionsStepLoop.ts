@@ -17,6 +17,7 @@ import type {
   OpenAICompatResponseFormat,
   OpenAICompatSSEResult,
   OpenAICompatUsage,
+  OpenAICompatStepFailure,
   OpenAICompatStepRun,
   OpenAICompatToolChoiceWire,
   StreamLoopArgs,
@@ -550,12 +551,7 @@ export async function runChatCompletionsStepLoop(
       // failure is a rejection the response_format fallback below may answer, and
       // only when the error reaching the catch is this very value (a middleware
       // that throws another error owns it). One record per request.
-      const providerFailures: Array<{
-        error: unknown;
-        format: OpenAICompatResponseFormat | undefined;
-        /** The prompt a middleware rewrote for this request, when it did. */
-        prompt: OpenAICompatChatMessage[] | undefined;
-      }> = [];
+      const providerFailures: OpenAICompatStepFailure[] = [];
       // Set when a middleware rewrote this step's prompt: the guard's
       // estimate describes the loop's conversation, not what was sent.
       let sentRewrittenPrompt = false;
@@ -582,6 +578,23 @@ export async function runChatCompletionsStepLoop(
           : overrides.tools === null
             ? undefined
             : (overrides.tools ?? openAITools);
+        // Another request in this step can replace the loop's messages, so
+        // this request keeps its own copy of the list.
+        const carriedPrompt = (overrides.conversation ?? conversation).slice();
+        let sentPrompt = carriedPrompt;
+        // The guard named retrieve_context in its previews because the turn
+        // declares it; a request that does not (a middleware removed it)
+        // must not point the model at it.
+        if (
+          RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord &&
+          !sentTools?.some(
+            (t) =>
+              (effectiveToolNameFromWire?.get(t.function.name) ??
+                t.function.name) === RETRIEVE_CONTEXT_TOOL_NAME,
+          )
+        ) {
+          sentPrompt = withoutRetrieveContextNotice(sentPrompt);
+        }
         // The tools-off re-ask keeps its "none"; on every other step a
         // middleware's choice wins. A forced tool that is no longer declared
         // is dropped (the backend would reject the request), and the model
@@ -625,20 +638,7 @@ export async function runChatCompletionsStepLoop(
             options: overrides.options ?? options,
             // A middleware's prompt rewrite applies to this step's request
             // only; the loop keeps its own conversation, as generate() does.
-            // The guard named retrieve_context in its previews because the
-            // turn declares it; a request that does not (a middleware removed
-            // it) must not point the model at it.
-            conversation:
-              RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord &&
-              !sentTools?.some(
-                (t) =>
-                  (effectiveToolNameFromWire?.get(t.function.name) ??
-                    t.function.name) === RETRIEVE_CONTEXT_TOOL_NAME,
-              )
-                ? withoutRetrieveContextNotice(
-                    overrides.conversation ?? conversation,
-                  )
-                : (overrides.conversation ?? conversation),
+            conversation: sentPrompt,
             // So does a generate() middleware's tool list.
             openAITools: sentTools,
             openAIToolChoice: sentToolChoice,
@@ -682,7 +682,9 @@ export async function runChatCompletionsStepLoop(
               providerFailures.push({
                 error,
                 format: sentFormat,
-                prompt: overrides.conversation,
+                // Before the retrieve_context notice was dropped: the
+                // resend decides that again from the tools it declares.
+                prompt: carriedPrompt,
               });
               throw error;
             },
@@ -831,9 +833,7 @@ export async function runChatCompletionsStepLoop(
         // The resend starts from the prompt the rejected request carried: a
         // middleware that redacted it once must not see the original again.
         const withInstruction = appendJsonSchemaInstruction(
-          (providerFailure.prompt ?? conversation) as Array<
-            Record<string, unknown>
-          >,
+          providerFailure.prompt,
           // The schema the rejected request carried: a middleware may have
           // swapped it for one request.
           providerFailure.format?.type === "json_schema"

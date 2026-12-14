@@ -2054,6 +2054,7 @@ console.log(result.content);
 - [OpenAICompatStreamChunk](type-aliases/OpenAICompatStreamChunk.md)
 - [ToolExecutionSummaryInternal](type-aliases/ToolExecutionSummaryInternal.md)
 - [StepWire](type-aliases/StepWire.md)
+- [OpenAICompatStepFailure](type-aliases/OpenAICompatStepFailure.md)
 - [OpenAICompatStepRun](type-aliases/OpenAICompatStepRun.md)
 - [OpenAICompatStepRewrite](type-aliases/OpenAICompatStepRewrite.md)
 - [OpenAICompatMiddlewareStep](type-aliases/OpenAICompatMiddlewareStep.md)

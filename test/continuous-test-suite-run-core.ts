@@ -27,7 +27,11 @@ import { createServer } from "node:http";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AIProviderFactory, NeuroLink, logger, tool } from "../dist/index.js";
-import type { GenerateResult, RunEvent } from "../dist/index.js";
+import type {
+  GenerateResult,
+  NeuroLinkMiddleware,
+  RunEvent,
+} from "../dist/index.js";
 import { z } from "zod";
 
 assertDistFresh();
@@ -8410,6 +8414,132 @@ await test("stream({ schema }): the schema resend keeps the prompt a middleware 
   }
 });
 
+await test("stream({ schema }): the resend keeps the untouched request's messages after another inner request edits the prompt", async () => {
+  headOnly();
+  let first = true;
+  const server = await startScriptedStreamingChatServer([
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "This model does not support the response_format parameter",
+        },
+      },
+    },
+    chatCompletion({ content: "private answer" }),
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    const inspect: NeuroLinkMiddleware = {
+      specificationVersion: "v3",
+      metadata: { id: "inspect-edited", name: "Inspect edited prompt" },
+      wrapStream: async ({ doStream, params }) => {
+        if (!first) {
+          return doStream();
+        }
+        first = false;
+        const rejected = await doStream();
+        await untilServerSaw(() => server.requestCount(), 1);
+        params.prompt.push({
+          role: "assistant",
+          content: [{ type: "text", text: "SECOND-ASSISTANT-ONLY" }],
+        });
+        params.prompt.push({
+          role: "user",
+          content: [{ type: "text", text: "SECOND-INNER-ONLY" }],
+        });
+        const second = await doStream();
+        await second.stream.pipeTo(new WritableStream());
+        return rejected;
+      },
+    };
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: { openai: { apiKey: "mock", baseURL: server.baseURL } },
+    }).stream({
+      provider: "openai",
+      model: "scripted-model-schema-prompt-resend",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "ORIGINAL-QUESTION name the capital of France" },
+      schema: CITY,
+      middleware: {
+        middleware: [inspect],
+        enabledMiddleware: ["inspect-edited"],
+      },
+    });
+    await streamText(result);
+    const bodies = server.getAllRequestBodies().map(
+      (body) =>
+        JSON.parse(body) as {
+          messages: Array<{ role: string; content: unknown }>;
+          response_format?: { json_schema: { schema: unknown } };
+        },
+    );
+    assert(
+      bodies.length === 3 &&
+        bodies[0].response_format !== undefined &&
+        bodies[2].response_format === undefined,
+      "the fixture did not reach the schema resend",
+    );
+    const users = (index: number) =>
+      JSON.stringify(bodies[index].messages.filter((m) => m.role === "user"));
+    assert(
+      users(0).includes("ORIGINAL-QUESTION") &&
+        !users(0).includes("SECOND-INNER-ONLY") &&
+        users(1).includes("SECOND-INNER-ONLY"),
+      "the two inner requests did not carry distinct user messages",
+    );
+    const hasAssistant = (index: number) =>
+      bodies[index].messages.some(
+        (m) =>
+          m.role === "assistant" &&
+          JSON.stringify(m.content).includes("SECOND-ASSISTANT-ONLY"),
+      );
+    assert(
+      !hasAssistant(0) && hasAssistant(1),
+      "the second inner request did not add its own assistant message",
+    );
+    const rejected = bodies[0].messages;
+    const schema = bodies[0].response_format?.json_schema.schema;
+    const instruction =
+      "When you give your final answer, respond with only a single JSON value " +
+      "that conforms to the following JSON Schema. No prose before or after it, " +
+      `and no markdown code fence. JSON Schema: ${JSON.stringify(schema)}`;
+    const lastSystem = rejected.reduce(
+      (found, message, index) => (message.role === "system" ? index : found),
+      -1,
+    );
+    const expected = rejected.slice();
+    if (lastSystem === -1) {
+      expected.unshift({ role: "system", content: instruction });
+    } else {
+      const existing = rejected[lastSystem];
+      expected[lastSystem] = {
+        ...existing,
+        content:
+          typeof existing.content === "string"
+            ? `${existing.content}\n\n${instruction}`
+            : instruction,
+      };
+    }
+    assert(
+      bodies[2].messages.some(
+        (m) =>
+          m.role === "system" &&
+          JSON.stringify(m.content).includes('\\"city\\"'),
+      ),
+      "the schema resend carries no schema instruction",
+    );
+    assert(
+      JSON.stringify(bodies[2].messages) === JSON.stringify(expected),
+      "the schema resend changed the rejected request's message history",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test("generate({ schema }): a large response_format counts toward the context guard", async () => {
   // Head-only: the merge-base native loop and this build size the guard
   // differently, so recording skips it.
@@ -14982,6 +15112,105 @@ const rejectsResponseFormat: ScriptedReply = {
   },
 };
 
+for (const propagated of ["first", "second"] as const) {
+  await test(`stream({ schema }): the resend follows the ${propagated} of two inner rejections when that error is propagated`, async () => {
+    headOnly();
+    let first = true;
+    const errors: unknown[] = [];
+    const server = await startScriptedStreamingChatServer([
+      rejectsResponseFormat,
+      rejectsResponseFormat,
+      chatCompletion({ content: '{"city":"Paris"}' }),
+    ]);
+    try {
+      const inspect: NeuroLinkMiddleware = {
+        specificationVersion: "v3",
+        metadata: { id: "choose-rejection", name: "Choose a rejection" },
+        wrapStream: async ({ doStream, params }) => {
+          if (!first) {
+            return doStream();
+          }
+          first = false;
+          // doStream returns a stream before the provider settles.
+          const readRejection = async () => {
+            const inner = await doStream();
+            try {
+              await inner.stream.pipeTo(new WritableStream());
+            } catch (error) {
+              errors.push(error);
+              return;
+            }
+            throw new Error("an inner stream unexpectedly completed");
+          };
+          await readRejection();
+          params.prompt.push({
+            role: "user",
+            content: [{ type: "text", text: "SECOND-REJECTION-ONLY" }],
+          });
+          await readRejection();
+          throw errors[propagated === "first" ? 0 : 1];
+        },
+      };
+      const result = await new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: { openai: { apiKey: "mock", baseURL: server.baseURL } },
+      }).stream({
+        provider: "openai",
+        model: `scripted-model-schema-failure-record-${propagated}`,
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "ORIGINAL-QUESTION name the capital of France" },
+        schema: CITY,
+        middleware: {
+          middleware: [inspect],
+          enabledMiddleware: ["choose-rejection"],
+        },
+      });
+      await streamText(result);
+      const bodies = server.getAllRequestBodies().map(
+        (body) =>
+          JSON.parse(body) as {
+            messages: Array<{ role: string; content: unknown }>;
+            response_format?: unknown;
+          },
+      );
+      assert(
+        errors.length === 2 &&
+          errors[0] !== errors[1] &&
+          bodies.length === 3 &&
+          bodies[0].response_format !== undefined &&
+          bodies[1].response_format !== undefined &&
+          bodies[2].response_format === undefined,
+        "the fixture did not reach a resend after two distinct inner rejections",
+      );
+      const users = (index: number) =>
+        JSON.stringify(
+          bodies[index].messages.filter((message) => message.role === "user"),
+        );
+      assert(
+        users(0).includes("ORIGINAL-QUESTION") &&
+          !users(0).includes("SECOND-REJECTION-ONLY") &&
+          users(1).includes("SECOND-REJECTION-ONLY"),
+        "the rejected inner requests did not carry distinct user messages",
+      );
+      assert(
+        bodies[2].messages.some(
+          (m) =>
+            m.role === "system" &&
+            JSON.stringify(m.content).includes('\\"city\\"'),
+        ),
+        "the schema resend carries no schema instruction",
+      );
+      assert(
+        users(2) === users(propagated === "first" ? 0 : 1),
+        "the schema resend used the wrong inner request's prompt",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
+
 /** Whether a rejection is the caller's abort reason, or an error that carries it. */
 function endedWith(error: unknown, reason: Error): boolean {
   return (
@@ -15404,6 +15633,102 @@ await test("stream(): a tool an onFinish callback runs counts, so the zero-outpu
     assert(
       hostRuns === 1 && server.requestCount() === 1,
       `the callback's tool ran ${hostRuns} times over ${server.requestCount()} request(s)`,
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("generate({ schema }): a middleware that adds a tool on every call adds it once to the resend", async () => {
+  headOnly();
+  const lookup = {
+    type: "function" as const,
+    name: "lookup",
+    description: "Look a word up.",
+    inputSchema: {
+      type: "object",
+      properties: { word: { type: "string" } },
+      required: ["word"],
+    },
+  };
+  const handedTools: string[][] = [];
+  const addsEveryCall = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "adds-every-call", name: "Adds a tool on every call" },
+    transformParams: async ({
+      params,
+    }: {
+      params: Record<string, unknown>;
+    }) => {
+      const tools = (params.tools as Array<{ name: string }> | undefined) ?? [];
+      handedTools.push(tools.map((tool) => tool.name));
+      return {
+        ...params,
+        tools: [...tools, lookup],
+      } as never;
+    },
+  };
+  const server = await startScriptedChatServer([
+    rejectsResponseFormat,
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  try {
+    await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: { openai: { apiKey: "mock", baseURL: server.baseURL } },
+    }).generate({
+      provider: "openai",
+      model: "scripted-model-schema-tools-added",
+      disableInternalFallback: true,
+      input: { text: "name the capital of France" },
+      tools: { add: countingAdd().add },
+      schema: CITY,
+      middleware: {
+        middleware: [addsEveryCall],
+        enabledMiddleware: ["adds-every-call"],
+      },
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const requests = server.getAllRequestBodies().map(
+      (body) =>
+        JSON.parse(body) as {
+          messages: Array<{ role: string; content: unknown }>;
+          response_format?: unknown;
+          tools?: Array<{ function?: { name?: string } }>;
+        },
+    );
+    const declared = (index: number): string[] =>
+      (requests[index]?.tools ?? []).map((t) => t.function?.name ?? "").sort();
+    const lookups = (index: number): number =>
+      declared(index).filter((name) => name === "lookup").length;
+    assert(
+      handedTools.length === 2 &&
+        requests.length === 2 &&
+        requests[0]?.response_format !== undefined &&
+        requests[1]?.response_format === undefined &&
+        declared(0).includes("add") &&
+        lookups(0) === 1,
+      `precondition: the fixture did not reach a schema resend through the middleware (${handedTools.length} call(s), ${requests.length} request(s), ${lookups(0)} added)`,
+    );
+    assert(
+      handedTools.every(
+        (names) =>
+          names.includes("add") &&
+          !names.includes("lookup") &&
+          names.join(",") === (handedTools[0] ?? []).join(","),
+      ),
+      "the middleware was not handed the loop's own tools, without the added one, on both calls",
+    );
+    assert(
+      requests[1].messages.some(
+        (m) =>
+          m.role === "system" &&
+          JSON.stringify(m.content).includes('\\"city\\"'),
+      ),
+      "the schema resend carries no schema instruction",
+    );
+    assert(
+      lookups(1) === 1 && declared(1).join(",") === declared(0).join(","),
+      "the schema resend did not declare the same tools as the rejected request, the added one once",
     );
   } finally {
     await server.close();
