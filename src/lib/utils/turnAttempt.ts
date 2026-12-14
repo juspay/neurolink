@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { TurnAttemptScope } from "../types/index.js";
+import type { PauseDeadline, TurnAttemptScope } from "../types/index.js";
 import {
   clearTurnCommitted,
   currentCommitSequence,
@@ -176,6 +176,49 @@ export function carryExecutorCountMark<T extends object>(
 /** Whether a tool started in the attempt running now, or one inside it. */
 export function currentAttemptRanTool(): boolean {
   return (attemptStore.getStore()?.toolsStarted ?? 0) > 0;
+}
+
+/**
+ * Register a whole-turn timer (a turn deadline, a stall watchdog, a stream's
+ * idle window) with the attempt running now, so a tool call of that attempt
+ * that waits for a person can pause it (`pauseTurnDeadlines`). Returns the
+ * function that takes it out again once the timer is done. Outside any
+ * attempt nothing is registered: the timer runs as it always did.
+ */
+export function registerTurnDeadline(pause: PauseDeadline): () => void {
+  const scope = attemptStore.getStore();
+  if (!scope) {
+    return () => undefined;
+  }
+  (scope.deadlinePauses ??= new Set()).add(pause);
+  return () => {
+    scope.deadlinePauses?.delete(pause);
+  };
+}
+
+/**
+ * Pause every whole-turn timer of the attempt running now and of each attempt
+ * it runs inside (a worker's tool call holds its host's turn too), and return
+ * the function that resumes them with the time that was left. It acts once.
+ * For a tool call that waits for a person: that wait is not the turn's time.
+ */
+export function pauseTurnDeadlines(): () => void {
+  const resumes: Array<() => void> = [];
+  for (let scope = attemptStore.getStore(); scope; scope = scope.parent) {
+    for (const pause of scope.deadlinePauses ?? []) {
+      resumes.push(pause());
+    }
+  }
+  let resumed = false;
+  return () => {
+    if (resumed) {
+      return;
+    }
+    resumed = true;
+    for (const resume of resumes) {
+      resume();
+    }
+  };
 }
 
 /** A new attempt scope nested in the current one. */

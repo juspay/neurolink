@@ -18,6 +18,7 @@ import type {
   WhisperSTTOptions,
   WhisperVerboseResponse,
 } from "../../types/index.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 
 const OPENAI_STT_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -119,7 +120,7 @@ export class OpenAISTT implements STTHandler {
     this.baseUrl = stripTrailingSlashes(
       (
         slice.baseURL ??
-        process.env.OPENAI_STT_BASE_URL ??
+        credentialEnv("OPENAI_STT_BASE_URL") ??
         OPENAI_STT_DEFAULT_BASE_URL
       ).trim(),
     );
@@ -130,8 +131,8 @@ export class OpenAISTT implements STTHandler {
     // self-hosted or proxied endpoint never receives the real OpenAI key.
     const resolvedKey = (
       slice.apiKey ??
-      process.env.OPENAI_STT_API_KEY ??
-      (this.isOfficialEndpoint ? process.env.OPENAI_API_KEY : undefined) ??
+      credentialEnv("OPENAI_STT_API_KEY") ??
+      (this.isOfficialEndpoint ? credentialEnv("OPENAI_API_KEY") : undefined) ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;

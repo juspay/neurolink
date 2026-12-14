@@ -22,13 +22,15 @@ https://elevenlabs.io/docs/api-reference
 
 ### Constructor
 
-> **new ElevenLabsTTS**(`apiKey?`): `ElevenLabsTTS`
+> **new ElevenLabsTTS**(`credentials?`): `ElevenLabsTTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.tts.elevenlabs` slice.
 
 #### Returns
 

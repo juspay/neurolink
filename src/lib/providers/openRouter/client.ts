@@ -1,3 +1,4 @@
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import {
   getCacheDurationMs,
   getDefaultBaseURL,
@@ -27,7 +28,7 @@ const OPENROUTER_DEFAULT_BASE_URL = getDefaultBaseURL("openrouter");
 const MODELS_DISCOVERY_TIMEOUT_MS = 5000; // 5 seconds for model discovery
 
 const getOpenRouterApiKey = (): string => {
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const apiKey = credentialEnv("OPENROUTER_API_KEY");
   if (!apiKey) {
     throw new Error(
       "OPENROUTER_API_KEY environment variable is required. " +
@@ -92,7 +93,7 @@ export class OpenRouterProvider extends OpenAIChatCompletionsProvider {
     // the default with "" (mirrors the apiKey precedence above).
     const baseURL =
       credentials?.baseURL?.trim() ||
-      process.env.OPENROUTER_BASE_URL?.trim() ||
+      credentialEnv("OPENROUTER_BASE_URL")?.trim() ||
       OPENROUTER_DEFAULT_BASE_URL;
 
     super(AIProviderName.OPENROUTER, modelName, sdk, { baseURL, apiKey });

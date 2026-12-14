@@ -43,6 +43,28 @@ await RealtimeProcessor.disconnect("openai-realtime");
 
 ## Methods
 
+### registerCredentialFactory()
+
+> `static` **registerCredentialFactory**(`names`, `factory`): `void`
+
+Register how a provider is built from a `credentials.realtime` slice.
+
+#### Parameters
+
+##### names
+
+readonly `string`[]
+
+##### factory
+
+[`MediaCredentialFactory`](../type-aliases/MediaCredentialFactory.md)\<[`RealtimeHandler`](../type-aliases/RealtimeHandler.md)\>
+
+#### Returns
+
+`void`
+
+---
+
 ### registerHandler()
 
 > `static` **registerHandler**(`providerName`, `handler`): `void`
@@ -122,7 +144,7 @@ Get list of all registered providers
 
 ### connect()
 
-> `static` **connect**(`provider`, `config`, `handlers?`): `Promise`\<[`RealtimeSession`](../type-aliases/RealtimeSession.md)\>
+> `static` **connect**(`provider`, `config`, `handlers?`, `credentials?`): `Promise`\<[`RealtimeSession`](../type-aliases/RealtimeSession.md)\>
 
 Connect to a realtime session
 
@@ -145,6 +167,16 @@ Session configuration
 [`RealtimeEventHandlers`](../type-aliases/RealtimeEventHandlers.md)
 
 Event handlers
+
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
+
+Per-call credentials; the `realtime` slice reaches
+the handler and beats the environment, and `config.apiKey` beats the
+slice's key. Omitted, the credentials of the NeuroLink call in
+progress apply. Under `strictCredentials` a missing key is the
+`MISSING_CREDENTIAL` error, thrown before any connection is opened.
 
 #### Returns
 

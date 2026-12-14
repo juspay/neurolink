@@ -14,13 +14,17 @@
 
 ### Constructor
 
-> **new GoogleTTSHandler**(`credentialsPath?`): `GoogleTTSHandler`
+> **new GoogleTTSHandler**(`credentials?`): `GoogleTTSHandler`
 
 #### Parameters
 
-##### credentialsPath?
+##### credentials?
 
-`string`
+`string` \| \{ `serviceAccountKey?`: `string`; `credentialsPath?`: `string`; \}
+
+A path to a service-account key file, or the
+`credentials.tts.google` slice. Omitted, `GOOGLE_APPLICATION_CREDENTIALS`
+is used (never under `strictCredentials`).
 
 #### Returns
 

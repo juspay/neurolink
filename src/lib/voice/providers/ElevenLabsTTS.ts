@@ -24,6 +24,12 @@ import type {
 import { delay } from "../../utils/async/delay.js";
 import { calculateBackoff } from "../../utils/async/retry.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { TTS_ERROR_CODES, TTSError } from "../../utils/ttsProcessor.js";
 
 const DEFAULT_BASE_URL = "https://api.elevenlabs.io/v1";
@@ -121,11 +127,16 @@ export class ElevenLabsTTS implements TTSHandler {
    */
   public readonly maxTextLength = 5000;
 
-  constructor(apiKey?: string) {
-    const resolvedKey = (apiKey ?? process.env.ELEVENLABS_API_KEY ?? "").trim();
-    this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+  /** @param credentials - An API key, or the `credentials.tts.elevenlabs` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["ELEVENLABS_API_KEY"]);
     this.baseUrl = ElevenLabsTTS.normalizeBaseUrl(
-      process.env.ELEVENLABS_BASE_URL ?? DEFAULT_BASE_URL,
+      resolveMediaBaseURL(
+        slice.baseURL,
+        ["ELEVENLABS_BASE_URL"],
+        DEFAULT_BASE_URL,
+      ),
     );
     this.defaultVoiceId =
       ElevenLabsTTS.envValue("ELEVENLABS_VOICE_ID") ?? DEFAULT_VOICE_ID;

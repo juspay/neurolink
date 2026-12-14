@@ -8,6 +8,11 @@
 
 import type WebSocket from "ws";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { redactUrlsInText } from "../../utils/logSanitize.js";
 import { assertWebSocketProxyPolicy } from "../../proxy/proxyFetch.js";
 import { RealtimeError } from "../errors.js";
@@ -49,19 +54,27 @@ export class GeminiLive extends BaseRealtimeHandler {
   private audioChunkIndex = 0;
   private pendingFunctionCalls = new Map<string, string>();
 
-  constructor(apiKey?: string) {
+  private readonly baseUrl: string;
+
+  /**
+   * @param credentials - An API key, or the `credentials.realtime.gemini`
+   *   slice (`baseURL` is the WebSocket endpoint).
+   */
+  constructor(credentials?: string | MediaCredentialSlice) {
     super();
+    const slice = toMediaSlice(credentials);
+    this.baseUrl = (
+      slice.baseURL?.trim() ||
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent"
+    ).replace(/\/$/, "");
     // Accept GOOGLE_AI_API_KEY / GEMINI_API_KEY as aliases — `.env.example`
     // documents those as the canonical Google credentials, so insisting on
     // GOOGLE_API_KEY here was a setup footgun (Copilot review).
-    const resolvedKey = (
-      apiKey ??
-      process.env.GOOGLE_API_KEY ??
-      process.env.GOOGLE_AI_API_KEY ??
-      process.env.GEMINI_API_KEY ??
-      ""
-    ).trim();
-    this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+    this.apiKey = resolveMediaApiKey(slice.apiKey, [
+      "GOOGLE_API_KEY",
+      "GOOGLE_AI_API_KEY",
+      "GEMINI_API_KEY",
+    ]);
   }
 
   isConfigured(): boolean {
@@ -94,7 +107,7 @@ export class GeminiLive extends BaseRealtimeHandler {
       // Connect to Gemini Live API. The Live endpoint authenticates with the
       // key as a query parameter; every error below is scrubbed with
       // `redactUrlsInText` so that URL never reaches a log or a caller.
-      const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${this.apiKey}`;
+      const wsUrl = `${this.baseUrl}?key=${this.apiKey}`;
       assertWebSocketProxyPolicy(wsUrl, "Gemini Live");
 
       this.ws = new WebSocket(wsUrl);

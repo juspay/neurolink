@@ -134,6 +134,53 @@ List the names of all registered providers.
 
 ---
 
+### registerCredentialFactory()
+
+> `static` **registerCredentialFactory**(`names`, `factory`): `void`
+
+Register how a provider is built from a `credentials.tts` slice.
+
+#### Parameters
+
+##### names
+
+readonly `string`[]
+
+##### factory
+
+[`MediaCredentialFactory`](../type-aliases/MediaCredentialFactory.md)\<[`TTSHandler`](../type-aliases/TTSHandler.md)\>
+
+#### Returns
+
+`void`
+
+---
+
+### isAvailable()
+
+> `static` **isAvailable**(`providerName`, `credentials?`): `boolean`
+
+Whether a call could synthesize with `providerName`: it has a registered
+handler, or the caller supplied its `credentials.tts` slice. Under
+`strictCredentials` every shipped provider answers true, so a missing
+credential is reported by the synthesis rather than skipped in silence.
+
+#### Parameters
+
+##### providerName
+
+`string`
+
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
+
+#### Returns
+
+`boolean`
+
+---
+
 ### clearHandlers()
 
 > `static` **clearHandlers**(): `void`
@@ -179,7 +226,7 @@ if (TTSProcessor.supports("google-ai")) {
 
 ### getVoices()
 
-> `static` **getVoices**(`providerName`, `options?`): `Promise`\<[`TTSVoice`](../type-aliases/TTSVoice.md)[]\>
+> `static` **getVoices**(`providerName`, `options?`, `credentials?`): `Promise`\<[`TTSVoice`](../type-aliases/TTSVoice.md)[]\>
 
 List the voices a registered provider offers.
 
@@ -210,6 +257,13 @@ Optional language filter
 
 `string`
 
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
+
+Per-call credentials (the `tts` slice), as for
+`synthesize()`
+
 #### Returns
 
 `Promise`\<[`TTSVoice`](../type-aliases/TTSVoice.md)[]\>
@@ -232,7 +286,7 @@ const voices = await TTSProcessor.getVoices("google-ai", {
 
 ### synthesize()
 
-> `static` **synthesize**(`text`, `provider`, `options`): `Promise`\<[`TTSResult`](../type-aliases/TTSResult.md)\>
+> `static` **synthesize**(`text`, `provider`, `options`, `credentials?`): `Promise`\<[`TTSResult`](../type-aliases/TTSResult.md)\>
 
 Synthesize speech from text using a registered TTS provider
 
@@ -269,6 +323,14 @@ Provider identifier
 
 TTS configuration options
 
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
+
+Per-call credentials; the `tts` slice reaches the
+handler and beats the environment. Omitted, the credentials of the
+NeuroLink call in progress apply (per-call over instance).
+
 #### Returns
 
 `Promise`\<[`TTSResult`](../type-aliases/TTSResult.md)\>
@@ -296,7 +358,7 @@ console.log(`Generated ${result.size} bytes of ${result.format} audio`);
 
 ### synthesizeStream()
 
-> `static` **synthesizeStream**(`textChunks`, `provider`, `options`, `shouldStop?`): `AsyncGenerator`\<[`TTSChunk`](../type-aliases/TTSChunk.md)\>
+> `static` **synthesizeStream**(`textChunks`, `provider`, `options`, `shouldStop?`, `credentials?`): `AsyncGenerator`\<[`TTSChunk`](../type-aliases/TTSChunk.md)\>
 
 Incrementally synthesize sentence-buffered text chunks.
 
@@ -356,6 +418,10 @@ does without native streaming.
 ##### shouldStop?
 
 () => `boolean`
+
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
 
 #### Returns
 

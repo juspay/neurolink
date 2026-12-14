@@ -139,6 +139,12 @@ await runSuite(async () => {
       // Speech-to-text handlers' slices (credentials.stt.<provider>): not an
       // AIProviderName, but a NeurolinkCredentials key all the same.
       stt: undefined,
+      // The media slices (credentials.tts / realtime / music / avatar), keyed
+      // by handler in the same way.
+      tts: undefined,
+      realtime: undefined,
+      music: undefined,
+      avatar: undefined,
     } satisfies Record<
       Exclude<keyof NeurolinkCredentials, CatalogCredentialKey>,
       undefined

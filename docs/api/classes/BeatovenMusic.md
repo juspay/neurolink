@@ -20,13 +20,15 @@ asynchronously: submit a prompt, poll the task, then download.
 
 ### Constructor
 
-> **new BeatovenMusic**(`apiKey?`): `BeatovenMusic`
+> **new BeatovenMusic**(`credentials?`): `BeatovenMusic`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.music.beatoven` slice.
 
 #### Returns
 

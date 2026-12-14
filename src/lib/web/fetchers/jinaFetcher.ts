@@ -6,6 +6,7 @@
  * `https://r.jina.ai`).
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import type {
   WebFetcher,
   WebFetcherOptions,
@@ -39,7 +40,7 @@ function toLinks(value: unknown): WebPageLink[] | undefined {
 
 export function createJinaFetcher(options: WebFetcherOptions): WebFetcher {
   const baseUrl = trimSlash(options.baseUrl ?? DEFAULT_BASE_URL);
-  const apiKey = options.apiKey ?? process.env.JINA_API_KEY;
+  const apiKey = options.apiKey ?? credentialEnv("JINA_API_KEY");
   return {
     name: "jina",
     async fetch(request: WebFetcherRequest): Promise<WebFetcherResponse> {

@@ -20,13 +20,15 @@ for legacy callers, or `options.avatarId` for explicit users.
 
 ### Constructor
 
-> **new HeyGenAvatar**(`apiKey?`): `HeyGenAvatar`
+> **new HeyGenAvatar**(`credentials?`): `HeyGenAvatar`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.avatar.heygen` slice.
 
 #### Returns
 

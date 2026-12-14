@@ -93,6 +93,28 @@ already-registered primary handler when backfilling its aliases.
 
 ---
 
+### registerCredentialFactory()
+
+> `static` **registerCredentialFactory**(`names`, `factory`): `void`
+
+Register how a provider is built from a `credentials.avatar` slice.
+
+#### Parameters
+
+##### names
+
+readonly `string`[]
+
+##### factory
+
+[`MediaCredentialFactory`](../type-aliases/MediaCredentialFactory.md)\<[`AvatarHandler`](../type-aliases/AvatarHandler.md)\>
+
+#### Returns
+
+`void`
+
+---
+
 ### clearHandlers()
 
 > `static` **clearHandlers**(): `void`
@@ -107,7 +129,7 @@ Clear all registered handlers (for testing).
 
 ### generate()
 
-> `static` **generate**(`provider`, `options`): `Promise`\<[`AvatarResult`](../type-aliases/AvatarResult.md)\>
+> `static` **generate**(`provider`, `options`, `credentials?`): `Promise`\<[`AvatarResult`](../type-aliases/AvatarResult.md)\>
 
 Generate an avatar video via the registered handler.
 
@@ -121,6 +143,14 @@ Generate an avatar video via the registered handler.
 
 [`AvatarOptions`](../type-aliases/AvatarOptions.md)
 
+##### credentials?
+
+[`MediaCredentialsCarrier`](../type-aliases/MediaCredentialsCarrier.md)
+
+Per-call credentials; the `avatar` slice reaches the
+handler and beats the environment. Omitted, the credentials of the
+NeuroLink call in progress apply (per-call over instance).
+
 #### Returns
 
 `Promise`\<[`AvatarResult`](../type-aliases/AvatarResult.md)\>
@@ -128,4 +158,5 @@ Generate an avatar video via the registered handler.
 #### Throws
 
 AvatarError on registry miss, handler-not-configured, or
-generation failure.
+generation failure; under `strictCredentials`, the
+`MISSING_CREDENTIAL` error when the slice was not supplied.

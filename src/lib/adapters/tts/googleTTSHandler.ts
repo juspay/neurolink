@@ -1,3 +1,34 @@
+/** Parse a service-account key given as JSON text into client credentials. */
+function parseServiceAccountKey(text: string): {
+  client_email: string;
+  private_key: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  const key = parsed as
+    | { client_email?: unknown; private_key?: unknown }
+    | undefined;
+  if (
+    !key ||
+    typeof key.client_email !== "string" ||
+    typeof key.private_key !== "string"
+  ) {
+    throw new TTSError({
+      code: TTS_ERROR_CODES.PROVIDER_NOT_CONFIGURED,
+      message:
+        "credentials.tts.google.serviceAccountKey must be a service-account key as JSON text with client_email and private_key",
+      category: ErrorCategory.CONFIGURATION,
+      severity: ErrorSeverity.HIGH,
+      retriable: false,
+    });
+  }
+  return { client_email: key.client_email, private_key: key.private_key };
+}
+
 /**
  * Google Cloud Text-to-Speech Handler
  *
@@ -22,6 +53,7 @@ import type {
 } from "../../types/index.js";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { logger } from "../../utils/logger.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { attachStreamCancel } from "../../utils/streamCancellation.js";
 import {
   SpanSerializer,
@@ -61,10 +93,28 @@ export class GoogleTTSHandler implements TTSHandler {
     GoogleTTSHandler.DEFAULT_MAX_TEXT_LENGTH;
 
   private readonly credentialsPath: string | undefined;
+  /** A service-account key as JSON text; wins over `credentialsPath`. */
+  private readonly serviceAccountKey: string | undefined;
 
-  constructor(credentialsPath?: string) {
-    this.credentialsPath =
-      credentialsPath ?? process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  /**
+   * @param credentials - A path to a service-account key file, or the
+   *   `credentials.tts.google` slice. Omitted, `GOOGLE_APPLICATION_CREDENTIALS`
+   *   is used (never under `strictCredentials`).
+   */
+  constructor(
+    credentials?:
+      | string
+      | { serviceAccountKey?: string; credentialsPath?: string },
+  ) {
+    const slice =
+      typeof credentials === "string"
+        ? { credentialsPath: credentials }
+        : (credentials ?? {});
+    this.serviceAccountKey = slice.serviceAccountKey?.trim() || undefined;
+    this.credentialsPath = this.serviceAccountKey
+      ? undefined
+      : (slice.credentialsPath ??
+        credentialEnv("GOOGLE_APPLICATION_CREDENTIALS"));
   }
 
   /**
@@ -73,7 +123,9 @@ export class GoogleTTSHandler implements TTSHandler {
    * @returns True if provider can generate TTS
    */
   isConfigured(): boolean {
-    return this.credentialsPath !== undefined;
+    return (
+      this.credentialsPath !== undefined || this.serviceAccountKey !== undefined
+    );
   }
 
   /**
@@ -88,9 +140,11 @@ export class GoogleTTSHandler implements TTSHandler {
     if (!this.client) {
       const { TextToSpeechClient } =
         await import("@google-cloud/text-to-speech");
-      this.client = new TextToSpeechClient({
-        keyFilename: this.credentialsPath,
-      });
+      this.client = new TextToSpeechClient(
+        this.serviceAccountKey
+          ? { credentials: parseServiceAccountKey(this.serviceAccountKey) }
+          : { keyFilename: this.credentialsPath },
+      );
     }
     return this.client;
   }

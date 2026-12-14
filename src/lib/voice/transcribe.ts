@@ -108,8 +108,20 @@ export function wavHead(buffer: Buffer, seconds: number): Buffer {
   return buffer;
 }
 
-/** `NEUROLINK_STT_CORRECT_WHOLE=1` forces one whole-transcript rewrite even for segmented results. */
-function correctionLinesDisabled(): boolean {
+/**
+ * Whether a segmented result gets one whole-transcript rewrite instead of
+ * one per segment: the call's `correction.wholeTranscript`, then the
+ * instance default, then `NEUROLINK_STT_CORRECT_WHOLE=1`.
+ */
+function correctionLinesDisabled(
+  options: TranscribeOptions,
+  deps: TranscribeDeps,
+): boolean {
+  const configured =
+    options.correction?.wholeTranscript ?? deps.defaults?.wholeTranscript;
+  if (typeof configured === "boolean") {
+    return configured;
+  }
   const v = process.env.NEUROLINK_STT_CORRECT_WHOLE?.trim().toLowerCase();
   return v === "1" || v === "true";
 }
@@ -1084,7 +1096,9 @@ async function transcribeLayers(
   // a second opinion is whole-transcript and keeps the single-text path.
   const segmentTexts = chosen.segments?.map((seg) => seg.text) ?? [];
   const perSegment =
-    segmentTexts.length > 1 && !secondText && !correctionLinesDisabled();
+    segmentTexts.length > 1 &&
+    !secondText &&
+    !correctionLinesDisabled(options, deps);
   let correctedSegments: typeof chosen.segments | undefined;
 
   if (correctionWanted(options) && perSegment && chosen.segments) {

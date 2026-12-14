@@ -1561,15 +1561,24 @@ export class ToolsManager {
           const onToolStart = (
             execOptions as { [TOOL_START_HOOK]?: () => void } | undefined
           )?.[TOOL_START_HOOK];
+          // The model's tool-call id, for the host's MCP call hooks.
+          const rawToolCallId = (
+            execOptions as { toolCallId?: unknown } | undefined
+          )?.toolCallId;
+          const toolCallId =
+            typeof rawToolCallId === "string" && rawToolCallId !== ""
+              ? rawToolCallId
+              : undefined;
           return this.neurolink.executeExternalMCPTool(
             tool.serverId || "unknown",
             tool.name,
             params as JsonObject,
-            abortSignal || pauseDeadline || onToolStart
+            abortSignal || pauseDeadline || onToolStart || toolCallId
               ? {
                   ...(abortSignal && { abortSignal }),
                   ...(pauseDeadline && { pauseDeadline }),
                   ...(onToolStart && { onToolStart }),
+                  ...(toolCallId && { context: { toolCallId } }),
                 }
               : undefined,
           );

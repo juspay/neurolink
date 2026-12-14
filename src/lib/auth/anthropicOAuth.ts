@@ -328,6 +328,7 @@ import type {
   PKCEParams,
   CallbackResult,
 } from "../types/index.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 
 // =============================================================================
 // MAIN OAUTH CLASS
@@ -384,7 +385,7 @@ export class AnthropicOAuth {
 
     // Client secret is optional (for public clients using PKCE)
     this.clientSecret =
-      config.clientSecret || process.env.ANTHROPIC_OAUTH_CLIENT_SECRET;
+      config.clientSecret || credentialEnv("ANTHROPIC_OAUTH_CLIENT_SECRET");
 
     // Get redirect URI from config or environment or use official redirect URI
     this.redirectUri =

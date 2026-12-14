@@ -26,6 +26,9 @@
  *                                            typed error, never a plain `new Error(...)`.
  *   neurolink/provider-base-class         → Provider classes in src/lib/providers/ extend
  *                                            BaseProvider or a recognised provider base class.
+ *   neurolink/no-direct-credential-env    → No direct `process.env` access to a secret-like
+ *                                            variable in src/lib/ (use credentialEnv, so
+ *                                            `strictCredentials` holds).
  */
 
 "use strict";
@@ -45,5 +48,6 @@ module.exports = {
     "provider-typed-errors": require("./provider-typed-errors.cjs"),
     "provider-base-class": require("./provider-base-class.cjs"),
     "e2e-tests-only": require("./e2e-tests-only.cjs"),
+    "no-direct-credential-env": require("./no-direct-credential-env.cjs"),
   },
 };

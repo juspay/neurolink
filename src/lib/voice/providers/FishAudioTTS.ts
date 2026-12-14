@@ -16,6 +16,12 @@ import type {
   TTSResult,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { TTS_ERROR_CODES, TTSError } from "../../utils/ttsProcessor.js";
 
 const DEFAULT_BASE_URL = "https://api.fish.audio";
@@ -44,11 +50,14 @@ export class FishAudioTTS implements TTSHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.FISH_AUDIO_API_KEY ?? "").trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (
-      process.env.FISH_AUDIO_BASE_URL ?? DEFAULT_BASE_URL
+  /** @param credentials - An API key, or the `credentials.tts.fishAudio` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["FISH_AUDIO_API_KEY"]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["FISH_AUDIO_BASE_URL"],
+      DEFAULT_BASE_URL,
     ).replace(/\/$/, "");
   }
 

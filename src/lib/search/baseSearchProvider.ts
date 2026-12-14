@@ -17,6 +17,7 @@ import { logger } from "../utils/logger.js";
 import { parseRetryAfterHeaderValue } from "../utils/retryAfter.js";
 import { TimeoutError, withTimeout } from "../utils/async/withTimeout.js";
 import { SearchProviderError } from "./searchErrors.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 
 export const DEFAULT_SEARCH_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RETRIES = 1;
@@ -207,7 +208,8 @@ export abstract class BaseSearchProvider implements SearchProvider {
    * blank explicit key counts as absent, as it does in the registry.
    */
   protected get apiKey(): string | undefined {
-    const key = this.options.apiKey?.trim() || process.env[this.envVar]?.trim();
+    const key =
+      this.options.apiKey?.trim() || credentialEnv(this.envVar)?.trim();
     return key || undefined;
   }
 

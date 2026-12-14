@@ -7,6 +7,7 @@
  * @module utils/sttProcessor
  */
 
+import { spanErrorMessage } from "./logSanitize.js";
 import { logger } from "./logger.js";
 import { buildSpeakerTurns, listSpeakers } from "./speakerTurns.js";
 import type {
@@ -16,12 +17,18 @@ import type {
   STTHandler,
 } from "../types/index.js";
 import {
+  assertStrictSTTCredentials,
   getSTTProviderDescriptor,
   resolveCallSTTEndpoints,
 } from "../factories/sttDescriptors.js";
 import { STT_ERROR_CODES } from "../types/index.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { STTError } from "../voice/errors.js";
+import {
+  isMissingCredentialError,
+  isStrictCredentials,
+  missingCredentialError,
+} from "./credentialPolicy.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
 import {
   SpanSerializer,
@@ -111,6 +118,47 @@ export class STTProcessor {
   }
 
   /**
+   * Handlers built from the host's `NEUROLINK_STT_ENDPOINTS`. They hold the
+   * host's base URLs and keys, so a `strictCredentials` call never uses one.
+   */
+  private static readonly hostEndpointHandlers = new WeakSet<STTHandler>();
+
+  /** Register the handler of an endpoint named in the host's environment. */
+  static registerHostEndpointHandler(
+    providerName: string,
+    handler: STTHandler,
+  ): void {
+    this.hostEndpointHandlers.add(handler);
+    this.registerHandler(providerName, handler);
+  }
+
+  /**
+   * The registered handler a call may use. The same as {@link getHandler},
+   * except inside a `strictCredentials` call, where a handler built from the
+   * host's environment is refused: a shipped provider without the caller's
+   * own slice, and an endpoint that only `NEUROLINK_STT_ENDPOINTS` names,
+   * throw the missing-credential error instead of reaching the host's server.
+   */
+  static getHandlerForCall(
+    providerName: string,
+    credentials?: STTCredentials,
+  ): STTHandler | undefined {
+    assertStrictSTTCredentials(providerName, credentials);
+    const handler = this.registry.get(providerName);
+    if (
+      handler &&
+      isStrictCredentials() &&
+      this.hostEndpointHandlers.has(handler)
+    ) {
+      throw missingCredentialError(
+        providerName,
+        `credentials.stt.endpoints.${providerName.trim().toLowerCase()}`,
+      );
+    }
+    return handler;
+  }
+
+  /**
    * The handler a call should use. A credentials slice for a shipped
    * provider builds a fresh handler for this call; otherwise the registered
    * one is used, and a shipped provider that was never registered (its key
@@ -156,7 +204,7 @@ export class STTProcessor {
         owned: true,
       };
     }
-    const registered = this.getHandler(provider);
+    const registered = this.getHandlerForCall(provider, credentials);
     if (registered || !descriptor) {
       return { handler: registered, owned: false };
     }
@@ -429,12 +477,13 @@ export class STTProcessor {
       const endedSpan = SpanSerializer.endSpan(
         span,
         SpanStatus.ERROR,
-        err instanceof Error ? err.message : String(err),
+        spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(endedSpan);
 
-      // Re-throw STTError as-is
-      if (err instanceof STTError) {
+      // Re-throw STTError as-is, and a strict instance's missing-credential
+      // refusal with its own code: no engine was contacted, nothing failed.
+      if (err instanceof STTError || isMissingCredentialError(err)) {
         throw err;
       }
 

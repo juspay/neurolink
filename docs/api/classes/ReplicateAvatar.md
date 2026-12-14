@@ -19,7 +19,16 @@ supported here (use D-ID for that, or chain TTS + this handler).
 
 ### Constructor
 
-> **new ReplicateAvatar**(): `ReplicateAvatar`
+> **new ReplicateAvatar**(`credentials?`): `ReplicateAvatar`
+
+#### Parameters
+
+##### credentials?
+
+[`MediaReplicateCredentialSlice`](../type-aliases/MediaReplicateCredentialSlice.md)
+
+The `credentials.avatar.replicate` slice (or the
+top-level `credentials.replicate`); omitted, the environment is used.
 
 #### Returns
 

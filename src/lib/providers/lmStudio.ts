@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import type { NeurolinkCredentials } from "../types/index.js";
@@ -14,7 +15,7 @@ const LM_STUDIO_PLACEHOLDER_KEY = "lm-studio";
 const FALLBACK_MODEL = "local-model";
 
 const getLmStudioBaseURL = (): string => {
-  return process.env.LM_STUDIO_BASE_URL || LM_STUDIO_DEFAULT_BASE_URL;
+  return credentialEnv("LM_STUDIO_BASE_URL") || LM_STUDIO_DEFAULT_BASE_URL;
 };
 
 /**
@@ -41,7 +42,7 @@ export class LMStudioProvider extends OpenAIChatCompletionsProvider {
     // run LM Studio behind an auth-proxying reverse-proxy.
     const apiKey =
       credentials?.apiKey ??
-      process.env.LM_STUDIO_API_KEY ??
+      credentialEnv("LM_STUDIO_API_KEY") ??
       LM_STUDIO_PLACEHOLDER_KEY;
     const baseURL = credentials?.baseURL ?? getLmStudioBaseURL();
 

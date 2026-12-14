@@ -57,3 +57,13 @@ Human-readable trail of what happened ("dictionary 2/2", "rewrite timed out · k
 > `optional` **outputs?**: `Record`\<`string`, [`STTOutputRendering`](STTOutputRendering.md)\>
 
 One rendering per `output.languages` entry, keyed by the tag as given.
+
+### missingCredentials?
+
+> `optional` **missingCredentials?**: [`STTCredentialSkippedPass`](STTCredentialSkippedPass.md)[]
+
+The correction passes that did not run because the instance is strict
+(`strictCredentials`) and the call gave no credentials for their model.
+The transcript is still returned (correction fails open); this is how a
+host tells "correction skipped for missing credentials" from "nothing
+to correct". Absent when every pass that was wanted could run.

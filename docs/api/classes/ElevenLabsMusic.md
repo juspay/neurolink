@@ -22,13 +22,15 @@ music loops up to 22 seconds.
 
 ### Constructor
 
-> **new ElevenLabsMusic**(`apiKey?`): `ElevenLabsMusic`
+> **new ElevenLabsMusic**(`credentials?`): `ElevenLabsMusic`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.music.elevenlabs` slice.
 
 #### Returns
 

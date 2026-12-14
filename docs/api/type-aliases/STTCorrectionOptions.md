@@ -94,6 +94,18 @@ Default true. A second opinion is whole-utterance and keeps one pass.
 
 ---
 
+### wholeTranscript?
+
+> `optional` **wholeTranscript?**: `boolean`
+
+`transcribe()` only: correct a multi-segment transcript (diarized turns,
+a long file) as one text instead of segment by segment. The segments
+then keep the engine's text and only `text` carries the correction.
+Default: the instance's `stt.wholeTranscript`, then
+`NEUROLINK_STT_CORRECT_WHOLE`, then `false`.
+
+---
+
 ### transliterate?
 
 > `optional` **transliterate?**: `"latin"` \| `"native"`

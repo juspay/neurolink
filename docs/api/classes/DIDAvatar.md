@@ -21,13 +21,15 @@ Env vars: `DID_API_KEY` (preferred) / `D_ID_API_KEY` (legacy alias).
 
 ### Constructor
 
-> **new DIDAvatar**(`apiKey?`): `DIDAvatar`
+> **new DIDAvatar**(`credentials?`): `DIDAvatar`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.avatar.did` slice.
 
 #### Returns
 

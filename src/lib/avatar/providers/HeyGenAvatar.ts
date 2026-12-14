@@ -14,6 +14,12 @@ import {
   AvatarError,
 } from "../../utils/avatarProcessor.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { sanitizeForLog } from "../../utils/logSanitize.js";
 import type {
   AvatarHandler,
@@ -44,13 +50,15 @@ export class HeyGenAvatar implements AvatarHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.HEYGEN_API_KEY ?? "").trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (process.env.HEYGEN_BASE_URL ?? DEFAULT_BASE_URL).replace(
-      /\/$/,
-      "",
-    );
+  /** @param credentials - An API key, or the `credentials.avatar.heygen` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["HEYGEN_API_KEY"]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["HEYGEN_BASE_URL"],
+      DEFAULT_BASE_URL,
+    ).replace(/\/$/, "");
   }
 
   isConfigured(): boolean {

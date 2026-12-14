@@ -668,6 +668,38 @@ jobs:
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:documented-config
 
+      - name: HITL approval gate (one approval runs exactly the approved arguments; a new call asks again; local stand-ins, no credentials)
+        if: matrix.group == 'rules-mcp'
+        run: pnpm run test:hitl:approval-gate
+
+      - name: MCP call hooks (call meta and input-required handlers carry the turn's ids; local MCP server, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:mcp:call-hooks
+
+      - name: Server-support exports (every name a host server needs, imported through the exports map, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:server-support-exports
+
+      - name: Event session id (turn events carry the turn's session id, concurrent turns included; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:event-session-id
+
+      - name: Transcribe configuration (constructor stt defaults, precedence and strict credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:transcribe:config
+
+      - name: Strict credentials (a strict instance never reads the host's keys; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:strict
+
+      - name: Media credentials (per-call TTS, realtime, image, music and avatar credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:media
+
+      - name: Credential routing (workflows, Vertex and Azure take the call's credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:routing
+
       - name: Proxy telemetry accuracy (isolated storage faults and HTTP fixtures)
         if: matrix.group == 'proxy-agents'
         run: pnpm run test:proxy-telemetry

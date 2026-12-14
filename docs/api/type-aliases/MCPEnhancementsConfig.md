@@ -21,6 +21,26 @@ These modules are automatically applied during tool execution when configured:
 
 ## Properties
 
+### callMetaProvider?
+
+> `optional` **callMetaProvider?**: [`McpCallMetaProvider`](McpCallMetaProvider.md)
+
+The `_meta` provider of outgoing external MCP calls, installed before the
+instance can send one. The same as calling
+`neurolink.setMcpCallMetaProvider()` right after construction, without the
+window in which a call could go out with no `_meta`.
+
+---
+
+### inputRequiredHandler?
+
+> `optional` **inputRequiredHandler?**: [`McpInputRequiredHandler`](McpInputRequiredHandler.md)
+
+The handler of an external MCP call whose result is `input_required`,
+installed at construction. See `neurolink.setMcpInputRequiredHandler()`.
+
+---
+
 ### configPath?
 
 > `optional` **configPath?**: `string`

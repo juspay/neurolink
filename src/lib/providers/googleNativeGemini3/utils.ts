@@ -56,6 +56,8 @@ import {
 } from "../../adapters/audioFormatSupport.js";
 import { canDeliverVideoNatively } from "../../adapters/videoFormatSupport.js";
 import { logger } from "../../utils/logger.js";
+import { createPausableDeadline } from "../../utils/async/index.js";
+import { registerTurnDeadline } from "../../utils/turnAttempt.js";
 import { guardToolExecutor } from "../../core/toolExecutionGuards.js";
 import { isRefusalResult } from "../../hitl/toolCallConfirmation.js";
 import { resolveSamplingParams } from "../../models/modelRegistry.js";
@@ -1376,6 +1378,11 @@ export function resolveTurnStopReason(params: {
  * terminal handling reads to pick the honest exit message and `stopReason`.
  * Timers are unref'd so they never hold the process open; call `dispose()`
  * in the loop's finally.
+ *
+ * A tool call of the turn that waits for a person (a HITL confirmation, an
+ * MCP server's input form) pauses the clock for the wait: the deadline
+ * resumes with the time that was left, the stall watchdog measures again
+ * from the answer, and `elapsedMs()` and the wrap-up lead leave the wait out.
  */
 export function createTurnClock(params: {
   /** Explicit whole-turn deadline (ms); wins over defaultTurnTimeoutMs. */
@@ -1405,15 +1412,29 @@ export function createTurnClock(params: {
   let timedOut = false;
   let stalled = false;
   let lastProgressAt = startedAt;
-  let deadlineTimer: NodeJS.Timeout | undefined;
   let stallTimer: NodeJS.Timeout | undefined;
-  if (effectiveTurnTimeoutMs !== undefined) {
-    deadlineTimer = setTimeout(() => {
-      timedOut = true;
-      params.onDeadline("timeout");
-    }, effectiveTurnTimeoutMs);
-    deadlineTimer.unref?.();
-  }
+  // A tool call that waits for a person pauses the turn (`pauseTurnDeadlines`):
+  // the deadline keeps the time that was left, the stall watchdog does not
+  // read the wait as silence, and the time waited is not turn time.
+  let pauses = 0;
+  let pausedAt = 0;
+  let pausedTotalMs = 0;
+  const activeMs = (): number =>
+    Date.now() -
+    startedAt -
+    pausedTotalMs -
+    (pauses > 0 ? Date.now() - pausedAt : 0);
+  const deadline =
+    effectiveTurnTimeoutMs === undefined
+      ? undefined
+      : createPausableDeadline(
+          effectiveTurnTimeoutMs,
+          () => {
+            timedOut = true;
+            params.onDeadline("timeout");
+          },
+          { unref: true },
+        );
   if (isValidMs(params.stallTimeoutMs)) {
     const stallTimeoutMs = params.stallTimeoutMs;
     const checkEveryMs = Math.min(
@@ -1422,6 +1443,7 @@ export function createTurnClock(params: {
     );
     stallTimer = setInterval(() => {
       if (
+        pauses === 0 &&
         !stalled &&
         !timedOut &&
         Date.now() - lastProgressAt >= stallTimeoutMs
@@ -1432,6 +1454,29 @@ export function createTurnClock(params: {
     }, checkEveryMs);
     stallTimer.unref?.();
   }
+  const pause = (): (() => void) => {
+    const resumeDeadline = deadline?.pause();
+    if (pauses === 0) {
+      pausedAt = Date.now();
+    }
+    pauses++;
+    let resumed = false;
+    return () => {
+      if (resumed) {
+        return;
+      }
+      resumed = true;
+      pauses--;
+      if (pauses === 0) {
+        pausedTotalMs += Date.now() - pausedAt;
+        // The stall clock measures again from the answer.
+        lastProgressAt = Date.now();
+      }
+      resumeDeadline?.();
+    };
+  };
+  const unregister =
+    deadline || stallTimer ? registerTurnDeadline(pause) : () => undefined;
   return {
     get timedOut(): boolean {
       return timedOut;
@@ -1447,8 +1492,9 @@ export function createTurnClock(params: {
     get turnTimeoutMs(): number | undefined {
       return effectiveTurnTimeoutMs;
     },
+    /** Turn time so far; time a tool call waited for a person is not counted. */
     elapsedMs(): number {
-      return Date.now() - startedAt;
+      return activeMs();
     },
     /** Record progress: chunk received, tool started/finished, step started. */
     noteProgress(): void {
@@ -1459,13 +1505,12 @@ export function createTurnClock(params: {
       if (effectiveTurnTimeoutMs === undefined || wrapupLeadMs === undefined) {
         return false;
       }
-      const remaining = effectiveTurnTimeoutMs - (Date.now() - startedAt);
+      const remaining = effectiveTurnTimeoutMs - activeMs();
       return remaining > 0 && remaining <= wrapupLeadMs;
     },
     dispose(): void {
-      if (deadlineTimer) {
-        clearTimeout(deadlineTimer);
-      }
+      unregister();
+      deadline?.clear();
       if (stallTimer) {
         clearInterval(stallTimer);
       }

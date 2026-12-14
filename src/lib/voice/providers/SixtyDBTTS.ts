@@ -7,6 +7,11 @@ import type {
   TTSVoice,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { TTSError, TTS_ERROR_CODES } from "../../utils/ttsProcessor.js";
 import { createWavFile } from "../audio-utils.js";
 
@@ -147,7 +152,16 @@ export class SixtyDBTTS implements TTSHandler {
    * matches proxyReplay.ts's own HTTPS-except-loopback check, including
    * "localhost" for a deployer's local proxy, not just the IP forms.
    */
-  constructor(apiKey?: string, baseUrl = "https://api.60db.ai") {
+  /**
+   * @param credentials - An API key, or the `credentials.tts.sixtydb` slice.
+   * @param endpoint - The API origin, when the first argument is a key.
+   */
+  constructor(
+    credentials?: string | MediaCredentialSlice,
+    endpoint = "https://api.60db.ai",
+  ) {
+    const slice = toMediaSlice(credentials);
+    const baseUrl = slice.baseURL?.trim() || endpoint;
     let parsed: URL;
     try {
       parsed = new URL(baseUrl);
@@ -176,7 +190,7 @@ export class SixtyDBTTS implements TTSHandler {
       });
     }
     this.baseUrl = baseUrl;
-    this.apiKey = (apiKey ?? process.env.SIXTYDB_API_KEY ?? "").trim() || null;
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["SIXTYDB_API_KEY"]);
   }
 
   isConfigured(): boolean {

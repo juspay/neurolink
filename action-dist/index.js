@@ -35084,6 +35084,7 @@ const ERROR_CODES = {
     // Configuration errors
     INVALID_CONFIGURATION: "INVALID_CONFIGURATION",
     MISSING_CONFIGURATION: "MISSING_CONFIGURATION",
+    MISSING_CREDENTIAL: "MISSING_CREDENTIAL",
     // Video validation errors
     INVALID_VIDEO_RESOLUTION: "INVALID_VIDEO_RESOLUTION",
     INVALID_VIDEO_LENGTH: "INVALID_VIDEO_LENGTH",
@@ -35333,6 +35334,22 @@ class ErrorFactory {
             severity: enums_ErrorSeverity.HIGH,
             retriable: false,
             context: context || {},
+        });
+    }
+    /**
+     * A credential that strict mode requires was not supplied. Names the
+     * provider and the credential field, never a value.
+     */
+    static missingCredential(provider, field) {
+        return new NeuroLinkError({
+            code: ERROR_CODES.MISSING_CREDENTIAL,
+            message: `Missing credential in strict mode: provider "${provider}" requires ` +
+                `${field}. With strictCredentials set, credentials come only from ` +
+                `the NeuroLink constructor or the call, never from the environment.`,
+            category: enums_ErrorCategory.CONFIGURATION,
+            severity: enums_ErrorSeverity.HIGH,
+            retriable: false,
+            context: { provider, field },
         });
     }
     /**
@@ -36502,7 +36519,7 @@ const sagemaker_namespaceObject = /*#__PURE__*/JSON.parse('{"$schema":"./provide
 ;// CONCATENATED MODULE: ./src/lib/providers/rules/structured-output.json
 const structured_output_namespaceObject = /*#__PURE__*/JSON.parse('{"$schema":"./provider-rules.schema.json","id":"structured-output","errorSignals":{"toolsSchemaConflict":["cannot be combined with (a )?(tool|function)","json[\\\\s_-]?(mode|schema|object|output)[^.]{0,60}(tool|function)","(tool|function)[\\\\s-]?call[^.]{0,60}json[\\\\s_-]?(mode|schema)","response_format[^.]{0,60}(tool|function)"],"schemaComplexity":["too many states"],"responseFormatUnsupported":["does not support[^.]{0,80}response[\\\\s_-]?format","response[\\\\s_-]?format[^.]{0,60}(?:is )?not support","unsupported response[\\\\s_-]?format","invalid json schema for response[\\\\s_-]?format[^.]{0,20}schema must have type [\'\\\\\\"]?object","response[\\\\s_-]?format[^.]{0,40}schema[^.]{0,40}root must be an? object"]},"errorSignalNotes":{"toolsSchemaConflict":"The provider cannot combine JSON output with tool calling (Groq: \\"json mode cannot be combined with tool/function calling\\"); the call is retried without structured output.","schemaComplexity":"Vertex Gemini rejects a response schema whose constrained decoding \\"has too many states for serving\\"; native schema enforcement is dropped and the text is coerced instead.","responseFormatUnsupported":"The model (not the provider) rejects response_format (Novita meta-llama/llama-3.3-70b-instruct rejects both json_schema and json_object); the schema is spelled into the prompt instead."},"finalResultTool":{"name":"final_result","description":"Return the final structured result. You MUST call this tool when you have gathered all information and are ready to provide the final answer. The arguments should contain the structured data matching the expected schema.","instructions":{"mustCall":"\\n\\nIMPORTANT: You MUST call the \'{tool}\' tool to return your response in the required structured format. Do not respond with plain text - always use the {tool} tool.","callWhenReady":"\\n\\nIMPORTANT: When you have gathered all necessary information and are ready to provide your final answer, you MUST call the \'{tool}\' tool with the structured data. Do not return the final answer as plain text - always use the {tool} tool.","noLongerAvailable":"\\n\\nThe {tool} tool is no longer available. Provide your final answer directly as plain text now, using the information gathered so far."}},"finalResultToolNotes":{"name":"The internal tool a model calls to return schema-shaped output while it can still call real tools. It is filtered out of every returned tool call and execution.","instructions":"Appended to the system prompt; {tool} is replaced with the tool name. mustCall: structured output with no other tools in play (Anthropic, Vertex Claude). callWhenReady: Vertex Gemini, with tools. noLongerAvailable: the tools-disabled synthesis call after the step cap."}}');
 ;// CONCATENATED MODULE: ./src/lib/providers/rules/transport.json
-const transport_namespaceObject = /*#__PURE__*/JSON.parse('{"$schema":"./provider-rules.schema.json","id":"transport","transport":{"anthropic":{"auth":{"scheme":"header","header":"x-api-key","clear":["authorization"]}},"azure":{"auth":{"scheme":"header","header":"api-key"}},"cloudflare-clef":{"defaultBaseURL":"https://api.cloudflare.com/client/v4","auth":{"scheme":"bearer"}},"cohere":{"defaultBaseURL":"https://api.cohere.com/compatibility/v1","auth":{"scheme":"bearer"}},"ideogram":{"defaultBaseURL":"https://api.ideogram.ai"},"jina":{"defaultBaseURL":"https://api.jina.ai/v1","auth":{"scheme":"bearer"}},"litellm":{"defaultBaseURL":"http://localhost:4000","auth":{"scheme":"bearer"}},"llamacpp":{"defaultBaseURL":"http://localhost:8080/v1"},"lm-studio":{"defaultBaseURL":"http://localhost:1234/v1","auth":{"scheme":"bearer"}},"nvidia-nim":{"defaultBaseURL":"https://integrate.api.nvidia.com/v1"},"ollama":{"defaultBaseURL":"http://localhost:11434/v1"},"openai":{"defaultBaseURL":"https://api.openai.com/v1","auth":{"scheme":"bearer"}},"openai-compatible":{"auth":{"scheme":"bearer"}},"openrouter":{"defaultBaseURL":"https://openrouter.ai/api/v1"},"perplexity-decider":{"defaultBaseURL":"https://api.perplexity.ai","auth":{"scheme":"bearer"}},"recraft":{"defaultBaseURL":"https://external.api.recraft.ai/v1","auth":{"scheme":"bearer"}},"stability":{"defaultBaseURL":"https://api.stability.ai","auth":{"scheme":"bearer"}},"typesafe":{"defaultBaseURL":"https://api.typesafe.ai","auth":{"scheme":"bearer"}},"voyage":{"defaultBaseURL":"https://api.voyageai.com/v1","auth":{"scheme":"bearer"}}},"vertexHosts":{"global":"https://aiplatform.googleapis.com","regional":"https://{location}-aiplatform.googleapis.com"},"topicNotes":{"transport":"Where each provider sends requests when no base URL is configured, and how it presents its key. bearer sends Authorization: Bearer <key>; header sends the key in the named header, and clear sends those headers as null so an SDK default (Anthropic\'s Authorization) is dropped. openai-compatible covers every OpenAI-wire subclass and catalog provider. Ideogram, llama.cpp, NIM, Ollama and OpenRouter have no auth entry because their key goes through a client or header that is built elsewhere.","vertexHosts":"The Vertex AI REST host: global has no region prefix; any other location is prefixed onto the host. The Google access token sent with it stays code (named hook vertex.googleAccessToken): it is fetched from Google auth at request time."}}');
+const transport_namespaceObject = /*#__PURE__*/JSON.parse('{"$schema":"./provider-rules.schema.json","id":"transport","transport":{"anthropic":{"auth":{"scheme":"header","header":"x-api-key","clear":["authorization"]}},"azure":{"auth":{"scheme":"header","header":"api-key"}},"cloudflare-clef":{"defaultBaseURL":"https://api.cloudflare.com/client/v4","auth":{"scheme":"bearer"}},"cohere":{"defaultBaseURL":"https://api.cohere.com/compatibility/v1","auth":{"scheme":"bearer"}},"google-ai":{"defaultBaseURL":"https://generativelanguage.googleapis.com"},"ideogram":{"defaultBaseURL":"https://api.ideogram.ai"},"jina":{"defaultBaseURL":"https://api.jina.ai/v1","auth":{"scheme":"bearer"}},"litellm":{"defaultBaseURL":"http://localhost:4000","auth":{"scheme":"bearer"}},"llamacpp":{"defaultBaseURL":"http://localhost:8080/v1"},"lm-studio":{"defaultBaseURL":"http://localhost:1234/v1","auth":{"scheme":"bearer"}},"nvidia-nim":{"defaultBaseURL":"https://integrate.api.nvidia.com/v1"},"ollama":{"defaultBaseURL":"http://localhost:11434/v1"},"openai":{"defaultBaseURL":"https://api.openai.com/v1","auth":{"scheme":"bearer"}},"openai-compatible":{"auth":{"scheme":"bearer"}},"openrouter":{"defaultBaseURL":"https://openrouter.ai/api/v1"},"perplexity-decider":{"defaultBaseURL":"https://api.perplexity.ai","auth":{"scheme":"bearer"}},"recraft":{"defaultBaseURL":"https://external.api.recraft.ai/v1","auth":{"scheme":"bearer"}},"stability":{"defaultBaseURL":"https://api.stability.ai","auth":{"scheme":"bearer"}},"typesafe":{"defaultBaseURL":"https://api.typesafe.ai","auth":{"scheme":"bearer"}},"voyage":{"defaultBaseURL":"https://api.voyageai.com/v1","auth":{"scheme":"bearer"}}},"vertexHosts":{"global":"https://aiplatform.googleapis.com","regional":"https://{location}-aiplatform.googleapis.com"},"topicNotes":{"transport":"Where each provider sends requests when no base URL is configured, and how it presents its key. bearer sends Authorization: Bearer <key>; header sends the key in the named header, and clear sends those headers as null so an SDK default (Anthropic\'s Authorization) is dropped. openai-compatible covers every OpenAI-wire subclass and catalog provider. Ideogram, llama.cpp, NIM, Ollama and OpenRouter have no auth entry because their key goes through a client or header that is built elsewhere.","vertexHosts":"The Vertex AI REST host: global has no region prefix; any other location is prefixed onto the host. The Google access token sent with it stays code (named hook vertex.googleAccessToken): it is fetched from Google auth at request time."}}');
 ;// CONCATENATED MODULE: ./src/lib/providers/rules/usage.json
 const usage_namespaceObject = /*#__PURE__*/JSON.parse('{"$schema":"./provider-rules.schema.json","id":"usage","usageFields":{"input":{"paths":["input","inputTokens","promptTokens"]},"output":{"paths":["output","outputTokens","completionTokens"]},"total":{"paths":["total","totalTokens"],"positiveOnly":true},"reasoning":{"paths":["reasoningTokens","thinkingTokens","reasoning_tokens","reasoning"],"positiveOnly":true},"cacheCreation":{"paths":["cacheCreationInputTokens","cacheCreationTokens","inputTokenDetails.cacheWriteTokens"],"positiveOnly":true},"cacheRead":{"paths":["cacheReadInputTokens","cacheReadTokens","cachedInputTokens","inputTokenDetails.cacheReadTokens"],"positiveOnly":true},"cacheReadIncludedInInput":{"paths":["prompt_tokens_details.cached_tokens"],"positiveOnly":true}},"usageRebase":{"whenAnyPresent":["cachedInputTokens","inputTokenDetails"],"unlessAnyPresent":["cacheReadInputTokens","cacheReadTokens","cacheCreationInputTokens","cacheCreationTokens","prompt_tokens_details.cached_tokens"],"uncachedInput":"inputTokenDetails.noCacheTokens","cacheWrite":"inputTokenDetails.cacheWriteTokens"}}');
 ;// CONCATENATED MODULE: ./src/lib/providers/rules/vertex.json
@@ -36610,6 +36627,7 @@ function getProviderErrorRules(id) {
 
 
 
+
 // Re-export subscription types for convenience
 /**
  * Looks up a JSON catalog entry by id and derives its ProviderConfigOptions.
@@ -36691,11 +36709,11 @@ function validateApiKeyFormat(providerKey, apiKey) {
  */
 function validateApiKeyEnhanced(config, enableFormatValidation = false) {
     // Check primary environment variable
-    let apiKey = process.env[config.envVarName];
+    let apiKey = credentialEnv(config.envVarName);
     // Check fallback environment variables if provided
     if (!apiKey && config.fallbackEnvVars) {
         for (const fallbackVar of config.fallbackEnvVars) {
-            apiKey = process.env[fallbackVar];
+            apiKey = credentialEnv(fallbackVar);
             if (apiKey) {
                 break;
             }
@@ -36705,6 +36723,11 @@ function validateApiKeyEnhanced(config, enableFormatValidation = false) {
         if (config.optional) {
             // Local providers — base URL defaulted; treat as valid with empty value.
             return { isValid: true, apiKey: "" };
+        }
+        if (isStrictCredentials()) {
+            // Reached only when a provider asks the environment for a key its
+            // caller did not supply: never answer from the host.
+            throw missingCredentialError(config.providerName, "an API key");
         }
         return {
             isValid: false,
@@ -36741,11 +36764,11 @@ function validateApiKeyEnhanced(config, enableFormatValidation = false) {
  */
 function validateApiKey(config) {
     // Check primary environment variable
-    let apiKey = process.env[config.envVarName];
+    let apiKey = credentialEnv(config.envVarName);
     // Check fallback environment variables if provided
     if (!apiKey && config.fallbackEnvVars) {
         for (const fallbackVar of config.fallbackEnvVars) {
-            apiKey = process.env[fallbackVar];
+            apiKey = credentialEnv(fallbackVar);
             if (apiKey) {
                 break;
             }
@@ -36757,6 +36780,11 @@ function validateApiKey(config) {
         // documented default URL without raising a configuration error.
         if (config.optional) {
             return "";
+        }
+        if (isStrictCredentials()) {
+            // Reached only when a provider asks the environment for a key its
+            // caller did not supply: never answer from the host.
+            throw missingCredentialError(config.providerName, "an API key");
         }
         throw new Error(createConfigErrorMessage(config));
     }
@@ -36800,7 +36828,7 @@ function getProviderModel(envVar, defaultModel) {
  * @returns True if one of the credentials is available
  */
 function hasProviderCredentials(envVars) {
-    return envVars.some((envVar) => !!process.env[envVar]);
+    return envVars.some((envVar) => !!credentialEnv(envVar));
 }
 /**
  * Evaluates a `ProviderDescriptor.envVars.extraRequiredFallbacks`-shaped
@@ -37283,7 +37311,7 @@ function getAWSRegion() {
  * Gets AWS Session Token if available
  */
 function getAWSSessionToken() {
-    return process.env.AWS_SESSION_TOKEN;
+    return credentialEnv("AWS_SESSION_TOKEN");
 }
 /**
  * Checks if HuggingFace credentials are available
@@ -37362,12 +37390,12 @@ function detectAnthropicAuth() {
     const explicitMethod = process.env.ANTHROPIC_AUTH_METHOD?.toLowerCase();
     const tier = getAnthropicSubscriptionTier();
     // Check for OAuth tokens — canonical + fallbacks for backward compatibility
-    const accessToken = process.env.ANTHROPIC_OAUTH_TOKEN ??
-        process.env.CLAUDE_OAUTH_TOKEN ??
-        process.env.ANTHROPIC_OAUTH_ACCESS_TOKEN;
-    const refreshToken = process.env.ANTHROPIC_OAUTH_REFRESH_TOKEN;
+    const accessToken = credentialEnv("ANTHROPIC_OAUTH_TOKEN") ??
+        credentialEnv("CLAUDE_OAUTH_TOKEN") ??
+        credentialEnv("ANTHROPIC_OAUTH_ACCESS_TOKEN");
+    const refreshToken = credentialEnv("ANTHROPIC_OAUTH_REFRESH_TOKEN");
     // Check for API key
-    const apiKey = process.env.ANTHROPIC_API_KEY;
+    const apiKey = credentialEnv("ANTHROPIC_API_KEY");
     // If explicit method is set, use it
     if (explicitMethod === "oauth") {
         if (accessToken) {
@@ -37644,9 +37672,9 @@ function getAnthropicAuthConfig() {
     const method = getAnthropicAuthMethod();
     const tier = detectSubscriptionTier();
     if (method === "oauth") {
-        const accessToken = process.env[ANTHROPIC_ENV_VARS.OAUTH_ACCESS_TOKEN];
-        const refreshToken = process.env[ANTHROPIC_ENV_VARS.OAUTH_REFRESH_TOKEN];
-        const tokenExpiryStr = process.env[ANTHROPIC_ENV_VARS.OAUTH_TOKEN_EXPIRY];
+        const accessToken = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_ACCESS_TOKEN);
+        const refreshToken = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_REFRESH_TOKEN);
+        const tokenExpiryStr = credentialEnv(ANTHROPIC_ENV_VARS.OAUTH_TOKEN_EXPIRY);
         // Parse token expiry if provided
         let expiresAt;
         if (tokenExpiryStr) {
@@ -37675,7 +37703,7 @@ function getAnthropicAuthConfig() {
         };
     }
     // API key authentication
-    const apiKey = process.env[ANTHROPIC_ENV_VARS.API_KEY];
+    const apiKey = credentialEnv(ANTHROPIC_ENV_VARS.API_KEY);
     return {
         method: "api_key",
         apiKey,
@@ -37884,7 +37912,7 @@ function resolveOpenAICompatConfig(entry, credentials) {
             return { apiKey, baseURL: overrideComputedBaseURL };
         }
         const extraValue = (credentials?.accountId ??
-            process.env[envVar] ??
+            credentialEnv(envVar) ??
             "").trim();
         if (!extraValue) {
             throw new Error(missingValueMessage);
@@ -37893,7 +37921,7 @@ function resolveOpenAICompatConfig(entry, credentials) {
     }
     const overrideBaseURL = credentials?.baseURL?.trim();
     const envBaseURL = entry.baseURLEnvVar
-        ? process.env[entry.baseURLEnvVar]?.trim()
+        ? credentialEnv(entry.baseURLEnvVar)?.trim()
         : undefined;
     const baseURL = (overrideBaseURL && overrideBaseURL.length > 0
         ? overrideBaseURL
@@ -49420,6 +49448,7 @@ const DEFAULT_INFERENCE_KINDS = [
 
 
 
+
 /**
  * Hand-maintained provider identity, credentials, defaults, and runtime
  * behavior classification for every provider EXCEPT the JSON-catalog
@@ -49695,7 +49724,7 @@ function ambientKeyTrusted(guard, credentials) {
         return origin !== undefined && trusted.has(origin);
     };
     const slices = credentials;
-    return (guard.baseURLEnvVars.every((name) => standsFor(process.env[name])) &&
+    return (guard.baseURLEnvVars.every((name) => standsFor(credentialEnv(name))) &&
         (guard.credentialBaseURLs ?? []).every(({ key, field }) => standsFor(slices?.[key]?.[field])));
 }
 /**
@@ -49711,7 +49740,7 @@ function ambientKeyTrusted(guard, credentials) {
  */
 function isDecisionProviderConfigured(descriptor, credentials) {
     const isSet = (value) => typeof value === "string" && value.trim() !== "";
-    const inEnv = (name) => name !== undefined && isSet(process.env[name]);
+    const inEnv = (name) => name !== undefined && isSet(credentialEnv(name));
     const slice = descriptor.credentialsKey
         ? credentials?.[descriptor.credentialsKey]
         : undefined;

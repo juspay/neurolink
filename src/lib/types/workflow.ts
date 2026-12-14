@@ -9,6 +9,7 @@ import type { z } from "zod";
 import type { AnalyticsData } from "./analytics.js";
 import { AIProviderName } from "../constants/enums.js";
 import type { JsonValue } from "./common.js";
+import type { NeurolinkCredentials } from "./providers.js";
 
 // ============================================================================
 // WORKFLOW CONFIGURATION TYPES
@@ -540,6 +541,13 @@ export type ExecuteEnsembleOptions = {
   workflowDefaults?: {
     systemPrompt?: string; // Workflow-level default system prompt
   };
+  /**
+   * Credentials for the providers this stage builds. Defaults to the
+   * credentials of the call the workflow runs under.
+   */
+  credentials?: NeurolinkCredentials;
+  /** Never fall back to the environment for a provider credential. */
+  strictCredentials?: boolean;
 };
 
 /**
@@ -575,6 +583,13 @@ export type ScoreOptions = {
   workflowDefaults?: {
     judgePrompt?: string; // Workflow-level default judge evaluation prompt
   };
+  /**
+   * Credentials for the providers this stage builds. Defaults to the
+   * credentials of the call the workflow runs under.
+   */
+  credentials?: NeurolinkCredentials;
+  /** Never fall back to the environment for a provider credential. */
+  strictCredentials?: boolean;
 };
 
 /**
@@ -608,6 +623,13 @@ export type ConditionOptions = {
   judgeScores?: JudgeScores | MultiJudgeScores;
   config?: ConditioningConfig;
   originalPrompt?: string; // Original user prompt for context
+  /**
+   * Credentials for the providers this stage builds. Defaults to the
+   * credentials of the call the workflow runs under.
+   */
+  credentials?: NeurolinkCredentials;
+  /** Never fall back to the environment for a provider credential. */
+  strictCredentials?: boolean;
 };
 
 /**
@@ -790,6 +812,20 @@ export type RunWorkflowOptions = {
   metadata?: Record<string, JsonValue>;
   /** Enable progressive streaming (yield preliminary response) */
   streaming?: boolean;
+  /**
+   * Credentials for every provider the workflow builds: ensemble models,
+   * judges and the conditioner's synthesis model. `generate({ workflow })`
+   * passes the call's resolved credentials; a direct caller passes its own.
+   * Omitted, the credentials of the enclosing NeuroLink call (if any) apply.
+   */
+  credentials?: NeurolinkCredentials;
+  /**
+   * Strict credentials for this run: no workflow provider reads a key from
+   * the environment, and one with no supplied credentials fails with a
+   * `MISSING_CREDENTIAL` error. Can only tighten: inside a strict NeuroLink
+   * call the run is strict whatever this says.
+   */
+  strictCredentials?: boolean;
 };
 
 /**

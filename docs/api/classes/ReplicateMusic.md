@@ -14,7 +14,16 @@
 
 ### Constructor
 
-> **new ReplicateMusic**(): `ReplicateMusic`
+> **new ReplicateMusic**(`credentials?`): `ReplicateMusic`
+
+#### Parameters
+
+##### credentials?
+
+[`MediaReplicateCredentialSlice`](../type-aliases/MediaReplicateCredentialSlice.md)
+
+The `credentials.music.replicate` slice (or the
+top-level `credentials.replicate`); omitted, the environment is used.
 
 #### Returns
 

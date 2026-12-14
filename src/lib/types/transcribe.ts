@@ -37,6 +37,7 @@ import type {
   WordTiming,
 } from "./stt.js";
 import type { AttachmentPolicy } from "./attachments.js";
+import type { NeurolinkCredentials } from "./providers.js";
 
 // ============================================================================
 // INPUT
@@ -101,6 +102,14 @@ export type STTCorrectionOptions = {
    * Default true. A second opinion is whole-utterance and keeps one pass.
    */
   perSentence?: boolean;
+  /**
+   * `transcribe()` only: correct a multi-segment transcript (diarized turns,
+   * a long file) as one text instead of segment by segment. The segments
+   * then keep the engine's text and only `text` carries the correction.
+   * Default: the instance's `stt.wholeTranscript`, then
+   * `NEUROLINK_STT_CORRECT_WHOLE`, then `false`.
+   */
+  wholeTranscript?: boolean;
   /**
    * How Indic-script text is written: `"latin"` the way people type on phones
    * (Hinglish / Tanglish), `"native"` keeps the script. Never a translation.
@@ -354,9 +363,9 @@ export type STTOutputLanguageSource = { current(): readonly string[] };
  */
 export type STTOutputOptions = {
   languages: readonly string[] | STTOutputLanguageSource;
-  /** Text provider for the rendering; default `NEUROLINK_STT_OUTPUT_PROVIDER`, then the rewrite's. */
+  /** Text provider for the rendering; default the instance's `stt.output.provider`, then `NEUROLINK_STT_OUTPUT_PROVIDER`, then the rewrite's. */
   provider?: string;
-  /** Default `NEUROLINK_STT_OUTPUT_MODEL`, then the rewrite's. */
+  /** Default the instance's `stt.output.model`, then `NEUROLINK_STT_OUTPUT_MODEL`, then the rewrite's. */
   model?: string;
   /** Per call; on expiry the rendering is reported as `"timeout"`. Default 15000. */
   timeoutMs?: number;
@@ -510,10 +519,65 @@ export type TranscribeStreamOptions = Omit<TranscribeOptions, "audio"> & {
 };
 
 /**
- * Only the `stt` slice is read here; it is typed loosely so this file does
- * not have to import `NeurolinkCredentials` (which imports this file).
+ * The credentials of a transcription: the `stt` slice for the engines, and
+ * the text-provider slices (`openai`, `anthropic`, ...) that the rewrite,
+ * decision and output passes of the same call use.
  */
-export type STTCredentialsCarrier = { stt?: STTCredentials };
+export type STTCredentialsCarrier = NeurolinkCredentials;
+
+/**
+ * Speech-to-text defaults for one `NeuroLink` instance (`new NeuroLink({ stt
+ * })`): every setting that otherwise comes from a `NEUROLINK_STT_*` variable,
+ * so a host serving several tenants can give each instance its own without
+ * touching `process.env`. Precedence for every field: the option on the
+ * `transcribe()` / `transcribeStream()` call, then this block, then the
+ * environment. Credentials, base URLs and named endpoints are not here: they
+ * travel in `credentials.stt` (constructor and per call), which already wins
+ * over the environment.
+ */
+export type STTInstanceConfig = {
+  /**
+   * Provider for a call that names none: a shipped name or alias, a
+   * `credentials.stt.endpoints` / `NEUROLINK_STT_ENDPOINTS` endpoint, or a
+   * registered handler. Wins over `NEUROLINK_STT_PROVIDER`. An unknown name
+   * fails the call the way an unknown per-call `provider` does.
+   */
+  provider?: string;
+  /**
+   * Model for a call that names neither a provider nor a model. Wins over
+   * `NEUROLINK_STT_MODEL`, and like it never follows a per-call `provider`:
+   * a call that picks its own engine gets only the model it names.
+   */
+  model?: string;
+  /** Language for a call that names none. Wins over `NEUROLINK_STT_LANGUAGE`. */
+  language?: string;
+  /**
+   * Text provider and model of the correction rewrite when the call's
+   * `correction.rewrite` names none. Wins over
+   * `NEUROLINK_STT_REWRITE_PROVIDER` / `NEUROLINK_STT_REWRITE_MODEL`.
+   */
+  rewrite?: { provider?: string; model?: string };
+  /**
+   * Text provider and model of output rendering when the call's `output`
+   * names none. Wins over `NEUROLINK_STT_OUTPUT_PROVIDER` /
+   * `NEUROLINK_STT_OUTPUT_MODEL`; a field neither sets falls back to the
+   * rewrite's (`rewrite` above, then its variables).
+   */
+  output?: { provider?: string; model?: string };
+  /** Default of `correction.wholeTranscript`. Wins over `NEUROLINK_STT_CORRECT_WHOLE`. */
+  wholeTranscript?: boolean;
+  /**
+   * Defaults of `streaming.vad`, merged field by field under the call's.
+   * `vad.engine` wins over `NEUROLINK_STT_VAD`.
+   */
+  vad?: STTVadOptions;
+  /**
+   * The fallback engine for a call that sets no `fallback` of its own. There
+   * is no environment name for this: without it, a fallback is per call only.
+   * A call's `fallback` replaces this whole object.
+   */
+  fallback?: STTFallbackOptions;
+};
 
 // ============================================================================
 // RESULTS
@@ -573,7 +637,18 @@ export type TranscribeResult = STTResult & {
   steps: string[];
   /** One rendering per `output.languages` entry, keyed by the tag as given. */
   outputs?: Record<string, STTOutputRendering>;
+  /**
+   * The correction passes that did not run because the instance is strict
+   * (`strictCredentials`) and the call gave no credentials for their model.
+   * The transcript is still returned (correction fails open); this is how a
+   * host tells "correction skipped for missing credentials" from "nothing
+   * to correct". Absent when every pass that was wanted could run.
+   */
+  missingCredentials?: STTCredentialSkippedPass[];
 };
+
+/** A correction pass a strict instance skipped for want of credentials. */
+export type STTCredentialSkippedPass = "rewrite" | "output";
 
 // ============================================================================
 // STREAM EVENTS
@@ -665,6 +740,13 @@ export type TranscribeStreamEvent =
       message: string;
       /** `true` when the stream continues with the next utterance. */
       recoverable: boolean;
+      /**
+       * `"MISSING_CREDENTIAL"` on the one event a strict instance emits at
+       * the end of a stream whose correction passes were skipped for want of
+       * credentials; `missingCredentials` then names the passes.
+       */
+      code?: string;
+      missingCredentials?: STTCredentialSkippedPass[];
     };
 
 /** The `final` event of a stream, as a named type for code that collects them. */
@@ -887,8 +969,15 @@ export type TranscribeDeps = STTCorrectionDeps & {
    * environment-derived default applies when absent.
    */
   attachmentPolicy?: AttachmentPolicy;
+  /**
+   * Instance defaults that cannot be folded into the call's options without
+   * changing what they mean (a `correction` object switches correction on).
+   */
+  defaults?: Pick<STTInstanceConfig, "wholeTranscript">;
   /** Disposes the handlers `getHandler` built for this request. */
   release?: () => Promise<void>;
+  /** Filled as the call runs: the passes skipped for missing credentials. */
+  missingCredentials?: Set<STTCredentialSkippedPass>;
 };
 
 // ============================================================================

@@ -19,6 +19,7 @@ import {
   RateLimitError,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import {
   createIdeogramConfig,
   getProviderModel,
@@ -65,7 +66,7 @@ export class IdeogramProvider extends BaseProvider {
       overrideKey && overrideKey.length > 0 ? overrideKey : getIdeogramApiKey();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.IDEOGRAM_BASE_URL ??
+      credentialEnv("IDEOGRAM_BASE_URL") ??
       IDEOGRAM_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 

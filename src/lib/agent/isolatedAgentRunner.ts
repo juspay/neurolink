@@ -894,6 +894,17 @@ export async function runIsolatedAgent(
   input: string | Record<string, unknown>,
   options: AgentRunOptions = {},
 ): Promise<AgentRunOutcome> {
+  return host.runInCredentialScope(() =>
+    runIsolatedAgentInScope(host, definition, input, options),
+  );
+}
+
+async function runIsolatedAgentInScope(
+  host: NeuroLink,
+  definition: IsolatedAgentDefinition,
+  input: string | Record<string, unknown>,
+  options: AgentRunOptions,
+): Promise<AgentRunOutcome> {
   if (!definition?.id || !definition?.instructions) {
     throw new Error(
       "runIsolatedAgent: definition must include id and instructions",
@@ -1021,6 +1032,16 @@ export async function runIsolatedAgent(
  * already in flight refuses a second continuation instead of racing it.
  */
 export async function continueIsolatedAgent(
+  host: NeuroLink,
+  handle: string,
+  guidance?: string,
+): Promise<AgentRunOutcome> {
+  return host.runInCredentialScope(() =>
+    continueIsolatedAgentInScope(host, handle, guidance),
+  );
+}
+
+async function continueIsolatedAgentInScope(
   host: NeuroLink,
   handle: string,
   guidance?: string,

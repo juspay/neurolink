@@ -5,6 +5,7 @@
  * configuration from environment variables, files, and defaults.
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { z } from "zod";
 import type {
   SageMakerConfig,
@@ -118,13 +119,16 @@ export function getSageMakerConfig(
     // request silently runs on whatever ambient AWS credentials the machine
     // happens to have — which is precisely the per-request isolation this
     // parameter exists to provide.
-    accessKeyId: overrides?.accessKeyId ?? process.env.AWS_ACCESS_KEY_ID ?? "",
+    accessKeyId:
+      overrides?.accessKeyId ?? credentialEnv("AWS_ACCESS_KEY_ID") ?? "",
     secretAccessKey:
-      overrides?.secretAccessKey ?? process.env.AWS_SECRET_ACCESS_KEY ?? "",
-    sessionToken: overrides?.sessionToken ?? process.env.AWS_SESSION_TOKEN,
+      overrides?.secretAccessKey ??
+      credentialEnv("AWS_SECRET_ACCESS_KEY") ??
+      "",
+    sessionToken: overrides?.sessionToken ?? credentialEnv("AWS_SESSION_TOKEN"),
     timeout: parseInt(process.env.SAGEMAKER_TIMEOUT || "30000"),
     maxRetries: parseInt(process.env.SAGEMAKER_MAX_RETRIES || "3"),
-    endpoint: overrides?.endpoint ?? process.env.SAGEMAKER_ENDPOINT,
+    endpoint: overrides?.endpoint ?? credentialEnv("SAGEMAKER_ENDPOINT"),
   };
 
   // Validate configuration using Zod schema
@@ -370,7 +374,8 @@ export function getConfigurationSummary(): Record<string, unknown> {
         nodeEnv: process.env.NODE_ENV || "development",
         sagemakerConfigured: !!process.env.SAGEMAKER_DEFAULT_ENDPOINT,
         awsConfigured: !!(
-          process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
+          credentialEnv("AWS_ACCESS_KEY_ID") &&
+          credentialEnv("AWS_SECRET_ACCESS_KEY")
         ),
       },
     };

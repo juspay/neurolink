@@ -629,3 +629,19 @@ export function sanitizeHeaders(
   }
   return out;
 }
+
+/**
+ * An error's message as a span status may carry it: secrets masked, URLs
+ * stripped of credentials, and cut to a bounded length. A provider error can
+ * hold the whole upstream response body, and a span leaves the process.
+ * Never throws.
+ */
+export function spanErrorMessage(error: unknown): string {
+  let text: string;
+  try {
+    text = error instanceof Error ? String(error.message) : String(error);
+  } catch {
+    return "[unprintable error]";
+  }
+  return sanitizeForLog(redactUrlsInText(text), 500);
+}

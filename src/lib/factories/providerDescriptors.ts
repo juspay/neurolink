@@ -1,4 +1,5 @@
 import { AIProviderName } from "../constants/enums.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { API_KEY_FORMATS } from "../utils/providerConfig.js";
 import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 import { getProviderRules } from "../providers/rules/registry.js";
@@ -373,7 +374,7 @@ function ambientKeyTrusted(
     | Record<string, Record<string, unknown> | undefined>
     | undefined;
   return (
-    guard.baseURLEnvVars.every((name) => standsFor(process.env[name])) &&
+    guard.baseURLEnvVars.every((name) => standsFor(credentialEnv(name))) &&
     (guard.credentialBaseURLs ?? []).every(({ key, field }) =>
       standsFor(slices?.[key]?.[field]),
     )
@@ -391,14 +392,14 @@ function ambientKeyTrusted(
  * routed the provider on purpose with its own base-URL variable or a
  * `credentials` base URL. A key in `credentials` always counts.
  */
-function isDecisionProviderConfigured(
+export function isDecisionProviderConfigured(
   descriptor: ProviderDescriptor,
   credentials: NeurolinkCredentials | undefined,
 ): boolean {
   const isSet = (value: unknown): boolean =>
     typeof value === "string" && value.trim() !== "";
   const inEnv = (name: string | undefined): boolean =>
-    name !== undefined && isSet(process.env[name]);
+    name !== undefined && isSet(credentialEnv(name));
   const slice = descriptor.credentialsKey
     ? (credentials as Record<string, Record<string, unknown> | undefined>)?.[
         descriptor.credentialsKey

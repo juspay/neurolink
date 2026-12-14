@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Span } from "@opentelemetry/api";
 import type {
   ConfirmationResult,
+  HITLApprovalTarget,
   HITLConfirmationContext,
   HITLConfirmationOutcome,
   HITLDecision,
@@ -27,6 +28,7 @@ import {
   HITLUserRejectedError,
 } from "./hitlErrors.js";
 import { describeAbortReason } from "./hitlManager.js";
+import { pauseTurnDeadlines } from "../utils/turnAttempt.js";
 
 /**
  * The tool and arguments a state's recorded `approved` or `not-required`
@@ -47,6 +49,85 @@ const decidedArguments = new WeakMap<
  * decision is bound to a copy taken when it was made.
  */
 const callStates = new WeakSet<HITLExecutionState>();
+
+/**
+ * The registration a state's `approved` decision was given for
+ * (`bindApprovalTarget`). The tool registry runs an approved call only while
+ * it still resolves the tool to this.
+ */
+const approvedTargets = new WeakMap<HITLExecutionState, HITLApprovalTarget>();
+
+/**
+ * Bind `state`'s approval to the registration the human was asked about. A
+ * state that is not approved (or a tool with no registration) binds nothing.
+ */
+export function bindApprovalTarget(
+  state: HITLExecutionState,
+  target: HITLApprovalTarget | undefined,
+): void {
+  if (target && state.decision === "approved") {
+    approvedTargets.set(state, target);
+  } else {
+    approvedTargets.delete(state);
+  }
+}
+
+/**
+ * The external MCP server a state's approval named (`bindApprovalServer`).
+ * When two servers expose the same tool, the approved call may only go to
+ * the server the human was shown.
+ */
+const approvedServers = new WeakMap<HITLExecutionState, string>();
+
+/** Bind `state`'s approval of an external tool call to the server shown. */
+export function bindApprovalServer(
+  state: HITLExecutionState,
+  serverId: string | undefined,
+): void {
+  if (serverId && state.decision === "approved") {
+    approvedServers.set(state, serverId);
+  } else {
+    approvedServers.delete(state);
+  }
+}
+
+/** The server `state`'s approval was given for, when one was bound. */
+export function approvalServerOf(
+  state: HITLExecutionState | undefined,
+): string | undefined {
+  return state?.decision === "approved"
+    ? approvedServers.get(state)
+    : undefined;
+}
+
+/** The registration `state`'s approval was given for, when one was bound. */
+export function approvalTargetOf(
+  state: HITLExecutionState | undefined,
+): HITLApprovalTarget | undefined {
+  return state?.decision === "approved"
+    ? approvedTargets.get(state)
+    : undefined;
+}
+
+/**
+ * Whether two registrations are the same one: the same registry entry and
+ * implementation objects, the same `execute`, and the name and server they
+ * had when the first was taken (so an entry changed in place is a change).
+ */
+export function sameApprovalTarget(
+  approved: HITLApprovalTarget,
+  current: HITLApprovalTarget | undefined,
+): boolean {
+  return (
+    current !== undefined &&
+    approved.toolId === current.toolId &&
+    approved.info === current.info &&
+    approved.implementation === current.implementation &&
+    approved.execute === current.execute &&
+    approved.name === current.name &&
+    approved.serverId === current.serverId
+  );
+}
 
 /** Stands in for decided arguments that could not be copied; nothing equals it. */
 const UNCOPYABLE_ARGUMENTS = Symbol("uncopyable decided arguments");
@@ -236,7 +317,9 @@ function rejectOnAbort(
  *
  * `options.pauseDeadline` stops the caller's outer deadlines for the wait
  * only (a model loop's per-tool bound), and every outcome resumes them with
- * the time that was left. `options.alwaysConfirm` asks even when the rule
+ * the time that was left. The turn the call belongs to is paused the same
+ * way (`pauseTurnDeadlines`): its whole-turn deadline, its stall watchdog and
+ * its stream windows. `options.alwaysConfirm` asks even when the rule
  * does not match.
  */
 async function confirmWithHitl(
@@ -257,6 +340,9 @@ async function confirmWithHitl(
   const presented = snapshotArguments(args);
   let result: ConfirmationResult;
   const resume = options.pauseDeadline?.();
+  // The turn's own timers stop for the wait too: its deadline, its stall
+  // watchdog and its stream windows, in every attempt this call runs inside.
+  const resumeTurn = pauseTurnDeadlines();
   const abort = context.signal
     ? rejectOnAbort(context.signal, toolName)
     : undefined;
@@ -270,6 +356,7 @@ async function confirmWithHitl(
     };
   } finally {
     abort?.detach();
+    resumeTurn();
     resume?.();
   }
   if (!result.approved) {
@@ -292,6 +379,7 @@ function outcomeAction(
 ): HITLOutcomeAction {
   switch (outcome.decision) {
     case "approved":
+      return { run: true, args: outcome.args, asked: true };
     case "not-required":
       return { run: true, args: outcome.args };
     case "denied":
@@ -402,6 +490,8 @@ export async function resolveToolCallConfirmation(
     } else {
       decidedArguments.delete(state);
     }
+    // A new decision is for the registration its caller binds next.
+    approvedTargets.delete(state);
   }
   report.span?.setAttribute("tool.hitl.decision", outcome.decision);
   if (outcome.decision === "approved") {

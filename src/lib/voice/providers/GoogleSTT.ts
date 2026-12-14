@@ -23,6 +23,10 @@ import type {
   STTResult,
   WordTiming,
 } from "../../types/index.js";
+import {
+  credentialEnv,
+  isStrictCredentials,
+} from "../../utils/credentialPolicy.js";
 
 /**
  * Google Cloud Speech-to-Text Handler
@@ -70,15 +74,17 @@ export class GoogleSTT implements STTHandler {
     // also set GOOGLE_API_KEY just for STT was a footgun (Copilot review).
     const resolvedKey = (
       slice.apiKey ??
-      process.env.GOOGLE_API_KEY ??
-      process.env.GOOGLE_AI_API_KEY ??
-      process.env.GEMINI_API_KEY ??
+      credentialEnv("GOOGLE_API_KEY") ??
+      credentialEnv("GOOGLE_AI_API_KEY") ??
+      credentialEnv("GEMINI_API_KEY") ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+    // Under `strictCredentials` a path to a file on the host is not taken:
+    // it can be the host's own service account.
     const resolvedCreds = (
-      slice.credentialsPath ??
-      process.env.GOOGLE_APPLICATION_CREDENTIALS ??
+      (isStrictCredentials() ? undefined : slice.credentialsPath) ??
+      credentialEnv("GOOGLE_APPLICATION_CREDENTIALS") ??
       ""
     ).trim();
     this.credentialsPath = resolvedCreds.length > 0 ? resolvedCreds : null;

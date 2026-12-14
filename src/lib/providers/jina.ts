@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { JinaModels } from "../constants/enums.js";
@@ -65,7 +66,7 @@ export class JinaProvider extends BaseProvider {
       overrideKey && overrideKey.length > 0 ? overrideKey : getJinaApiKey();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.JINA_BASE_URL ??
+      credentialEnv("JINA_BASE_URL") ??
       JINA_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 

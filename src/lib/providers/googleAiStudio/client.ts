@@ -1,3 +1,7 @@
+import {
+  credentialEnv,
+  isStrictCredentials,
+} from "../../utils/credentialPolicy.js";
 import type { Span } from "@opentelemetry/api";
 import {
   type AIProviderName,
@@ -114,6 +118,7 @@ import {
   outputWithReasoning,
   splitIncludedCount,
 } from "../rules/wireUsage.js";
+import { getDefaultBaseURL } from "../rules/topicRules.js";
 
 const GEMINI_USAGE = getWireUsage("gemini");
 
@@ -3233,8 +3238,8 @@ export class GoogleAIStudioProvider extends BaseProvider {
   private getApiKey(): string {
     const apiKey =
       this.credentials?.apiKey ||
-      process.env.GOOGLE_AI_API_KEY ||
-      process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+      credentialEnv("GOOGLE_AI_API_KEY") ||
+      credentialEnv("GOOGLE_GENERATIVE_AI_API_KEY");
 
     if (!apiKey) {
       throw new AuthenticationError(
@@ -3253,8 +3258,14 @@ export class GoogleAIStudioProvider extends BaseProvider {
   private getBaseURL(): string | undefined {
     const baseURL =
       this.credentials?.baseURL?.trim() ||
-      process.env.GOOGLE_AI_BASE_URL?.trim();
-    return baseURL && baseURL.length > 0 ? baseURL : undefined;
+      credentialEnv("GOOGLE_AI_BASE_URL")?.trim();
+    if (baseURL && baseURL.length > 0) {
+      return baseURL;
+    }
+    // The SDK reads GOOGLE_GEMINI_BASE_URL itself when no base URL is given.
+    // Under strict credentials the vendor default is stated, so the caller's
+    // key cannot be sent to a host the environment names.
+    return isStrictCredentials() ? getDefaultBaseURL("google-ai") : undefined;
   }
 }
 

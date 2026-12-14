@@ -22,13 +22,16 @@ https://ai.google.dev/gemini-api/docs/live
 
 ### Constructor
 
-> **new GeminiLive**(`apiKey?`): `GeminiLive`
+> **new GeminiLive**(`credentials?`): `GeminiLive`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.realtime.gemini`
+slice (`baseURL` is the WebSocket endpoint).
 
 #### Returns
 

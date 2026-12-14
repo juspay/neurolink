@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { CohereModels } from "../constants/enums.js";
@@ -55,7 +56,7 @@ export class CohereProvider extends OpenAIChatCompletionsProvider {
         : getCohereApiKey();
     const baseURL =
       credentials?.baseURL?.trim() ||
-      process.env.COHERE_BASE_URL?.trim() ||
+      credentialEnv("COHERE_BASE_URL")?.trim() ||
       COHERE_DEFAULT_BASE_URL;
 
     super("cohere" as AIProviderName, modelName, sdk, { baseURL, apiKey });

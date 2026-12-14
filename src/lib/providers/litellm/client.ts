@@ -1,3 +1,4 @@
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import {
   authHeaders,
   getCacheDurationMs,
@@ -37,8 +38,8 @@ const LITELLM_ERROR_RULES = getProviderErrorRules("litellm");
 const FALLBACK_LITELLM_MODEL = "openai/gpt-5.4-mini";
 
 const getLiteLLMConfig = () => ({
-  baseURL: process.env.LITELLM_BASE_URL || getDefaultBaseURL("litellm"),
-  apiKey: process.env.LITELLM_API_KEY || "sk-anything",
+  baseURL: credentialEnv("LITELLM_BASE_URL") || getDefaultBaseURL("litellm"),
+  apiKey: credentialEnv("LITELLM_API_KEY") || "sk-anything",
 });
 
 /**

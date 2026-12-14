@@ -7,6 +7,7 @@
  * @see https://docs.dev.runwayml.com/api/
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { VIDEO_ERROR_CODES } from "../../constants/videoErrors.js";
 import { logger } from "../../utils/logger.js";
@@ -48,7 +49,7 @@ export class RunwayVideoHandler implements VideoHandler {
   private readonly apiVersion: string;
 
   constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.RUNWAY_API_KEY ?? "").trim();
+    const resolved = (apiKey ?? credentialEnv("RUNWAY_API_KEY") ?? "").trim();
     this.apiKey = resolved.length > 0 ? resolved : null;
     this.baseUrl = (process.env.RUNWAY_BASE_URL ?? DEFAULT_BASE_URL).replace(
       /\/$/,

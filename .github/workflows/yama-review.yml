@@ -40,8 +40,8 @@
 # Required repository secrets:
 #   YAMA_GITHUB_TOKEN : real PAT (PRs read/write + contents read) — the hosted
 #                       GitHub MCP endpoint rejects the ephemeral Actions token.
-#   LITELLM_BASE_URL / LITELLM_API_KEY : the gateway the models in
-#                       .yama/config.json live on.
+#   ANTHROPIC_API_KEY : the models in .yama/config.json (anthropic:
+#                       claude-sonnet-5-5, falling back to claude-haiku-5-5).
 #
 # Fork PRs (no secrets) pass cleanly so the required check never deadlocks.
 
@@ -76,16 +76,15 @@ jobs:
         id: gate
         env:
           PAT: ${{ secrets.YAMA_GITHUB_TOKEN }}
-          LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
-          LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           if [ "$IS_SAME_REPO" != "true" ]; then
             echo "::notice::Fork PR — secrets unavailable; skipping Yama review (check passes)."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ -z "$PAT" ] || [ -z "$LITELLM_BASE_URL" ] || [ -z "$LITELLM_API_KEY" ]; then
-            echo "::notice::Missing YAMA_GITHUB_TOKEN / LITELLM_* secrets; skipping Yama review (check passes)."
+          if [ -z "$PAT" ] || [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::Missing YAMA_GITHUB_TOKEN / ANTHROPIC_API_KEY secrets; skipping Yama review (check passes)."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
@@ -110,18 +109,56 @@ jobs:
       # stdio command to spawn), prompts.json, config.json, the skills and the
       # memory database would all be whatever the pull request says. Replace the
       # directory with the base branch's copy before anything reads it. A change
-      # to .yama/ therefore takes effect only after it has merged.
+      # to .yama/ therefore takes effect only after it has merged — except the
+      # model routing below.
+      #
+      # Model routing (`provider`, `model`, `summarization`) is the one part a
+      # pull request may change for its own run: it names which model reviews
+      # and spawns nothing, and taking it from the base meant a PR that moves
+      # the reviewer to a new model was itself reviewed (or failed) on the old
+      # one. Each provider must be one this workflow passes a key for
+      # (anthropic), each model a plain id, and summarization.timeoutMs, when
+      # set, a whole number of milliseconds from 1000 to 600000; anything else
+      # fails the job rather than reaching Yama.
       - name: Use the base branch's reviewer configuration
         if: steps.gate.outputs.run == 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
+          pr_config="${RUNNER_TEMP}/pr-yama-config.json"
+          cp .yama/config.json "$pr_config"
           git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           rm -rf .yama
           git checkout "origin/${BASE_REF}" -- .yama
+          id='^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$'
+          jq -e --arg id "$id" '
+            def ids: if type == "array" then .[] else . end;
+            ([.provider, .summarization.provider]
+              | map(ids) | all(. == "anthropic"))
+            and ([.model, .summarization.model]
+              | map(ids) | all(type == "string" and test($id)))
+            and ((.provider | type) == (.model | type))
+            and ((.provider | type) != "array" or (.provider | length) == (.model | length))
+            and (.summarization.timeoutMs == null
+              or ((.summarization.timeoutMs | type) == "number"
+                and .summarization.timeoutMs == (.summarization.timeoutMs | floor)
+                and .summarization.timeoutMs >= 1000
+                and .summarization.timeoutMs <= 600000))
+          ' "$pr_config" >/dev/null \
+            || { echo "::error::.yama/config.json: provider must be anthropic, models plain ids with matching provider/model shapes, and summarization.timeoutMs a whole number from 1000 to 600000."; exit 1; }
+          jq --slurpfile pr "$pr_config" '
+            .provider = $pr[0].provider
+            | .model = $pr[0].model
+            | .summarization = ((.summarization // {}) + {
+                provider: $pr[0].summarization.provider,
+                model: $pr[0].summarization.model
+              } + (if $pr[0].summarization.timeoutMs != null then {timeoutMs: $pr[0].summarization.timeoutMs} else {} end))
+          ' .yama/config.json > "${RUNNER_TEMP}/yama-config.json"
+          mv "${RUNNER_TEMP}/yama-config.json" .yama/config.json
           git status --short -- .yama || true
-          echo "Reviewer configuration taken from origin/${BASE_REF}."
+          echo "Reviewer configuration taken from origin/${BASE_REF}; model routing from this pull request:"
+          jq -c '{provider, model, summarization: {provider: .summarization.provider, model: .summarization.model}}' .yama/config.json
 
       - name: Set up uv (code-review-graph server)
         if: steps.gate.outputs.run == 'true'
@@ -160,15 +197,14 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         # Exact version, not a range: `npx --yes @juspay/yama@^6.1.1` fetched
         # whatever 6.x was newest at run time, outside any cooldown, and ran it
-        # with YAMA_GITHUB_TOKEN and the LiteLLM key in its environment. 6.1.1 is
-        # the v6 config layout this wiring targets, with the NeuroLink that
-        # restarts a dying stdio MCP server (juspay/neurolink #1610). Bump it
-        # deliberately, in both Yama workflows at once.
+        # with YAMA_GITHUB_TOKEN and the model key in its environment. 6.1.4 is
+        # the v6 config layout this wiring targets, on NeuroLink 13.22.1, and
+        # reviews on Claude. Bump it deliberately, in both Yama workflows at
+        # once.
         env:
-          YAMA_VERSION: "6.1.1"
+          YAMA_VERSION: "6.1.4"
           YAMA_GITHUB_TOKEN: ${{ secrets.YAMA_GITHUB_TOKEN }}
-          LITELLM_API_KEY: ${{ secrets.LITELLM_API_KEY }}
-          LITELLM_BASE_URL: ${{ secrets.LITELLM_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # Branch names are attacker-controllable; they go through env, never
           # straight into the shell.
           PR_NUMBER: ${{ github.event.pull_request.number }}

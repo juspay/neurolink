@@ -1,4 +1,8 @@
 import { embeddingKind } from "../rules/topicRules.js";
+import {
+  credentialEnv,
+  requireStrictCredential,
+} from "../../utils/credentialPolicy.js";
 import type {
   Tool as BedrockTool,
   ContentBlock,
@@ -115,6 +119,16 @@ export class AmazonBedrockProvider extends BaseProvider {
   private bedrockClient: BedrockRuntimeClient;
   private conversationHistory: BedrockMessage[] = [];
   private region: string;
+  /**
+   * The caller's static AWS credentials, kept so the control-plane clients
+   * below sign with them too instead of falling back to the SDK's default
+   * chain (environment, shared config files, instance metadata).
+   */
+  private readonly staticCredentials?: {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+  };
 
   /**
    * Parse the region segment from a Bedrock ARN.
@@ -146,6 +160,27 @@ export class AmazonBedrockProvider extends BaseProvider {
   ) {
     super(modelName, "bedrock" as AIProviderName, neurolink);
 
+    // Strict credentials: the SDK's default chain is the host's identity.
+    requireStrictCredential(
+      "bedrock",
+      "credentials.bedrock.accessKeyId",
+      credentials?.accessKeyId,
+    );
+    requireStrictCredential(
+      "bedrock",
+      "credentials.bedrock.secretAccessKey",
+      credentials?.secretAccessKey,
+    );
+    if (credentials?.accessKeyId && credentials?.secretAccessKey) {
+      this.staticCredentials = {
+        accessKeyId: credentials.accessKeyId,
+        secretAccessKey: credentials.secretAccessKey,
+        ...(credentials.sessionToken
+          ? { sessionToken: credentials.sessionToken }
+          : {}),
+      };
+    }
+
     // When the model is given as a Bedrock ARN (e.g. an inference profile
     // like `arn:aws:bedrock:us-east-1:123:inference-profile/foo`), Bedrock
     // requires the runtime client's region to match the region embedded
@@ -168,7 +203,7 @@ export class AmazonBedrockProvider extends BaseProvider {
 
     // Log environment variables for debugging
     logger.debug(
-      `[AmazonBedrockProvider] Environment check: AWS_REGION=${process.env.AWS_REGION || "undefined"}, AWS_ACCESS_KEY_ID=${process.env.AWS_ACCESS_KEY_ID ? "SET" : "undefined"}, AWS_SECRET_ACCESS_KEY=${process.env.AWS_SECRET_ACCESS_KEY ? "SET" : "undefined"}`,
+      `[AmazonBedrockProvider] Environment check: AWS_REGION=${process.env.AWS_REGION || "undefined"}, AWS_ACCESS_KEY_ID=${credentialEnv("AWS_ACCESS_KEY_ID") ? "SET" : "undefined"}, AWS_SECRET_ACCESS_KEY=${credentialEnv("AWS_SECRET_ACCESS_KEY") ? "SET" : "undefined"}`,
     );
 
     try {
@@ -219,6 +254,9 @@ export class AmazonBedrockProvider extends BaseProvider {
       await loadBedrockControl();
     const bedrockClient = new BedrockClient({
       region: this.region,
+      ...(this.staticCredentials
+        ? { credentials: this.staticCredentials }
+        : {}),
     });
 
     try {
@@ -245,9 +283,9 @@ export class AmazonBedrockProvider extends BaseProvider {
           error: errorMessage,
           errorType:
             error instanceof Error ? error.constructor.name : "Unknown",
-          region: process.env.AWS_REGION || "us-east-1",
-          hasAccessKey: !!process.env.AWS_ACCESS_KEY_ID,
-          hasSecretKey: !!process.env.AWS_SECRET_ACCESS_KEY,
+          region: this.region,
+          hasAccessKey: !!credentialEnv("AWS_ACCESS_KEY_ID"),
+          hasSecretKey: !!credentialEnv("AWS_SECRET_ACCESS_KEY"),
         },
       );
       // Don't throw here - let the actual usage fail with better context
@@ -2007,8 +2045,13 @@ export class AmazonBedrockProvider extends BaseProvider {
     // Use simple configuration like working example - no custom proxy handler
     const { BedrockClient, ListFoundationModelsCommand } =
       await loadBedrockControl();
+    // The provider's resolved region (the call's, else the environment's),
+    // so the check talks to the account and region the calls use.
     const healthCheckClient = new BedrockClient({
-      region: process.env.AWS_REGION || "us-east-1",
+      region: this.region,
+      ...(this.staticCredentials
+        ? { credentials: this.staticCredentials }
+        : {}),
     });
 
     try {

@@ -28,8 +28,6 @@ O(1) on a normalised lower-case provider key.
 
 > `static` **registerHandler**(`providerName`, `handler`): `void`
 
-Register a video handler for a specific provider.
-
 #### Parameters
 
 ##### providerName

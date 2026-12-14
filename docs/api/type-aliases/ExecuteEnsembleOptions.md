@@ -43,3 +43,20 @@ Options for ensemble execution
 #### systemPrompt?
 
 > `optional` **systemPrompt?**: `string`
+
+---
+
+### credentials?
+
+> `optional` **credentials?**: [`NeurolinkCredentials`](NeurolinkCredentials.md)
+
+Credentials for the providers this stage builds. Defaults to the
+credentials of the call the workflow runs under.
+
+---
+
+### strictCredentials?
+
+> `optional` **strictCredentials?**: `boolean`
+
+Never fall back to the environment for a provider credential.

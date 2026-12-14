@@ -573,6 +573,27 @@ List all available tools (updated signature with filtering)
 
 ---
 
+### approvalTargetFor()
+
+> **approvalTargetFor**(`toolName`): [`HITLApprovalTarget`](../type-aliases/HITLApprovalTarget.md) \| `undefined`
+
+The registration `toolName` resolves to right now, as an approval is
+bound to it (`bindApprovalTarget`): the entry, its implementation and
+that implementation's `execute`, with the name and server they carry.
+Undefined for an unknown, ambiguous or non-executable tool.
+
+#### Parameters
+
+##### toolName
+
+`string`
+
+#### Returns
+
+[`HITLApprovalTarget`](../type-aliases/HITLApprovalTarget.md) \| `undefined`
+
+---
+
 ### getToolInfo()
 
 > **getToolInfo**(`toolName`): \{ `tool`: [`ToolInfo`](../type-aliases/ToolInfo.md); `server`: \{ `id`: `string`; \}; \} \| `undefined`

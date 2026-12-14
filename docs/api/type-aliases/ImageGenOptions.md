@@ -21,6 +21,15 @@ Should be detailed and specific for best results
 
 ---
 
+### credentials?
+
+> `optional` **credentials?**: [`NeurolinkCredentials`](NeurolinkCredentials.md)
+
+Provider credentials for this request only; merged over the service's
+`credentials`, slice by slice.
+
+---
+
 ### images?
 
 > `optional` **images?**: (`Buffer` \| `string`)[]

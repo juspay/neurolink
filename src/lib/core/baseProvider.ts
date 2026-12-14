@@ -1490,7 +1490,7 @@ export abstract class BaseProvider implements AIProvider {
         : undefined;
       const ttsMetadata: TTSMetadata | undefined = incrementalTTS
         ? {
-            attempted: TTSProcessor.supports(ttsProvider),
+            attempted: TTSProcessor.isAvailable(ttsProvider),
             success: false,
             mode: "response",
           }

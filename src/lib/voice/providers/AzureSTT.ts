@@ -18,6 +18,7 @@ import type {
   STTOptions,
   STTResult,
 } from "../../types/index.js";
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 
 /**
  * Azure Cognitive Services Speech-to-Text Handler
@@ -63,7 +64,7 @@ export class AzureSTT implements STTHandler {
         : { region, ...(apiKeyOrCredentials ?? {}) };
     const resolvedKey = (
       slice.apiKey ??
-      process.env.AZURE_SPEECH_KEY ??
+      credentialEnv("AZURE_SPEECH_KEY") ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;

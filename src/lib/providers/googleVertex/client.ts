@@ -54,6 +54,8 @@ import type {
   GenAIClient,
   GoogleGenAIClass,
   AnthropicVertexSettings,
+  VertexGoogleAuthOptions,
+  VertexServiceAccount,
   StreamOptions,
   StreamResult,
   Tool,
@@ -80,6 +82,11 @@ import type {
 } from "../../types/index.js";
 import { AuthenticationError, ProviderError } from "../../types/index.js";
 import { ERROR_CODES, NeuroLinkError } from "../../utils/errorHandling.js";
+import {
+  credentialEnv,
+  isStrictCredentials,
+  missingCredentialError,
+} from "../../utils/credentialPolicy.js";
 import { applyVertexAnthropicCacheBreakpoints } from "../../utils/anthropicCacheBreakpoints.js";
 import { FileDetector } from "../../utils/fileDetector.js";
 import {
@@ -637,12 +644,70 @@ const getDefaultVertexModel = (): string => {
 
 const hasGoogleCredentials = (): boolean => {
   return !!(
-    process.env.GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK ||
-    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_KEY ||
-    (process.env.GOOGLE_AUTH_CLIENT_EMAIL &&
-      process.env.GOOGLE_AUTH_PRIVATE_KEY)
+    credentialEnv("GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK") ||
+    credentialEnv("GOOGLE_APPLICATION_CREDENTIALS") ||
+    credentialEnv("GOOGLE_SERVICE_ACCOUNT_KEY") ||
+    (credentialEnv("GOOGLE_AUTH_CLIENT_EMAIL") &&
+      credentialEnv("GOOGLE_AUTH_PRIVATE_KEY"))
   );
+};
+
+const VERTEX_AUTH_SCOPES = ["https://www.googleapis.com/auth/cloud-platform"];
+
+/**
+ * The service account a caller supplied in `credentials.vertex`, as the
+ * object google-auth-library takes: `serviceAccountKey` (the JSON string) or
+ * the inline `clientEmail` + `privateKey` pair. Undefined when neither is
+ * given. Held on the provider instance, never written to the environment.
+ */
+const readVertexServiceAccount = (
+  credentials: Record<string, unknown> | undefined,
+): VertexServiceAccount | undefined => {
+  const text = (value: unknown): string =>
+    typeof value === "string" ? value.trim() : "";
+  const invalid = (): NeuroLinkError =>
+    new NeuroLinkError({
+      code: ERROR_CODES.INVALID_CONFIGURATION,
+      message:
+        "credentials.vertex.serviceAccountKey must be a service-account JSON string with client_email and private_key",
+      category: ErrorCategory.CONFIGURATION,
+      severity: ErrorSeverity.HIGH,
+      retriable: false,
+      context: { provider: "vertex" },
+    });
+  const key = text(credentials?.serviceAccountKey);
+  if (key) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(key);
+    } catch {
+      throw invalid();
+    }
+    const fields = (parsed ?? {}) as Record<string, unknown>;
+    const clientEmail = text(fields.client_email);
+    const privateKey = text(fields.private_key);
+    if (!clientEmail || !privateKey) {
+      throw invalid();
+    }
+    const projectId = text(fields.project_id);
+    return {
+      type: "service_account",
+      client_email: clientEmail,
+      private_key: privateKey,
+      ...(projectId ? { project_id: projectId } : {}),
+    };
+  }
+  const clientEmail = text(credentials?.clientEmail);
+  const privateKey = text(credentials?.privateKey);
+  if (clientEmail && privateKey) {
+    return {
+      type: "service_account",
+      client_email: clientEmail,
+      // Keys pasted through env-style config carry literal "\n".
+      private_key: privateKey.replace(/\\n/g, "\n"),
+    };
+  }
+  return undefined;
 };
 
 // Create Anthropic-specific Vertex settings for native @anthropic-ai/vertex-sdk
@@ -651,6 +716,7 @@ const createVertexAnthropicSettings = async (
   timeoutMs?: number,
   direct?: { apiKey: string; projectId?: string },
   baseURL?: string,
+  instance?: { projectId: string; googleAuth?: object },
 ): Promise<AnthropicVertexSettings> => {
   const location = region || getVertexLocation();
   // Express-style auth carries its own credentials, so the ADC-derived project
@@ -663,7 +729,7 @@ const createVertexAnthropicSettings = async (
   // route on its own.
   const project = direct
     ? direct.projectId?.trim() || "express"
-    : getVertexProjectId();
+    : instance?.projectId || getVertexProjectId();
 
   return {
     projectId: project,
@@ -680,6 +746,11 @@ const createVertexAnthropicSettings = async (
     // request goes, not how it is authenticated, so a caller using ADC against
     // a gateway needs it just as much.
     ...(baseURL ? { baseURL } : {}),
+    // A per-call service account: the SDK authenticates with it and never
+    // resolves Application Default Credentials.
+    ...(!direct && instance?.googleAuth
+      ? { googleAuth: instance.googleAuth }
+      : {}),
     ...(direct
       ? {
           // The token goes on the request directly. `accessToken` on the SDK's
@@ -1222,6 +1293,23 @@ export class GoogleVertexProvider extends BaseProvider {
    */
   private expressApiKey?: string;
   /**
+   * The call named its own Google account (a service account, project or
+   * location). The environment's Express key is then never used: it would
+   * send the request on the host's Express account instead.
+   */
+  private callerNamedAccount = false;
+  /**
+   * Service-account credentials from `credentials.vertex`, kept on this
+   * instance so two concurrent calls never see each other's.
+   */
+  private serviceAccount?: VertexServiceAccount;
+  /**
+   * Whether this provider was built under strict credentials. Captured once,
+   * so a later call made outside the original scope (a cached provider, a
+   * background refresh) still never reads a credential from the environment.
+   */
+  private readonly strictCredentials: boolean = isStrictCredentials();
+  /**
    * Optional endpoint override, mirroring AI Studio's
    * `credentials.googleAiStudio.baseURL`: per-request credential first, then
    * the environment, then unset so the SDK applies its own default. Blank
@@ -1259,20 +1347,41 @@ export class GoogleVertexProvider extends BaseProvider {
   ) {
     super(modelName, "vertex" as AIProviderName, sdk as NeuroLink | undefined);
 
-    // Apply per-request credentials if provided
+    // Apply per-request credentials if provided. They stay on this instance:
+    // nothing here is written to process.env, which every other call in the
+    // process would then read.
     if (credentials) {
-      if (credentials.projectId) {
-        process.env.GOOGLE_CLOUD_PROJECT = String(credentials.projectId);
+      try {
+        this.serviceAccount = readVertexServiceAccount(credentials);
+      } catch (error) {
+        // Before this release the provider ignored these fields and used
+        // ADC. Outside strict mode a value that is not a service-account
+        // JSON (a path, base64) keeps doing that instead of failing every
+        // call; strict mode has no ADC to fall back to.
+        if (this.strictCredentials) {
+          throw error;
+        }
+        logger.warn(
+          "[Vertex] credentials.vertex.serviceAccountKey is not a service-account JSON string; using Application Default Credentials as before",
+        );
       }
-      if (credentials.location) {
-        process.env.GOOGLE_CLOUD_LOCATION = String(credentials.location);
-      }
+      this.callerNamedAccount = Boolean(
+        this.serviceAccount ||
+        (typeof credentials.projectId === "string" &&
+          credentials.projectId.trim()) ||
+        (typeof credentials.location === "string" &&
+          credentials.location.trim()),
+      );
       if (credentials.apiKey) {
-        process.env.GOOGLE_API_KEY = String(credentials.apiKey);
         // Express Mode only when the caller gave a key and NOTHING else to
         // authenticate with. An apiKey passed next to a project is the
         // pre-existing combination and must keep resolving through ADC.
-        if (!credentials.projectId && !credentials.location) {
+        // Under strict credentials ADC is not available, so a key with no
+        // service account beside it is the credential, project or not.
+        if (
+          (!credentials.projectId && !credentials.location) ||
+          (this.strictCredentials && !this.serviceAccount)
+        ) {
           this.expressApiKey = String(credentials.apiKey);
         }
       }
@@ -1288,7 +1397,15 @@ export class GoogleVertexProvider extends BaseProvider {
     // without an ambient project, which is exactly where Express is the point.
     const usingExpress = Boolean(this.resolveExpressApiKey());
 
-    if (!usingExpress) {
+    if (!usingExpress && !this.serviceAccount) {
+      if (this.strictCredentials) {
+        // No ambient ADC under strict credentials: not the environment, not
+        // a gcloud login, not the metadata server.
+        throw missingCredentialError(
+          "vertex",
+          "credentials.vertex.serviceAccountKey",
+        );
+      }
       // Validate Google Cloud credentials - now using consolidated utility
       if (!hasGoogleCredentials()) {
         validateApiKey(createGoogleAuthConfig());
@@ -1296,9 +1413,13 @@ export class GoogleVertexProvider extends BaseProvider {
     }
 
     // Initialize Google Cloud configuration
+    const suppliedProjectId =
+      (credentials?.projectId as string) || this.serviceAccount?.project_id;
+    if (!suppliedProjectId && !usingExpress && this.strictCredentials) {
+      throw missingCredentialError("vertex", "credentials.vertex.projectId");
+    }
     this.projectId =
-      (credentials?.projectId as string) ||
-      (usingExpress ? "" : getVertexProjectId());
+      suppliedProjectId || (usingExpress ? "" : getVertexProjectId());
     this.location =
       region || (credentials?.location as string) || getVertexLocation();
 
@@ -1609,7 +1730,13 @@ export class GoogleVertexProvider extends BaseProvider {
 
     const Ctor = ctor as GoogleGenAIClass;
 
-    const baseUrl = this.resolveBaseURL();
+    // Under strict credentials the endpoint is always stated: left unset,
+    // the SDK would read GOOGLE_VERTEX_BASE_URL itself.
+    const baseUrl =
+      this.resolveBaseURL() ??
+      (this.strictCredentials
+        ? vertexHost(expressApiKey ? "global" : location)
+        : undefined);
     const httpOptions = {
       // The endpoint override and, when a proxy is configured, the
       // proxy-aware fetch the SDK sends its requests through.
@@ -1633,19 +1760,50 @@ export class GoogleVertexProvider extends BaseProvider {
       });
     }
 
-    // Project/location mode, authenticating through ADC.
+    // Project/location mode: the caller's service account when one was
+    // supplied, otherwise ADC.
+    const googleAuthOptions = this.googleAuthOptions();
     return new Ctor({
       vertexai: true,
       project,
       location,
       httpOptions,
+      ...(googleAuthOptions ? { googleAuthOptions } : {}),
     });
+  }
+
+  /**
+   * google-auth-library options for this instance's service account, or
+   * undefined to use ADC. With explicit `credentials` and `projectId` the
+   * library reads neither GOOGLE_APPLICATION_CREDENTIALS nor a gcloud login.
+   */
+  private googleAuthOptions(): VertexGoogleAuthOptions | undefined {
+    if (this.serviceAccount) {
+      return {
+        credentials: this.serviceAccount,
+        ...(this.projectId ? { projectId: this.projectId } : {}),
+        scopes: VERTEX_AUTH_SCOPES,
+      };
+    }
+    if (this.strictCredentials) {
+      throw missingCredentialError(
+        "vertex",
+        "credentials.vertex.serviceAccountKey",
+      );
+    }
+    return undefined;
+  }
+
+  /** A credential-bearing env var; never read under strict credentials. */
+  private envCredential(name: string): string | undefined {
+    return this.strictCredentials ? undefined : credentialEnv(name);
   }
 
   /** Endpoint override: credential, then environment, then unset. */
   private resolveBaseURL(): string | undefined {
     const resolved =
-      this.baseURL?.trim() || process.env.GOOGLE_VERTEX_BASE_URL?.trim();
+      this.baseURL?.trim() ||
+      this.envCredential("GOOGLE_VERTEX_BASE_URL")?.trim();
     return resolved && resolved.length > 0 ? resolved : undefined;
   }
 
@@ -1665,7 +1823,10 @@ export class GoogleVertexProvider extends BaseProvider {
     if (fromCredentials) {
       return fromCredentials;
     }
-    const fromEnv = process.env.GOOGLE_VERTEX_API_KEY?.trim();
+    if (this.callerNamedAccount) {
+      return undefined;
+    }
+    const fromEnv = this.envCredential("GOOGLE_VERTEX_API_KEY")?.trim();
     if (!fromEnv) {
       return undefined;
     }
@@ -4120,8 +4281,17 @@ export class GoogleVertexProvider extends BaseProvider {
   ): Promise<AnthropicVertexType> {
     const mod = await getAnthropicVertexModule();
     const expressApiKey = this.resolveExpressApiKey();
+    const googleAuthOptions = expressApiKey
+      ? undefined
+      : this.googleAuthOptions();
+    const googleAuth = googleAuthOptions
+      ? new (await import("google-auth-library")).GoogleAuth(googleAuthOptions)
+      : undefined;
+    // Under strict credentials the endpoint is always stated: left unset,
+    // the SDK would read ANTHROPIC_VERTEX_BASE_URL itself.
     const directBaseURL =
-      this.baseURL?.trim() || process.env.GOOGLE_VERTEX_BASE_URL?.trim();
+      this.resolveBaseURL() ??
+      (this.strictCredentials ? `${vertexHost(this.location)}/v1` : undefined);
     const settings = await createVertexAnthropicSettings(
       this.location,
       timeoutMs,
@@ -4132,6 +4302,7 @@ export class GoogleVertexProvider extends BaseProvider {
           }
         : undefined,
       directBaseURL,
+      { projectId: this.projectId, ...(googleAuth ? { googleAuth } : {}) },
     );
     // One assertion, at the one place the shapes genuinely differ. The SDK
     // declares `authClient` as its full `AuthClient` (24-plus members) while
@@ -8899,16 +9070,23 @@ export class GoogleVertexProvider extends BaseProvider {
 
       // Determine which credentials file to use
       // Priority: GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK > GOOGLE_APPLICATION_CREDENTIALS
-      const credentialsPath =
-        process.env.GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK ||
-        process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      // A per-call service account wins and is used on its own; under
+      // strict credentials there is no other source (googleAuthOptions()
+      // throws the missing-credential error).
+      const instanceAuthOptions = this.googleAuthOptions();
+      const credentialsPath = instanceAuthOptions
+        ? undefined
+        : this.envCredential("GOOGLE_APPLICATION_CREDENTIALS_NEUROLINK") ||
+          this.envCredential("GOOGLE_APPLICATION_CREDENTIALS");
 
       // Initialize GoogleAuth with credentials
       // Use keyFilename to explicitly specify the credentials file to avoid using wrong service account
-      const auth = new GoogleAuth({
-        ...(credentialsPath && { keyFilename: credentialsPath }),
-        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
-      });
+      const auth = new GoogleAuth(
+        instanceAuthOptions ?? {
+          ...(credentialsPath && { keyFilename: credentialsPath }),
+          scopes: VERTEX_AUTH_SCOPES,
+        },
+      );
 
       // Get access token
       const client = await auth.getClient();

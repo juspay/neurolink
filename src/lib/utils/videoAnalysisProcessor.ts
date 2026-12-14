@@ -1,3 +1,4 @@
+import { credentialEnv } from "./credentialPolicy.js";
 import { AIProviderName } from "../constants/enums.js";
 import { logger } from "./logger.js";
 import type { ModelMessage } from "../types/index.js";
@@ -57,7 +58,8 @@ export async function executeVideoAnalysis(
 
   const provider =
     options.provider === AIProviderName.GOOGLE_AI ||
-    (options.provider === AIProviderName.AUTO && process.env.GOOGLE_AI_API_KEY)
+    (options.provider === AIProviderName.AUTO &&
+      credentialEnv("GOOGLE_AI_API_KEY"))
       ? AIProviderName.GOOGLE_AI
       : options.provider === AIProviderName.VERTEX ||
           options.providerName === AIProviderName.VERTEX

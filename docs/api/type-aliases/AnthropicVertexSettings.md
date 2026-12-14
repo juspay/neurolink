@@ -71,3 +71,12 @@ Note that `accessToken` on the SDK's own options does NOT do this: the
 client stores it and never reads it for auth, so `prepareOptions()` still
 awaits ADC and a token-only caller fails with a credentials error that
 names nothing useful. `authClient` is the option that actually works.
+
+---
+
+### googleAuth?
+
+> `optional` **googleAuth?**: `object`
+
+A `GoogleAuth` built from explicit service-account credentials, in place
+of the Application Default Credentials the SDK would otherwise resolve.
