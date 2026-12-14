@@ -30,6 +30,7 @@ import { AIProviderFactory, NeuroLink, logger, tool } from "../dist/index.js";
 import type {
   GenerateResult,
   NeuroLinkMiddleware,
+  OpenAICompatChatRequest,
   RunEvent,
 } from "../dist/index.js";
 import { z } from "zod";
@@ -11133,6 +11134,425 @@ await test("generate() middleware: a class instance a tool returned reaches the 
     "the middleware was handed the live instance, not its recorded text",
   );
 });
+
+const middlewarePng =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const middlewarePngUrl = `data:image/png;base64,${middlewarePng}`;
+// Baseline 1x1 grayscale JPEG. One all-zero coefficient block, with
+// one-bit Huffman codes for DC category zero and AC end-of-block.
+// No APP1 segment or EXIF orientation to trigger re-encoding.
+const middlewareJpeg =
+  "/9j/2wBDAAEB" +
+  "AQEB".repeat(21) +
+  "/8AACwgAAQABAQERAP/EACYA" +
+  "AQAAAAAAAAAAAAAAAAAAAAAQ" +
+  "AQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z";
+const middlewareJpegUrl = `data:image/jpeg;base64,${middlewareJpeg}`;
+
+for (const method of ["generate", "stream"] as const) {
+  for (const [format, source, mediaType, imageUrl] of [
+    ["PNG", "url", "image/png", middlewarePngUrl],
+    ["PNG", "buffer", "image/png", middlewarePngUrl],
+    ["JPEG", "url", "image/jpeg", middlewareJpegUrl],
+  ] as const) {
+    for (const check of ["prompt", "wire"] as const) {
+      await test(`${method}() middleware: user ${format} ${check} shape from ${source}`, async () => {
+        headOnly();
+        const modes =
+          check === "prompt"
+            ? format === "JPEG"
+              ? ["control", "pass"]
+              : ["pass"]
+            : ["control", "pass", "copy", "edit", "replace"];
+        const server = await startScriptedChatServer(
+          modes.map(() => chatCompletion({ content: "a pixel" })),
+        );
+        try {
+          const sdk = new NeuroLink({
+            conversationMemory: { enabled: false },
+            credentials: {
+              openai: { apiKey: "mock", baseURL: server.baseURL },
+            },
+          });
+          const model = `gpt-4o-mini-mw-image-${method}-${format.toLowerCase()}-${source}-${check}`;
+          const prefix = `data:${mediaType};base64,`;
+          let control: string[] = [];
+          for (const mode of modes) {
+            let inspected = false;
+            let raw = false;
+            let correctMediaType = false;
+            const inspector: NeuroLinkMiddleware = {
+              specificationVersion: "v3",
+              metadata: { id: `image-${mode}`, name: "Inspect user image" },
+              transformParams: async ({ params }) => {
+                for (const message of params.prompt) {
+                  if (
+                    message.role !== "user" ||
+                    !Array.isArray(message.content)
+                  ) {
+                    continue;
+                  }
+                  for (const part of message.content) {
+                    if (part.type === "image") {
+                      inspected = true;
+                      const payload =
+                        format === "JPEG"
+                          ? control[0]?.slice(prefix.length)
+                          : middlewarePng;
+                      raw = !!payload && part.image === payload;
+                      correctMediaType = part.mediaType === mediaType;
+                    } else if (part.type === "text" && mode === "edit") {
+                      part.text = "describe the edited picture";
+                    }
+                  }
+                }
+                if (mode === "replace") {
+                  return {
+                    ...params,
+                    prompt: params.prompt.map((message) =>
+                      message.role === "user" && Array.isArray(message.content)
+                        ? {
+                            ...message,
+                            content: message.content.map((part) =>
+                              part.type === "text"
+                                ? {
+                                    ...part,
+                                    text: "describe the replacement picture",
+                                  }
+                                : part,
+                            ),
+                          }
+                        : message,
+                    ),
+                  };
+                }
+                return mode === "copy"
+                  ? { ...params, prompt: [...params.prompt] }
+                  : params;
+              },
+            };
+            const options = {
+              provider: "openai",
+              model,
+              disableInternalFallback: true,
+              disableTools: true,
+              input: {
+                text: "describe the picture",
+                images: [
+                  source === "buffer"
+                    ? Buffer.from(middlewarePng, "base64")
+                    : imageUrl,
+                ],
+              },
+              ...(mode === "control"
+                ? {}
+                : {
+                    middleware: {
+                      middleware: [inspector],
+                      enabledMiddleware: [inspector.metadata.id],
+                    },
+                  }),
+            };
+            if (method === "generate") {
+              await sdk.generate(options);
+            } else {
+              await streamText(await sdk.stream(options));
+            }
+
+            if (check === "prompt" && mode !== "control") {
+              assert(inspected, "the middleware did not see a user image part");
+              assert(
+                correctMediaType,
+                `the middleware image lost its ${format} media type`,
+              );
+              assert(
+                raw,
+                "the middleware image was not the raw base64 payload",
+              );
+              continue;
+            }
+            const body = JSON.parse(
+              server.getLastRequestBody() ?? "{}",
+            ) as OpenAICompatChatRequest;
+            const user = body.messages?.find(
+              (message) => message.role === "user",
+            );
+            const parts = Array.isArray(user?.content) ? user.content : [];
+            const urls = parts.flatMap((part) =>
+              part.type === "image_url" ? [part.image_url.url] : [],
+            );
+            assert(
+              urls.length === 1,
+              `expected exactly one user image in the ${mode} request`,
+            );
+            if (mode === "control") {
+              assert(
+                format === "JPEG"
+                  ? urls[0]?.startsWith(prefix) &&
+                      urls[0].length > prefix.length
+                  : urls[0] === middlewarePngUrl,
+                `the control did not carry the ${format} URL`,
+              );
+              control = urls;
+            } else {
+              assert(inspected, "the middleware did not inspect the image");
+              assert(
+                urls.length === control.length &&
+                  urls.every((url, index) => url === control[index]),
+                `the ${mode} middleware changed the ordered image URLs`,
+              );
+              if (mode === "edit" || mode === "replace") {
+                const expectedText =
+                  mode === "edit"
+                    ? "describe the edited picture"
+                    : "describe the replacement picture";
+                assert(
+                  parts.some(
+                    (p) => p.type === "text" && p.text === expectedText,
+                  ),
+                  `the ${mode} text did not reach the captured request`,
+                );
+              }
+            }
+          }
+          assert(
+            server.requestCount() === modes.length,
+            "unexpected request count",
+          );
+        } finally {
+          await server.close();
+        }
+      });
+    }
+  }
+}
+
+// What an image part with no media type is labelled on the wire. The
+// middleware swaps the caller's image for a few leading bytes of each format,
+// so the image intake's own type detection plays no part.
+for (const [format, head, mediaType, expected] of [
+  [
+    "JPEG",
+    [0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1],
+    undefined,
+    "image/jpeg",
+  ],
+  ["GIF", [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 0, 0], undefined, "image/gif"],
+  [
+    "WebP",
+    [82, 73, 70, 70, 36, 0, 0, 0, 87, 69, 66, 80],
+    undefined,
+    "image/webp",
+  ],
+  [
+    "unknown bytes",
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    undefined,
+    "image/png",
+  ],
+  [
+    "RIFF that is not WebP",
+    [82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69],
+    undefined,
+    "image/png",
+  ],
+  [
+    "RIFF whose tag is one bit off WebP",
+    [82, 73, 70, 70, 36, 0, 0, 0, 0x17, 69, 66, 80],
+    undefined,
+    "image/png",
+  ],
+  [
+    "JPEG with a stated type",
+    [0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1],
+    "image/png",
+    "image/png",
+  ],
+] as const) {
+  await test(`generate() middleware: an image part rebuilt without a media type goes out as ${expected} (${format})`, async () => {
+    headOnly();
+    const payload = Buffer.from(head).toString("base64");
+    let swapped = 0;
+    const rebuilds: NeuroLinkMiddleware = {
+      specificationVersion: "v3",
+      metadata: { id: "rebuilds-image", name: "Rebuilds the image part" },
+      transformParams: async ({ params }) => ({
+        ...params,
+        prompt: params.prompt.map((message) =>
+          message.role === "user" && Array.isArray(message.content)
+            ? {
+                ...message,
+                content: message.content.map((part) => {
+                  if (part.type !== "image") {
+                    return part;
+                  }
+                  swapped++;
+                  return {
+                    type: "image" as const,
+                    image: payload,
+                    ...(mediaType ? { mediaType } : {}),
+                  };
+                }),
+              }
+            : message,
+        ),
+      }),
+    };
+    const server = await startScriptedChatServer([
+      chatCompletion({ content: "a picture" }),
+    ]);
+    try {
+      await new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: { openai: { apiKey: "mock", baseURL: server.baseURL } },
+      }).generate({
+        provider: "openai",
+        model: `gpt-4o-mini-mw-image-untyped-${expected.slice(6)}-${head[8]}-${mediaType ? "typed" : "untyped"}`,
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "describe the picture", images: [middlewarePngUrl] },
+        middleware: {
+          middleware: [rebuilds],
+          enabledMiddleware: ["rebuilds-image"],
+        },
+      });
+      const body = JSON.parse(
+        server.getLastRequestBody() ?? "{}",
+      ) as OpenAICompatChatRequest;
+      const urls = (body.messages ?? []).flatMap((message) =>
+        message.role === "user" && Array.isArray(message.content)
+          ? message.content.flatMap((part) =>
+              part.type === "image_url" ? [part.image_url.url] : [],
+            )
+          : [],
+      );
+      assert(
+        swapped === 1 && urls.length === 1,
+        `precondition: the middleware did not rebuild one image that reached the request (${swapped} rebuilt, ${urls.length} sent)`,
+      );
+      assert(
+        urls[0] === `data:${expected};base64,${payload}`,
+        `the rebuilt image did not go out labelled ${expected}`,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+for (const method of ["generate", "stream"] as const) {
+  for (const [shape, image] of [
+    ["remote", "https://example.invalid/pixel.png"],
+    ["parameters", `data:image/png;charset=utf-8;base64,${middlewarePng}`],
+    ["white-space", `data:image/jpeg;base64,\n${middlewareJpeg}`],
+    [
+      "split-signature",
+      `data:image/jpeg;base64,${middlewareJpeg.slice(0, 2)}\n${middlewareJpeg.slice(2)}`,
+    ],
+    [
+      "svg",
+      "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221%22%20height%3D%221%22%2F%3E",
+    ],
+  ] as const) {
+    await test(`${method}() middleware: preserve ${shape} image URL in a prior user turn`, async () => {
+      headOnly();
+      const modes = ["control", "copy"] as const;
+      const server = await startScriptedChatServer(
+        modes.map(() => chatCompletion({ content: "a pixel" })),
+      );
+      try {
+        const sdk = new NeuroLink({
+          conversationMemory: { enabled: false },
+          credentials: {
+            openai: { apiKey: "mock", baseURL: server.baseURL },
+          },
+        });
+        const model = `gpt-4o-mini-mw-prior-image-${method}-${shape}`;
+        let control: string | undefined;
+        for (const mode of modes) {
+          const seen: unknown[] = [];
+          const inspector: NeuroLinkMiddleware = {
+            specificationVersion: "v3",
+            metadata: { id: `prior-${shape}`, name: "Inspect prior image" },
+            transformParams: async ({ params }) => {
+              const prior = params.prompt.find((m) => m.role === "user");
+              if (prior && Array.isArray(prior.content)) {
+                for (const part of prior.content) {
+                  if (part.type === "image") {
+                    seen.push(part.image);
+                  }
+                }
+              }
+              return { ...params, prompt: [...params.prompt] };
+            },
+          };
+          // The current PNG selects the multimodal history builder. Earlier
+          // user parts bypass the current attachment loader and downloader.
+          const options = {
+            provider: "openai",
+            model,
+            disableInternalFallback: true,
+            disableTools: true,
+            input: { text: "compare the pictures", images: [middlewarePngUrl] },
+            conversationMessages: [
+              {
+                id: "prior-picture",
+                role: "user" as const,
+                content: [
+                  { type: "text" as const, text: "the first picture" },
+                  { type: "image" as const, image },
+                ],
+              },
+              {
+                id: "prior-reply",
+                role: "assistant" as const,
+                content: "seen",
+              },
+            ],
+            ...(mode === "control"
+              ? {}
+              : {
+                  middleware: {
+                    middleware: [inspector],
+                    enabledMiddleware: [inspector.metadata.id],
+                  },
+                }),
+          };
+          if (method === "generate") {
+            await sdk.generate(options);
+          } else {
+            await streamText(await sdk.stream(options));
+          }
+          const body = JSON.parse(
+            server.getLastRequestBody() ?? "{}",
+          ) as OpenAICompatChatRequest;
+          const prior = body.messages?.find((m) => m.role === "user");
+          const parts = Array.isArray(prior?.content) ? prior.content : [];
+          const urls = parts.flatMap((part) =>
+            part.type === "image_url" ? [part.image_url.url] : [],
+          );
+          assert(urls.length === 1, "expected one prior image on the wire");
+          if (mode === "control") {
+            assert(urls[0] === image, "the control changed the prior image");
+            control = urls[0];
+          } else {
+            assert(urls[0] === control, "the copy changed the prior image");
+            assert(
+              seen.length === 1 && seen[0] === urls[0],
+              "the middleware did not see the complete prior image URL",
+            );
+          }
+        }
+        assert(
+          server.requestCount() === modes.length,
+          "unexpected request count",
+        );
+      } finally {
+        await server.close();
+      }
+    });
+  }
+}
 
 await test("modelPool: a typed authentication error that names a model does not move to the next member", async () => {
   // Head-only: the native loop being recorded has no pool classification here.
