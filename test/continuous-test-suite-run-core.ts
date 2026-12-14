@@ -910,6 +910,94 @@ await test("tool id reused across steps: each result keeps its own call's input"
   );
 });
 
+for (const mode of ["keep", "swap", "clone", "clone-one"] as const) {
+  const reverse = mode === "swap";
+  await test(`generate() middleware: equal wire results keep their types after ${mode === "swap" ? "reordering" : mode === "clone" ? "every result part is rebuilt" : mode === "clone-one" ? "one result part is rebuilt" : "an unrelated edit"}`, async () => {
+    const lookup = tool({
+      description: "Return a value in the requested representation.",
+      inputSchema: z.object({ index: z.number() }),
+      execute: async ({ index }: { index: number }) =>
+        index === 1 ? 1 : String(index === 2 ? 1 : index),
+    });
+    const call = (index: number) =>
+      chatCompletion({
+        content: null,
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: index === 3 ? "call_3" : "call_0",
+            type: "function",
+            function: { name: "lookup", arguments: JSON.stringify({ index }) },
+          },
+        ],
+      });
+    let invocation = 0;
+    const observed: unknown[] = [];
+    const inspect: NeuroLinkMiddleware = {
+      specificationVersion: "v3",
+      metadata: { id: "reorder-results", name: "Reorder results" },
+      transformParams: async ({ params }) => {
+        invocation += 1;
+        const prompt = params.prompt;
+        if (invocation === 3 && reverse) {
+          const firstPair = prompt.splice(prompt.length - 4, 2);
+          prompt.push(...firstPair);
+        }
+        if (invocation === 4) {
+          for (const message of prompt) {
+            if (message.role !== "tool") {
+              continue;
+            }
+            for (const part of message.content) {
+              if (part.type === "tool-result" && part.toolCallId === "call_0") {
+                observed.push(part.output);
+              }
+            }
+          }
+        }
+        // A middleware that copies every result part leaves no trace of
+        // where each came from: those keep their order.
+        if (mode === "clone" || mode === "clone-one") {
+          let rebuilt = 0;
+          for (const message of [...prompt].reverse()) {
+            // "clone-one" rebuilds only the last result; the other keeps
+            // its own part, and each must still get its own value.
+            if (
+              message.role === "tool" &&
+              (mode === "clone" || rebuilt === 0)
+            ) {
+              message.content = message.content.map((part) => ({ ...part }));
+              rebuilt++;
+            }
+          }
+        }
+        // Rebuild on every call, including the order-preserving control.
+        prompt.unshift({ role: "system", content: `Step ${invocation}` });
+        return params;
+      },
+    };
+    await generateOnce(
+      true,
+      [call(1), call(2), call(3), chatCompletion({ content: "done" })],
+      {
+        model: `scripted-model-reordered-results-${mode}`,
+        input: { text: "Look up three values." },
+        maxSteps: 4,
+        tools: { lookup },
+        middleware: {
+          middleware: [inspect],
+          enabledMiddleware: ["reorder-results"],
+        },
+      },
+    );
+    assert(observed.length === 2, "the fourth prompt lacked both results");
+    assert(
+      observed[reverse ? 1 : 0] === 1 && observed[reverse ? 0 : 1] === "1",
+      "structured outputs did not follow their tool exchanges",
+    );
+  });
+}
+
 await test("reasoning: same reasoning text and token count on both paths", async () => {
   // The generate path used to drop completion_tokens_details.reasoning_tokens
   // for Chat Completions; it now reports them as the stream path does, so the

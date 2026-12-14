@@ -600,6 +600,7 @@ export const messageBuilderToOpenAI = (
   messages: ReadonlyArray<OpenAICompatMessage>,
   toolNameToWire?: Map<string, string>,
   replayReasoning = false,
+  toolOrigins?: WeakMap<object, Record<string, unknown>>,
 ): OpenAICompatChatMessage[] => {
   const out: OpenAICompatChatMessage[] = [];
   for (const msg of messages) {
@@ -694,11 +695,16 @@ export const messageBuilderToOpenAI = (
               output?: unknown;
             };
             if (p.type === "tool-result") {
-              out.push({
+              const message: OpenAICompatChatMessage = {
                 role: "tool",
                 tool_call_id: p.toolCallId ?? "",
                 content: stringifyToolOutput(p.output),
-              });
+              };
+              const source = toolOrigins?.get(part);
+              if (source) {
+                toolOrigins?.set(message, source);
+              }
+              out.push(message);
             }
           }
         } else if (typeof msg.content === "string") {
