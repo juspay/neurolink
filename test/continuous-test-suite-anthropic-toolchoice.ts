@@ -59,7 +59,7 @@ const { test, runSuite } = defineSuite(
 );
 
 const PROVIDER = "anthropic";
-const MODEL = "claude-sonnet-4-5-20250929";
+const MODEL = "claude-sonnet-4-6";
 const PROMPT = "What is the weather in Tokyo?";
 
 // The capture used to coerce every non-object `tool_choice` to `null`, which
