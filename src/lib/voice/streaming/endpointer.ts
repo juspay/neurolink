@@ -37,8 +37,9 @@
  *   pass already heard words in it, which must never be lost.
  * - A long turn (`softCutSeconds`) ends at the next ≥ 320 ms gap; a turn with
  *   no gap at all is hard-cut at `maxUtteranceSeconds` at the least speech-like
- *   block of the last 3 s, and the remainder becomes the start of the next
- *   utterance, so no audio falls between the two.
+ *   block of the last 3 s (limited to the latter half for short turns), and
+ *   the remainder becomes the start of the next utterance, so no audio falls
+ *   between the two.
  *
  * @module voice/streaming/endpointer
  */
@@ -407,8 +408,11 @@ export class Endpointer {
     events: STTEndpointerEvent[],
   ): void {
     const n = u.blocks.length;
+    // With a short cap, a 3 s window can cover the entire utterance.
+    // Advancing by at least half avoids re-cutting almost the same tail
+    // on every 20 ms block when the early blocks are equally quiet.
     const from = Math.max(
-      1,
+      Math.ceil(n / 2),
       n - Math.round(HARD_CUT_SEARCH_SECONDS / BLOCK_SECONDS),
     );
     // The least speech-like block: lowest detector probability (quietest on a tie), else quietest.

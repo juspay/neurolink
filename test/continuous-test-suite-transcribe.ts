@@ -3745,6 +3745,71 @@ await test("a turn that never pauses is cut at the cap the caller sets", () => {
   );
 });
 
+await test("short hard cuts advance without dropping or replaying audio", () => {
+  for (const rate of [16_000, 44_100, 48_000]) {
+    const gate = new Endpointer(
+      resolveEndpointerConfig({ maxUtteranceSeconds: 2 }, rate),
+    );
+    // A level signal ties the gate's cut candidates. The old 3 s window
+    // could choose the first 20 ms then immediately cut again next block.
+    const samples = new Float32Array(Math.round(5.2 * rate)).fill(0.25);
+    const events = [];
+    for (let i = 0; i < samples.length; i += WORKLET_BLOCK_FRAMES) {
+      events.push(...gate.push(samples.subarray(i, i + WORKLET_BLOCK_FRAMES)));
+    }
+    events.push(...gate.flush());
+    let consumed = 0;
+    let hardCuts = 0;
+    for (const event of events) {
+      if (event.type !== "end") {
+        continue;
+      }
+      const { startSeconds, length } = event.utterance;
+      assertEqual(
+        Math.round(startSeconds * rate),
+        consumed,
+        "ended utterances must be contiguous on the input sample clock",
+      );
+      if (event.reason === "hardCut") {
+        hardCuts++;
+        assert(length >= rate, "a 2 s cap must advance by at least 1 s");
+      }
+      consumed += length;
+    }
+    assert(
+      hardCuts > 0 && hardCuts <= 5,
+      "continuous audio must split a bounded number of times",
+    );
+    assertEqual(
+      consumed,
+      samples.length,
+      "every input sample must be retained",
+    );
+  }
+});
+
+await test("a short hard cut still prefers a quiet block near the end", () => {
+  const rate = 16_000;
+  const gate = new Endpointer(
+    resolveEndpointerConfig({ maxUtteranceSeconds: 2 }, rate),
+  );
+  const samples = new Float32Array(2 * rate).fill(0.25);
+  // Both blocks count as voiced. The earlier one is quieter but choosing
+  // it would move most of the audio into the next utterance.
+  samples.fill(0.1, 0.4 * rate, 0.42 * rate);
+  samples.fill(0.15, 1.6 * rate, 1.62 * rate);
+  const cut = gate.push(samples).find((event) => event.type === "end");
+  assert(
+    cut?.type === "end" && cut.reason === "hardCut",
+    "expected a hard cut",
+  );
+  assertEqual(
+    cut.utterance.length,
+    1.6 * rate,
+    "prefer the quieter block in the final half",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // OpenAI Realtime transcription (`/v1/realtime?intent=transcription`): the
 // frames below are the ones the stock LiveKit `openai.STT(use_realtime=True)`
