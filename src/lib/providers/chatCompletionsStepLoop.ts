@@ -537,6 +537,10 @@ export async function runChatCompletionsStepLoop(
       // Set once any delta of this step reaches the consumer: a retry would
       // then repeat text the caller already has.
       let emitted = false;
+      // Set when a collected generate() request produced output that was held
+      // back and never forwarded: nothing reached the caller, but the request
+      // did answer before it failed.
+      let heldBack = false;
       const forwardChunk: typeof pushChunk = (chunk) => {
         emitted = true;
         if (typeof chunk.reasoning === "string") {
@@ -693,8 +697,14 @@ export async function runChatCompletionsStepLoop(
       // With model middleware configured, the step runs through it: its
       // transformParams sees this step's prompt and its wrapStream this
       // step's stream, once per step on both paths.
-      const runStep = () =>
-        stepSpans.run(() =>
+      // generate() over the streaming wire collects its reply. Each request's
+      // chunks are held and passed on, as they came, only when the request
+      // succeeds: a rejected request leaves nothing in the collector.
+      const bufferedGenerate =
+        options.stepWire === "generate" && stepWire?.mode === "sse";
+      const runStep = () => {
+        const held: Array<Parameters<typeof pushChunk>[0]> = [];
+        return stepSpans.run(() =>
           middlewareStep
             ? middlewareStep({
                 conversation,
@@ -708,13 +718,24 @@ export async function runChatCompletionsStepLoop(
                   ? { toolChoice: openAIToolChoice }
                   : {}),
               })
-            : sendStep({ pushChunk: forwardChunk }).then((result) => {
+            : sendStep({
+                pushChunk: bufferedGenerate
+                  ? (chunk) => {
+                      heldBack = true;
+                      held.push(chunk);
+                    }
+                  : forwardChunk,
+              }).then((result) => {
+                for (const chunk of held) {
+                  forwardChunk(chunk);
+                }
                 // Without middleware the step commits here; a tool-only
                 // step forwards no text, and nothing else would mark it.
                 args.pushStepFinish?.(pushChunk);
                 return result;
               }),
         );
+      };
       // A retryable failure is retried around the wrapGenerate, so the
       // middleware sees the first rejection and may answer it: one raised
       // before any request, or the provider's own rejection let through. An
@@ -776,7 +797,13 @@ export async function runChatCompletionsStepLoop(
         // A failed re-ask hands back the turn that already succeeded (as
         // generate()). A caller's abort ends the turn, and so does a failure
         // after the re-ask streamed text the caller already holds.
-        if (reaskPending && preReask && !emitted && !abortSignal?.aborted) {
+        if (
+          reaskPending &&
+          preReask &&
+          !emitted &&
+          !heldBack &&
+          !abortSignal?.aborted
+        ) {
           logger.warn(
             "toolChoice: none re-ask failed; returning the original result",
             {
