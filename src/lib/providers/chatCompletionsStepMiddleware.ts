@@ -298,12 +298,14 @@ function promptPrint(prompt: unknown): string {
 /**
  * A tool message rebuilt from an edited prompt keeps the structured output its
  * original carried, unless a middleware changed its text. Results sharing a
- * call id and wire text (`1` and `"1"`) are told apart only by order: when an
- * edit dropped or added one, they keep the wire text.
+ * call id and wire text (`1` and `"1"`) are told apart by the part each came
+ * from, and by order where a middleware rebuilt the part; when an edit dropped
+ * or added one, they keep the wire text.
  */
 function carryToolOutputs<M extends object>(
   rebuilt: M[],
   from: ReadonlyArray<Record<string, unknown>>,
+  origins: WeakMap<object, Record<string, unknown>>,
 ): M[] {
   const keyOf = (m: Record<string, unknown>): string =>
     JSON.stringify([m.tool_call_id, m.content]);
@@ -315,10 +317,23 @@ function carryToolOutputs<M extends object>(
     }
   }
   const survivors = new Map<string, number>();
+  // The sources some survivor still names as where it came from.
+  const claimed = new Set<Record<string, unknown>>();
+  const ownSource = (
+    message: Record<string, unknown>,
+    key: string,
+  ): Record<string, unknown> | undefined => {
+    const source = origins.get(message);
+    return source && sources.get(key)?.includes(source) ? source : undefined;
+  };
   for (const message of rebuilt as Array<Record<string, unknown>>) {
     if (message.role === "tool") {
       const key = keyOf(message);
       survivors.set(key, (survivors.get(key) ?? 0) + 1);
+      const source = ownSource(message, key);
+      if (source) {
+        claimed.add(source);
+      }
     }
   }
   const used = new Map<string, number>();
@@ -328,16 +343,25 @@ function carryToolOutputs<M extends object>(
     }
     const key = keyOf(message);
     const candidates = sources.get(key);
-    // One source, or as many survivors as sources: each takes its own, in order.
+    // One source, or as many survivors as sources.
     if (
       !candidates ||
       (candidates.length > 1 && candidates.length !== survivors.get(key))
     ) {
       continue;
     }
-    const index = used.get(key) ?? 0;
-    used.set(key, index + 1);
-    const source = candidates[index];
+    // A survivor that still names its source takes that one, wherever a
+    // middleware moved it. The others take the sources nobody named, in
+    // order: with none named that is every source in order, as before.
+    let source = ownSource(message, key);
+    if (!source) {
+      let index = used.get(key) ?? 0;
+      while (index < candidates.length && claimed.has(candidates[index])) {
+        index++;
+      }
+      used.set(key, index + 1);
+      source = candidates[index];
+    }
     if (source) {
       TOOL_MESSAGE_OUTPUTS.set(message, TOOL_MESSAGE_OUTPUTS.get(source));
     }
@@ -492,6 +516,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
   let activeStep:
     | {
         prompt: LanguageModelV3CallOptions["prompt"];
+        // Original wire messages for this step's tool-result parts.
+        toolOrigins: WeakMap<object, Record<string, unknown>>;
         // The prompt as handed to the middleware, serialized, so an edit
         // made in place is told apart from no edit.
         promptSnapshot: string;
@@ -659,8 +685,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
               params.prompt as OpenAICompatMessage[],
               step.toWire,
               replayReasoning,
+              step.toolOrigins,
             ),
             step.loop,
+            step.toolOrigins,
           )
         : undefined;
     // Stop sequences are compared by content against the caller's
@@ -1094,6 +1122,22 @@ export function createChatCompletionsStepMiddleware(ctx: {
         fromWire,
         options.stepWire === "generate" ? TOOL_MESSAGE_OUTPUTS : undefined,
       ) as LanguageModelV3CallOptions["prompt"];
+      const toolOrigins = new WeakMap<object, Record<string, unknown>>();
+      // The inverse conversion emits one message per wire message and one
+      // result part per tool message. Capture that pairing before any edits.
+      if (
+        options.stepWire === "generate" &&
+        prompt.length === conversation.length
+      ) {
+        prompt.forEach((message, index) => {
+          const source = conversation[index];
+          if (message.role === "tool" && source?.role === "tool") {
+            for (const part of message.content) {
+              toolOrigins.set(part, source);
+            }
+          }
+        });
+      }
       // The tools this step declares, read now: search_tools can hydrate
       // more between steps. Registry names, as in the prompt.
       const stepTools = tools?.map((t) => ({
@@ -1158,6 +1202,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       }
       const step: NonNullable<typeof activeStep> = {
         prompt,
+        toolOrigins,
         promptSnapshot: promptPrint(prompt),
         loop: conversation as Array<Record<string, unknown>>,
         loopLength: conversation.length,
