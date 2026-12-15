@@ -60,6 +60,7 @@ import { createPausableDeadline } from "../../utils/async/index.js";
 import { registerTurnDeadline } from "../../utils/turnAttempt.js";
 import { guardToolExecutor } from "../../core/toolExecutionGuards.js";
 import { isRefusalResult } from "../../hitl/toolCallConfirmation.js";
+import { getRequestDefault } from "../rules/requestDefaults.js";
 import { resolveSamplingParams } from "../../models/modelRegistry.js";
 import {
   convertZodToJsonSchema,
@@ -587,7 +588,11 @@ export function buildNativeConfig(
   const samplingParams = resolveSamplingParams(
     "google-ai",
     options.model,
-    { temperature: options.temperature ?? 1.0, topP: options.topP }, // Gemini 3 requires 1.0 for tool calling
+    {
+      temperature:
+        options.temperature ?? getRequestDefault("gemini", "temperature"),
+      topP: options.topP,
+    }, // Gemini 3 requires 1.0 for tool calling
     "googleAiStudio.buildNativeConfig",
   );
   const config: Record<string, unknown> = {
