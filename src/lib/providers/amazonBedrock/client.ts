@@ -20,6 +20,7 @@ import path from "path";
 import type { AIProviderName } from "../../constants/enums.js";
 import { createAnalytics } from "../../core/analytics.js";
 import { BaseProvider } from "../../core/baseProvider.js";
+import { collectEmbedding, collectEmbeddings } from "../../core/runEmbed.js";
 import { DEFAULT_MAX_STEPS } from "../../core/constants.js";
 import { runAgenticLoop } from "../../core/loopEngine.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
@@ -2077,6 +2078,13 @@ export class AmazonBedrockProvider extends BaseProvider {
     input: string | EmbedInput,
     modelName?: string,
   ): Promise<number[]> {
+    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+  }
+
+  private async executeEmbedding(
+    input: string | EmbedInput,
+    modelName?: string,
+  ): Promise<number[]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
     const embedding = await this.requestEmbedding(input, embeddingModelName);
     if (!embedding || embedding.length === 0) {
@@ -2256,6 +2264,13 @@ export class AmazonBedrockProvider extends BaseProvider {
    * @returns Promise resolving to an array of embedding vectors
    */
   async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
+    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+  }
+
+  private async executeEmbeddings(
+    texts: string[],
+    modelName?: string,
+  ): Promise<number[][]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
 
     logger.debug("Generating batch embeddings", {

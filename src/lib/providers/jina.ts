@@ -3,6 +3,7 @@ import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { JinaModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
+import { collectEmbedding, collectEmbeddings } from "../core/runEmbed.js";
 import { isNeuroLink } from "../neurolink.js";
 import { parseIndexedEmbeddingsResponse } from "./embeddingResponseParsing.js";
 import { createProxyFetch } from "../proxy/proxyFetch.js";
@@ -148,6 +149,13 @@ export class JinaProvider extends BaseProvider {
     input: string | EmbedInput,
     modelName?: string,
   ): Promise<number[]> {
+    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+  }
+
+  private async executeEmbedding(
+    input: string | EmbedInput,
+    modelName?: string,
+  ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
         `${this.providerName} does not support image embeddings; provide text input`,
@@ -164,6 +172,13 @@ export class JinaProvider extends BaseProvider {
   }
 
   override async embedMany(
+    texts: string[],
+    modelName?: string,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+  }
+
+  private async executeEmbeddings(
     texts: string[],
     modelName?: string,
   ): Promise<number[][]> {

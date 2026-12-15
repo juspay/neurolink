@@ -8,6 +8,7 @@ import type {
   StreamResult,
   TextGenerationOptions,
 } from "../types/index.js";
+import { withSpeechRunSignal } from "../utils/ttsStream.js";
 
 export function speechLegacy(
   options: TextGenerationOptions,
@@ -25,24 +26,59 @@ export async function* runSpeech(
     throw new TypeError("Speech generation requires enabled TTS");
   }
   if (request.stream) {
-    const result = await execute.stream(request.options);
+    const { options } = request;
+    const signal = options.abortSignal;
+    const result = await execute.stream(
+      signal
+        ? { ...options, tts: withSpeechRunSignal(options.tts, signal) }
+        : options,
+    );
+    const text: string[] = [];
     let receivedAudio = false;
     for await (const chunk of result.stream) {
-      request.options.abortSignal?.throwIfAborted();
-      if (
-        "type" in chunk &&
-        (chunk.type === "tts_audio" || chunk.type === "audio")
-      ) {
+      signal?.throwIfAborted();
+      if ("content" in chunk) {
+        text.push(chunk.content);
+      } else if (chunk.type === "tts_audio" || chunk.type === "audio") {
         receivedAudio = true;
         yield { type: "media", kind: "speech", stream: true, chunk };
-        request.options.abortSignal?.throwIfAborted();
+        signal?.throwIfAborted();
       }
     }
-    request.options.abortSignal?.throwIfAborted();
-    if (result.ttsMetadata?.error) {
-      throw new Error(result.ttsMetadata.error.message);
+
+    // The native promise settles only after the stream drains. Its aggregate
+    // can contain successful segments even when another segment failed.
+    signal?.throwIfAborted();
+    const audio = await result.audio;
+    signal?.throwIfAborted();
+    const failure = result.ttsMetadata?.error;
+    if (audio) {
+      const aggregate: GenerateResult = {
+        content: text.join(""),
+        provider: result.provider,
+        model: result.model,
+        usage: result.usage,
+        finishReason: result.metadata?.finishReason ?? result.finishReason,
+        stopReason: result.metadata?.stopReason ?? result.stopReason,
+        rawFinishReason:
+          result.metadata?.rawFinishReason ?? result.rawFinishReason,
+        stepsUsed: result.metadata?.stepsUsed,
+        audio,
+        ttsMetadata: result.ttsMetadata,
+      };
+      yield {
+        type: "media",
+        kind: "speech",
+        stream: false,
+        audio,
+        result: aggregate,
+      };
+      signal?.throwIfAborted();
     }
-    if (!receivedAudio) {
+    if (failure) {
+      throw new Error(failure.message);
+    }
+    if (!audio && !receivedAudio) {
       throw new Error("Speech stream returned no audio");
     }
     return result;

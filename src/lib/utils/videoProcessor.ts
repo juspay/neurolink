@@ -44,6 +44,7 @@ const VIDEO_GENERATION_TIMEOUT_MS = 600_000;
 // class.
 import { VideoError } from "../adapters/video/vertexVideoHandler.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
+import { videoRunSignal } from "../core/runVideo.js";
 
 export { VideoError, VIDEO_ERROR_CODES };
 
@@ -228,6 +229,8 @@ export class VideoProcessor {
         VIDEO_GENERATION_TIMEOUT_MS,
         (videoOptions.timeoutMs ?? 0) + 30_000,
       );
+      // A run may have closed during image loading or provider setup.
+      videoRunSignal(videoOptions.abortSignal)?.throwIfAborted();
       const result = await withTimeout(
         handler.generate(image, prompt, handlerOptions, region),
         boundMs,

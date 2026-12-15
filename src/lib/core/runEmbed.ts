@@ -2,7 +2,34 @@ import type {
   RunAdapter,
   RunEmbedOptions,
   RunExecution,
+  RunVectorsEvent,
 } from "../types/index.js";
+
+async function* vectorEvents(
+  execute: () => Promise<number[][]>,
+  signal?: AbortSignal,
+): AsyncGenerator<RunVectorsEvent> {
+  const vectors = await execute();
+  signal?.throwIfAborted();
+  yield { type: "vectors", vectors };
+}
+
+/** Keep native validation and batching inside the provider callback. */
+export async function collectEmbeddings(
+  execute: () => Promise<number[][]>,
+): Promise<number[][]> {
+  for await (const event of vectorEvents(execute)) {
+    return event.vectors;
+  }
+  throw new Error("Embedding execution ended without vectors");
+}
+
+export async function collectEmbedding(
+  execute: () => Promise<number[]>,
+): Promise<number[]> {
+  const vectors = await collectEmbeddings(async () => [await execute()]);
+  return vectors[0];
+}
 
 export async function* runEmbed(
   options: RunEmbedOptions,
@@ -25,10 +52,11 @@ export async function* runEmbed(
   }
   const provider = await getProvider(options);
   options.abortSignal?.throwIfAborted();
-  const vectors =
-    options.texts !== undefined
-      ? await provider.embedMany(options.texts, options.model)
-      : [await provider.embed(options.input, options.model)];
-  options.abortSignal?.throwIfAborted();
-  yield { type: "vectors", vectors };
+  yield* vectorEvents(
+    async () =>
+      options.texts !== undefined
+        ? provider.embedMany(options.texts, options.model)
+        : [await provider.embed(options.input, options.model)],
+    options.abortSignal,
+  );
 }

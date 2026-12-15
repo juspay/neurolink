@@ -2,25 +2,35 @@ import type {
   DecisionOptions,
   DecisionResult,
   RunAdapter,
+  RunAnswerEvent,
   RunExecution,
 } from "../types/index.js";
 
-export function decideLegacy(
+async function decisionAnswer(
+  options: DecisionOptions,
+  execute: RunExecution["decide"],
+): Promise<RunAnswerEvent> {
+  return { type: "answer", result: await execute(options) };
+}
+
+export async function decideLegacy(
   options: DecisionOptions,
   execute: RunExecution["decide"],
 ): Promise<DecisionResult> {
-  return execute(options);
+  // Legacy callers keep the provider's own cancellation and error semantics.
+  const answer = await decisionAnswer(options, execute);
+  return answer.result;
 }
 
 export async function* runDecide(
   options: DecisionOptions,
   execute: RunExecution["decide"],
 ): RunAdapter<"decide"> {
-  const result = await execute(options);
+  const answer = await decisionAnswer(options, execute);
   options.signal?.throwIfAborted();
-  yield { type: "answer", result };
+  yield answer;
   options.signal?.throwIfAborted();
-  const { inputTokens: input, outputTokens: output } = result.usage;
+  const { inputTokens: input, outputTokens: output } = answer.result.usage;
   yield {
     type: "usage",
     usage: { input, output, total: input + output },

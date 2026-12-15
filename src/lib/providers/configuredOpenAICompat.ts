@@ -23,6 +23,7 @@ import {
   resolveOpenAICompatConfig,
 } from "../utils/providerConfig.js";
 import { classifyProviderError } from "../utils/errorClassifier.js";
+import { collectEmbedding, collectEmbeddings } from "../core/runEmbed.js";
 import { TimeoutError } from "../utils/timeout.js";
 import { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.js";
 import { classifyWithProviderRules } from "./rules/errorRules.js";
@@ -261,9 +262,11 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelName?: string,
   ): Promise<number[]> {
     const embeddings = this.profileEmbeddings();
-    return embeddings
-      ? embeddings.embed(input, modelName)
-      : super.embed(input, modelName);
+    return collectEmbedding(() =>
+      embeddings
+        ? embeddings.embed(input, modelName)
+        : super.embed(input, modelName),
+    );
   }
 
   override async embedMany(
@@ -271,9 +274,11 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelName?: string,
   ): Promise<number[][]> {
     const embeddings = this.profileEmbeddings();
-    return embeddings
-      ? embeddings.embedMany(texts, modelName)
-      : super.embedMany(texts, modelName);
+    return collectEmbeddings(() =>
+      embeddings
+        ? embeddings.embedMany(texts, modelName)
+        : super.embedMany(texts, modelName),
+    );
   }
 
   protected override async executeImageGeneration(

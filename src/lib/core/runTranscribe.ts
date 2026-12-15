@@ -8,6 +8,15 @@ import type {
   TranscribeStreamOptions,
 } from "../types/index.js";
 
+// Keep cancellation out of the string-keyed options forwarded to STT engines.
+const liveSignal = Symbol("transcription signal");
+
+export function transcriptionSignal(
+  options: TranscribeStreamOptions & { [liveSignal]?: AbortSignal },
+): AbortSignal | undefined {
+  return options[liveSignal];
+}
+
 export function transcribeLegacy(
   options: TranscribeOptions,
   execute: RunExecution["transcribe"],
@@ -26,14 +35,19 @@ export async function* runTranscribe(
   request: RunTranscribeRequest,
   execute: Pick<RunExecution, "transcribe" | "transcribeStream">,
 ): RunAdapter<"transcribe"> {
+  request.signal?.throwIfAborted();
   if (!request.stream) {
-    const result = await execute.transcribe(request.options);
+    const result = await transcribeLegacy(request.options, execute.transcribe);
     request.signal?.throwIfAborted();
     yield { type: "transcript", stream: false, result };
     return;
   }
 
-  for await (const event of execute.transcribeStream(request.options)) {
+  const options = request.signal
+    ? { ...request.options, [liveSignal]: request.signal }
+    : request.options;
+  const events = transcribeStreamLegacy(options, execute.transcribeStream);
+  for await (const event of events) {
     request.signal?.throwIfAborted();
     if (event.type === "error" && !event.recoverable) {
       throw event;
