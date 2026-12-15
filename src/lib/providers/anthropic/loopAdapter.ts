@@ -37,7 +37,7 @@ import type {
 } from "../../types/index.js";
 import { resolveDeferredTool } from "../../tools/toolDiscovery.js";
 import { stringifyAnthropicToolOutput } from "./toolOutput.js";
-import { stringifyFinalResultInput } from "./structuredOutput.js";
+import { readTerminalAnswer } from "./reader.js";
 import { settleThread, threadRecovery } from "./threads.js";
 import {
   composeAbortSignalsScoped,
@@ -50,10 +50,7 @@ import {
   getToolResultRules,
 } from "../rules/requestFields.js";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
-import {
-  getFinishReasonMap,
-  translateFinishReason,
-} from "../rules/finishReasons.js";
+import { mapAnthropicFinishReason, readAnthropicUsage } from "./reader.js";
 
 // The Anthropic Messages wire rules, from anthropic.json (shared by direct
 // Anthropic and Claude on Vertex).
@@ -67,22 +64,6 @@ function readWireParam(
 ): number | undefined {
   const value = (params as Record<string, unknown>)[REQUEST_FIELDS[key]];
   return typeof value === "number" ? value : undefined;
-}
-
-const ANTHROPIC_FINISH_REASONS = getFinishReasonMap("anthropic", "messages");
-
-/** Map Anthropic's stop_reason onto the unified finish reason. */
-function mapAnthropicFinishReason(
-  rawStopReason: string | undefined,
-  hadToolCallsAtCap: boolean,
-): string {
-  return (
-    translateFinishReason(
-      ANTHROPIC_FINISH_REASONS,
-      rawStopReason,
-      hadToolCallsAtCap,
-    ) ?? "stop"
-  );
 }
 
 /**
@@ -189,8 +170,9 @@ async function readAnthropicStep({
       messageId = event.message?.id ?? messageId;
       responseModel = event.message?.model ?? responseModel;
       const usage = event.message?.usage;
-      inputTokens += usage?.input_tokens ?? 0;
-      const startOutput = usage?.output_tokens ?? 0;
+      const counts = readAnthropicUsage(usage);
+      inputTokens += counts.input;
+      const startOutput = counts.output;
       outputTokens += startOutput - stepOutputTokens;
       stepOutputTokens = startOutput;
       const startReasoning = usage?.output_tokens_details?.thinking_tokens ?? 0;
@@ -199,8 +181,8 @@ async function readAnthropicStep({
       // Anthropic reports cache reads/writes separately from input_tokens
       // on this same event; without these the stream drops all cache
       // accounting.
-      cacheReadTokens += usage?.cache_read_input_tokens ?? 0;
-      cacheWriteTokens += usage?.cache_creation_input_tokens ?? 0;
+      cacheReadTokens += counts.cacheRead;
+      cacheWriteTokens += counts.cacheWrite;
       // BEST EFFORT, and the limit is worth stating. The nested TTL
       // breakdown exists only on `Usage` (this event); `MessageDeltaUsage`
       // carries the cache TOTALS but not the split, so message_start is
@@ -217,11 +199,7 @@ async function readAnthropicStep({
       // The guard calibrates from the FULL prompt size, not input_tokens
       // alone: on a cache hit the uncached remainder is tiny and using it
       // would let the guard drift far under the real cost.
-      noteObservedPromptTokens?.(
-        (usage?.input_tokens ?? 0) +
-          (usage?.cache_read_input_tokens ?? 0) +
-          (usage?.cache_creation_input_tokens ?? 0),
-      );
+      noteObservedPromptTokens?.(counts.totalInput);
       continue;
     }
 
@@ -418,23 +396,18 @@ async function readAnthropicStep({
   // routes it through the engine's ordinary zero-tool-calls exit, so it is
   // never dispatched, never counted against the breaker, and never shows
   // up as a tool execution.
-  const terminal = finalResultToolName
-    ? [...toolByIndex.values()].find(
-        (pending) => pending.name === finalResultToolName,
-      )
-    : undefined;
-  const toolCalls = terminal ? [] : allCalls;
-  // The RAW accumulated input_json, never the parsed-then-restringified
-  // args. `parseArgs` yields {} for a payload the token cap cut off
-  // mid-string, so re-stringifying would turn a truncated answer into
-  // "{}" and lose it outright. `stringifyFinalResultInput` canonicalizes
-  // when the JSON parses and returns it verbatim when it does not, which
-  // is what lets the caller's coercion layer repair a partial payload
-  // into a partial object instead of nothing.
-  const finalText = terminal
-    ? stringifyFinalResultInput(terminal.inputJson)
-    : text;
-  if (terminal) {
+  let terminalText: string | undefined;
+  if (finalResultToolName) {
+    for (const call of toolByIndex.values()) {
+      terminalText = readTerminalAnswer(call, finalResultToolName);
+      if (terminalText !== undefined) {
+        break;
+      }
+    }
+  }
+  const toolCalls = terminalText !== undefined ? [] : allCalls;
+  const finalText = terminalText ?? text;
+  if (terminalText !== undefined) {
     onTerminalResult?.(finalText);
   }
 
