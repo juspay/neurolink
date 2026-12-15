@@ -7,6 +7,20 @@ the provider class.
 A file can hold these blocks today. `schema.ts` defines each one; the
 types are in `src/lib/types/providerRules.ts`.
 
+- `descriptors`, `traitLists` and `modelEnvGroups` in `descriptors.json`
+  describe providers, including exceptions for catalog entries. Use
+  `matchesProviderTrait` for literal comparisons. Enable `aliases` or set
+  `caseSensitive` to false only where the old caller did so. The existing
+  `inProviderTraitList` keeps its alias-aware behavior. `findModelEnvGroup`
+  selects the first substring group. The factory owns the decision-only
+  guard and environment reads.
+- A descriptor's `native` block names a text wire, the `generate` and
+  `stream` transports, system placement and host hooks. Call
+  `resolveNativeDialect` with the effective model. The first matching
+  override replaces the whole route. Vertex uses `claudeRoutedOnVertex`
+  here and `claudeId` for schema exclusion. The top-level `wire` remains
+  the Chat Completions marker. Reading metadata never starts a request.
+
 - `errors`: error classification, which `errorRules.ts` compiles into the
   matchers `classifyProviderError` runs. The catalog providers in
   `../catalog/` use the same engine.
@@ -79,11 +93,12 @@ types are in `src/lib/types/providerRules.ts`.
   combined, a schema too complex to enforce, `response_format` unsupported by
   the model). `src/lib/core/modules/structuredOutputPolicy.ts` reads them
   through `matchesErrorSignal` in `errorSignals.ts`.
-- `requestDefaults` and `requestDefaultNotes` (in `anthropic.json` and
-  `bedrock.json`): values a provider fills in when the caller leaves them
-  out, such as Bedrock's default temperature and the longer generate timeout
-  Anthropic uses above a large `max_tokens`. Read through `getRequestDefault`
-  in `requestDefaults.ts`.
+- `requestDefaults` holds values documented in `requestDefaultNotes`.
+  Bedrock reads its temperature and Anthropic reads its timeout settings
+  through `getRequestDefault` in `requestDefaults.ts`. The Gemini text
+  temperature, Bedrock system prompt and SageMaker `temperature` and `topP`
+  are metadata only. Those hosts still use literals, so editing these
+  JSON values does not change requests.
 - `imageLimits`, `imageLimitDefault`, `proxyProviders`, `providerAliases`,
   `visionModels` and `visionFamilies` (only in `vision.json`): images per
   request, the providers that route to arbitrary models, provider spellings,

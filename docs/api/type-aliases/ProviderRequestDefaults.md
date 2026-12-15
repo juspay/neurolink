@@ -20,6 +20,18 @@ Sampling temperature sent when the caller gives none.
 
 ---
 
+### topP?
+
+> `optional` **topP?**: `number`
+
+---
+
+### systemPrompt?
+
+> `optional` **systemPrompt?**: `string`
+
+---
+
 ### largeOutputThresholdTokens?
 
 > `optional` **largeOutputThresholdTokens?**: `number`

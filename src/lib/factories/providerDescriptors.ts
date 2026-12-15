@@ -15,6 +15,8 @@ import type {
   ProviderDescriptor,
   ProviderCatalogJson,
   ProviderDescriptorJson,
+  ProviderMatchOptions,
+  ProviderModelEnvGroup,
   ProviderTraitLists,
 } from "../types/index.js";
 import { DEFAULT_INFERENCE_KINDS } from "../types/index.js";
@@ -257,6 +259,60 @@ export function findBuiltInDescriptor(
   return canonical === undefined
     ? undefined
     : PROVIDER_DESCRIPTORS_BY_NAME.get(canonical);
+}
+
+/** Literal matching by default. Alias expansion and case folding are independent. */
+export function matchProviderDescriptor(
+  name: string | undefined,
+  { aliases = false, caseSensitive = true }: ProviderMatchOptions = {},
+): ProviderDescriptor | undefined {
+  const descriptor = findBuiltInDescriptor(name);
+  if (!descriptor || !name) {
+    return undefined;
+  }
+  const matches = (candidate: string): boolean =>
+    caseSensitive
+      ? candidate === name
+      : candidate.toLowerCase() === name.toLowerCase();
+  return matches(descriptor.name) ||
+    (aliases && descriptor.aliases.some(matches))
+    ? descriptor
+    : undefined;
+}
+
+/** Literal entries also cover spellings used only by the proxy or CLI. */
+export function matchesProviderTrait(
+  name: string | undefined,
+  list: keyof ProviderTraitLists,
+  options: ProviderMatchOptions = {},
+): boolean {
+  if (!name) {
+    return false;
+  }
+  const entries = TRAIT_LISTS[list];
+  if (!entries) {
+    return false;
+  }
+  const canonical = options.aliases
+    ? matchProviderDescriptor(name, options)?.name
+    : undefined;
+  return entries.some(
+    (entry) =>
+      entry === canonical ||
+      (options.caseSensitive === false
+        ? entry.toLowerCase() === name.toLowerCase()
+        : entry === name),
+  );
+}
+
+/** The factory matches substrings in order before reading the environment. */
+export function findModelEnvGroup(
+  name: string,
+): ProviderModelEnvGroup | undefined {
+  const normalized = name.toLowerCase();
+  return getProviderRules("descriptors").modelEnvGroups?.find((group) =>
+    group.match.some((part) => normalized.includes(part)),
+  );
 }
 
 /** Whether the provider's descriptor lists this named hook. */

@@ -40,7 +40,8 @@
     }
   },
   "requestDefaults": {
-    "temperature": 0.7
+    "temperature": 0.7,
+    "systemPrompt": "You are a helpful assistant with access to external tools. Use tools when necessary to provide accurate information."
   },
   "requestDefaultNotes": {
     "temperature": "Sent on Converse and ConverseStream when the caller gives no temperature."

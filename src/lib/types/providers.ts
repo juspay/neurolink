@@ -8,6 +8,7 @@ import type {
   StreamingCapability,
 } from "./common.js";
 import type { NeuroLink } from "../neurolink.js";
+import type { NativeDialectPolicy } from "./providerRules.js";
 import {
   AIProviderName,
   AnthropicModels,
@@ -2608,6 +2609,8 @@ export type ProviderDescriptor = {
    * provider with its own wire.
    */
   wire?: "openai-chat";
+  /** Native text transport metadata. Selecting a route does not start a request. */
+  native?: NativeDialectPolicy;
   /** True only for providers that run entirely on the caller's machine with no cloud account (Ollama, LM Studio, llama.cpp). LiteLLM is a local proxy but commonly points at cloud models, so it is deliberately false. */
   localRuntime: boolean;
   /** How ProviderHealthChecker should verify this provider is reachable. */

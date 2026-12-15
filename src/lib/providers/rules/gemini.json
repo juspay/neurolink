@@ -1,6 +1,9 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "gemini",
+  "requestDefaults": {
+    "temperature": 1
+  },
   "defaultModel": "gemini-3.8-flash",
   "defaultModelNote": "The default Gemini model for both Gemini wires, Google AI Studio and Vertex, and for NeuroLink's own internal Gemini calls (summarization, evaluation, routing). gemini-3.8-flash is the newest Flash model on both APIs, probed live 2026-11-30; it replaced gemini-2.5-flash, which Vertex retired on 2026-10-20.",
   "finishReasons": {
