@@ -551,6 +551,9 @@ export async function runChatCompletionsStepLoop(
       // Every request this step completed, each billed once: a middleware that
       // awaited two replies and then threw still spent both.
       let completedUsage: typeof stepUsage;
+      // What requests of this step reported before they failed: spent, though
+      // no result came back to carry it. Billed once when the step settles.
+      let failedUsage: typeof stepUsage;
       // Each provider request that failed, with the format it sent: only such a
       // failure is a rejection the response_format fallback below may answer, and
       // only when the error reaching the catch is this very value (a middleware
@@ -647,6 +650,12 @@ export async function runChatCompletionsStepLoop(
             openAITools: sentTools,
             openAIToolChoice: sentToolChoice,
             pushChunk: overrides.pushChunk,
+            onFailedUsage: (usage) => {
+              failedUsage = mergeUsage(
+                failedUsage,
+                withBoundedCacheRead(usage),
+              );
+            },
             responseFormat: sentFormat,
             onStreamActivity,
             ...(stepWire
@@ -776,7 +785,14 @@ export async function runChatCompletionsStepLoop(
       // A request that failed after the provider answered was still billed,
       // and so was an inspection its middleware completed (read once: an
       // error object shared with a later turn is not billed twice).
+      const billFailedUsage = (): void => {
+        if (failedUsage) {
+          stepUsage = mergeUsage(stepUsage, failedUsage);
+        }
+        failedUsage = undefined;
+      };
       const billFailedRequest = (error: unknown): void => {
+        billFailedUsage();
         if (completedUsage) {
           stepUsage = mergeUsage(stepUsage, completedUsage);
         }
@@ -910,6 +926,9 @@ export async function runChatCompletionsStepLoop(
       if (spent) {
         stepUsage = mergeUsage(stepUsage, spent);
       }
+      // A request a middleware or a retry answered for may have failed after
+      // reporting usage: no error reached this loop to bill it by.
+      billFailedUsage();
       // The server's echoed model (`chunk.model`) can differ from the pre-call
       // `modelId`; surfaced by callback so `executeStream` can update the
       // returned `StreamResult` in place (see `onModelObserved`).
