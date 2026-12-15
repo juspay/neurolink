@@ -36,6 +36,8 @@ import { join } from "path";
 import { logger } from "../../lib/utils/logger.js";
 import { getContextWindowSize } from "../../lib/constants/contextWindows.js";
 import { DEFAULT_PROXY_MODEL_IDS } from "../../lib/constants/proxyModels.js";
+import { matchesProviderTrait } from "../../lib/factories/providerDescriptors.js";
+import { inModelFamily } from "../../lib/providers/rules/modelFamilies.js";
 import {
   defaultProxyConfigPath,
   parseProxyConfigString,
@@ -113,10 +115,10 @@ function displayNameFor(id: string): string {
 }
 
 function providerForModelId(id: string): "anthropic" | "vertex" | "openai" {
-  if (id.startsWith("claude-")) {
+  if (inModelFamily("claudeId", id)) {
     return "anthropic";
   }
-  if (id.startsWith("gemini-")) {
+  if (inModelFamily("geminiId", id)) {
     return "vertex";
   }
   return "openai";
@@ -127,18 +129,13 @@ function providerFromMapping(
   fallbackId: string,
 ): "anthropic" | "vertex" | "openai" {
   const normalized = provider.trim().toLowerCase();
-  if (normalized === "anthropic" || normalized === "claude") {
+  if (matchesProviderTrait(normalized, "grokMessages")) {
     return "anthropic";
   }
-  if (normalized === "openai") {
+  if (matchesProviderTrait(normalized, "grokOpenAI")) {
     return "openai";
   }
-  if (
-    normalized === "vertex" ||
-    normalized === "google" ||
-    normalized === "google-ai" ||
-    normalized === "gemini"
-  ) {
+  if (matchesProviderTrait(normalized, "grokVertex")) {
     return "vertex";
   }
   return providerForModelId(fallbackId);
@@ -157,9 +154,7 @@ function isMissingFileError(error: unknown): boolean {
  * Opus/Sonnet 4.6 and the 5-series accept it.
  */
 function supportsAdaptiveThinking(id: string): boolean {
-  return (
-    /^claude-(opus|sonnet)-4-6$/.test(id) || /^claude-(opus|sonnet)-5/.test(id)
-  );
+  return inModelFamily("grokAdaptiveThinking", id);
 }
 
 function classifyGrokProxyModel(
@@ -175,7 +170,9 @@ function classifyGrokProxyModel(
     mapping && mapping.provider.trim().length > 0
       ? mapping.provider.trim()
       : provider;
-  const apiBackend = provider === "anthropic" ? "messages" : "chat_completions";
+  const apiBackend = matchesProviderTrait(provider, "grokMessages")
+    ? "messages"
+    : "chat_completions";
   const contextWindow = getContextWindowSize(windowProvider, classifyId);
   return {
     id,
@@ -222,7 +219,7 @@ async function catalogGrokSpecs(
     ...DEFAULT_PROXY_MODEL_IDS,
     ...routed.map((mapping) => mapping.from.trim()),
   ]) {
-    if (id.startsWith("grok-") || seen.has(id)) {
+    if (inModelFamily("grokId", id) || seen.has(id)) {
       continue;
     }
     seen.add(id);

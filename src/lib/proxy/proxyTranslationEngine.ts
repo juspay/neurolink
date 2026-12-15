@@ -48,6 +48,8 @@ import { createProxyImageVetter } from "./proxyImageInput.js";
 import { sanitizeForLog } from "../utils/logSanitize.js";
 import { createProxyRouteBodyCapture } from "./proxyRouteBodyCapture.js";
 import { DEFAULT_PROXY_MODEL_IDS } from "../constants/proxyModels.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import { logRequest, logRequestAttempt } from "./requestLogger.js";
 import { buildClientAttribution } from "./clientAttribution.js";
 import {
@@ -216,7 +218,10 @@ function shouldOmitImagesForTarget(provider?: string, model?: string): boolean {
   // empty completion when binary images are forwarded. Claude Code already
   // includes textual image markers in the prompt, so dropping only the binary
   // image payload keeps the request usable instead of breaking fallback.
-  return provider === "litellm" && model === "open-large";
+  return (
+    matchesProviderTrait(provider, "proxyDropOpenLargeImages") &&
+    inModelFamily("proxyOpenLarge", model ?? "")
+  );
 }
 
 function shouldOmitThinkingConfigForTarget(
@@ -225,15 +230,15 @@ function shouldOmitThinkingConfigForTarget(
 ): boolean {
   // LiteLLM speaks an OpenAI-shaped API and does not understand the Anthropic
   // `thinkingConfig` block — always strip it for litellm targets.
-  if (provider === "litellm") {
+  if (matchesProviderTrait(provider, "proxyOmitThinking")) {
     return true;
   }
   // For Vertex, only Gemini 2.5+ and 3.x support thinking on the wire.
   // Other Vertex models (text-bison, older Gemini, Claude-on-Vertex) reject
   // it, so omit for anything outside that allow-list.
-  if (provider === "vertex") {
+  if (matchesProviderTrait(provider, "proxyGeminiThinkingOnly")) {
     const m = model?.toLowerCase() ?? "";
-    return !/gemini-(2\.5|3)/.test(m);
+    return !inModelFamily("proxyGeminiThinking", m);
   }
   // Other providers (anthropic, openai, etc.) either support it natively or
   // ignore unknown fields — pass it through.

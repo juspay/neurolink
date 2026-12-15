@@ -43,6 +43,7 @@ import type {
   CodexReasoningEffort,
   CodexTranslationError,
 } from "../types/index.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import { resolveClaudeMaxTokens } from "../utils/tokenLimits.js";
 import { inlineJsonSchema } from "../utils/schemaConversion.js";
 import {
@@ -691,7 +692,7 @@ function describeUntranslatableItem(
       if (!part.image_url.startsWith("data:")) {
         // Claude on Vertex takes only inline (base64) image sources; the
         // Vertex client in providers/googleVertex fetches URLs for the same reason.
-        return provider === "vertex"
+        return matchesProviderTrait(provider, "proxyVertex")
           ? "Claude on Vertex accepts only base64 image sources, not an image URL"
           : undefined;
       }

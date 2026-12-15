@@ -16,6 +16,7 @@
  * production config and forces fragile hand-parsed JSON.
  */
 
+import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
 import { matchesErrorSignal } from "../../providers/rules/errorSignals.js";
 import { inModelFamily } from "../../providers/rules/modelFamilies.js";
 
@@ -24,10 +25,10 @@ export function isGeminiProvider(
   providerName: string,
   modelName: string | undefined,
 ): boolean {
-  if (providerName === "google-ai") {
+  if (matchesProviderTrait(providerName, "geminiSchemaExclusion")) {
     return true;
   }
-  if (providerName === "vertex") {
+  if (matchesProviderTrait(providerName, "geminiSchemaUnlessClaude")) {
     // Vertex hosts both Gemini and Claude. Only non-Claude (Gemini) models
     // have the tools↔schema conflict.
     return !(modelName !== undefined && inModelFamily("claudeId", modelName));
@@ -51,7 +52,7 @@ export function isGeminiProvider(
  * text-mode coercion.
  */
 export function isNativeAnthropicProvider(providerName: string): boolean {
-  return providerName === "anthropic" || providerName === "bedrock";
+  return matchesProviderTrait(providerName, "nativeMessagesSchemaExclusion");
 }
 
 /**

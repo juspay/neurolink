@@ -29,7 +29,10 @@ import {
   getAllManifestProviders,
   getManifestForProvider,
 } from "./manifestRegistry.js";
-import { getModelFamilyPatterns } from "../providers/rules/modelFamilies.js";
+import {
+  getModelFamilyPatterns,
+  inModelFamily,
+} from "../providers/rules/modelFamilies.js";
 import { findBuiltInDescriptor } from "../factories/providerDescriptors.js";
 
 /**
@@ -2652,10 +2655,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
 };
 
 function deriveSpeed(id: string): ModelPerformance["speed"] {
-  if (/mini|nano|haiku|flash|lite/i.test(id)) {
+  if (inModelFamily("registryEconomy", id)) {
     return "fast";
   }
-  if (/opus|^o1|^o3|-pro$/i.test(id)) {
+  if (inModelFamily("registryPremium", id)) {
     return "slow";
   }
   return "medium";

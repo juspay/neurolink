@@ -19,6 +19,7 @@
  */
 
 import { tokenStore } from "../../auth/tokenStore.js";
+import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
 import {
   CODEX_ORIGINATOR,
   CODEX_MODELS_URL,
@@ -1056,7 +1057,7 @@ async function dispatchCodexOutboundTarget(args: {
     affinityKey,
   } = args;
 
-  if (target.provider === "vertex") {
+  if (matchesProviderTrait(target.provider, "proxyVertex")) {
     try {
       const vertexBody: Record<string, unknown> = {
         ...claudeRequest,
@@ -1333,10 +1334,9 @@ async function attemptCodexOutboundFallback(args: {
     // turns of the same Codex conversation can route to the same Anthropic
     // account. Only the anthropic target has a session-affinity seam to feed;
     // Vertex has none.
-    const affinityKey =
-      target.provider === "anthropic"
-        ? codexAnthropicAffinityKey(parsed.value)
-        : undefined;
+    const affinityKey = matchesProviderTrait(target.provider, "proxyMessages")
+      ? codexAnthropicAffinityKey(parsed.value)
+      : undefined;
 
     const attemptStartedAt = Date.now();
     const dispatched = await dispatchCodexOutboundTarget({
@@ -2997,7 +2997,7 @@ function warnIfAnthropicOutboundFallbackUnreachable(
     return;
   }
   const hasAnthropicTarget = (snapshot.codexOutboundFallbackTargets ?? []).some(
-    (target) => target.provider === "anthropic",
+    (target) => matchesProviderTrait(target.provider, "proxyMessages"),
   );
   if (!hasAnthropicTarget) {
     return;

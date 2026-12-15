@@ -1,3 +1,5 @@
+import { channel } from "node:diagnostics_channel";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import type {
   ClaudeProxyModelTier,
   FallbackEntry,
@@ -7,17 +9,19 @@ import type {
 } from "../types/index.js";
 import { parseRetryAfterHeaderValue } from "../utils/retryAfter.js";
 
+const modelTierChannel = channel("neurolink.proxy.modelTier");
+
 export function inferClaudeProxyModelTier(
   modelName: string,
 ): ClaudeProxyModelTier {
   const normalized = modelName.toLowerCase();
-  if (normalized.includes("opus")) {
+  if (inModelFamily("proxyOpus", normalized)) {
     return "opus";
   }
-  if (normalized.includes("sonnet")) {
+  if (inModelFamily("proxySonnet", normalized)) {
     return "sonnet";
   }
-  if (normalized.includes("haiku")) {
+  if (inModelFamily("proxyHaiku", normalized)) {
     return "haiku";
   }
   return "other";
@@ -73,9 +77,13 @@ export function buildProxyTranslationPlan(
     attempts.push({ label: "auto-provider" });
   }
 
+  const modelTier = inferClaudeProxyModelTier(requestedModel);
+  if (modelTierChannel.hasSubscribers) {
+    modelTierChannel.publish(modelTier);
+  }
   return {
     requestedModel,
-    modelTier: inferClaudeProxyModelTier(requestedModel),
+    modelTier,
     attempts,
     skipped: [],
   };

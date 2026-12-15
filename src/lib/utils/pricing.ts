@@ -3,6 +3,7 @@ import {
   getManifestForProvider,
   resolveManifestEntryExact,
 } from "../models/manifestRegistry.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import { getCatalogJsonEntries } from "../providers/catalog/loader.js";
 import { inModelFamily } from "../providers/rules/modelFamilies.js";
 
@@ -1142,10 +1143,9 @@ function findRates(
   // trailing "-v1:0" version suffix is absorbed by the longest-prefix match
   // below. Non-Anthropic Bedrock models (meta./amazon./mistral.) don't match
   // and fall through unchanged, exactly as before.
-  const modelKey =
-    stripped === "bedrock" || stripped === "amazonbedrock"
-      ? model.replace(/^.*\banthropic\./, "")
-      : model;
+  const modelKey = matchesProviderTrait(stripped, "stripAnthropicPricingPrefix")
+    ? model.replace(/^.*\banthropic\./, "")
+    : model;
 
   // Manifest-backed exact/alias match takes precedence over legacy PRICING
   // (see Task 8 of the model metadata consolidation plan). Deliberately
@@ -1210,7 +1210,7 @@ function findRates(
   // requests get the more specific Google rates rather than a generic Vertex
   // _default if one is ever added.)
   if (
-    normalizedProvider === "vertex" &&
+    matchesProviderTrait(normalizedProvider, "geminiPricingFallback") &&
     inModelFamily("geminiPricedAsGoogle", model)
   ) {
     const googlePricing = PRICING["google"];

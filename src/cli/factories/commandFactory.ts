@@ -68,7 +68,10 @@ import {
 import { OllamaCommandFactory } from "./ollamaCommandFactory.js";
 import { SageMakerCommandFactory } from "./sagemakerCommandFactory.js";
 import { AgentCommandFactory } from "../commands/agent.js";
-import { PROVIDER_DESCRIPTORS } from "../../lib/factories/providerDescriptors.js";
+import {
+  matchesProviderTrait,
+  PROVIDER_DESCRIPTORS,
+} from "../../lib/factories/providerDescriptors.js";
 
 /**
  * Every provider name + alias, derived from PROVIDER_DESCRIPTORS, plus
@@ -1313,8 +1316,11 @@ export class CLICommandFactory {
     const enableBeta = options.enableBeta as boolean | undefined;
 
     // Check if using anthropic-subscription provider or oauth auth method
-    const isSubscriptionMode =
-      provider === "anthropic-subscription" || authMethod === "oauth";
+    const isSubscriptionProvider = matchesProviderTrait(
+      provider,
+      "subscriptionLogin",
+    );
+    const isSubscriptionMode = isSubscriptionProvider || authMethod === "oauth";
 
     if (isSubscriptionMode && !subscriptionTier) {
       logger.always(
@@ -1348,7 +1354,7 @@ export class CLICommandFactory {
     }
 
     // Map anthropic-subscription to anthropic provider with subscription options
-    if (provider === "anthropic-subscription") {
+    if (isSubscriptionProvider) {
       options.provider = "anthropic";
       options.useSubscription = true;
     }
@@ -1363,7 +1369,7 @@ export class CLICommandFactory {
     }
 
     // Build Anthropic auth configuration for provider initialization
-    if (provider === "anthropic" || provider === "anthropic-subscription") {
+    if (matchesProviderTrait(provider, "anthropicLogin")) {
       const authConfig: AnthropicAuthConfig = {
         method: (authMethod === "oauth"
           ? "oauth"
