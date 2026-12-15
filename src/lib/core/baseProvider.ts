@@ -18,6 +18,9 @@ import { MiddlewareFactory } from "../middleware/factory.js";
 import { modelSupports } from "../models/modelRegistry.js";
 import type { NeuroLink } from "../neurolink.js";
 import { resolveRequestKind, resolveTTSMode } from "./resolveRequestKind.js";
+import { imageLegacy } from "./runImage.js";
+import { speechLegacy } from "./runSpeech.js";
+import { videoLegacy } from "./runVideo.js";
 import { ATTR, tracers } from "../telemetry/index.js";
 import type {
   FileToolRootPolicy,
@@ -2264,7 +2267,9 @@ export abstract class BaseProvider implements AIProvider {
       const requestKind = resolveRequestKind(options, this.modelName);
 
       if (requestKind === "video") {
-        return await this.handleVideoGeneration(options, startTime);
+        return await videoLegacy(options, startTime, (call, started) =>
+          this.handleVideoGeneration(call, started),
+        );
       }
 
       if (requestKind === "image") {
@@ -2276,12 +2281,16 @@ export abstract class BaseProvider implements AIProvider {
           },
         );
 
-        const imageResult = await this.executeImageGeneration(options);
+        const imageResult = await imageLegacy(options, startTime, (call) =>
+          this.executeImageGeneration(call),
+        );
         return await this.enhanceResult(imageResult, options, startTime);
       }
 
       if (requestKind === "tts-direct") {
-        return this.handleDirectTTSSynthesis(options, startTime);
+        return speechLegacy(options, startTime, (call, started) =>
+          this.handleDirectTTSSynthesis(call, started),
+        );
       }
 
       // Only `model` is used now — the video-frame path needs it. `tools`

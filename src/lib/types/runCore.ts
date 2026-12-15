@@ -2,12 +2,35 @@
  * Typed events for `NeuroLink.run()`, the single core every public method is
  * meant to sit on (plan "One stream core, rules as data", step 1).
  *
- * This is the text kind only. The plan's other kinds (decide answers,
- * transcripts, vectors, media) get their events when they move onto `run()`.
+ * RunEvent stays closed over text events for existing callers. Tagged requests
+ * use RunRequestEvent to select the events for their kind.
  */
 import type { TokenUsage } from "./analytics.js";
-import type { GenerateStopReason } from "./generate.js";
-import type { StreamOptions } from "./stream.js";
+import type { DecisionOptions, DecisionResult } from "./decision.js";
+import type { DynamicOptions } from "./dynamic.js";
+import type {
+  EnhancedGenerateResult,
+  GenerateOptions,
+  GenerateResult,
+  GenerateStopReason,
+  TextGenerationOptions,
+} from "./generate.js";
+import type {
+  AIProvider,
+  EmbedInput,
+  NeurolinkCredentials,
+} from "./providers.js";
+import type {
+  ProviderStreamChunk,
+  StreamOptions,
+  StreamResult,
+} from "./stream.js";
+import type {
+  TranscribeOptions,
+  TranscribeResult,
+  TranscribeStreamEvent,
+  TranscribeStreamOptions,
+} from "./transcribe.js";
 
 /** The first event of every run: who is answering. */
 export type RunStartEvent = {
@@ -182,8 +205,155 @@ export type RunCoreStreamDetails = {
   answerReasoning?: string;
 };
 
-/** What `run()` takes: the same options as `stream()`. */
+/** The original, untagged text request. */
 export type RunOptions = StreamOptions;
+
+export type RunEmbedOptions = {
+  provider: string;
+  model?: string;
+  credentials?: NeurolinkCredentials;
+  abortSignal?: AbortSignal;
+} & (
+  | { input: string | EmbedInput; texts?: never }
+  | { texts: string[]; input?: never }
+);
+
+export type RunImageOptions = GenerateOptions & {
+  model: string;
+  output?: { mode?: "text"; format?: never };
+};
+
+export type RunVideoOptions = GenerateOptions & {
+  output: { mode: "video" };
+};
+
+export type RunSpeechOptions = GenerateOptions & {
+  tts: { enabled: true };
+  output?: { mode?: "text" };
+};
+
+export type RunTranscribeRequest =
+  | {
+      kind: "transcribe";
+      stream?: false;
+      options: TranscribeOptions;
+      signal?: AbortSignal;
+    }
+  | {
+      kind: "transcribe";
+      stream: true;
+      options: TranscribeStreamOptions;
+      signal?: AbortSignal;
+    };
+
+export type RunSpeechRequest =
+  | { kind: "speech"; stream?: false; options: RunSpeechOptions }
+  | {
+      kind: "speech";
+      stream: true;
+      options: StreamOptions & { tts: { enabled: true } };
+    };
+
+/** The envelope stays outside the options passed to the legacy implementation. */
+export type RunRequest =
+  | { kind: "text"; options: RunOptions | DynamicOptions }
+  | { kind: "decide"; options: DecisionOptions }
+  | RunTranscribeRequest
+  | { kind: "embed"; options: RunEmbedOptions }
+  | { kind: "image"; options: RunImageOptions }
+  | { kind: "video"; options: RunVideoOptions }
+  | RunSpeechRequest;
+
+export type RunNonTextRequest = Exclude<RunRequest, { kind: "text" }>;
+
+export type RunAnswerEvent = {
+  type: "answer";
+  result: DecisionResult;
+};
+
+export type RunTranscriptEvent =
+  | { type: "transcript"; stream: false; result: TranscribeResult }
+  | { type: "transcript"; stream: true; event: TranscribeStreamEvent };
+
+export type RunVectorsEvent = {
+  type: "vectors";
+  vectors: number[][];
+};
+
+export type RunMediaEvent =
+  | {
+      type: "media";
+      kind: "image";
+      imageOutput: NonNullable<GenerateResult["imageOutput"]>;
+      result: GenerateResult;
+    }
+  | {
+      type: "media";
+      kind: "video";
+      video: NonNullable<GenerateResult["video"]>;
+      result: GenerateResult;
+    }
+  | {
+      type: "media";
+      kind: "speech";
+      stream: false;
+      audio: NonNullable<GenerateResult["audio"]>;
+      result: GenerateResult;
+    }
+  | {
+      type: "media";
+      kind: "speech";
+      stream: true;
+      chunk: Extract<ProviderStreamChunk, { type: "audio" | "tts_audio" }>;
+    };
+
+export type RunPayloadByKind = {
+  decide: RunAnswerEvent;
+  transcribe: RunTranscriptEvent;
+  embed: RunVectorsEvent;
+  image: Extract<RunMediaEvent, { kind: "image" }>;
+  video: Extract<RunMediaEvent, { kind: "video" }>;
+  speech: Extract<RunMediaEvent, { kind: "speech" }>;
+};
+
+export type RunPayloadEvent = RunPayloadByKind[keyof RunPayloadByKind];
+
+export type RunRequestEvent<K extends RunRequest["kind"] = RunRequest["kind"]> =
+  K extends "text"
+    ? RunEvent
+    : K extends keyof RunPayloadByKind
+      ?
+          | RunStartEvent
+          | RunPayloadByKind[K]
+          | RunUsageEvent
+          | RunFinishEvent
+          | RunErrorEvent
+      : never;
+
+/** Each callback enters the existing implementation without calling run(). */
+export type RunExecution = {
+  decide: (options: DecisionOptions) => Promise<DecisionResult>;
+  transcribe: (options: TranscribeOptions) => Promise<TranscribeResult>;
+  transcribeStream: (
+    options: TranscribeStreamOptions,
+  ) => AsyncIterable<TranscribeStreamEvent>;
+  embeddingProvider: (
+    options: RunEmbedOptions,
+  ) => Promise<Pick<AIProvider, "embed" | "embedMany">>;
+  generate: (options: GenerateOptions) => Promise<GenerateResult>;
+  stream: (options: StreamOptions) => Promise<StreamResult>;
+};
+
+/** Provider callbacks retain the original options and start time. */
+export type RunProviderMediaExecution = (
+  options: TextGenerationOptions,
+  startTime: number,
+) => Promise<EnhancedGenerateResult>;
+
+export type RunAdapter<
+  K extends keyof RunPayloadByKind,
+  Result = void,
+> = AsyncGenerator<RunPayloadByKind[K] | RunUsageEvent, Result>;
 
 /**
  * Looks up a provider's request format (its descriptor's `wire`). Kept for

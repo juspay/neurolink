@@ -8,4 +8,4 @@
 
 > **RunOptions** = [`StreamOptions`](StreamOptions.md)
 
-What `run()` takes: the same options as `stream()`.
+The original, untagged text request.

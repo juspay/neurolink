@@ -398,6 +398,14 @@
     },
     {
       "file": "src/lib/neurolink.ts",
+      "symbol": "embeddingProvider",
+      "kind": "build",
+      "match": "AIProviderFactory.createProvider(options.provider,options.model",
+      "reason": "embedding-only",
+      "note": "run({ kind: \"embed\" }) builds the provider only to call embed() or embedMany() on it; no generate() or stream()."
+    },
+    {
+      "file": "src/lib/neurolink.ts",
       "symbol": "buildToolRoutingEmbedFn",
       "kind": "build",
       "match": "AIProviderFactory.createProvider(embProviderName,embeddingCf",
