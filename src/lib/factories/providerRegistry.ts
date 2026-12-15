@@ -3,6 +3,7 @@ import { ProviderFactory } from "./providerFactory.js";
 // Removed all static imports - providers loaded dynamically when needed
 // This breaks the circular dependency chain completely
 import type {
+  CatalogChatId,
   DecideCatalogJson,
   NeurolinkCredentials,
   ProviderRegistryOptions,
@@ -40,6 +41,22 @@ import {
   catalogEnvVar,
   getDecideCatalogEntries,
 } from "../providers/catalog/loader.js";
+
+// Keep registration order, aliases and registry defaults independent of
+// the direct-construction defaults in the companion profiles.
+function chatFactory(id: CatalogChatId) {
+  return async (
+    modelName?: string,
+    _providerName?: string,
+    sdk?: NeuroLink,
+    _region?: string,
+    credentials?: UnknownRecord,
+  ) => {
+    const { createChatProvider } =
+      await import("../providers/configuredOpenAICompat.js");
+    return createChatProvider(id, modelName, sdk, credentials);
+  };
+}
 
 /**
  * Registers the config-driven `decide` providers described by catalog JSON
@@ -166,18 +183,7 @@ export class ProviderRegistry {
       // Register OpenAI provider
       ProviderFactory.registerProvider(
         AIProviderName.OPENAI,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const openaiCreds = credentials as NeurolinkCredentials["openai"];
-          const { OpenAIProvider } =
-            await import("../providers/openAI/index.js");
-          return new OpenAIProvider(modelName, sdk, undefined, openaiCreds);
-        },
+        chatFactory("openai"),
         OpenAIModels.GPT_4O_MINI,
         ["gpt", "chatgpt"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OPENAI),
@@ -237,18 +243,7 @@ export class ProviderRegistry {
       // Register Azure OpenAI provider
       ProviderFactory.registerProvider(
         AIProviderName.AZURE,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const azureCreds = credentials as NeurolinkCredentials["azure"];
-          const { AzureOpenAIProvider } =
-            await import("../providers/azureOpenai.js");
-          return new AzureOpenAIProvider(modelName, sdk, undefined, azureCreds);
-        },
+        chatFactory("azure"),
         process.env.AZURE_MODEL ||
           process.env.AZURE_OPENAI_MODEL ||
           process.env.AZURE_OPENAI_DEPLOYMENT ||
@@ -323,18 +318,7 @@ export class ProviderRegistry {
       // Register Ollama provider
       ProviderFactory.registerProvider(
         AIProviderName.OLLAMA,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const ollamaCreds = credentials as NeurolinkCredentials["ollama"];
-          const { OllamaProvider } =
-            await import("../providers/ollama/index.js");
-          return new OllamaProvider(modelName, sdk, undefined, ollamaCreds);
-        },
+        chatFactory("ollama"),
         process.env.OLLAMA_MODEL || getDefaultModel("ollama"),
         ["ollama", "local"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OLLAMA),
@@ -343,18 +327,7 @@ export class ProviderRegistry {
       // Register LiteLLM provider
       ProviderFactory.registerProvider(
         AIProviderName.LITELLM,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const litellmCreds = credentials as NeurolinkCredentials["litellm"];
-          const { LiteLLMProvider } =
-            await import("../providers/litellm/index.js");
-          return new LiteLLMProvider(modelName, sdk, undefined, litellmCreds);
-        },
+        chatFactory("litellm"),
         process.env.LITELLM_MODEL || LiteLLMModels.OPENAI_GPT_4O_MINI,
         ["litellm"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.LITELLM),
@@ -363,24 +336,7 @@ export class ProviderRegistry {
       // Register OpenAI Compatible provider
       ProviderFactory.registerProvider(
         AIProviderName.OPENAI_COMPATIBLE,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const openaiCompatCreds =
-            credentials as NeurolinkCredentials["openaiCompatible"];
-          const { OpenAICompatibleProvider } =
-            await import("../providers/openaiCompatible/index.js");
-          return new OpenAICompatibleProvider(
-            modelName,
-            sdk,
-            undefined,
-            openaiCompatCreds,
-          );
-        },
+        chatFactory("openai-compatible"),
         process.env.OPENAI_COMPATIBLE_MODEL || undefined, // Enable auto-discovery when no model specified
         ["openai-compatible", "vllm", "compatible"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OPENAI_COMPATIBLE),
@@ -389,26 +345,9 @@ export class ProviderRegistry {
       // Register OpenRouter provider (300+ models from 60+ providers)
       ProviderFactory.registerProvider(
         AIProviderName.OPENROUTER,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const openrouterCreds =
-            credentials as NeurolinkCredentials["openrouter"];
-          const { OpenRouterProvider } =
-            await import("../providers/openRouter/index.js");
-          return new OpenRouterProvider(
-            modelName,
-            sdk,
-            undefined,
-            openrouterCreds,
-          );
-        },
+        chatFactory("openrouter"),
         // OpenRouter retired `anthropic/claude-3-5-sonnet` in late 2025 — see
-        // src/lib/providers/openRouter.ts and src/lib/utils/modelChoices.ts
+        // the OpenRouter profile and src/lib/utils/modelChoices.ts
         // for the rationale. Keep the three defaults aligned at the new
         // model (claude-sonnet-4.5) so the registry doesn't override the
         // provider's getDefault.
@@ -453,18 +392,7 @@ export class ProviderRegistry {
       // Register NVIDIA NIM provider
       ProviderFactory.registerProvider(
         AIProviderName.NVIDIA_NIM,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const nimCreds = credentials as NeurolinkCredentials["nvidiaNim"];
-          const { NvidiaNimProvider } =
-            await import("../providers/nvidiaNim/index.js");
-          return new NvidiaNimProvider(modelName, sdk, undefined, nimCreds);
-        },
+        chatFactory("nvidia-nim"),
         process.env.NVIDIA_NIM_MODEL ||
           PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.NVIDIA_NIM)
             ?.defaultModel ||
@@ -476,17 +404,7 @@ export class ProviderRegistry {
       // Register LM Studio provider (local)
       ProviderFactory.registerProvider(
         AIProviderName.LM_STUDIO,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const lmStudioCreds = credentials as NeurolinkCredentials["lmStudio"];
-          const { LMStudioProvider } = await import("../providers/lmStudio.js");
-          return new LMStudioProvider(modelName, sdk, undefined, lmStudioCreds);
-        },
+        chatFactory("lm-studio"),
         process.env.LM_STUDIO_MODEL || undefined,
         ["lmstudio", "lm-studio", "lms"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.LM_STUDIO),
@@ -495,17 +413,7 @@ export class ProviderRegistry {
       // Register llama.cpp provider (local)
       ProviderFactory.registerProvider(
         AIProviderName.LLAMACPP,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const llamaCppCreds = credentials as NeurolinkCredentials["llamacpp"];
-          const { LlamaCppProvider } = await import("../providers/llamaCpp.js");
-          return new LlamaCppProvider(modelName, sdk, undefined, llamaCppCreds);
-        },
+        chatFactory("llamacpp"),
         process.env.LLAMACPP_MODEL || undefined,
         ["llamacpp", "llama.cpp", "llama-cpp"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.LLAMACPP),
@@ -513,17 +421,7 @@ export class ProviderRegistry {
       // Register Cohere provider
       ProviderFactory.registerProvider(
         AIProviderName.COHERE,
-        async (
-          modelName?: string,
-          _providerName?: string,
-          sdk?: NeuroLink,
-          _region?: string,
-          credentials?: UnknownRecord,
-        ) => {
-          const cohereCreds = credentials as NeurolinkCredentials["cohere"];
-          const { CohereProvider } = await import("../providers/cohere.js");
-          return new CohereProvider(modelName, sdk, undefined, cohereCreds);
-        },
+        chatFactory("cohere"),
         process.env.COHERE_MODEL || CohereModels.COMMAND_R_PLUS,
         ["cohere"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.COHERE),

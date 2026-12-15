@@ -5,6 +5,15 @@ import type {
   OpenAICompatChatRequest,
 } from "../../../../types/index.js";
 import {
+  credentialEnv,
+  isStrictCredentials,
+  keyRequiredWithBaseURLError,
+  requireStrictCredential,
+} from "../../../../utils/credentialPolicy.js";
+import { ErrorFactory } from "../../../../utils/errorHandling.js";
+import { logger } from "../../../../utils/logger.js";
+import {
+  createAzureAPIKeyConfig,
   createAzureEndpointConfig,
   validateApiKey,
 } from "../../../../utils/providerConfig.js";
@@ -14,13 +23,54 @@ import {
   moveToCompletionBudgetField,
 } from "../../../rules/requestFields.js";
 
+/** One DNS label: an Azure resource name, never a host or a path. */
+const AZURE_RESOURCE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+
 /** Resolve once per provider. The registry may already have supplied a model. */
 export function azureEndpoint(
   profile: CatalogChatProfile,
   modelName?: string,
   credentials?: NeurolinkCredentials["azure"],
 ) {
-  const endpoint = process.env.AZURE_OPENAI_ENDPOINT || "";
+  // The key and the endpoint decide whose account is billed and where the
+  // key is sent, so under strict credentials neither comes from the
+  // environment (credentialEnv returns undefined there).
+  const apiKey =
+    credentials?.apiKey || credentialEnv("AZURE_OPENAI_API_KEY") || "";
+  // Precedence: `credentials.azure.endpoint`, then the classic host derived
+  // from `credentials.azure.resourceName` (only with the credentials' own
+  // key), then AZURE_OPENAI_ENDPOINT. A caller's key never goes to the
+  // host's resource.
+  const ownKey = Boolean(credentials?.apiKey?.trim());
+  const namedResource = credentials?.resourceName?.trim();
+  // A resource name is one DNS label: anything else would replace the host
+  // the key is sent to.
+  if (namedResource && !AZURE_RESOURCE_NAME.test(namedResource)) {
+    throw ErrorFactory.invalidConfiguration(
+      "credentials.azure.resourceName",
+      "must be an Azure resource name (letters, digits and hyphens, starting with a letter or digit, at most 64 characters)",
+    );
+  }
+  // The credentials' own endpoint takes only the credentials' own key.
+  if (credentials?.endpoint?.trim() && !ownKey) {
+    throw keyRequiredWithBaseURLError("azure", "credentials.azure.apiKey");
+  }
+  // Without its own key a resource name is ignored outside strict mode and
+  // refused under it, where there is no environment fallback.
+  if (namedResource && !ownKey) {
+    if (isStrictCredentials()) {
+      throw keyRequiredWithBaseURLError("azure", "credentials.azure.apiKey");
+    }
+    logger.warn(
+      "[AzureOpenAI] credentials.azure.resourceName is ignored without credentials.azure.apiKey; using AZURE_OPENAI_ENDPOINT",
+    );
+  }
+  const resourceName = ownKey ? namedResource : undefined;
+  const endpoint =
+    credentials?.endpoint?.trim() ||
+    (resourceName ? `https://${resourceName}.openai.azure.com` : "") ||
+    credentialEnv("AZURE_OPENAI_ENDPOINT") ||
+    "";
   let endpointUrl: URL | undefined;
   if (endpoint) {
     try {
@@ -71,6 +121,16 @@ export function azureEndpoint(
       ? undefined
       : /^(1|true|yes)$/i.test(envMaxCompletion));
 
+  requireStrictCredential("azure", "credentials.azure.apiKey", apiKey);
+  requireStrictCredential(
+    "azure",
+    "credentials.azure.endpoint",
+    resourceOrigin,
+  );
+  // Same order as the legacy Azure constructor: the key, then the endpoint.
+  if (!apiKey) {
+    validateApiKey(createAzureAPIKeyConfig());
+  }
   if (!endpoint) {
     validateApiKey(createAzureEndpointConfig());
   } else if (

@@ -80,18 +80,11 @@ import {
   isRetryableProviderError,
 } from "../src/lib/utils/providerRetry.js";
 import { AIProviderName } from "../src/lib/constants/enums.js";
-import { ConfiguredOpenAICompatProvider } from "../src/lib/providers/configuredOpenAICompat.js";
 import { OPENAI_COMPAT_CATALOG } from "../src/lib/providers/openaiCompatCatalog.js";
-import { OpenAICompatibleProvider } from "../src/lib/providers/openaiCompatible/client.js";
-import { OpenAIProvider } from "../src/lib/providers/openAI/client.js";
-import { AzureOpenAIProvider } from "../src/lib/providers/azureOpenai.js";
-import { LiteLLMProvider } from "../src/lib/providers/litellm/client.js";
-import { NvidiaNimProvider } from "../src/lib/providers/nvidiaNim/client.js";
-import { OpenRouterProvider } from "../src/lib/providers/openRouter/client.js";
-import { OllamaProvider } from "../src/lib/providers/ollama/client.js";
-import { LlamaCppProvider } from "../src/lib/providers/llamaCpp.js";
-import { LMStudioProvider } from "../src/lib/providers/lmStudio.js";
-import { CohereProvider } from "../src/lib/providers/cohere.js";
+import {
+  ConfiguredOpenAICompatProvider,
+  createChatProvider,
+} from "../src/lib/providers/configuredOpenAICompat.js";
 import { AnthropicProvider } from "../src/lib/providers/anthropic/client.js";
 import { AmazonBedrockProvider } from "../src/lib/providers/amazonBedrock/client.js";
 import type { BaseProvider } from "../src/lib/core/baseProvider.js";
@@ -507,7 +500,7 @@ void runSuite(async () => {
     },
     {
       name: "openai-compatible",
-      instance: new OpenAICompatibleProvider(undefined, undefined, undefined, {
+      instance: createChatProvider("openai-compatible", undefined, undefined, {
         apiKey: "test-key-not-used",
         baseURL: "http://localhost:0/v1",
       }),
@@ -515,7 +508,7 @@ void runSuite(async () => {
     },
     {
       name: "openai",
-      instance: new OpenAIProvider(),
+      instance: createChatProvider("openai"),
       timeoutErrorClass: NetworkError,
     },
     {
@@ -530,27 +523,27 @@ void runSuite(async () => {
     },
     {
       name: "azure",
-      instance: new AzureOpenAIProvider(),
+      instance: createChatProvider("azure"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "litellm",
-      instance: new LiteLLMProvider(),
+      instance: createChatProvider("litellm"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "nvidia-nim",
-      instance: new NvidiaNimProvider(),
+      instance: createChatProvider("nvidia-nim"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "openrouter",
-      instance: new OpenRouterProvider(),
+      instance: createChatProvider("openrouter"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "ollama",
-      instance: new OllamaProvider(),
+      instance: createChatProvider("ollama"),
       timeoutErrorClass: NetworkError,
     },
     {
@@ -565,17 +558,17 @@ void runSuite(async () => {
     },
     {
       name: "llamacpp",
-      instance: new LlamaCppProvider(),
+      instance: createChatProvider("llamacpp"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "lm-studio",
-      instance: new LMStudioProvider(),
+      instance: createChatProvider("lm-studio"),
       timeoutErrorClass: NetworkError,
     },
     {
       name: "cohere",
-      instance: new CohereProvider(),
+      instance: createChatProvider("cohere"),
       timeoutErrorClass: NetworkError,
     },
   ];
@@ -607,8 +600,8 @@ void runSuite(async () => {
 
   section("File2 Part B #4 — openai-compatible duck-typed timeout shape");
   {
-    const compat = new OpenAICompatibleProvider(
-      undefined,
+    const compat = createChatProvider(
+      "openai-compatible",
       undefined,
       undefined,
       {
@@ -633,7 +626,7 @@ void runSuite(async () => {
     "File2 Part B #7 — openai credential-type marker (.type field a real HTTP response never attaches)",
   );
   {
-    const openai = new OpenAIProvider();
+    const openai = createChatProvider("openai");
 
     // DEMOTED here: openAI/client.ts's auth rule OR-branches on
     // `errorType === "invalid_api_key"`, reading `.type` directly off the
@@ -665,7 +658,7 @@ void runSuite(async () => {
 
   section("File2 Part B #13 — litellm duck-typed timeout shape");
   {
-    const litellm = new LiteLLMProvider("glm-restricted");
+    const litellm = createChatProvider("litellm", "glm-restricted");
 
     await test("litellm: duck-typed timeout (name only, not instanceof) -> NetworkError", () => {
       const duckTimeout = Object.assign(
@@ -682,7 +675,7 @@ void runSuite(async () => {
 
   section("File2 Part B #20 — ollama bare TimeoutError instance, own wording");
   {
-    const ollama = new OllamaProvider();
+    const ollama = createChatProvider("ollama");
 
     await test("ollama: TimeoutError -> NetworkError with its own wording (not the classifier default)", () => {
       const err = new TimeoutError("timed out", 3000, "ollama", "generate");

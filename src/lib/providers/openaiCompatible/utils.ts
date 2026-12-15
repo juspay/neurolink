@@ -20,7 +20,3 @@ export const getOpenAICompatibleConfig = () => {
 
   return { baseURL, apiKey };
 };
-
-export const getDefaultOpenAICompatibleModel = (): string | undefined => {
-  return process.env.OPENAI_COMPATIBLE_MODEL || undefined;
-};

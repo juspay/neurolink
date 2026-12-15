@@ -1,5 +1,6 @@
 import type { AIProviderName } from "../constants/enums.js";
 import type {
+  CatalogChatId,
   CatalogChatProfile,
   EmbedInput,
   EnhancedGenerateResult,
@@ -24,11 +25,8 @@ import { classifyProviderError } from "../utils/errorClassifier.js";
 import { TimeoutError } from "../utils/timeout.js";
 import { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.js";
 import { classifyWithProviderRules } from "./rules/errorRules.js";
-import { discoverProfileModels } from "./catalog/chat/discovery.js";
-import {
-  chatHookContext,
-  resolveProfile,
-} from "./catalog/chat/resolveProfile.js";
+import { getChatProfile } from "./catalog/chat/profiles.js";
+import { resolveProfile } from "./catalog/chat/resolveProfile.js";
 import {
   profileBodyOptions,
   profileRequestBody,
@@ -67,7 +65,7 @@ const flattenMessageContent = (
 
 /**
  * Runs ordinary catalog entries and validated companion chat profiles.
- * The registry supplies only the named hooks a profile needs. Both paths
+ * The resolver binds the named hooks selected by each profile. Both paths
  * share the base client's wire encoding, decoding and retry loop.
  *
  * The exception is a WIRE DIALECT: a vendor that speaks OpenAI for ordinary
@@ -103,11 +101,10 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelName?: string,
     sdk?: unknown,
     credentials?: OpenAICompatCredentials & NeurolinkCredentials["azure"],
-    hooks?: Parameters<typeof resolveProfile>[3],
   ) {
     const resolved =
       "id" in entry
-        ? resolveProfile(entry, modelName, credentials, hooks)
+        ? resolveProfile(entry, modelName, credentials)
         : {
             providerName: entry.providerName,
             config: resolveOpenAICompatConfig(entry, credentials),
@@ -157,7 +154,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
 
   protected override getChatCompletionsURL(modelId: string): string {
     return (
-      this.chat?.endpoint?.chatCompletionsURL(modelId) ??
+      this.chat?.endpoint?.getChatCompletionsURL(modelId) ??
       super.getChatCompletionsURL(modelId)
     );
   }
@@ -232,10 +229,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
   }
 
   override async getAvailableModels(): Promise<string[]> {
-    const key = this.chat?.profile.discovery?.modelsCache;
-    return this.chat && key
-      ? discoverProfileModels(this.chat, key)
-      : super.getAvailableModels();
+    return this.chat?.availableModels?.() ?? super.getAvailableModels();
   }
 
   override async ensureModelLimits(): Promise<void> {
@@ -246,19 +240,15 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     return super.ensureModelLimits();
   }
 
-  private hookContext() {
-    return chatHookContext(
-      this.providerName,
-      this.modelName,
-      this.config,
-      this.getAuthHeaders(),
-      this.getDefaultEmbeddingModel(),
+  private profileEmbeddings() {
+    return this.chat?.embeddings(
       (error) => this.formatProviderError(error),
+      (error) => this.handleProviderError(error),
     );
   }
 
   async cacheModelCapabilities(): Promise<void> {
-    await this.chat?.capabilities?.cacheModelCapabilities(this.hookContext());
+    await this.chat?.capabilities?.cacheModelCapabilities();
   }
 
   protected override getDefaultEmbeddingModel(): string | undefined {
@@ -269,9 +259,9 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     input: string | EmbedInput,
     modelName?: string,
   ): Promise<number[]> {
-    const embeddings = this.chat?.embeddings;
+    const embeddings = this.profileEmbeddings();
     return embeddings
-      ? embeddings.embed(this.hookContext(), input, modelName)
+      ? embeddings.embed(input, modelName)
       : super.embed(input, modelName);
   }
 
@@ -279,9 +269,9 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     texts: string[],
     modelName?: string,
   ): Promise<number[][]> {
-    const embeddings = this.chat?.embeddings;
+    const embeddings = this.profileEmbeddings();
     return embeddings
-      ? embeddings.embedMany(this.hookContext(), texts, modelName)
+      ? embeddings.embedMany(texts, modelName)
       : super.embedMany(texts, modelName);
   }
 
@@ -290,7 +280,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
   ): Promise<EnhancedGenerateResult> {
     const generate = this.chat?.imageGeneration;
     return generate
-      ? generate(this.hookContext(), options)
+      ? generate(this.config, this.modelName, options)
       : super.executeImageGeneration(options);
   }
 
@@ -299,7 +289,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
    * `Authorization: Bearer <apiKey>`; "x-api-key" vendors (Reka's OpenAPI
    * spec declares exactly one security scheme, an apiKey in header
    * `X-Api-Key`) get that header instead, with no Authorization header sent
-   * at all — mirrors AzureOpenAIProvider's own getAuthHeaders() override for
+   * at all — mirrors the Azure profile's header authentication for
    * its `api-key` header.
    */
   protected override getAuthHeaders(): Record<string, string> {
@@ -449,11 +439,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
       if (!chat) {
         return error instanceof Error ? error : new Error(String(error));
       }
-      const denied = chat.modelAccessDenied?.(
-        error,
-        this.providerName,
-        this.modelName,
-      );
+      const denied = chat.modelAccessDenied?.(error, this.modelName);
       if (denied) {
         return denied;
       }
@@ -490,4 +476,18 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
       this.modelName,
     );
   }
+}
+
+export function createChatProvider(
+  id: CatalogChatId,
+  modelName?: string,
+  sdk?: unknown,
+  credentials?: OpenAICompatCredentials & NeurolinkCredentials["azure"],
+) {
+  return new ConfiguredOpenAICompatProvider(
+    getChatProfile(id),
+    modelName,
+    sdk,
+    credentials,
+  );
 }
