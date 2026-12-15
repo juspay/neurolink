@@ -166,6 +166,62 @@ await test("a SageMaker stream yields the endpoint's text instead of a not-imple
   }
 });
 
+await test("a stream the endpoint refuses falls back to one JSON request with the same inputs and budget", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = await startStandIn((index, requestBody) => {
+    bodies.push(JSON.parse(requestBody) as Record<string, unknown>);
+    return index === 0
+      ? {
+          status: 400,
+          body: JSON.stringify({ message: "streaming is not supported" }),
+        }
+      : {
+          status: 200,
+          body: JSON.stringify([{ generated_text: "fallback answer" }]),
+        };
+  });
+  const restoreEnv = withoutAwsEnv();
+  try {
+    const nl = new NeuroLink();
+    const result = await nl.stream({
+      input: { text: "hi" },
+      provider: "sagemaker",
+      maxTokens: 32,
+      disableTools: true,
+      credentials: credentialsFor(server.port),
+    });
+    let text = "";
+    for await (const chunk of result.stream) {
+      text += ("content" in chunk ? chunk.content : undefined) ?? "";
+    }
+    assert(text.includes("fallback answer"), "the fallback text was lost");
+    assert(bodies.length === 2, "expected one streaming and one JSON request");
+    const [streamed, fallback] = bodies;
+    const streamedParameters = streamed.parameters as Record<string, unknown>;
+    const fallbackParameters = fallback.parameters as Record<string, unknown>;
+    assert(
+      streamedParameters.stream === true,
+      "the first request did not ask to stream",
+    );
+    assert(
+      fallbackParameters.stream === undefined,
+      "the JSON fallback still asked to stream",
+    );
+    assert(
+      streamed.inputs === fallback.inputs,
+      "the fallback changed the prompt",
+    );
+    assert(
+      streamedParameters.max_new_tokens === 32 &&
+        fallbackParameters.max_new_tokens === 32,
+      "the token budget changed between the two requests",
+    );
+  } finally {
+    restoreEnv();
+    await server.close();
+  }
+});
+
 await test("the not-implemented stub is gone from the streaming path", async () => {
   // Pinned separately from the happy path because the stub used to throw
   // before any request was made. Reaching the endpoint at all is the proof
