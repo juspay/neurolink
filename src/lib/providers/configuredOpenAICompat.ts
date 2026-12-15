@@ -1,4 +1,5 @@
 import type { AIProviderName } from "../constants/enums.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import type {
   CatalogChatProfile,
   EmbedInput,
@@ -313,7 +314,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     // Perplexity asks to identify NeuroLink on its own API host only; a
     // custom Perplexity-compatible endpoint gets no attribution header.
     if (
-      this.entry.providerName === "perplexity" &&
+      matchesProviderTrait(this.entry.providerName, "perplexityAttribution") &&
       new URL(this.config.baseURL).hostname === PERPLEXITY_API_HOST
     ) {
       headers["X-Pplx-Integration"] = PERPLEXITY_INTEGRATION;

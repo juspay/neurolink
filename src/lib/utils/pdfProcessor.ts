@@ -25,6 +25,7 @@ import type {
 } from "../types/index.js";
 import { ErrorFactory } from "./errorHandling.js";
 import { logger } from "./logger.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 
 /**
  * Provider configurations for PDF handling
@@ -210,7 +211,10 @@ export class PDFProcessor {
       }
     }
 
-    if (provider === "bedrock" && options?.bedrockApiMode === "converse") {
+    if (
+      matchesProviderTrait(provider, "conversePdf") &&
+      options?.bedrockApiMode === "converse"
+    ) {
       logger.info(
         "[PDF] Using Bedrock Converse API. " +
           "Visual PDF analysis requires citations enabled. " +

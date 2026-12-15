@@ -32,7 +32,11 @@ import type {
 } from "../types/index.js";
 import { DEFAULT_OLLAMA_MODEL } from "../providers/ollama/constants.js";
 import { ProviderFactory } from "../factories/providerFactory.js";
-import { PROVIDER_DESCRIPTORS } from "../factories/providerDescriptors.js";
+import {
+  matchProviderDescriptor,
+  matchesProviderTrait,
+  PROVIDER_DESCRIPTORS,
+} from "../factories/providerDescriptors.js";
 import {
   hasSuppliedCredentials,
   credentialEnv,
@@ -42,6 +46,12 @@ import {
   runWithCredentialPolicy,
   scopedCredentials,
 } from "./credentialPolicy.js";
+
+// Health dispatch historically matched literal names. Only endpoint lookup
+// resolved aliases through ProviderFactory before selecting a builder.
+function hasHealthHook(providerName: string, hook: string): boolean {
+  return matchProviderDescriptor(providerName)?.hooks?.includes(hook) === true;
+}
 
 export class ProviderHealthChecker {
   private static healthCache = new Map<
@@ -155,7 +165,7 @@ export class ProviderHealthChecker {
       return this.strictCredentialHealth(providerName);
     }
 
-    const isOllama = providerName === AIProviderName.OLLAMA;
+    const isOllama = hasHealthHook(providerName, "ollama.serviceDiagnostic");
     let ollamaContext: OllamaDiagnosticContext | undefined;
     if (isOllama) {
       try {
@@ -480,7 +490,7 @@ export class ProviderHealthChecker {
     healthStatus: ProviderHealthStatusOptions,
   ): Promise<void> {
     // 🎯 SPECIAL HANDLING FOR VERTEX AI: Check both auth methods
-    if (providerName === AIProviderName.VERTEX) {
+    if (hasHealthHook(providerName, "vertex.healthAuthentication")) {
       logger.debug("Vertex AI authentication check starting", {
         providerName,
       });
@@ -535,9 +545,7 @@ export class ProviderHealthChecker {
 
     // Providers that don't use API keys directly
     if (
-      providerName === AIProviderName.OLLAMA ||
-      providerName === AIProviderName.BEDROCK ||
-      providerName === AIProviderName.LITELLM ||
+      matchesProviderTrait(providerName, "healthKeyBypass") ||
       providerDescriptor?.localRuntime === true ||
       (providerDescriptor?.envVars.optional === true &&
         !providerDescriptor.envVars.apiKey)
@@ -583,10 +591,9 @@ export class ProviderHealthChecker {
     timeout: number,
     ollamaContext?: OllamaDiagnosticContext,
   ): Promise<void> {
-    const endpoint =
-      providerName === AIProviderName.OLLAMA
-        ? (ollamaContext?.url ?? null)
-        : this.getProviderHealthEndpoint(providerName);
+    const endpoint = hasHealthHook(providerName, "ollama.tagsEndpoint")
+      ? (ollamaContext?.url ?? null)
+      : this.getProviderHealthEndpoint(providerName);
 
     if (!endpoint) {
       healthStatus.warning = "No connectivity test available for this provider";
@@ -681,7 +688,7 @@ export class ProviderHealthChecker {
   private static getConnectivityHeaders(
     providerName: AIProviderName,
   ): Record<string, string> {
-    if (providerName === AIProviderName.LITELLM) {
+    if (hasHealthHook(providerName, "litellm.connectivityHeaders")) {
       return {
         Authorization: `Bearer ${credentialEnv("LITELLM_API_KEY") || "sk-anything"}`,
       };
@@ -701,7 +708,7 @@ export class ProviderHealthChecker {
     const commonModels = this.getCommonModelsForProvider(providerName);
 
     if (commonModels.length > 0) {
-      if (providerName === AIProviderName.VERTEX) {
+      if (hasHealthHook(providerName, "vertex.dualModelAdvice")) {
         // Provide detailed information about dual provider architecture
         healthStatus.recommendations.push(
           `Available models for ${providerName} (using dual provider architecture):\n` +
@@ -797,7 +804,7 @@ export class ProviderHealthChecker {
     // switch even though checkApiKeyValidity() early-returns before ever
     // reaching this call for Vertex today; kept correct for any other/
     // future caller.
-    if (providerName === AIProviderName.VERTEX) {
+    if (hasHealthHook(providerName, "vertex.healthAuthentication")) {
       return apiKey.endsWith(".json") || apiKey.includes("type");
     }
     const descriptor = ProviderFactory.getDescriptor(providerName);
@@ -822,21 +829,17 @@ export class ProviderHealthChecker {
     if (descriptor?.healthCheck !== "models-probe") {
       return null;
     }
-    // OpenAI/LiteLLM/Ollama each need a provider-specific URL builder that
-    // isn't pure descriptor data (LiteLLM/Ollama depend on the configured
-    // base URL) — keep the existing per-provider dispatch for the 3
-    // models-probe providers, now gated on the descriptor instead of a
-    // hardcoded name list.
-    switch (descriptor.name) {
-      case AIProviderName.OPENAI:
-        return "https://api.openai.com/v1/models";
-      case AIProviderName.LITELLM:
-        return this.getLiteLLMModelsUrl();
-      case AIProviderName.OLLAMA:
-        return this.getOllamaTagsUrl();
-      default:
-        return null;
+    const hooks = matchProviderDescriptor(descriptor.name)?.hooks;
+    if (hooks?.includes("openai.modelsEndpoint")) {
+      return "https://api.openai.com/v1/models";
     }
+    if (hooks?.includes("litellm.modelsEndpoint")) {
+      return this.getLiteLLMModelsUrl();
+    }
+    if (hooks?.includes("ollama.tagsEndpoint")) {
+      return this.getOllamaTagsUrl();
+    }
+    return null;
   }
 
   /**
@@ -849,29 +852,22 @@ export class ProviderHealthChecker {
     allowRuntimeProbe: boolean,
     ollamaContext?: OllamaDiagnosticContext,
   ): Promise<ProviderRuntimeProbeOutcome> {
-    switch (providerName) {
-      case AIProviderName.VERTEX:
-        await this.checkVertexAIConfig(healthStatus);
-        break;
-      case AIProviderName.BEDROCK:
-        await this.checkBedrockConfig(healthStatus);
-        break;
-      case AIProviderName.AZURE:
-        await this.checkAzureConfig(healthStatus);
-        break;
-      case AIProviderName.LITELLM:
-        return this.checkLiteLLMConfig(
-          healthStatus,
-          timeout,
-          allowRuntimeProbe,
-        );
-      case AIProviderName.OLLAMA:
-        return this.checkOllamaConfig(
-          healthStatus,
-          timeout,
-          allowRuntimeProbe,
-          ollamaContext,
-        );
+    const hooks = matchProviderDescriptor(providerName)?.hooks;
+    if (hooks?.includes("vertex.healthConfig")) {
+      await this.checkVertexAIConfig(healthStatus);
+    } else if (hooks?.includes("bedrock.healthConfig")) {
+      await this.checkBedrockConfig(healthStatus);
+    } else if (hooks?.includes("azure.healthConfig")) {
+      await this.checkAzureConfig(healthStatus);
+    } else if (hooks?.includes("litellm.healthConfig")) {
+      return this.checkLiteLLMConfig(healthStatus, timeout, allowRuntimeProbe);
+    } else if (hooks?.includes("ollama.healthConfig")) {
+      return this.checkOllamaConfig(
+        healthStatus,
+        timeout,
+        allowRuntimeProbe,
+        ollamaContext,
+      );
     }
     // Every other provider's config check above is local (env vars, file
     // existence) — never a network request, so there is no probe to report.
@@ -2183,7 +2179,7 @@ export class ProviderHealthChecker {
    */
   static clearHealthCache(providerName?: AIProviderName): void {
     if (providerName) {
-      if (providerName === AIProviderName.OLLAMA) {
+      if (hasHealthHook(providerName, "ollama.serviceDiagnostic")) {
         for (const [key, cached] of this.healthCache) {
           if (cached.status.provider === providerName) {
             this.healthCache.delete(key);
@@ -2238,7 +2234,7 @@ export class ProviderHealthChecker {
       };
     }
 
-    if (provider === AIProviderName.OLLAMA) {
+    if (hasHealthHook(provider, "ollama.modelAvailability")) {
       const availability = await this.checkOllamaAvailability({
         model,
         timeout: 2000,
@@ -2249,7 +2245,7 @@ export class ProviderHealthChecker {
       };
     }
 
-    if (provider === AIProviderName.LITELLM) {
+    if (hasHealthHook(provider, "litellm.modelAvailability")) {
       const availability = await this.checkLiteLLMAvailability({
         model,
         timeout: 2000,

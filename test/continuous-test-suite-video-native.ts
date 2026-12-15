@@ -680,6 +680,45 @@ await test("two clips that individually fit but together overflow: only the firs
   }
 });
 
+await test("the google alias delivers an inline clip to AI Studio", async () => {
+  const server = await startStandIn(sseTextTurn("noted"));
+  const restore = withAiStudioEnv();
+  try {
+    const nl = new NeuroLink();
+    const clip = syntheticClip(1, 0xaa, "alias.mp4");
+    await nl.generate({
+      input: { text: "Describe the video.", files: [clip] },
+      provider: "google",
+      model: MOCK_MODEL,
+      disableInternalFallback: true,
+      credentials: {
+        googleAiStudio: {
+          apiKey: "test-key",
+          baseURL: `http://127.0.0.1:${server.port}`,
+        },
+      },
+    });
+    assertEqual(
+      nativeVideoPartCount(server.calls[0]),
+      1,
+      "the Google alias must carry one native video part",
+    );
+    const contents = server.calls[0].body.contents as Array<{
+      parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }>;
+    }>;
+    const video = contents
+      .flatMap((content) => content.parts ?? [])
+      .find((part) => part.inlineData?.mimeType === "video/mp4");
+    assert(
+      video?.inlineData?.data === clip.buffer.toString("base64"),
+      "the alias must preserve the original clip bytes",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
 await test("two small clips that together stay under the ceiling both ship natively", async () => {
   const server = await startStandIn(sseTextTurn("noted"));
   const restore = withAiStudioEnv();

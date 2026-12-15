@@ -11,6 +11,7 @@ import type { AIProviderName } from "../constants/enums.js";
 import { defaultProviderFor } from "../factories/mediaHandlerCatalog.js";
 import {
   DECISION_PROVIDERS,
+  matchesProviderTrait,
   PROVIDER_DESCRIPTORS_BY_NAME,
 } from "../factories/providerDescriptors.js";
 import type { EvaluationData } from "../index.js";
@@ -4300,7 +4301,9 @@ export abstract class BaseProvider implements AIProvider {
     const resolvedRequestModel =
       requestedVideoModel ??
       options.model ??
-      (requestedProvider === "vertex" ? "veo-3.1-generate-001" : undefined);
+      (matchesProviderTrait(requestedProvider, "defaultVeoModel")
+        ? "veo-3.1-generate-001"
+        : undefined);
 
     logger.info("Starting video generation", {
       provider: requestedProvider,
@@ -4348,7 +4351,9 @@ export abstract class BaseProvider implements AIProvider {
     const responseModel =
       videoResult.metadata?.model ??
       resolvedRequestModel ??
-      (requestedProvider === "vertex" ? "veo-3.1-generate-001" : "unknown");
+      (matchesProviderTrait(requestedProvider, "defaultVeoModel")
+        ? "veo-3.1-generate-001"
+        : "unknown");
 
     logger.info("Video generation complete", {
       provider: requestedProvider,

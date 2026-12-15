@@ -211,8 +211,13 @@ await test("generate() with a 3-page PDF against a non-native-PDF vision provide
     );
 
     const decoded = parts.map((p) => decodeDataUrl(p.image_url?.url));
+    const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
     for (const buf of decoded) {
       assert(buf.length > 0, "a page image must not be empty");
+      assert(
+        buf.subarray(0, pngSignature.length).equals(pngSignature),
+        "each PDF page labelled as PNG must contain PNG bytes",
+      );
     }
     // Pairwise-distinct: catches a regression where the same rendered page
     // (e.g. a stale buffer reference) is pushed for every page instead of

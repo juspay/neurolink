@@ -17,6 +17,7 @@ import os from "os";
 import chalk from "chalk";
 import { z } from "zod";
 import { CLI_LIMITS } from "../../lib/core/constants.js";
+import { matchesProviderTrait } from "../../lib/factories/providerDescriptors.js";
 
 import { logger } from "../../lib/utils/logger.js";
 import { getTopModelChoices } from "../../lib/utils/modelChoices.js";
@@ -535,34 +536,19 @@ export class ConfigManager {
   private async setupProvider(provider: string): Promise<void> {
     logger.always(chalk.blue(`\n🔧 Configuring ${provider.toUpperCase()}`));
 
-    switch (provider) {
-      case "openai":
-        await this.setupOpenAI();
-        break;
-      case "bedrock":
-        await this.setupBedrock();
-        break;
-      case "vertex":
-        await this.setupVertex();
-        break;
-      case "anthropic":
-        await this.setupAnthropic();
-        break;
-      case "azure":
-        await this.setupAzure();
-        break;
-      case "google-ai":
-        await this.setupGoogleAI();
-        break;
-      case "huggingface":
-        await this.setupHuggingFace();
-        break;
-      case "ollama":
-        await this.setupOllama();
-        break;
-      case "mistral":
-        await this.setupMistral();
-        break;
+    const handlers = new Map<string, () => Promise<void>>([
+      ["openai", () => this.setupOpenAI()],
+      ["bedrock", () => this.setupBedrock()],
+      ["vertex", () => this.setupVertex()],
+      ["anthropic", () => this.setupAnthropic()],
+      ["azure", () => this.setupAzure()],
+      ["google-ai", () => this.setupGoogleAI()],
+      ["huggingface", () => this.setupHuggingFace()],
+      ["ollama", () => this.setupOllama()],
+      ["mistral", () => this.setupMistral()],
+    ]);
+    if (matchesProviderTrait(provider, "configHandlers")) {
+      await handlers.get(provider)?.();
     }
   }
 

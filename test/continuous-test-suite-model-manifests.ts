@@ -57,12 +57,16 @@ import "./helpers/credentialFreeEnv.js";
  * TokenUtils' safe defaults are another compiled internal table. Exact-row
  * precedence and malformed/opaque identifier controls require the same fixed
  * inputs; they are covered here without adding another determinism exception.
+ * The routing cases supply fixed primary routes to the compiled ModelRouter
+ * so unknown model IDs and their case variants reach fallback selection
+ * without depending on a provider returning an empty stream.
  *
  * Run: npx tsx test/continuous-test-suite-model-manifests.ts
  *      pnpm run test:model-manifests
  */
 
 import { existsSync } from "node:fs";
+import { ModelRouter } from "../dist/utils/modelRouter.js";
 import { fileURLToPath } from "node:url";
 import {
   assert,
@@ -1181,6 +1185,56 @@ await test("manifest lookups never shadow more-specific legacy rows or bless fab
     ProviderImageAdapter.supportsVision("azure", "gpt-5-turbo") === false,
     "a fabricated model id borrowed vision from a manifest family prefix",
   );
+});
+
+await test("manifest speed checks economy before premium", async () => {
+  // The spelling of gemini contains mini, even for the Pro model.
+  for (const [id, expected] of [
+    ["gemini-2.5-pro", "fast"],
+    ["gemini-2.5-flash", "fast"],
+    ["claude-opus-4-6", "slow"],
+    ["claude-sonnet-4-6", "medium"],
+  ] as const) {
+    assertEqual(
+      MODEL_REGISTRY[id]?.performance.speed,
+      expected,
+      `Unexpected manifest-derived speed for ${id}`,
+    );
+  }
+});
+
+await test("fallback routing preserves case-sensitive model hints and configured routes", async () => {
+  const configs = ModelRouter.getAvailableModels();
+  for (const [model, expected] of [
+    ["custom-flash-preview", "fast"],
+    ["custom-mini-preview", "fast"],
+    ["custom-Flash-preview", "reasoning"],
+    ["custom-MINI-preview", "reasoning"],
+    ["custom-haiku", "reasoning"],
+    [configs.fast.fallback.model, "fast"],
+  ] as const) {
+    const primary = {
+      provider: configs.fast.fallback.provider,
+      model,
+      reasoning: "fixed primary route",
+      confidence: 0.8,
+    };
+    const fallback = ModelRouter.getFallbackRoute("hello", primary);
+    assertEqual(
+      fallback.model,
+      configs[expected].fallback.model,
+      `Unexpected default fallback for ${model}`,
+    );
+    const automatic = ModelRouter.getFallbackRoute("hello", primary, {
+      fallbackStrategy: "auto",
+    });
+    const opposite = expected === "fast" ? "reasoning" : "fast";
+    assertEqual(
+      automatic.model,
+      configs[opposite].fallback.model,
+      `Unexpected automatic fallback for ${model}`,
+    );
+  }
 });
 
 await test("a manifest-priced entry carries the legacy registry's deprecation flag", async () => {

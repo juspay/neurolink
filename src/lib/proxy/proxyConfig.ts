@@ -14,6 +14,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import {
   MAX_MAX_INFLIGHT_PER_ACCOUNT,
   MIN_MAX_INFLIGHT_PER_ACCOUNT,
@@ -31,6 +32,16 @@ import type {
   ProxyRoutingConfig,
   YamlModule,
 } from "../types/index.js";
+
+function isCodexFallbackProvider(
+  provider: unknown,
+): provider is CodexFallbackTarget["provider"] {
+  return (
+    typeof provider === "string" &&
+    (matchesProviderTrait(provider, "proxyMessages") ||
+      matchesProviderTrait(provider, "proxyVertex"))
+  );
+}
 
 /** Default on-disk path used when `proxy start` is not given `--config`. */
 export function defaultProxyConfigPath(): string {
@@ -395,7 +406,12 @@ export function validateProxyConfig(config: unknown): string[] {
             `${field} must be one of: ${CODEX_REASONING_EFFORTS.join(", ")}`,
           );
         }
-        if (String(fallback.provider ?? "").trim() !== "codex") {
+        if (
+          !matchesProviderTrait(
+            String(fallback.provider ?? "").trim(),
+            "proxyCodex",
+          )
+        ) {
           errors.push(`${field} is only supported for provider codex`);
         }
       });
@@ -636,7 +652,7 @@ export function validateProxyConfig(config: unknown): string[] {
             return;
           }
           const target = entry as Record<string, unknown>;
-          if (target.provider !== "anthropic" && target.provider !== "vertex") {
+          if (!isCodexFallbackProvider(target.provider)) {
             errors.push(`${field}.provider must be anthropic or vertex`);
           }
           if (typeof target.model !== "string" || target.model.trim() === "") {
@@ -1154,10 +1170,9 @@ export function parseRoutingConfig(
           t !== null && typeof t === "object",
       )
       .map((t) => {
-        const provider =
-          t.provider === "anthropic" || t.provider === "vertex"
-            ? t.provider
-            : undefined;
+        const provider = isCodexFallbackProvider(t.provider)
+          ? t.provider
+          : undefined;
         const model = String(t.model ?? "").trim();
         if (!provider || !model) {
           logger.warn(

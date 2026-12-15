@@ -31,7 +31,10 @@ import {
   type AIProviderName,
   OpenRouterModels,
 } from "../../lib/constants/enums.js";
-import { PROVIDER_DESCRIPTORS_BY_NAME } from "../../lib/factories/providerDescriptors.js";
+import {
+  matchesProviderTrait,
+  PROVIDER_DESCRIPTORS_BY_NAME,
+} from "../../lib/factories/providerDescriptors.js";
 import {
   createCohereConfig,
   createDeepSeekConfig,
@@ -211,7 +214,7 @@ export const EXTRA_PROVIDER_CONFIGS: Record<string, ProviderConfigOptions> = {
   ),
   ...Object.fromEntries(
     getCatalogJsonEntries()
-      .filter((e) => e.id !== "mistral")
+      .filter((e) => !matchesProviderTrait(e.id, "handSetup"))
       .map((e) => [e.id, buildCatalogConfigOptions(e)]),
   ),
   ollama: {
@@ -651,42 +654,28 @@ export async function delegateToProviderSetup(
     $0: "neurolink",
   };
 
-  switch (providerId) {
-    case "google-ai":
-      await handleGoogleAISetup(setupArgs);
-      break;
-    case "openai":
-      await handleOpenAISetup(setupArgs);
-      break;
-    case "anthropic":
-      await handleAnthropicSetup(setupArgs);
-      break;
-    case "azure":
-      await handleAzureSetup(setupArgs);
-      break;
-    case "bedrock":
-      await handleBedrockSetup(setupArgs);
-      break;
-    case "vertex":
-      await handleGCPSetup(setupArgs);
-      break;
-    case "huggingface":
-      await handleHuggingFaceSetup(setupArgs);
-      break;
-    case "mistral":
-      await handleMistralSetup(setupArgs);
-      break;
-    case "openrouter":
-      await handleOpenRouterSetup();
-      break;
-    default: {
-      const genericConfig = EXTRA_PROVIDER_CONFIGS[providerId];
-      if (!genericConfig) {
-        throw new Error(`Unknown provider: ${providerId}`);
-      }
-      printGenericProviderSetup(providerId, genericConfig);
-      break;
+  const handlers = new Map<string, () => Promise<void>>([
+    ["google-ai", () => handleGoogleAISetup(setupArgs)],
+    ["openai", () => handleOpenAISetup(setupArgs)],
+    ["anthropic", () => handleAnthropicSetup(setupArgs)],
+    ["azure", () => handleAzureSetup(setupArgs)],
+    ["bedrock", () => handleBedrockSetup(setupArgs)],
+    ["vertex", () => handleGCPSetup(setupArgs)],
+    ["huggingface", () => handleHuggingFaceSetup(setupArgs)],
+    ["mistral", () => handleMistralSetup(setupArgs)],
+    ["openrouter", handleOpenRouterSetup],
+  ]);
+  const handler = matchesProviderTrait(providerId, "setupHandlers")
+    ? handlers.get(providerId)
+    : undefined;
+  if (handler) {
+    await handler();
+  } else {
+    const genericConfig = EXTRA_PROVIDER_CONFIGS[providerId];
+    if (!genericConfig) {
+      throw new Error(`Unknown provider: ${providerId}`);
     }
+    printGenericProviderSetup(providerId, genericConfig);
   }
 
   // After successful setup, show completion message
@@ -937,12 +926,20 @@ async function showProviderStatus(interactive = true): Promise<void> {
 
     if (available.length > 0) {
       logger.always(chalk.yellow("💡 Suggestions:"));
-      if (!working.some((p) => p.provider === "anthropic")) {
+      if (
+        !working.some((p) =>
+          matchesProviderTrait(p.provider, "setupAnthropicHint"),
+        )
+      ) {
         logger.always(
           "• Add Anthropic for better analysis: neurolink setup --provider anthropic",
         );
       }
-      if (!working.some((p) => p.provider === "huggingface")) {
+      if (
+        !working.some((p) =>
+          matchesProviderTrait(p.provider, "setupHuggingFaceHint"),
+        )
+      ) {
         logger.always(
           "• Try Hugging Face for free open source models: neurolink setup --provider huggingface",
         );

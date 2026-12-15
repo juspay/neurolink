@@ -5,6 +5,7 @@ import type { NeuroLink } from "../neurolink.js";
 import { tracers } from "../telemetry/tracers.js";
 import { ProviderFactory } from "../factories/providerFactory.js";
 import {
+  findModelEnvGroup,
   PROVIDER_ALIAS_INDEX,
   PROVIDER_DESCRIPTORS_BY_NAME,
 } from "../factories/providerDescriptors.js";
@@ -117,62 +118,7 @@ export class AIProviderFactory {
       `[${functionTag}] Checking environment variables for provider: ${providerName}`,
     );
 
-    const normalizedProvider = providerName.toLowerCase();
-    const envConfigs = [
-      {
-        match: ["bedrock"],
-        label: "Bedrock",
-        vars: ["BEDROCK_MODEL", "BEDROCK_MODEL_ID"],
-      },
-      {
-        match: ["vertex"],
-        label: "Vertex",
-        vars: ["VERTEX_MODEL"],
-      },
-      {
-        match: ["azure"],
-        label: "Azure",
-        vars: [
-          "AZURE_OPENAI_MODEL",
-          "AZURE_OPENAI_DEPLOYMENT",
-          "AZURE_OPENAI_DEPLOYMENT_ID",
-        ],
-      },
-      {
-        match: ["openai", "gpt", "chatgpt", "openai-compat"],
-        label: "OpenAI",
-        vars: ["OPENAI_MODEL"],
-      },
-      {
-        match: ["anthropic", "claude", "anthropic-claude"],
-        label: "Anthropic",
-        vars: ["ANTHROPIC_MODEL"],
-      },
-      {
-        match: ["google", "gemini"],
-        label: "Google AI",
-        vars: ["GOOGLE_AI_MODEL"],
-      },
-      {
-        match: ["mistral"],
-        label: "Mistral",
-        vars: ["MISTRAL_MODEL"],
-      },
-      {
-        match: ["ollama"],
-        label: "Ollama",
-        vars: ["OLLAMA_MODEL"],
-      },
-      {
-        match: ["litellm"],
-        label: "LiteLLM",
-        vars: ["LITELLM_MODEL"],
-      },
-    ] as const;
-
-    const envConfig = envConfigs.find((config) =>
-      config.match.some((match) => normalizedProvider.includes(match)),
-    );
+    const envConfig = findModelEnvGroup(providerName);
     if (!envConfig) {
       logger.debug(
         `[${functionTag}] Provider ${providerName} - no environment variable check implemented`,

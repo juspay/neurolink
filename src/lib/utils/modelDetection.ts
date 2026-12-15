@@ -5,6 +5,7 @@
 import { IMAGE_GENERATION_MODELS } from "../core/constants.js";
 import {
   firstModelRule,
+  getModelFamilyPatterns,
   inModelFamily,
 } from "../providers/rules/modelFamilies.js";
 import { getProviderRules } from "../providers/rules/registry.js";
@@ -150,6 +151,6 @@ export function toVertexAnthropicModelId(modelName: string): string {
   if (!inModelFamily("claudeId", modelName) || modelName.includes("@")) {
     return modelName;
   }
-  const dashDate = modelName.match(/^(claude-[a-z0-9-]+)-(\d{8})$/);
+  const dashDate = modelName.match(getModelFamilyPatterns("vertexDashDate")[0]);
   return dashDate ? `${dashDate[1]}@${dashDate[2]}` : modelName;
 }

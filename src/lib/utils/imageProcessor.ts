@@ -6,6 +6,7 @@
 import { basename } from "path";
 import { SUPPORTED_INPUT_IMAGE_MIME_TYPES } from "../adapters/imageFormatSupport.js";
 import { logger } from "./logger.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import {
   redactPathFromMessage,
@@ -1016,48 +1017,41 @@ export class ImageProcessor {
       let data: string;
       let format: ProcessedImage["format"];
 
-      switch (provider.toLowerCase()) {
-        case "openai":
-          data = ImageProcessor.processImageForOpenAI(image);
-          format = "data_uri";
-          break;
-
-        case "google-ai":
-        case "google": {
-          const googleResult = ImageProcessor.processImageForGoogle(image);
-          data = googleResult.data;
-          format = "base64";
-          break;
+      const normalizedProvider = provider.toLowerCase();
+      if (matchesProviderTrait(normalizedProvider, "openaiImageDataUri")) {
+        data = ImageProcessor.processImageForOpenAI(image);
+        format = "data_uri";
+      } else if (
+        matchesProviderTrait(normalizedProvider, "googleImageBase64")
+      ) {
+        const googleResult = ImageProcessor.processImageForGoogle(image);
+        data = googleResult.data;
+        format = "base64";
+      } else if (
+        matchesProviderTrait(normalizedProvider, "anthropicImageBase64")
+      ) {
+        const anthropicResult = ImageProcessor.processImageForAnthropic(image);
+        data = anthropicResult.data;
+        format = "base64";
+      } else if (
+        matchesProviderTrait(normalizedProvider, "vertexImageBase64")
+      ) {
+        const vertexResult = ImageProcessor.processImageForVertex(
+          image,
+          model || "",
+        );
+        data = vertexResult.data;
+        format = "base64";
+      } else {
+        // Default to base64
+        if (typeof image === "string") {
+          data = image.startsWith("data:")
+            ? image.split(",")[1] || image
+            : image;
+        } else {
+          data = ImageProcessor.safeBase64Convert(image, "image input");
         }
-
-        case "anthropic": {
-          const anthropicResult =
-            ImageProcessor.processImageForAnthropic(image);
-          data = anthropicResult.data;
-          format = "base64";
-          break;
-        }
-
-        case "vertex": {
-          const vertexResult = ImageProcessor.processImageForVertex(
-            image,
-            model || "",
-          );
-          data = vertexResult.data;
-          format = "base64";
-          break;
-        }
-
-        default:
-          // Default to base64
-          if (typeof image === "string") {
-            data = image.startsWith("data:")
-              ? image.split(",")[1] || image
-              : image;
-          } else {
-            data = ImageProcessor.safeBase64Convert(image, "image input");
-          }
-          format = "base64";
+        format = "base64";
       }
 
       return {

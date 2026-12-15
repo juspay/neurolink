@@ -17,6 +17,7 @@ import {
   ErrorSeverity,
   ErrorCategory,
 } from "../../constants/enums.js";
+import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
 import { logger } from "../../utils/logger.js";
 import { googleSdkProxyHttpOptions } from "../../proxy/proxyFetch.js";
 // Starts tracing at the first span, as this module always did: the shared
@@ -350,7 +351,7 @@ export async function analyzeVideo(
   const provider = options.provider || AIProviderName.AUTO;
   // Vertex — only when Vertex credentials are configured
   if (
-    provider === AIProviderName.VERTEX ||
+    matchesProviderTrait(provider, "vertexVideo") ||
     (provider === AIProviderName.AUTO &&
       (process.env.GOOGLE_VERTEX_PROJECT || process.env.GOOGLE_CLOUD_PROJECT))
   ) {
@@ -359,7 +360,7 @@ export async function analyzeVideo(
 
   // Gemini API — when Google AI API key is available
   if (
-    provider === AIProviderName.GOOGLE_AI ||
+    matchesProviderTrait(provider, "studioVideo") ||
     (provider === AIProviderName.AUTO && credentialEnv("GOOGLE_AI_API_KEY"))
   ) {
     return analyzeVideoWithGeminiAPI(messages, options);
