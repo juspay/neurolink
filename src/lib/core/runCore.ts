@@ -2,19 +2,34 @@
  * Step 1 of "One stream core, rules as data": one `run()` that yields typed
  * events, and `generate()` built by collecting them.
  *
- * `run()` sits in front of today's stream path: it calls `stream()` and turns
- * the StreamResult into the closed event set in `types/runCore.ts`. Collecting
- * those events gives the same fields the separate generate path returns.
+ * Text runs turn a StreamResult into the closed text event set. Tagged
+ * non-text runs dispatch to separate adapters and share terminal events.
  *
  * The shared Chat Completions providers (descriptor `wire: "openai-chat"`)
  * answer `generate()` by collecting their stream engine's events inside their
  * own generate(); every other provider keeps the native generate loop.
  */
+import { runDecide } from "./runDecide.js";
+import { runEmbed } from "./runEmbed.js";
+import { runImage } from "./runImage.js";
+import { runSpeech } from "./runSpeech.js";
+import { runTranscribe } from "./runTranscribe.js";
+import { runVideo } from "./runVideo.js";
 import type {
+  GenerateResult,
   GenerateStopReason,
   RunCoreCollected,
   RunCoreStreamDetails,
+  RunErrorEvent,
   RunEvent,
+  RunExecution,
+  DynamicOptions,
+  RunNonTextRequest,
+  RunOptions,
+  RunPayloadEvent,
+  RunRequest,
+  RunRequestEvent,
+  RunUsageEvent,
   StreamResult,
   TokenUsage,
 } from "../types/index.js";
@@ -356,12 +371,133 @@ export async function* streamResultToRunEvents(
   };
 }
 
-function errorEvent(error: unknown): RunEvent {
+function errorEvent(error: unknown): RunErrorEvent {
   return {
     type: "error",
     message: error instanceof Error ? error.message : String(error),
     error,
   };
+}
+
+function runSignal(request: RunNonTextRequest): AbortSignal | undefined {
+  switch (request.kind) {
+    case "decide":
+      return request.options.signal;
+    case "transcribe":
+      return request.signal;
+    default:
+      return request.options.abortSignal;
+  }
+}
+
+async function* dispatchRun(
+  request: RunNonTextRequest,
+  execute: RunExecution,
+): AsyncGenerator<
+  RunPayloadEvent | RunUsageEvent,
+  GenerateResult | StreamResult | void
+> {
+  switch (request.kind) {
+    case "decide":
+      return yield* runDecide(request.options, execute.decide);
+    case "transcribe":
+      return yield* runTranscribe(request, execute);
+    case "embed":
+      return yield* runEmbed(request.options, execute.embeddingProvider);
+    case "image":
+      return yield* runImage(request.options, execute.generate);
+    case "video":
+      return yield* runVideo(request.options, execute.generate);
+    case "speech":
+      return yield* runSpeech(request, execute);
+    default:
+      throw new TypeError("Unsupported run request kind");
+  }
+}
+
+/** An adapter can fail after yielding a payload. Only this layer ends the run. */
+const NON_TEXT_RUN_KINDS: ReadonlySet<unknown> = new Set([
+  "decide",
+  "transcribe",
+  "embed",
+  "image",
+  "video",
+  "speech",
+]);
+
+/**
+ * True only for a request tagged with one of the six non-text kinds. Any
+ * other object, an untagged one or one whose kind is misspelt included,
+ * stays on the text path that run() always took.
+ */
+export function isRunNonTextRequest(
+  request: RunRequest | RunOptions | DynamicOptions,
+): request is RunNonTextRequest {
+  // `input: undefined` (left by an optional spread) counts as absent.
+  return (
+    !("input" in request && request.input !== undefined) &&
+    "kind" in request &&
+    NON_TEXT_RUN_KINDS.has(request.kind) &&
+    "options" in request
+  );
+}
+
+export async function* runNonText(
+  request: RunNonTextRequest,
+  execute: RunExecution,
+): AsyncGenerator<RunRequestEvent<RunNonTextRequest["kind"]>> {
+  try {
+    const signal = runSignal(request);
+    const { options } = request;
+    const requestId =
+      "requestId" in options && typeof options.requestId === "string"
+        ? options.requestId
+        : `run-${crypto.randomUUID()}`;
+    yield {
+      type: "start",
+      provider: options.provider ?? "",
+      model: options.model ?? "",
+      requestId,
+    };
+    signal?.throwIfAborted();
+    const result = yield* dispatchRun(request, execute);
+    signal?.throwIfAborted();
+    if (!result) {
+      yield { type: "finish", reason: "stop" };
+      return;
+    }
+
+    const metadata = "stream" in result ? result.metadata : undefined;
+    const details = streamDetails(metadata);
+    const usage =
+      "stream" in result ? await settledUsage(result, metadata) : result.usage;
+    signal?.throwIfAborted();
+    if (usage) {
+      yield { type: "usage", usage };
+    }
+    signal?.throwIfAborted();
+    const stopReason =
+      details?.stopReason ?? metadata?.stopReason ?? result.stopReason;
+    const rawReason = metadata?.rawFinishReason ?? result.rawFinishReason;
+    const stepsUsed =
+      details?.stepsUsed ??
+      metadata?.stepsUsed ??
+      ("stepsUsed" in result ? result.stepsUsed : undefined);
+    yield {
+      type: "finish",
+      reason: metadata?.finishReason ?? result.finishReason ?? "stop",
+      ...(rawReason !== undefined ? { rawReason } : {}),
+      ...(stopReason !== undefined ? { stopReason } : {}),
+      ...(stepsUsed !== undefined ? { stepsUsed } : {}),
+    };
+  } catch (error) {
+    // A fatal transcription event carries its message on the native event.
+    if (isRecord(error) && typeof error.message === "string") {
+      yield { type: "error", message: error.message, error };
+    } else {
+      yield errorEvent(error);
+    }
+  }
 }
 
 /**

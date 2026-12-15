@@ -492,24 +492,57 @@ Internally calls stream() and converts result format
 
 #### run()
 
+##### Call Signature
+
+> **run**\<`R`\>(`request`): `AsyncGenerator`\<[`RunRequestEvent`](../type-aliases/RunRequestEvent.md)\<`R`\[`"kind"`\]\>\>
+
+Run a request and get its typed events. Untagged options still use
+[stream](#stream). Tagged requests keep their native options under `options`.
+A failure arrives as an `error` event.
+
+###### Type Parameters
+
+###### R
+
+`R` _extends_ [`RunRequest`](../type-aliases/RunRequest.md)
+
+###### Parameters
+
+###### request
+
+`R` & `object`
+
+###### Returns
+
+`AsyncGenerator`\<[`RunRequestEvent`](../type-aliases/RunRequestEvent.md)\<`R`\[`"kind"`\]\>\>
+
+###### Example
+
+```typescript
+for await (const event of neurolink.run({ input: { text: "Hi" } })) {
+  if (event.type === "text") process.stdout.write(event.delta);
+}
+```
+
+##### Call Signature
+
 > **run**(`options`): `AsyncGenerator`\<[`RunEvent`](../type-aliases/RunEvent.md)\>
 
-Run a request and get its typed events: start, text and reasoning deltas,
-tool calls and results, the object of a schema turn, usage and finish.
-Takes the same options as [stream](#stream), which it is built on. A failure
-arrives as an `error` event rather than a thrown error.
+Run a request and get its typed events. Untagged options still use
+[stream](#stream). Tagged requests keep their native options under `options`.
+A failure arrives as an `error` event.
 
-##### Parameters
+###### Parameters
 
 ###### options
 
 [`StreamOptions`](../type-aliases/StreamOptions.md) \| [`DynamicOptions`](../type-aliases/DynamicOptions.md)
 
-##### Returns
+###### Returns
 
 `AsyncGenerator`\<[`RunEvent`](../type-aliases/RunEvent.md)\>
 
-##### Example
+###### Example
 
 ```typescript
 for await (const event of neurolink.run({ input: { text: "Hi" } })) {

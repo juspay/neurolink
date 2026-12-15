@@ -1516,6 +1516,25 @@ await test("transcribeStream returns an async generator: manual next() reaches t
       true,
       "the stream yielded after return()",
     );
+
+    // throw() reaches the bound generator: it rejects with the thrown error
+    // and leaves the stream finished.
+    const thrown = instance.transcribeStream({
+      ...request,
+      audio: burstFrames(),
+    }) as AsyncGenerator<TranscribeStreamEvent, unknown, undefined>;
+    await thrown.next();
+    const reason = new Error("stop the stream");
+    const rejected: unknown = await thrown.throw(reason).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    assert(rejected === reason, "throw() did not reject with its error");
+    assertEqual(
+      (await thrown.next()).done,
+      true,
+      "the stream yielded after throw()",
+    );
   }
 });
 

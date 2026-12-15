@@ -171,6 +171,8 @@ import type {
   ProviderStreamChunk,
   RunEvent,
   RunOptions,
+  RunRequest,
+  RunRequestEvent,
   StreamOptions,
   StreamResult,
   StreamToolCall,
@@ -596,7 +598,16 @@ import {
   transformToolsToExpectedFormat,
 } from "./utils/transformationUtils.js";
 import { toToolExecutionRecords } from "./core/toolExecutionRecorder.js";
-import { streamResultToRunEvents } from "./core/runCore.js";
+import {
+  isRunNonTextRequest,
+  runNonText,
+  streamResultToRunEvents,
+} from "./core/runCore.js";
+import { decideLegacy } from "./core/runDecide.js";
+import {
+  transcribeLegacy,
+  transcribeStreamLegacy,
+} from "./core/runTranscribe.js";
 import { isNonNullObject, isObject } from "./utils/typeUtils.js";
 import { getWorkflow } from "./workflow/core/workflowRegistry.js";
 import { runWorkflow } from "./workflow/core/workflowRunner.js";
@@ -5887,7 +5898,13 @@ Current user's request: ${currentInput}`;
    * @see {@link stream} for streaming generation
    * @since 1.0.0
    */
-  async generate(
+  generate(
+    optionsOrPrompt: GenerateOptions | DynamicOptions | string,
+  ): Promise<GenerateResult> {
+    return this.executeLegacyGenerate(optionsOrPrompt);
+  }
+
+  private async executeLegacyGenerate(
     optionsOrPrompt: GenerateOptions | DynamicOptions | string,
   ): Promise<GenerateResult> {
     const run = (): Promise<GenerateResult> =>
@@ -11112,10 +11129,9 @@ Current user's request: ${currentInput}`;
    * @throws {Error} When conversation memory operations fail (if enabled)
    */
   /**
-   * Run a request and get its typed events: start, text and reasoning deltas,
-   * tool calls and results, the object of a schema turn, usage and finish.
-   * Takes the same options as {@link stream}, which it is built on. A failure
-   * arrives as an `error` event rather than a thrown error.
+   * Run a request and get its typed events. Untagged options still use
+   * {@link stream}. Tagged requests keep their native options under `options`.
+   * A failure arrives as an `error` event.
    *
    * @example
    * ```typescript
@@ -11124,7 +11140,40 @@ Current user's request: ${currentInput}`;
    * }
    * ```
    */
-  async *run(options: RunOptions | DynamicOptions): AsyncGenerator<RunEvent> {
+  run<R extends RunRequest>(
+    request: R & { input?: never },
+  ): AsyncGenerator<RunRequestEvent<R["kind"]>>;
+  run(options: RunOptions | DynamicOptions): AsyncGenerator<RunEvent>;
+  async *run(
+    request: RunRequest | RunOptions | DynamicOptions,
+  ): AsyncGenerator<RunRequestEvent> {
+    if (isRunNonTextRequest(request)) {
+      yield* runNonText(request, {
+        decide: (options) => this.executeLegacyDecision(options),
+        transcribe: (options) => this.executeLegacyTranscription(options),
+        transcribeStream: (options) =>
+          this.executeLegacyTranscriptionStream(options),
+        embeddingProvider: (options) =>
+          AIProviderFactory.createProvider(
+            options.provider,
+            options.model,
+            true,
+            this,
+            undefined,
+            this.resolveCredentials(options.credentials),
+          ),
+        generate: (options) => this.executeLegacyGenerate(options),
+        stream: (options) => this.executeLegacyStream(options),
+      });
+      return;
+    }
+    const options =
+      !("input" in request && request.input !== undefined) &&
+      "kind" in request &&
+      request.kind === "text" &&
+      "options" in request
+        ? request.options
+        : (request as RunOptions | DynamicOptions);
     const requestId =
       (options as { requestId?: string }).requestId ??
       `run-${crypto.randomUUID()}`;
@@ -11164,7 +11213,13 @@ Current user's request: ${currentInput}`;
     return { availableTools, unavailableTools };
   }
 
-  async stream(options: StreamOptions | DynamicOptions): Promise<StreamResult> {
+  stream(options: StreamOptions | DynamicOptions): Promise<StreamResult> {
+    return this.executeLegacyStream(options);
+  }
+
+  private async executeLegacyStream(
+    options: StreamOptions | DynamicOptions,
+  ): Promise<StreamResult> {
     // `stepWire` is the engine's own switch (a provider answering generate()
     // sets it); stream() runs on the stream wire whatever a caller passes.
     if ("stepWire" in options) {
@@ -21604,7 +21659,13 @@ Current user's request: ${currentInput}`;
    *
    * @throws when no decision provider is configured, or the call fails
    */
-  async decide(options: DecisionOptions): Promise<DecisionResult> {
+  decide(options: DecisionOptions): Promise<DecisionResult> {
+    return decideLegacy(options, (call) => this.executeLegacyDecision(call));
+  }
+
+  private async executeLegacyDecision(
+    options: DecisionOptions,
+  ): Promise<DecisionResult> {
     const { sessionId, requestId }: DecisionCallerOptions = options;
     this.holdTelemetry();
     return this.withCredentialPolicy(options.credentials, () =>
@@ -22347,7 +22408,15 @@ Current user's request: ${currentInput}`;
    * @throws STTError when the audio cannot be read, the provider is unknown,
    *   or the engine fails with no fallback that covers errors
    */
-  async transcribe(options: TranscribeOptions): Promise<TranscribeResult> {
+  transcribe(options: TranscribeOptions): Promise<TranscribeResult> {
+    return transcribeLegacy(options, (call) =>
+      this.executeLegacyTranscription(call),
+    );
+  }
+
+  private async executeLegacyTranscription(
+    options: TranscribeOptions,
+  ): Promise<TranscribeResult> {
     return this.withCredentialPolicy(options.credentials, async () => {
       const [deps, { runTranscribe }] = await Promise.all([
         this.buildTranscribeDeps(options.credentials),
@@ -22380,6 +22449,14 @@ Current user's request: ${currentInput}`;
    * ```
    */
   transcribeStream(
+    options: TranscribeStreamOptions,
+  ): AsyncIterable<TranscribeStreamEvent> {
+    return transcribeStreamLegacy(options, (call) =>
+      this.executeLegacyTranscriptionStream(call),
+    );
+  }
+
+  private executeLegacyTranscriptionStream(
     options: TranscribeStreamOptions,
   ): AsyncIterable<TranscribeStreamEvent> {
     // The caller resumes the stream outside this call's async scope, so the

@@ -38,6 +38,8 @@ import type {
   NeuroLinkMiddleware,
   OpenAICompatChatRequest,
   RunEvent,
+  RunRequest,
+  RunRequestEvent,
 } from "../dist/index.js";
 import { z } from "zod";
 
@@ -1259,6 +1261,305 @@ await test("run(): a schema re-ask yields the object and counts its tokens", asy
     );
   } finally {
     await server.close();
+  }
+});
+
+await test("run(): tagged text keeps the text event contract", async () => {
+  headOnly();
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "tagged" }),
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    const events: RunEvent[] = [];
+    for await (const event of sdk.run({
+      kind: "text",
+      options: {
+        provider: "openai-compatible",
+        model: MODEL,
+        input: { text: "hello" },
+        disableTools: true,
+        disableInternalFallback: true,
+      },
+    })) {
+      events.push(event);
+    }
+    assert(events[0]?.type === "start", "missing tagged text start");
+    assert(events.at(-1)?.type === "finish", "missing tagged text finish");
+    const text = events
+      .map((event) => (event.type === "text" ? event.delta : ""))
+      .join("");
+    assert(text === "tagged", "tagged text changed");
+  } finally {
+    await server.close();
+  }
+});
+
+await test("run(): an unknown kind stays on the text path", async () => {
+  headOnly();
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "untagged" }),
+  ]);
+  try {
+    const sdk = new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    });
+    // A misspelt kind and no `input`: before the fix this went down the
+    // non-text path and failed there with a TypeError.
+    const events: RunEvent[] = [];
+    for await (const event of sdk.run({
+      kind: "vidoe",
+      options: { input: { text: "hello" } },
+    } as never)) {
+      events.push(event);
+    }
+    const failure = events.find((event) => event.type === "error");
+    assert(
+      !(failure?.type === "error" && failure.error instanceof TypeError),
+      "an unknown kind was sent down the non-text path",
+    );
+    assert(
+      events[0]?.type === "start" || failure !== undefined,
+      "an unknown kind yielded neither a start nor an error",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("run(): cancelled kinds terminate before dispatch", async () => {
+  headOnly();
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const controller = new AbortController();
+  const reason = new Error("cancelled before dispatch");
+  controller.abort(reason);
+  const signal = controller.signal;
+  const input = { text: "hello" };
+  const requests: RunRequest[] = [
+    {
+      kind: "decide",
+      options: {
+        state: "hello",
+        questions: { greeting: { type: "boolean", instructions: "Greeting?" } },
+        signal,
+      },
+    },
+    { kind: "transcribe", options: { audio: Buffer.alloc(0) }, signal },
+    {
+      kind: "transcribe",
+      stream: true,
+      options: {
+        audio: (async function* () {
+          yield Buffer.alloc(0);
+        })(),
+      },
+      signal,
+    },
+    {
+      kind: "embed",
+      options: { provider: "jina", input: "hello", abortSignal: signal },
+    },
+    {
+      kind: "image",
+      options: { input, model: "dall-e-3", abortSignal: signal },
+    },
+    {
+      kind: "video",
+      options: { input, output: { mode: "video" }, abortSignal: signal },
+    },
+    {
+      kind: "speech",
+      options: { input, tts: { enabled: true }, abortSignal: signal },
+    },
+    {
+      kind: "speech",
+      stream: true,
+      options: { input, tts: { enabled: true }, abortSignal: signal },
+    },
+  ];
+  for (const request of requests) {
+    const events: RunRequestEvent[] = [];
+    for await (const event of sdk.run(request)) {
+      events.push(event);
+    }
+    assert(events.length === 2, `unexpected event count for ${request.kind}`);
+    assert(events[0]?.type === "start", `missing start for ${request.kind}`);
+    const terminal = events[1];
+    assert(
+      terminal?.type === "error" && terminal.error === reason,
+      `cancellation identity lost for ${request.kind}`,
+    );
+  }
+});
+
+await test("run(): an undefined top-level input is treated as absent", async () => {
+  headOnly();
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const controller = new AbortController();
+  const reason = new Error("cancelled before dispatch");
+  controller.abort(reason);
+  // A spread of optional fields can leave `input: undefined` on the request.
+  // It must still dispatch as an embed request, not as text options.
+  const request = {
+    kind: "embed",
+    input: undefined,
+    options: {
+      provider: "jina",
+      input: "hello",
+      abortSignal: controller.signal,
+    },
+  } as RunRequest;
+  const events: RunRequestEvent[] = [];
+  for await (const event of sdk.run(request)) {
+    events.push(event);
+  }
+  assert(
+    events.length === 2 && events[0]?.type === "start",
+    "an embed request with input: undefined left the embed path",
+  );
+  const terminal = events[1];
+  assert(
+    terminal?.type === "error" && terminal.error === reason,
+    "an embed request with input: undefined was not dispatched as embed",
+  );
+});
+
+await test("run(): a strict instance never embeds with the host's environment key", async () => {
+  headOnly();
+  // A test-only value, never a real key. The fake fetch answers any embedding
+  // request, so a call that reached the network with it would succeed.
+  const envKey = "run-core-test-only-google-key";
+  const previous = process.env.GOOGLE_AI_API_KEY;
+  const previousAlt = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  const originalFetch = globalThis.fetch;
+  const sentKeys: string[] = [];
+  process.env.GOOGLE_AI_API_KEY = envKey;
+  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const headers = new Headers(
+      input instanceof Request ? input.headers : init?.headers,
+    );
+    const key =
+      headers.get("x-goog-api-key") ?? new URL(url).searchParams.get("key");
+    if (key) {
+      sentKeys.push(key);
+    }
+    return Response.json({
+      embedding: { values: [0.5, 0.25] },
+      embeddings: [{ values: [0.5, 0.25] }],
+    });
+  }) as typeof fetch;
+  const embedVia = async (sdk: InstanceType<typeof NeuroLink>) => {
+    const events: RunRequestEvent[] = [];
+    for await (const event of sdk.run({
+      kind: "embed",
+      options: { provider: "google-ai", input: "hello" },
+    })) {
+      events.push(event);
+    }
+    return events;
+  };
+  try {
+    // Precondition: the fake fetch sees the key when nothing forbids it, so
+    // an empty record below means the strict call never sent it.
+    const plain = await embedVia(
+      new NeuroLink({ conversationMemory: { enabled: false } }),
+    );
+    assert(
+      sentKeys.includes(envKey),
+      "the fake fetch did not observe a non-strict embedding request",
+    );
+    assert(
+      plain.some((event) => event.type === "vectors"),
+      "the non-strict control did not embed",
+    );
+    sentKeys.length = 0;
+    const strict = await embedVia(
+      new NeuroLink({
+        conversationMemory: { enabled: false },
+        strictCredentials: true,
+      }),
+    );
+    assert(
+      !sentKeys.includes(envKey),
+      "a strict instance sent the host's environment key",
+    );
+    assert(
+      strict.at(-1)?.type === "error" &&
+        !strict.some((event) => event.type === "vectors"),
+      "a strict instance embedded without credentials of its own",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) {
+      delete process.env.GOOGLE_AI_API_KEY;
+    } else {
+      process.env.GOOGLE_AI_API_KEY = previous;
+    }
+    if (previousAlt !== undefined) {
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY = previousAlt;
+    }
+  }
+});
+
+await test("run(): embeddings retain batch order and omit unknown usage", async () => {
+  headOnly();
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    req.resume();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        data: [
+          { index: 1, embedding: [3, 4] },
+          { index: 0, embedding: [1, -2] },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("embedding endpoint did not listen");
+    }
+    const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+    const events: RunRequestEvent<"embed">[] = [];
+    for await (const event of sdk.run({
+      kind: "embed",
+      options: {
+        provider: "jina",
+        texts: ["first", "second"],
+        credentials: {
+          jina: { apiKey: "mock", baseURL: `http://127.0.0.1:${address.port}` },
+        },
+      },
+    })) {
+      events.push(event);
+    }
+    assert(calls === 1, "unexpected embedding request count");
+    assert(
+      events.map((event) => event.type).join() === "start,vectors,finish",
+      "incorrect embedding lifecycle",
+    );
+    const payload = events[1];
+    assert(
+      payload?.type === "vectors" &&
+        JSON.stringify(payload.vectors) === "[[1,-2],[3,4]]",
+      "embedding values changed",
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
