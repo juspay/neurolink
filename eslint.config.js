@@ -230,6 +230,60 @@ export default [
                 "envVar()/envNumber() and friends: dynamic arguments the host writes in its own configuration, naming the variable themselves.",
             },
             {
+              path: "src/lib/providers/catalog/chat/resolveProfile.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Chat-profile settings named in the catalog JSON: fallback model lists, the embedding model and the OpenRouter attribution headers. The key and base URL are read through credentialEnv().",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/requestPolicies.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The chat profile's timeout variable, named in the catalog JSON; a duration, not a credential.",
+            },
+            {
+              path: "src/lib/providers/configuredOpenAICompat.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The chat profile's streaming-generate switch, named in the catalog JSON; a boolean, not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/azureEndpoint.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The Azure deployment (model) variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/litellmDiscovery.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The LiteLLM fallback model list named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/litellmEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/ollamaEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/openaiEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/nimRecovery.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Numeric NVIDIA NIM request settings (envInt/envFloat); not credentials.",
+            },
+            {
               path: "src/lib/factories/providerRegistry.ts",
               names: ["<dynamic>"],
               reason:

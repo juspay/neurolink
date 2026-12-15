@@ -36608,7 +36608,7 @@ function registry_getProviderRules(id) {
     return file;
 }
 /** A provider's error rules; throws when its rules file has none. */
-function getProviderErrorRules(id) {
+function registry_getProviderErrorRules(id) {
     const errors = registry_getProviderRules(id).errors;
     if (!errors) {
         throw new Error(`Provider rules file "${id}.json" has no "errors" block`);
@@ -48801,7 +48801,7 @@ function carriesInferenceKinds(raw) {
         raw.inferenceKinds !== undefined);
 }
 /** Companion profiles never enter the catalog code generator or its entry union. */
-function parseCatalogChatProfile(raw, sourcePath = "<in-memory chat profile>") {
+function schema_parseCatalogChatProfile(raw, sourcePath = "<in-memory chat profile>") {
     const result = catalogChatProfileSchema.safeParse(raw);
     if (!result.success) {
         throw new Error(`Invalid chat profile ${sourcePath}: ${describeIssues(result.error)}`);
@@ -49144,6 +49144,8 @@ const DECIDE_CATALOG_PROVIDER_IDS = (/* unused pure expression or super */ null 
 
 
 
+
+
 // Duplicated from tools/codegen-catalog.ts intentionally: src/ must not
 // import from tools/ (build-time tooling depends on runtime source, not the
 // reverse).
@@ -49236,6 +49238,50 @@ function freezeCatalogCopy(value) {
 }
 function loader_getCatalogJsonEntries() {
     return freezeCatalogCopy(index_generated_CATALOG_JSON_ENTRIES);
+}
+/** Companion profiles use existing descriptors and never create catalog entries. */
+function loadCatalogChatProfile(raw, sourcePath) {
+    const profile = parseCatalogChatProfile(raw, sourcePath);
+    const { id, rules, credentials, hooks, request, discovery } = profile;
+    const filename = sourcePath.split(/[\\/]/).pop();
+    if (filename !== `${id}.json`) {
+        throw new Error(`Chat profile filename does not match ${id}: ${sourcePath}`);
+    }
+    const descriptor = getProviderRules("descriptors").descriptors?.find((row) => row.name === id);
+    if (!descriptor || descriptor.wire !== rules.request) {
+        throw new Error(`Missing ${rules.request} descriptor for ${id}`);
+    }
+    for (const reference of Object.values(rules)) {
+        if (reference !== undefined) {
+            getProviderRules(reference);
+        }
+    }
+    getProviderErrorRules(rules.errors);
+    const transport = getProviderRules(rules.transport).transport?.[id];
+    const auth = transport?.auth ??
+        getProviderRules(rules.transport).transport?.["openai-compatible"]?.auth;
+    if (!transport || auth?.scheme !== credentials.auth) {
+        throw new Error(`Invalid transport or authentication scheme for ${id}`);
+    }
+    if (credentials.urlSource === "transport" && !transport.defaultBaseURL) {
+        throw new Error(`Missing default base URL for ${id}`);
+    }
+    if ((request?.completionBudget === "deployment-override") !==
+        Boolean(hooks?.includes("azure.endpoint"))) {
+        throw new Error(`Deployment budget and endpoint must be configured together for ${id}`);
+    }
+    if (hooks?.includes("nvidia-nim.stripRejectedField") && !rules.recover) {
+        throw new Error(`Missing recovery rules for ${id}`);
+    }
+    if (Boolean(discovery?.modelInfoCache) !==
+        Boolean(hooks?.includes("litellm.modelInfoToLimits"))) {
+        throw new Error(`Model information cache and limits hook must agree for ${id}`);
+    }
+    if ((request?.tools === "discovered") !==
+        Boolean(hooks?.includes("openrouter.modelCapabilities"))) {
+        throw new Error(`Discovered tools require a capabilities hook for ${id}`);
+    }
+    return freezeCatalogCopy(profile);
 }
 /** The `decide` entries, copied and frozen exactly as getCatalogJsonEntries() does. */
 function getDecideCatalogEntries() {

@@ -196,6 +196,14 @@ export function registerRuntimeContextWindow(
   RUNTIME_CONTEXT_WINDOWS.set(`${provider}:${model}`, contextWindow);
 }
 
+/** Remove a context window that discovery no longer advertises. */
+export function clearRuntimeContextWindow(
+  provider: string,
+  model: string,
+): void {
+  RUNTIME_CONTEXT_WINDOWS.delete(`${provider}:${model}`);
+}
+
 /** Test hook: clear runtime-discovered windows (state is module-global). */
 export function clearRuntimeContextWindows(): void {
   RUNTIME_CONTEXT_WINDOWS.clear();
