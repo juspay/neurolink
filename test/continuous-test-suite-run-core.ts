@@ -2182,13 +2182,73 @@ await test("generate({ schema }): LiteLLM discards a partial SSE reply before th
       "the recovered object was missing",
     );
     assert(
-      result.usage?.input === 1,
-      "completion usage was counted incorrectly",
+      result.usage?.input === 2 && result.usage?.output === 2,
+      "expected usage from both requests",
     );
   } finally {
     await server.close();
   }
 });
+
+for (const scenario of [
+  {
+    name: "counts reported usage before a schema resend",
+    model: "scripted-litellm-billed-format-p7m3q9",
+    usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+    input: 8,
+    output: 4,
+  },
+  {
+    name: "counts only the resend when the first reply omits usage",
+    model: "scripted-litellm-unbilled-format-r4k8w2",
+    usage: undefined,
+    input: 1,
+    output: 1,
+  },
+]) {
+  await test(`generate({ schema }): LiteLLM ${scenario.name}`, async () => {
+    if (process.env.NEUROLINK_LITELLM_SSE_GENERATE === "false") {
+      throw new Skip("LiteLLM SSE generate is disabled");
+    }
+    const server = await startScriptedStreamingChatServer([
+      {
+        ...chatCompletion({ content: "discarded prefix" }),
+        usage: scenario.usage,
+        streamError: {
+          message: "This model does not support the response_format parameter",
+        },
+      },
+      chatCompletion({ content: '{"city":"Paris"}' }),
+    ]);
+    try {
+      const result = await new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          litellm: { apiKey: "mock", baseURL: server.baseURL },
+        },
+      }).generate({
+        provider: "litellm",
+        model: scenario.model,
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "capital of France" },
+        schema: z.object({ city: z.string() }),
+      });
+      assert(
+        server.getAllRequestBodies().length === 2,
+        "expected exactly one schema resend",
+      );
+      assert(
+        result.usage?.input === scenario.input &&
+          result.usage?.output === scenario.output &&
+          result.usage?.total === scenario.input + scenario.output,
+        "the turn usage did not match the reported token counts",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+}
 
 await test("stream(): a rejected response_format falls back to the schema in the system prompt, as on generate()", async () => {
   // Head-only on stream(): the native loop being recorded behaves differently.

@@ -593,6 +593,11 @@ export function startScriptedStreamingChatServer(
         // A reply with `streamError` fails after its deltas: an error frame
         // instead of the finish frame, as a backend that rejects late sends.
         if (body.streamError !== undefined) {
+          if (body.usage !== undefined) {
+            res.write(
+              sseChunk({ ...envelope, choices: [], usage: body.usage }),
+            );
+          }
           res.end(sseChunk({ error: body.streamError }));
           return;
         }

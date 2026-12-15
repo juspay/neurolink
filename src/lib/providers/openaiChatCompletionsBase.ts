@@ -59,6 +59,7 @@ import type {
   OpenAICompatStreamLifecycleListeners,
   OpenAICompatToolCallWire,
   OpenAICompatToolChoiceWire,
+  OpenAICompatUsage,
   OpenAICompatV3CallToolChoice,
   OpenAICompatV3CallTools,
   Schema,
@@ -2271,6 +2272,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     pushChunk: (chunk: OpenAICompatStreamChunk) => void;
     responseFormat?: OpenAICompatResponseFormat;
     onStreamActivity?: () => void;
+    /** Told the usage a streamed reply reported before it failed. */
+    onFailedUsage?: (usage: OpenAICompatUsage) => void;
     /** How this step reaches the provider; absent = SSE (see StepWire). */
     stepWire?: StepWire;
   }): Promise<OpenAICompatSSEResult> {
@@ -2526,6 +2529,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // consumers (which only read chunk.content) are unaffected.
         args.pushChunk({ content: "", reasoning: reasoningDelta });
       },
+      args.onFailedUsage,
     );
     return {
       ...streamed,

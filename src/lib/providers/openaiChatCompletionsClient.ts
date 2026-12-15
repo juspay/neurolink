@@ -1159,7 +1159,16 @@ export const parseSSEStream = async (
   body: ReadableStream<Uint8Array>,
   onTextDelta: (delta: string) => void,
   onReasoningDelta?: (delta: string) => void,
+  // Told the usage a reply reported before it failed: those tokens were
+  // spent, and a reply that fails returns no result to read them from.
+  onFailedUsage?: (usage: NonNullable<OpenAICompatSSEResult["usage"]>) => void,
 ): Promise<OpenAICompatSSEResult> => {
+  const failed = <E>(error: E): E => {
+    if (result.usage) {
+      onFailedUsage?.(result.usage);
+    }
+    return error;
+  };
   const result: OpenAICompatSSEResult = {
     text: "",
     reasoning: "",
@@ -1337,23 +1346,27 @@ export const parseSSEStream = async (
       }
     }
     parser.feed(decoder.decode());
+  } catch (readError) {
+    throw failed(readError);
   } finally {
     reader.releaseLock();
   }
   if (parseErr) {
-    throw parseErr;
+    throw failed(parseErr);
   }
 
   if (streamErr) {
-    throw streamErr;
+    throw failed(streamErr);
   }
   // The body closed without `[DONE]` or a finish_reason: truncated stream.
   // Not retriable (same as ANTHROPIC_STREAM_TRUNCATED).
   if (!sawTerminal) {
-    throw streamFailure(
-      "OPENAI_COMPAT_STREAM_TRUNCATED",
-      "Stream ended before [DONE] or a finish_reason; the response is incomplete.",
-      { partialTextLength: result.text.length },
+    throw failed(
+      streamFailure(
+        "OPENAI_COMPAT_STREAM_TRUNCATED",
+        "Stream ended before [DONE] or a finish_reason; the response is incomplete.",
+        { partialTextLength: result.text.length },
+      ),
     );
   }
 
