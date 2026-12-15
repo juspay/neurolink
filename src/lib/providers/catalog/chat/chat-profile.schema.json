@@ -1,0 +1,154 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "NeuroLink Chat Completions companion profile",
+  "description": "Optional catalog/chat/<id>.json for an existing openai-chat descriptor. Use ./chat-profile.schema.json as the editor pointer. The descriptor supplies the public credential key, environment names and registry metadata. parseCatalogChatProfile enforces provider ownership and cross-field constraints.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "rules", "credentials", "models"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "$ref": "#/definitions/id" },
+    "rules": {
+      "description": "File ids under providers/rules. Use the profile id for provider rows. The request and decode tables are shared by the wire. Reasoning selects wire usage accounting. NIM request injection uses its named hook.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transport", "request", "decode", "errors"],
+      "properties": {
+        "transport": { "const": "transport" },
+        "routing": { "const": "routing" },
+        "families": { "const": "model-families" },
+        "request": { "const": "openai-chat" },
+        "exclusions": { "const": "model-families" },
+        "reasoning": { "const": "openai-chat" },
+        "structured": { "const": "structured-output" },
+        "limits": { "const": "limits" },
+        "decode": { "const": "openai-chat" },
+        "errors": { "$ref": "#/definitions/id" },
+        "recover": { "const": "recovery" },
+        "discovery": { "const": "discovery" }
+      }
+    },
+    "credentials": {
+      "description": "Resolve the scoped credential first, then the environment, then the declared source. required-pair preserves the compatible endpoint's joint environment check. Placeholder values stay in code. Header auth uses the provider's transport row. Bearer auth uses the shared openai-compatible row.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiKey", "baseURL", "keySource", "urlSource", "auth"],
+      "properties": {
+        "apiKey": { "$ref": "#/definitions/resolution" },
+        "baseURL": { "$ref": "#/definitions/resolution" },
+        "keySource": {
+          "enum": ["validated", "required", "placeholder", "required-pair"]
+        },
+        "urlSource": { "enum": ["transport", "required-pair", "deployment"] },
+        "normalize": { "enum": ["canonical-openai-v1", "ensure-v1"] },
+        "auth": { "enum": ["bearer", "header"] },
+        "refererEnv": { "$ref": "#/definitions/env" },
+        "titleEnv": { "$ref": "#/definitions/env" }
+      }
+    },
+    "models": {
+      "description": "Constructor defaults are independent of registry defaults. Omit default to inherit the descriptor. Empty default allows discovery. fallbackFrom selects the resolved default or the provider's fallbackModel rule. fallbacksEnv is a comma-separated override of the ordered retry list.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [{ "const": "" }, { "$ref": "#/definitions/model" }]
+        },
+        "env": { "$ref": "#/definitions/env" },
+        "fallbackModelName": { "$ref": "#/definitions/model" },
+        "fallbackFrom": { "enum": ["default", "rules"] },
+        "fallbacks": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/model" }
+        },
+        "fallbacksEnv": { "$ref": "#/definitions/env" },
+        "embeddingDefault": { "$ref": "#/definitions/model" },
+        "embeddingEnv": { "$ref": "#/definitions/env" }
+      },
+      "not": { "required": ["fallbackModelName", "fallbackFrom"] }
+    },
+    "request": {
+      "description": "Omitted policies preserve the shared Chat Completions base. streamingGenerateEnv enables SSE for generate unless the variable is exactly false. Deployment overrides take precedence over the model family.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "completionBudget": {
+          "enum": ["maxCompletionTokens", "deployment-override"]
+        },
+        "omitMaxTokensFor": { "const": "gemini25" },
+        "structuredOutputWithTools": { "type": "boolean" },
+        "streamingGenerateEnv": { "$ref": "#/definitions/env" },
+        "tools": { "enum": ["model-config", "discovered"] },
+        "timeoutEnv": { "$ref": "#/definitions/env" }
+      }
+    },
+    "discovery": {
+      "description": "Cache keys refer to discovery.json cacheDurationsMs. configurationModel controls the model exposed by getConfiguration when the caller supplied no model.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "modelsCache": { "enum": ["litellm.models", "openrouter.models"] },
+        "modelInfoCache": { "const": "litellm.modelInfo" },
+        "configurationModel": {
+          "enum": ["resolved-or-default", "resolved-or-fallback"]
+        }
+      }
+    },
+    "validation": {
+      "description": "The base checks a nonblank API key. A models probe requires at least one model. models-without-placeholder omits placeholder authentication on that probe only.",
+      "enum": ["api-key", "models", "models-without-placeholder"]
+    },
+    "hooks": {
+      "description": "Named code paths owned by this provider. Descriptor hooks remain on the descriptor.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "azure.endpoint",
+          "cohere.embeddings",
+          "litellm.modelInfoToLimits",
+          "litellm.modelAccessDenied",
+          "litellm.embeddings",
+          "nvidia-nim.extraBody",
+          "nvidia-nim.stripRejectedField",
+          "ollama.embeddings",
+          "openai.embeddings",
+          "openai.imageGeneration",
+          "openrouter.modelCapabilities"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "id": {
+      "enum": [
+        "azure",
+        "cohere",
+        "llamacpp",
+        "lm-studio",
+        "litellm",
+        "nvidia-nim",
+        "ollama",
+        "openai",
+        "openai-compatible",
+        "openrouter"
+      ]
+    },
+    "env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+    "model": { "type": "string", "pattern": "\\S" },
+    "valuePolicy": {
+      "description": "nullish preserves empty strings. nonempty skips empty strings without trimming. trimmed trims first and skips blanks.",
+      "enum": ["nullish", "nonempty", "trimmed"]
+    },
+    "resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["credential", "env"],
+      "properties": {
+        "credential": { "$ref": "#/definitions/valuePolicy" },
+        "env": { "$ref": "#/definitions/valuePolicy" }
+      }
+    }
+  }
+}
