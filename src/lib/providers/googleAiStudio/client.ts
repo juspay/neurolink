@@ -38,8 +38,9 @@ import type {
   GoogleLiveAudioQueueItem,
   LiveServerMessage,
   AudioChunk,
-  NativeToolDeclarationsResult,
-  NativeToolsConfig,
+  AgenticLoopChunk,
+  GeminiTurnContent,
+  NativeLoopTurn,
   StreamOptions,
   StreamResult,
 } from "../../types/index.js";
@@ -62,7 +63,6 @@ import {
   DEFAULT_TOOL_MAX_RETRIES,
   resolveToolTimeoutMs,
 } from "../../core/constants.js";
-import { isToolsSchemaExclusionInForce } from "../../core/modules/structuredOutputPolicy.js";
 import {
   GEMINI_ELISION_NOTE,
   planGeminiLoopReclaim,
@@ -82,24 +82,18 @@ import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
 import {
   buildDedupedEngineTools,
-  buildGeminiResponseSchema,
   buildLoopExitMessage,
-  buildNativeConfig,
   buildWrapupNudgeText,
   computeMaxSteps,
   createContextGuard,
   createTurnClock,
-  buildUserPartsWithMultimodal,
   extractThoughtSignature,
-  geminiContentsToV3Prompt,
   handleMaxStepsTermination,
   mapGeminiFinishReason,
-  prependConversationMessages,
   resolveTurnStopReason,
-  v3PromptToGeminiContents,
 } from "../googleNativeGemini3/index.js";
 import { createStreamChannel } from "../../core/streamChannel.js";
-import { toNativeToolDeclarations } from "../../core/nativeToolFormat.js";
+import { createAiStudioDialect, withoutConflictingTools } from "./dialect.js";
 import { googleSdkProxyHttpOptions } from "../../proxy/proxyFetch.js";
 import type {
   LanguageModel,
@@ -107,7 +101,6 @@ import type {
   LanguageModelV3CallOptions,
   LanguageModelV3GenerateResult,
   LanguageModelV3StreamPart,
-  ModelMessage,
   Schema,
 } from "../../types/index.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
@@ -217,28 +210,6 @@ async function* v3StreamToChunks(
       }
     }
   }
-}
-
-/**
- * Seed the V3 prompt caller model middleware sees with the turn's current
- * system instruction. Gemini has no wire-visible system role — the
- * instruction rides separately on `config.systemInstruction` — so
- * `geminiContentsToV3Prompt(contents)` alone can never emit a system
- * message, and `transformParams` never sees the caller's real system
- * prompt to inspect, edit or remove. Prepending it here as a leading
- * `{role: "system"}` V3 message makes it visible; `v3PromptToGeminiContents`
- * reads it straight back out as `systemText` on the way back in.
- */
-function buildMiddlewareVisiblePrompt(
-  config: Record<string, unknown>,
-  contents: Array<{ role: string; parts: unknown[] }>,
-): ModelMessage[] {
-  const systemInstruction = config.systemInstruction;
-  const leadingSystemMessage: ModelMessage[] =
-    typeof systemInstruction === "string" && systemInstruction.length > 0
-      ? [{ role: "system", content: systemInstruction }]
-      : [];
-  return [...leadingSystemMessage, ...geminiContentsToV3Prompt(contents)];
 }
 
 // Google AI Live API types now imported from ../types/providerSpecific.js
@@ -916,25 +887,14 @@ export class GoogleAIStudioProvider extends BaseProvider {
     const optionTools = options.tools || {};
 
     // Merge into options for native SDK path
-    let mergedOptions = {
-      ...options,
-      tools: optionTools,
-    };
-
-    // Tools + JSON conflict (Gemini), via the shared predicate.
-    const wantsJsonOutput = options.output?.format === "json" || options.schema;
-    const exclusionInForce = isToolsSchemaExclusionInForce(
+    const mergedOptions = withoutConflictingTools(
       this.providerName,
       modelName,
-      !mergedOptions.disableTools,
-      Object.keys(mergedOptions.tools ?? {}).length,
+      {
+        ...options,
+        tools: optionTools,
+      },
     );
-    if (wantsJsonOutput && exclusionInForce) {
-      logger.warn(
-        "[GoogleAIStudio] Gemini does not support tools and JSON schema output simultaneously. Disabling tools for this request.",
-      );
-      mergedOptions = { ...mergedOptions, disableTools: true, tools: {} };
-    }
 
     const hasActiveTools =
       shouldUseTools &&
@@ -954,6 +914,297 @@ export class GoogleAIStudioProvider extends BaseProvider {
 
     // Route ALL models through native @google/genai SDK (no more @ai-sdk/google dependency)
     return this.executeNativeGemini3Stream(mergedOptions);
+  }
+
+  private async runAiStudioTurn(turn: {
+    dialect: Awaited<ReturnType<typeof createAiStudioDialect>>;
+    request: { contents: GeminiTurnContent[]; config: Record<string, unknown> };
+    options: StreamOptions | TextGenerationOptions;
+    modelName: string;
+    span: Span;
+    turnClock: ReturnType<typeof createTurnClock>;
+    composedSignal: AbortSignal;
+    toolExecTimeoutMs: ReturnType<typeof resolveToolTimeoutMs>;
+    maxSteps: number;
+    allToolCalls: Array<{ toolName: string; args: Record<string, unknown> }>;
+    toolExecutions: Array<{
+      name: string;
+      input: Record<string, unknown>;
+      output: unknown;
+    }>;
+    onChunk?: (chunk: AgenticLoopChunk) => void;
+  }) {
+    const {
+      dialect,
+      request,
+      options,
+      modelName,
+      span,
+      turnClock,
+      composedSignal,
+      toolExecTimeoutMs,
+      maxSteps,
+      allToolCalls,
+      toolExecutions,
+      onChunk,
+    } = turn;
+    const { declarationsResult } = dialect;
+    const { contents: currentContents, config } = request;
+    let lastStepText = "";
+    let step = 0;
+    let stepsTaken = 0;
+    let wasAborted = false;
+    // Track prompt growth between reclaims without serializing the entire history.
+    const contextGuard = createContextGuard(
+      getContextWindowSize("googleAiStudio", modelName),
+    );
+    const baseAdapter = createGeminiLoopAdapter({
+      providerLabel: "GoogleAIStudio",
+      provider: this.providerName,
+      maxSteps,
+      // Same threshold the hand-rolled dispatcher used, which is
+      // what makes an always-failing tool dispatch exactly twice.
+      toolFailureBreaker: { maxRetries: DEFAULT_TOOL_MAX_RETRIES },
+      liveTools: options.tools ?? {},
+      // A tool hydrated mid-turn gets the same bound, abort race
+      // and stall ping as one declared up front.
+      toolGuards: {
+        toolTimeoutMs: toolExecTimeoutMs,
+        abortSignal: composedSignal,
+        onProgress: () => turnClock.noteProgress(),
+      },
+      ...(declarationsResult ? { declarations: declarationsResult } : {}),
+
+      buildRequest: (contents) => dialect.buildRequest(contents, config),
+      sendStep: (request, signal) => {
+        turnClock.noteProgress();
+        return dialect.sendStep(request, signal);
+      },
+      noteUsage: (inputTokens, outputTokens) => {
+        contextGuard.noteUsage(inputTokens, outputTokens);
+      },
+      // Pure: the engine assigns what this returns. The old loop
+      // reclaimed in place because it owned `currentContents`.
+      planReclaim: (contents, stepIndex) => {
+        if (stepIndex !== 0 && !contextGuard.shouldStop()) {
+          return undefined;
+        }
+        const working = [...contents];
+        if (
+          !reclaimAiStudioContext(
+            working,
+            modelName,
+            contextGuard.projectedNextPromptTokens,
+          )
+        ) {
+          return undefined;
+        }
+        contextGuard.resetAfterReclaim();
+        return { conversation: working };
+      },
+    });
+
+    // Wrapped because these fire once PER STEP in the loop this
+    // replaces, and buildToolResultMessages is the only hook that
+    // runs per step with exactly that step's results. Reading them
+    // off the turn's final result would batch every step into one
+    // late write and lose the per-step thought signature.
+    const adapter: typeof baseAdapter = {
+      ...baseAdapter,
+      // Counted HERE, not in buildToolResultMessages: this runs once
+      // per model call, including the final text-only step that asks
+      // for no tools. Counting in the tool-result hook reports one
+      // step fewer for every turn that ends normally.
+      buildStepRequest: (contents, engineStep) => {
+        stepsTaken = engineStep + 1;
+        turnClock.noteProgress();
+        return baseAdapter.buildStepRequest(contents, engineStep);
+      },
+      buildToolResultMessages: (
+        contents,
+        stepResult,
+        toolResults,
+        engineStep,
+      ) => {
+        // The engine's own step, not a count of times this hook ran.
+        // The two agree only while nothing skips the hook mid-turn:
+        // a malformed-call retry `continue`s before it and still
+        // consumes a step, so a self-incrementing counter drifts by
+        // exactly the number of retries and mislabels every row
+        // after the first. Values are unchanged for this provider
+        // today — it enables no such retry — and stay correct if it
+        // ever does.
+        step = engineStep + 1;
+        for (const call of stepResult.toolCalls) {
+          span.addEvent("gen_ai.tool_call", {
+            "tool.name": call.name,
+            "tool.step": step,
+          });
+        }
+        lastStepText = stepResult.text || lastStepText;
+        for (const call of stepResult.toolCalls) {
+          allToolCalls.push({
+            toolName: call.name,
+            args: call.args,
+          });
+        }
+        for (const result of toolResults) {
+          toolExecutions.push({
+            name: result.name,
+            input: result.args,
+            output: result.output,
+          });
+        }
+        if (toolResults.length > 0) {
+          const stepThoughtSig = extractThoughtSignature(
+            stepResult.raw.rawResponseParts,
+          );
+          withTimeout(
+            this.handleToolExecutionStorage(
+              stepResult.toolCalls.map((call, i) => ({
+                toolName: call.name,
+                args: call.args,
+                ...(i === 0 && stepThoughtSig
+                  ? { thoughtSignature: stepThoughtSig }
+                  : {}),
+                stepIndex: step,
+              })),
+              toolResults.map((result) => ({
+                toolName: result.name,
+                output: result.output,
+                stepIndex: step,
+              })),
+              options,
+              new Date(),
+            ),
+            TOOL_STORAGE_TIMEOUT_MS,
+            "tool storage write timed out",
+          ).catch((error: unknown) => {
+            logger.warn(
+              "[GoogleAIStudio] Failed to store native tool executions",
+              {
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          });
+        }
+        const next = baseAdapter.buildToolResultMessages(
+          contents,
+          stepResult,
+          toolResults,
+          engineStep,
+        );
+        // Time-budget wrap-up nudge (twin of the Vertex Gemini
+        // loops'): with the turn deadline approaching, tell the
+        // model to consolidate. Rides as a trailing text part on the
+        // tool-response user turn. Only fires against an EXPLICIT
+        // turnTimeoutMs — createTurnClock refuses to nudge against a
+        // defensive default, so no caller gains injected prompt text
+        // without asking for a time budget.
+        if (turnClock.shouldNudgeWrapup()) {
+          const last = next[next.length - 1] as
+            | { parts?: unknown[] }
+            | undefined;
+          if (last && Array.isArray(last.parts)) {
+            last.parts.push({ text: buildWrapupNudgeText(false) });
+          }
+        }
+        // Project this step's growth: the appended tool results ride
+        // the next prompt, which the provider has not reported on yet.
+        try {
+          const appended = next[next.length - 1];
+          contextGuard.noteAppendedChars(
+            JSON.stringify(appended?.parts ?? []).length,
+          );
+        } catch {
+          /* estimation is best-effort — never break the loop */
+        }
+        return next;
+      },
+    };
+
+    // Through the turn's DedupExecuteMap, NOT the raw executors:
+    // `.get()` returns the dedup wrapper that answers an identical
+    // repeated {name, args} from the per-turn cache (BZ-3327).
+    const engineTools = buildDedupedEngineTools(
+      declarationsResult,
+      options.tools,
+      {
+        toolTimeoutMs: toolExecTimeoutMs,
+        abortSignal: composedSignal,
+        onProgress: () => turnClock.noteProgress(),
+      },
+    );
+
+    const nativeTurn: NativeLoopTurn<GeminiTurnContent[]> = runAgenticLoop(
+      adapter,
+      currentContents,
+      {
+        tools: engineTools,
+        abortSignal: composedSignal,
+        // The engine bounds every tool call itself. Passing the same
+        // value the guards above use keeps the engine's backstop from
+        // being tighter than what the caller asked for.
+        toolTimeoutMs: toolExecTimeoutMs,
+      },
+    );
+
+    const { stream: engineStream, resultPromise } = nativeTurn;
+    const pump = (async () => {
+      for await (const chunk of engineStream) {
+        // Every chunk is progress, which is what keeps a productive
+        // but slow turn away from the stall watchdog.
+        turnClock.noteProgress();
+        onChunk?.(chunk);
+      }
+    })();
+
+    let engineResult;
+    let turnFailure: unknown;
+    try {
+      engineResult = await resultPromise;
+    } catch (error) {
+      turnFailure = error;
+    }
+    // Drained unconditionally and tolerantly: when the turn ends by
+    // abort the channel rejects too, and re-awaiting a settled
+    // rejection would rethrow the very error the branch below has
+    // already decided to absorb.
+    await drainDetachedPump(pump, "GoogleAIStudio");
+    if (turnFailure !== undefined) {
+      // A turn ended by its own time budget or by the caller is not
+      // a provider failure. Rethrowing one would surface a deadline
+      // as a network error and, worse, send the caller down an
+      // unbounded fallback path right after a blown budget. A
+      // provider timeout keeps throwing exactly as before, because
+      // classifying it is what produces the timeout error callers
+      // already handle.
+      if (turnClock.expired || options.abortSignal?.aborted) {
+        wasAborted = true;
+      } else {
+        logger.error(
+          onChunk
+            ? "[GoogleAIStudio] Native SDK error"
+            : "[GoogleAIStudio] Native SDK generate error",
+          turnFailure,
+        );
+        throw this.handleProviderError(turnFailure);
+      }
+    }
+
+    return {
+      engineResult,
+      lastStepText,
+      step,
+      stepsTaken,
+      wasAborted:
+        wasAborted || !!engineResult?.aborted || composedSignal.aborted,
+      totalInputTokens: engineResult?.usage.inputTokens ?? 0,
+      totalOutputTokens: engineResult?.usage.outputTokens ?? 0,
+      totalCacheReadTokens: engineResult?.usage.cacheReadTokens ?? 0,
+      totalReasoningTokens: engineResult?.usage.reasoningTokens ?? 0,
+      lastFinishReason: engineResult?.rawStopReason,
+    };
   }
 
   /**
@@ -1001,80 +1252,13 @@ export class GoogleAIStudioProvider extends BaseProvider {
             },
           );
 
-          // Build contents from input. Prepend prior conversation turns so
-          // multi-turn callers (memory, loop REPL, agent flows) actually
-          // carry context — the previous build started fresh from the
-          // current user input only, which silently dropped history.
-          //
-          // `buildUserPartsWithMultimodal` is the shared helper that also
-          // attaches `input.images` and `input.pdfFiles` as `inlineData`
-          // parts. The previous AI Studio path pushed only `{ text }` and
-          // silently dropped both, which is why the model legitimately
-          // reported "no image attached" on multimodal calls.
-          const currentContents: Array<{
-            role: string;
-            parts: unknown[];
-          }> = [];
-          prependConversationMessages(
-            currentContents,
-            options.conversationMessages,
-          );
-          const userParts = await buildUserPartsWithMultimodal(
-            options.input,
-            options.input.text,
-            "[GoogleAIStudio:stream]",
+          const dialect = await createAiStudioDialect(
+            this.providerName,
             modelName,
-          );
-          currentContents.push({
-            role: "user",
-            parts: userParts,
-          });
-
-          // Convert tools
-          let toolsConfig: NativeToolsConfig | undefined;
-          let declarationsResult: NativeToolDeclarationsResult | undefined;
-
-          if (
-            options.tools &&
-            Object.keys(options.tools).length > 0 &&
-            !options.disableTools
-          ) {
-            const result = toNativeToolDeclarations(
-              options.tools,
-              "functionDeclarations",
-            );
-            declarationsResult = result;
-            toolsConfig = result.toolsConfig;
-
-            logger.debug("[GoogleAIStudio] Converted tools for native SDK", {
-              toolCount: toolsConfig[0].functionDeclarations.length,
-              toolNames: toolsConfig[0].functionDeclarations.map((t) => t.name),
-            });
-          }
-
-          // Native JSON / schema enforcement: when no tools are being sent
-          // (the AI Studio orchestrator above already force-disables tools
-          // whenever JSON/schema output is requested), enforce the response
-          // shape natively via responseMimeType / responseSchema. Without
-          // this, JSON output was best-effort prompting only.
-          const wantsNativeJson =
-            !toolsConfig &&
-            (options.output?.format === "json" || !!options.schema);
-          const nativeResponseSchema =
-            wantsNativeJson && options.schema
-              ? buildGeminiResponseSchema(options.schema as ZodUnknownSchema)
-              : undefined;
-
-          const config = buildNativeConfig(
-            {
-              ...options,
-              // Effective model (falls back to the instance default) so the
-              // registry sampling-support check sees the model actually used.
-              model: modelName,
-              wantsJsonOutput: wantsNativeJson,
-              responseSchema: nativeResponseSchema,
-            },
-            toolsConfig,
+            "stream",
+            options,
+            options.input.text,
+            client,
           );
           const maxSteps = computeMaxSteps(options.maxSteps);
 
@@ -1169,320 +1353,35 @@ export class GoogleAIStudioProvider extends BaseProvider {
             totalToolExecutions: 0,
           };
 
-          // The agentic loop is a named function (not an immediately-invoked
-          // one) so it can be started from inside `streamBaseModel.doStream`
-          // below, after caller model middleware has had a chance to rewrite
-          // the prompt/sampling params via `transformParams`. `runLoop`'s own
-          // two parameters shadow the outer `currentContents` / `config`, so
-          // every reference to those names in the body below picks up
-          // whatever `doStream` decided to run with, without renaming
-          // anything past this point.
           const runLoop = async (
-            currentContents: Array<{ role: string; parts: unknown[] }>,
-            config: Record<string, unknown>,
+            request: ReturnType<typeof dialect.fromMiddleware>,
           ) => {
-            let lastStepText = "";
-            let totalInputTokens = 0;
-            let totalOutputTokens = 0;
-            let totalCacheReadTokens = 0;
-            let totalReasoningTokens = 0;
-            let step = 0;
-            // Model calls the engine actually made, reported from the
-            // per-step request hook. `step` above counts only steps that
-            // produced tool calls, so it misses the final text-only step and
-            // would under-report `stepsUsed`, which is a public field.
-            let stepsTaken = 0;
-            let wasAborted = false;
-            let lastFinishReason: string | undefined;
-            // Cheap trigger for the in-turn reclaim, mirroring the Vertex twin.
-            // Planning serializes the WHOLE accumulated history to estimate it,
-            // so running it unconditionally charges that once per step for the
-            // life of the turn; the guard tracks real prompt counts plus
-            // measured growth instead, and it supplies the observed count that
-            // calibrates the planner's char estimate.
-            const contextGuard = createContextGuard(
-              getContextWindowSize("googleAiStudio", modelName),
-            );
-
             try {
-              // Agentic loop for tool calling
-              // The turn itself now runs on the shared engine: the step cap,
-              // tool dispatch, the failure breaker and usage accumulation are
-              // engine-owned. Everything below is the provider half — building
-              // one request, and the per-step side effects the old loop
-              // performed inline.
-              const baseAdapter = createGeminiLoopAdapter({
-                providerLabel: "GoogleAIStudio",
-                provider: this.providerName,
+              const {
+                engineResult,
+                lastStepText,
+                step,
+                stepsTaken,
+                wasAborted,
+                totalInputTokens,
+                totalOutputTokens,
+                totalCacheReadTokens,
+                totalReasoningTokens,
+                lastFinishReason,
+              } = await this.runAiStudioTurn({
+                dialect,
+                request,
+                options,
+                modelName,
+                span,
+                turnClock,
+                composedSignal,
+                toolExecTimeoutMs,
                 maxSteps,
-                // Same threshold the hand-rolled dispatcher used, which is
-                // what makes an always-failing tool dispatch exactly twice.
-                toolFailureBreaker: { maxRetries: DEFAULT_TOOL_MAX_RETRIES },
-                liveTools: options.tools ?? {},
-                // A tool hydrated mid-turn gets the same bound, abort race
-                // and stall ping as one declared up front.
-                toolGuards: {
-                  toolTimeoutMs: toolExecTimeoutMs,
-                  abortSignal: composedSignal,
-                  onProgress: () => turnClock.noteProgress(),
-                },
-                ...(declarationsResult
-                  ? { declarations: declarationsResult }
-                  : {}),
-                buildRequest: (contents) => ({
-                  model: modelName,
-                  contents,
-                  config,
-                }),
-                // `config.abortSignal` is the ONLY cancellation channel
-                // @google/genai reads (ApiClient forwards
-                // `params.config.abortSignal` to fetch). This loop previously
-                // passed a top-level `httpOptions.signal`, which is not a key
-                // the SDK looks at, so nothing could cancel an in-flight
-                // request — a caller abort or a blown deadline only took
-                // effect at the next step boundary, and never at all against a
-                // provider that had gone quiet mid-stream.
-                sendStep: async (request, signal) => {
-                  turnClock.noteProgress();
-                  const built = request as {
-                    model: string;
-                    contents: unknown;
-                    config?: Record<string, unknown>;
-                  };
-                  return client.models.generateContentStream({
-                    ...built,
-                    config: { ...(built.config ?? {}), abortSignal: signal },
-                  } as Parameters<
-                    typeof client.models.generateContentStream
-                  >[0]);
-                },
-                noteUsage: (inputTokens, outputTokens) => {
-                  contextGuard.noteUsage(inputTokens, outputTokens);
-                },
-                // Pure: the engine assigns what this returns. The old loop
-                // reclaimed in place because it owned `currentContents`.
-                planReclaim: (contents, stepIndex) => {
-                  if (stepIndex !== 0 && !contextGuard.shouldStop()) {
-                    return undefined;
-                  }
-                  const working = [...contents];
-                  if (
-                    !reclaimAiStudioContext(
-                      working,
-                      modelName,
-                      contextGuard.projectedNextPromptTokens,
-                    )
-                  ) {
-                    return undefined;
-                  }
-                  contextGuard.resetAfterReclaim();
-                  return { conversation: working };
-                },
+                allToolCalls,
+                toolExecutions,
+                onChunk: (chunk) => channel.push(chunk),
               });
-
-              // Wrapped because these fire once PER STEP in the loop this
-              // replaces, and buildToolResultMessages is the only hook that
-              // runs per step with exactly that step's results. Reading them
-              // off the turn's final result would batch every step into one
-              // late write and lose the per-step thought signature.
-              const adapter: typeof baseAdapter = {
-                ...baseAdapter,
-                // Counted HERE, not in buildToolResultMessages: this runs once
-                // per model call, including the final text-only step that asks
-                // for no tools. Counting in the tool-result hook reports one
-                // step fewer for every turn that ends normally.
-                buildStepRequest: (contents, engineStep) => {
-                  stepsTaken = engineStep + 1;
-                  turnClock.noteProgress();
-                  return baseAdapter.buildStepRequest(contents, engineStep);
-                },
-                buildToolResultMessages: (
-                  contents,
-                  stepResult,
-                  toolResults,
-                  engineStep,
-                ) => {
-                  // The engine's own step, not a count of times this hook ran.
-                  // The two agree only while nothing skips the hook mid-turn:
-                  // a malformed-call retry `continue`s before it and still
-                  // consumes a step, so a self-incrementing counter drifts by
-                  // exactly the number of retries and mislabels every row
-                  // after the first. Values are unchanged for this provider
-                  // today — it enables no such retry — and stay correct if it
-                  // ever does.
-                  step = engineStep + 1;
-                  for (const call of stepResult.toolCalls) {
-                    span.addEvent("gen_ai.tool_call", {
-                      "tool.name": call.name,
-                      "tool.step": step,
-                    });
-                  }
-                  lastStepText = stepResult.text || lastStepText;
-                  for (const call of stepResult.toolCalls) {
-                    allToolCalls.push({
-                      toolName: call.name,
-                      args: call.args,
-                    });
-                  }
-                  for (const result of toolResults) {
-                    toolExecutions.push({
-                      name: result.name,
-                      input: result.args,
-                      output: result.output,
-                    });
-                  }
-                  if (toolResults.length > 0) {
-                    const stepThoughtSig = extractThoughtSignature(
-                      stepResult.raw.rawResponseParts,
-                    );
-                    withTimeout(
-                      this.handleToolExecutionStorage(
-                        stepResult.toolCalls.map((call, i) => ({
-                          toolName: call.name,
-                          args: call.args,
-                          ...(i === 0 && stepThoughtSig
-                            ? { thoughtSignature: stepThoughtSig }
-                            : {}),
-                          stepIndex: step,
-                        })),
-                        toolResults.map((result) => ({
-                          toolName: result.name,
-                          output: result.output,
-                          stepIndex: step,
-                        })),
-                        options,
-                        new Date(),
-                      ),
-                      TOOL_STORAGE_TIMEOUT_MS,
-                      "tool storage write timed out",
-                    ).catch((error: unknown) => {
-                      logger.warn(
-                        "[GoogleAIStudio] Failed to store native tool executions",
-                        {
-                          error:
-                            error instanceof Error
-                              ? error.message
-                              : String(error),
-                        },
-                      );
-                    });
-                  }
-                  const next = baseAdapter.buildToolResultMessages(
-                    contents,
-                    stepResult,
-                    toolResults,
-                    engineStep,
-                  );
-                  // Time-budget wrap-up nudge (twin of the Vertex Gemini
-                  // loops'): with the turn deadline approaching, tell the
-                  // model to consolidate. Rides as a trailing text part on the
-                  // tool-response user turn. Only fires against an EXPLICIT
-                  // turnTimeoutMs — createTurnClock refuses to nudge against a
-                  // defensive default, so no caller gains injected prompt text
-                  // without asking for a time budget.
-                  if (turnClock.shouldNudgeWrapup()) {
-                    const last = next[next.length - 1] as
-                      | { parts?: unknown[] }
-                      | undefined;
-                    if (last && Array.isArray(last.parts)) {
-                      last.parts.push({ text: buildWrapupNudgeText(false) });
-                    }
-                  }
-                  // Project this step's growth: the appended tool results ride
-                  // the next prompt, which the provider has not reported on yet.
-                  try {
-                    const appended = next[next.length - 1];
-                    contextGuard.noteAppendedChars(
-                      JSON.stringify(appended?.parts ?? []).length,
-                    );
-                  } catch {
-                    /* estimation is best-effort — never break the loop */
-                  }
-                  return next;
-                },
-              };
-
-              // Through the turn's DedupExecuteMap, NOT the raw executors:
-              // `.get()` returns the dedup wrapper that answers an identical
-              // repeated {name, args} from the per-turn cache (BZ-3327).
-              const engineTools = buildDedupedEngineTools(
-                declarationsResult,
-                options.tools,
-                {
-                  toolTimeoutMs: toolExecTimeoutMs,
-                  abortSignal: composedSignal,
-                  onProgress: () => turnClock.noteProgress(),
-                },
-              );
-
-              const { stream: engineStream, resultPromise } = runAgenticLoop(
-                adapter,
-                currentContents,
-                {
-                  tools: engineTools,
-                  abortSignal: composedSignal,
-                  // The engine bounds every tool call itself. Passing the same
-                  // value the guards above use keeps the engine's backstop from
-                  // being tighter than what the caller asked for.
-                  toolTimeoutMs: toolExecTimeoutMs,
-                },
-              );
-
-              const pump = (async () => {
-                for await (const chunk of engineStream) {
-                  // Every chunk is progress, which is what keeps a productive
-                  // but slow turn away from the stall watchdog.
-                  turnClock.noteProgress();
-                  channel.push(chunk);
-                }
-              })();
-
-              let engineResult;
-              let turnFailure: unknown;
-              try {
-                engineResult = await resultPromise;
-              } catch (error) {
-                turnFailure = error;
-              }
-              // Drained unconditionally and tolerantly: when the turn ends by
-              // abort the channel rejects too, and re-awaiting a settled
-              // rejection would rethrow the very error the branch below has
-              // already decided to absorb.
-              await drainDetachedPump(pump, "GoogleAIStudio");
-              if (turnFailure !== undefined) {
-                // A turn ended by its own time budget or by the caller is not
-                // a provider failure. Rethrowing one would surface a deadline
-                // as a network error and, worse, send the caller down an
-                // unbounded fallback path right after a blown budget. A
-                // provider timeout keeps throwing exactly as before, because
-                // classifying it is what produces the timeout error callers
-                // already handle.
-                if (turnClock.expired || options.abortSignal?.aborted) {
-                  wasAborted = true;
-                } else {
-                  logger.error(
-                    "[GoogleAIStudio] Native SDK error",
-                    turnFailure,
-                  );
-                  throw this.handleProviderError(turnFailure);
-                }
-              }
-
-              if (engineResult) {
-                totalInputTokens += engineResult.usage.inputTokens;
-                totalOutputTokens += engineResult.usage.outputTokens;
-                totalCacheReadTokens += engineResult.usage.cacheReadTokens ?? 0;
-                totalReasoningTokens += engineResult.usage.reasoningTokens ?? 0;
-                lastFinishReason =
-                  engineResult.rawStopReason ?? lastFinishReason;
-                if (engineResult.aborted) {
-                  wasAborted = true;
-                }
-              }
-              if (composedSignal.aborted) {
-                wasAborted = true;
-              }
-
               // The turn produced a final answer when the model stopped
               // calling tools of its own accord, rather than being cut off at
               // the cap.
@@ -1631,24 +1530,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
           // below reads this to tell the two cases apart.
           let loopPromise: Promise<unknown> | undefined;
 
-          // Seeded from `config` (buildNativeConfig's own output), not raw
-          // `options` — `config` already applied the registry sampling-param
-          // strip for models that reject temperature/topP. Seeding from
-          // `options` instead would hand middleware (and, if untouched by
-          // it, the effectiveConfig merge below) the caller's raw value and
-          // silently reintroduce a param buildNativeConfig deliberately
-          // dropped.
-          const v3Params: LanguageModelV3CallOptions = {
-            prompt: buildMiddlewareVisiblePrompt(config, currentContents),
-            ...(typeof config.maxOutputTokens === "number"
-              ? { maxOutputTokens: config.maxOutputTokens }
-              : {}),
-            ...(typeof config.temperature === "number"
-              ? { temperature: config.temperature }
-              : {}),
-            ...(typeof config.topP === "number" ? { topP: config.topP } : {}),
-            abortSignal: composedSignal,
-          };
+          const v3Params = dialect.middlewareParams(composedSignal);
 
           // The `LanguageModelV3` handle caller model middleware wraps.
           // `doGenerate` is never called on this path — NeuroLink drives
@@ -1666,36 +1548,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
               );
             },
             doStream: async (params: LanguageModelV3CallOptions) => {
-              // Honour whatever `transformParams` did to the prompt / sampling
-              // params on the way back in, falling back to the values this
-              // turn was built with when middleware left them untouched.
-              const { contents: transformedContents, systemText } =
-                v3PromptToGeminiContents(params.prompt);
-              const effectiveConfig: Record<string, unknown> = {
-                ...config,
-                ...(typeof params.temperature === "number"
-                  ? { temperature: params.temperature }
-                  : {}),
-                ...(typeof params.maxOutputTokens === "number"
-                  ? { maxOutputTokens: params.maxOutputTokens }
-                  : {}),
-                ...(typeof params.topP === "number"
-                  ? { topP: params.topP }
-                  : {}),
-              };
-              // Unconditional, not `...(systemText ? {...} : {})`: the
-              // leading system message `buildMiddlewareVisiblePrompt` seeds
-              // above means an ABSENT `systemText` is itself middleware's
-              // answer — it stripped the caller's system prompt — not
-              // "nothing to override". A conditional spread here would fall
-              // through to `config`'s own `systemInstruction` and silently
-              // undo that removal.
-              if (systemText) {
-                effectiveConfig.systemInstruction = systemText;
-              } else {
-                delete effectiveConfig.systemInstruction;
-              }
-              loopPromise = runLoop(transformedContents, effectiveConfig);
+              loopPromise = runLoop(dialect.fromMiddleware(params));
               // Suppress unhandled-rejection warnings — errors are forwarded
               // to the channel / analyticsPromise and surface when the
               // caller iterates the stream or reads `.analytics`.
@@ -1881,112 +1734,16 @@ export class GoogleAIStudioProvider extends BaseProvider {
             },
           );
 
-          // Build contents from input
           // Prefer input.text over prompt — processCSVFilesForNativeSDK enriches
           // input.text with inlined CSV data, so using prompt first would discard it.
           const promptText = options.input?.text || options.prompt || "";
-          // Prepend prior conversation turns so multi-turn generate calls
-          // see history; otherwise the native generate path silently drops
-          // every turn before the current prompt.
-          //
-          // `buildUserPartsWithMultimodal` also attaches inline image / PDF
-          // parts. Without it the request body was text-only and the model
-          // legitimately reported "no image / PDF attached".
-          const currentContents: Array<{
-            role: string;
-            parts: unknown[];
-          }> = [];
-          prependConversationMessages(
-            currentContents,
-            options.conversationMessages,
-          );
-          const userParts = await buildUserPartsWithMultimodal(
-            options.input,
-            promptText,
-            "[GoogleAIStudio:generate]",
-            modelName,
-          );
-          currentContents.push({
-            role: "user",
-            parts: userParts,
-          });
-
-          // Convert tools (a0269210: trust options.tools — already merged + filtered upstream)
-          let toolsConfig: NativeToolsConfig | undefined;
-          let declarationsResult: NativeToolDeclarationsResult | undefined;
-
-          const shouldUseTools = !options.disableTools;
-          // Structured output (JSON format or schema) is incompatible with
-          // tools on Gemini — routed through the shared predicate so this
-          // decision matches stream()'s orchestrator (previously this path
-          // had no proactive check and silently dropped the schema instead).
-          const wantsNativeJsonRequested = Boolean(
-            options.output?.format === "json" || options.schema,
-          );
-          const exclusionInForce = isToolsSchemaExclusionInForce(
+          const dialect = await createAiStudioDialect(
             this.providerName,
             modelName,
-            shouldUseTools,
-            Object.keys(options.tools || {}).length,
-          );
-          if (wantsNativeJsonRequested && exclusionInForce) {
-            logger.warn(
-              "[GoogleAIStudio] Gemini does not support tools and JSON schema output simultaneously. Disabling tools for this request (generate()).",
-            );
-          }
-          // Both conjuncts, matching the warning directly above and the
-          // stream path's gate. `isToolsSchemaExclusionInForce` answers "does
-          // the tools/schema exclusion APPLY to this provider and model", and
-          // is true for any Gemini request that has tools at all — it is not
-          // "the exclusion is triggered". Testing `!exclusionInForce` alone
-          // therefore made this branch reachable only when there were NO
-          // tools, so every caller-supplied tool was dropped on the generate
-          // path whether or not structured output was ever requested.
-          if (
-            shouldUseTools &&
-            !(wantsNativeJsonRequested && exclusionInForce)
-          ) {
-            const tools = options.tools || {};
-
-            if (Object.keys(tools).length > 0) {
-              const result = toNativeToolDeclarations(
-                tools,
-                "functionDeclarations",
-              );
-              declarationsResult = result;
-              toolsConfig = result.toolsConfig;
-
-              logger.debug(
-                "[GoogleAIStudio] Converted tools for native SDK generate",
-                {
-                  toolCount: toolsConfig[0].functionDeclarations.length,
-                  toolNames: toolsConfig[0].functionDeclarations.map(
-                    (t) => t.name,
-                  ),
-                },
-              );
-            }
-          }
-
-          // Native JSON / schema enforcement (generate path). Mirrors the
-          // stream block above; only set when no tools are being sent
-          // because Gemini cannot combine function calling with JSON mime.
-          const wantsNativeJson = !toolsConfig && wantsNativeJsonRequested;
-          const nativeResponseSchema =
-            wantsNativeJson && options.schema
-              ? buildGeminiResponseSchema(options.schema as ZodUnknownSchema)
-              : undefined;
-
-          const config = buildNativeConfig(
-            {
-              ...options,
-              // Effective model (falls back to the instance default) so the
-              // registry sampling-support check sees the model actually used.
-              model: modelName,
-              wantsJsonOutput: wantsNativeJson,
-              responseSchema: nativeResponseSchema,
-            },
-            toolsConfig,
+            "generate",
+            options,
+            promptText,
+            client,
           );
 
           // Abort fan-in — see the streaming twin for why the turn clock
@@ -2035,23 +1792,9 @@ export class GoogleAIStudioProvider extends BaseProvider {
             timeoutController?.controller.signal.aborted === true;
           const maxSteps = computeMaxSteps(options.maxSteps);
 
-          // Named function (not inlined): `generateBaseModel.doGenerate`
-          // below starts it once caller model middleware has run
-          // `transformParams` on the prompt / sampling params. Its two
-          // parameters shadow the outer `currentContents` / `config`, so
-          // every reference to those names in the body below picks up
-          // whatever `doGenerate` decided to run with, without renaming
-          // anything past this point.
           const runGenerateLoop = async (
-            currentContents: Array<{ role: string; parts: unknown[] }>,
-            config: Record<string, unknown>,
+            request: ReturnType<typeof dialect.fromMiddleware>,
           ): Promise<EnhancedGenerateResult> => {
-            let finalText = "";
-            let lastStepText = "";
-            let totalInputTokens = 0;
-            let totalOutputTokens = 0;
-            let totalCacheReadTokens = 0;
-            let totalReasoningTokens = 0;
             const allToolCalls: Array<{
               toolName: string;
               args: Record<string, unknown>;
@@ -2061,241 +1804,31 @@ export class GoogleAIStudioProvider extends BaseProvider {
               input: Record<string, unknown>;
               output: unknown;
             }> = [];
-            let step = 0;
-            // Model calls made — see the streaming twin for why this is not
-            // `step`.
-            let stepsTaken = 0;
-            let wasAborted = false;
-            let lastFinishReason: string | undefined;
-            // Cheap reclaim trigger — see the stream twin.
-            const contextGuard = createContextGuard(
-              getContextWindowSize("googleAiStudio", modelName),
-            );
-
-            // Agentic loop for tool calling
-            // Same shared engine as the streaming twin. This path has no
-            // consumer channel — generate() returns one result rather than
-            // streaming — so the engine's stream is drained and discarded, and
-            // the turn's text comes from the result.
-            const baseAdapter = createGeminiLoopAdapter({
-              providerLabel: "GoogleAIStudio",
-              provider: this.providerName,
+            const {
+              engineResult,
+              lastStepText,
+              step,
+              stepsTaken,
+              wasAborted,
+              totalInputTokens,
+              totalOutputTokens,
+              totalCacheReadTokens,
+              totalReasoningTokens,
+              lastFinishReason,
+            } = await this.runAiStudioTurn({
+              dialect,
+              request,
+              options,
+              modelName,
+              span,
+              turnClock,
+              composedSignal,
+              toolExecTimeoutMs,
               maxSteps,
-              toolFailureBreaker: { maxRetries: DEFAULT_TOOL_MAX_RETRIES },
-              liveTools: options.tools ?? {},
-              toolGuards: {
-                toolTimeoutMs: toolExecTimeoutMs,
-                abortSignal: composedSignal,
-                onProgress: () => turnClock.noteProgress(),
-              },
-              ...(declarationsResult
-                ? { declarations: declarationsResult }
-                : {}),
-              buildRequest: (contents) => ({
-                model: modelName,
-                contents,
-                config,
-              }),
-              // See the streaming twin: `config.abortSignal` is the only
-              // cancellation channel the SDK reads.
-              sendStep: async (request, signal) => {
-                turnClock.noteProgress();
-                const built = request as {
-                  model: string;
-                  contents: unknown;
-                  config?: Record<string, unknown>;
-                };
-                return client.models.generateContentStream({
-                  ...built,
-                  config: { ...(built.config ?? {}), abortSignal: signal },
-                } as Parameters<typeof client.models.generateContentStream>[0]);
-              },
-              noteUsage: (inputTokens, outputTokens) => {
-                contextGuard.noteUsage(inputTokens, outputTokens);
-              },
-              planReclaim: (contents, stepIndex) => {
-                if (stepIndex !== 0 && !contextGuard.shouldStop()) {
-                  return undefined;
-                }
-                const working = [...contents];
-                if (
-                  !reclaimAiStudioContext(
-                    working,
-                    modelName,
-                    contextGuard.projectedNextPromptTokens,
-                  )
-                ) {
-                  return undefined;
-                }
-                contextGuard.resetAfterReclaim();
-                return { conversation: working };
-              },
+              allToolCalls,
+              toolExecutions,
             });
-
-            const adapter: typeof baseAdapter = {
-              ...baseAdapter,
-              // Once per model call, including the final text-only step — see
-              // the streaming twin.
-              buildStepRequest: (contents, engineStep) => {
-                stepsTaken = engineStep + 1;
-                turnClock.noteProgress();
-                return baseAdapter.buildStepRequest(contents, engineStep);
-              },
-              buildToolResultMessages: (
-                contents,
-                stepResult,
-                toolResults,
-                engineStep,
-              ) => {
-                // Same as the streaming twin: the engine's step, not a count of
-                // hook invocations. See the comment there.
-                step = engineStep + 1;
-                for (const call of stepResult.toolCalls) {
-                  span.addEvent("gen_ai.tool_call", {
-                    "tool.name": call.name,
-                    "tool.step": step,
-                  });
-                  allToolCalls.push({ toolName: call.name, args: call.args });
-                }
-                lastStepText = stepResult.text || lastStepText;
-                for (const result of toolResults) {
-                  toolExecutions.push({
-                    name: result.name,
-                    input: result.args,
-                    output: result.output,
-                  });
-                }
-                if (toolResults.length > 0) {
-                  const stepThoughtSig = extractThoughtSignature(
-                    stepResult.raw.rawResponseParts,
-                  );
-                  withTimeout(
-                    this.handleToolExecutionStorage(
-                      stepResult.toolCalls.map((call, i) => ({
-                        toolName: call.name,
-                        args: call.args,
-                        ...(i === 0 && stepThoughtSig
-                          ? { thoughtSignature: stepThoughtSig }
-                          : {}),
-                        stepIndex: step,
-                      })),
-                      toolResults.map((result) => ({
-                        toolName: result.name,
-                        output: result.output,
-                        stepIndex: step,
-                      })),
-                      options,
-                      new Date(),
-                    ),
-                    TOOL_STORAGE_TIMEOUT_MS,
-                    "tool storage write timed out",
-                  ).catch((error: unknown) => {
-                    logger.warn(
-                      "[GoogleAIStudio] Failed to store native tool executions",
-                      {
-                        error:
-                          error instanceof Error
-                            ? error.message
-                            : String(error),
-                      },
-                    );
-                  });
-                }
-                const next = baseAdapter.buildToolResultMessages(
-                  contents,
-                  stepResult,
-                  toolResults,
-                  engineStep,
-                );
-                // Wrap-up nudge — see the streaming twin.
-                if (turnClock.shouldNudgeWrapup()) {
-                  const last = next[next.length - 1] as
-                    | { parts?: unknown[] }
-                    | undefined;
-                  if (last && Array.isArray(last.parts)) {
-                    last.parts.push({ text: buildWrapupNudgeText(false) });
-                  }
-                }
-                try {
-                  const appended = next[next.length - 1];
-                  contextGuard.noteAppendedChars(
-                    JSON.stringify(appended?.parts ?? []).length,
-                  );
-                } catch {
-                  /* estimation is best-effort — never break the loop */
-                }
-                return next;
-              },
-            };
-
-            // Same dedup routing as the streaming twin above.
-            const engineTools = buildDedupedEngineTools(
-              declarationsResult,
-              options.tools,
-              {
-                toolTimeoutMs: toolExecTimeoutMs,
-                abortSignal: composedSignal,
-                onProgress: () => turnClock.noteProgress(),
-              },
-            );
-
-            const { stream: engineStream, resultPromise } = runAgenticLoop(
-              adapter,
-              currentContents,
-              {
-                tools: engineTools,
-                abortSignal: composedSignal,
-                toolTimeoutMs: toolExecTimeoutMs,
-              },
-            );
-
-            // Drained, not consumed: nothing streams out of generate(), but an
-            // undrained channel would stall the engine mid-turn.
-            const drain = (async () => {
-              for await (const chunk of engineStream) {
-                void chunk;
-                turnClock.noteProgress();
-              }
-            })();
-
-            let engineResult;
-            let turnFailure: unknown;
-            try {
-              engineResult = await resultPromise;
-            } catch (error) {
-              turnFailure = error;
-            }
-            await drainDetachedPump(drain, "GoogleAIStudio");
-            if (turnFailure !== undefined) {
-              // Same split as the streaming twin: a blown time budget or a
-              // caller abort ends the turn honestly, a provider failure still
-              // throws.
-              if (turnClock.expired || options.abortSignal?.aborted) {
-                wasAborted = true;
-              } else {
-                logger.error(
-                  "[GoogleAIStudio] Native SDK generate error",
-                  turnFailure,
-                );
-                throw this.handleProviderError(turnFailure);
-              }
-            }
-
-            if (engineResult) {
-              totalInputTokens += engineResult.usage.inputTokens;
-              totalOutputTokens += engineResult.usage.outputTokens;
-              totalCacheReadTokens += engineResult.usage.cacheReadTokens ?? 0;
-              totalReasoningTokens += engineResult.usage.reasoningTokens ?? 0;
-              lastFinishReason = engineResult.rawStopReason ?? lastFinishReason;
-              finalText = engineResult.text;
-              if (engineResult.aborted) {
-                wasAborted = true;
-              }
-            }
-            if (composedSignal.aborted) {
-              wasAborted = true;
-            }
-
+            let finalText = engineResult?.text ?? "";
             const hitStepLimitWithoutAnswer =
               !wasAborted && step >= maxSteps && !finalText;
             if (wasAborted && !finalText) {
@@ -2418,22 +1951,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
           // twin's `!loopPromise` check.
           let turnBaseResult: EnhancedGenerateResult | undefined;
 
-          // Seeded from `config` (buildNativeConfig's own output), not raw
-          // `options` — see the streaming twin's identical comment: `config`
-          // already applied the registry sampling-param strip for models
-          // that reject temperature/topP, and seeding from raw `options`
-          // would silently reintroduce a param buildNativeConfig dropped.
-          const v3Params: LanguageModelV3CallOptions = {
-            prompt: buildMiddlewareVisiblePrompt(config, currentContents),
-            ...(typeof config.maxOutputTokens === "number"
-              ? { maxOutputTokens: config.maxOutputTokens }
-              : {}),
-            ...(typeof config.temperature === "number"
-              ? { temperature: config.temperature }
-              : {}),
-            ...(typeof config.topP === "number" ? { topP: config.topP } : {}),
-            abortSignal: composedSignal,
-          };
+          const v3Params = dialect.middlewareParams(composedSignal);
 
           // The `LanguageModelV3` handle caller model middleware wraps.
           // `doStream` is never called on this path — NeuroLink runs Google
@@ -2451,37 +1969,8 @@ export class GoogleAIStudioProvider extends BaseProvider {
               );
             },
             doGenerate: async (params: LanguageModelV3CallOptions) => {
-              // Honour whatever `transformParams` did to the prompt /
-              // sampling params on the way back in, falling back to the
-              // values this turn was built with when middleware left them
-              // untouched.
-              const { contents: transformedContents, systemText } =
-                v3PromptToGeminiContents(params.prompt);
-              const effectiveConfig: Record<string, unknown> = {
-                ...config,
-                ...(typeof params.temperature === "number"
-                  ? { temperature: params.temperature }
-                  : {}),
-                ...(typeof params.maxOutputTokens === "number"
-                  ? { maxOutputTokens: params.maxOutputTokens }
-                  : {}),
-                ...(typeof params.topP === "number"
-                  ? { topP: params.topP }
-                  : {}),
-              };
-              // Unconditional — see the streaming twin's identical comment:
-              // an absent `systemText` here means middleware deliberately
-              // removed the caller's system prompt (seeded in by
-              // `buildMiddlewareVisiblePrompt` above), not that there is
-              // nothing to override.
-              if (systemText) {
-                effectiveConfig.systemInstruction = systemText;
-              } else {
-                delete effectiveConfig.systemInstruction;
-              }
               const loopResult = await runGenerateLoop(
-                transformedContents,
-                effectiveConfig,
+                dialect.fromMiddleware(params),
               );
               turnBaseResult = loopResult;
               return {
@@ -2633,28 +2122,14 @@ export class GoogleAIStudioProvider extends BaseProvider {
     const baseTools = !options.disableTools
       ? await this.getToolsForStream(options)
       : {};
-    let mergedOptions = {
-      ...options,
-      tools: baseTools,
-    };
-
-    // Check for tools + JSON schema conflict, via the shared predicate (same
-    // gate executeStream() and executeNativeGemini3Generate() use) so this
-    // path also honors isGeminiProvider/isNativeAnthropicProvider instead of
-    // hand-rolling its own tools+schema condition.
-    const wantsJsonOutput = options.output?.format === "json" || options.schema;
-    const exclusionInForce = isToolsSchemaExclusionInForce(
+    const mergedOptions = withoutConflictingTools(
       this.providerName,
       modelName,
-      !mergedOptions.disableTools,
-      Object.keys(mergedOptions.tools ?? {}).length,
+      {
+        ...options,
+        tools: baseTools,
+      },
     );
-    if (wantsJsonOutput && exclusionInForce) {
-      logger.warn(
-        "[GoogleAIStudio] Gemini does not support tools and JSON schema output simultaneously. Disabling tools for this request.",
-      );
-      mergedOptions = { ...mergedOptions, disableTools: true, tools: {} };
-    }
 
     const hasActiveTools =
       !mergedOptions.disableTools &&
