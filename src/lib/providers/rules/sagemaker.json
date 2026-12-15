@@ -1,6 +1,10 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "sagemaker",
+  "requestDefaults": {
+    "temperature": 0.7,
+    "topP": 0.9
+  },
   "finishReasons": {
     "endpoint": {
       "map": {

@@ -11,6 +11,15 @@
 import type { ProviderDescriptor } from "./providers.js";
 import type { ProviderErrorContext } from "./errors.js";
 import type { CatalogErrorRuleClass } from "./providerCatalog.js";
+import type { TokenUsage } from "./analytics.js";
+import type {
+  AgenticLoopChunk,
+  AgenticLoopResult,
+  AgenticLoopUsage,
+  AnthropicLoopAdapterConfig,
+  GeminiLoopAdapterCoreConfig,
+} from "./loopEngine.js";
+import type { RunStartEvent } from "./runCore.js";
 
 /**
  * One error-classification rule. It matches when ANY of its triggers fires:
@@ -194,6 +203,8 @@ export type ProviderRulesFile = {
   descriptorNotes?: Record<string, string>;
   /** Provider labels kept as lists, so they can name catalog providers too. */
   traitLists?: ProviderTraitLists;
+  /** The first matching substring group wins before any variables are read. */
+  modelEnvGroups?: ProviderModelEnvGroup[];
   /** Retry attempts and backoff per provider. */
   retryPolicies?: ProviderRetryPolicies;
   /** Why the retry policies read as they do. */
@@ -348,12 +359,94 @@ export type ProviderDescriptorJson = Omit<
   notes?: Record<string, string>;
 };
 
-/** Provider labels the MCP provider report shows. */
+export type ProviderModelEnvGroup = {
+  match: string[];
+  label: string;
+  vars: string[];
+};
+
+export type ProviderMatchOptions = {
+  aliases?: boolean;
+  caseSensitive?: boolean;
+};
+
+/** Lists can include catalog providers and spellings used only by the CLI or proxy. */
 export type ProviderTraitLists = {
   costEfficient?: string[];
   openWeights?: string[];
   /** Providers that return embeddings or images, never text. */
   noTextOutput?: string[];
+  geminiSchemaExclusion?: string[];
+  geminiSchemaUnlessClaude?: string[];
+  nativeMessagesSchemaExclusion?: string[];
+  healthKeyBypass?: string[];
+  canonicalLimitLookup?: string[];
+  stripAnthropicPricingPrefix?: string[];
+  geminiPricingFallback?: string[];
+  openaiImageDataUri?: string[];
+  googleImageBase64?: string[];
+  anthropicImageBase64?: string[];
+  vertexImageBase64?: string[];
+  familyImageLimits?: string[];
+  proxyVisionBypass?: string[];
+  handVisionModels?: string[];
+  conversePdf?: string[];
+  studioVideo?: string[];
+  vertexVideo?: string[];
+  defaultVeoModel?: string[];
+  perplexityAttribution?: string[];
+  proxyMessages?: string[];
+  proxyVertex?: string[];
+  proxyCodex?: string[];
+  proxyOmitThinking?: string[];
+  proxyGeminiThinkingOnly?: string[];
+  proxyDropOpenLargeImages?: string[];
+  handSetup?: string[];
+  setupHandlers?: string[];
+  configHandlers?: string[];
+  setupAnthropicHint?: string[];
+  setupHuggingFaceHint?: string[];
+  subscriptionLogin?: string[];
+  anthropicLogin?: string[];
+  grokMessages?: string[];
+  grokVertex?: string[];
+  grokOpenAI?: string[];
+};
+
+export type NativeDialectWire =
+  | "bedrock-converse"
+  | "anthropic-messages"
+  | "gemini"
+  | "hf-tgi";
+
+export type NativeDialectRoute = {
+  wire: NativeDialectWire;
+  generate: "json" | "stream";
+  stream: "stream" | "stream-or-synthetic";
+  system: "system-blocks" | "system" | "systemInstruction" | "inputs";
+  transportHook: string;
+  historyHook: string;
+};
+
+export type NativeDialectPolicy = NativeDialectRoute & {
+  overrides?: Array<NativeDialectRoute & { family: string }>;
+};
+
+/** Preserve the existing adapters' synchronous and asynchronous builders. */
+export type NativeClaudeEncoder<TMessage> =
+  AnthropicLoopAdapterConfig<TMessage>["buildParams"];
+export type NativeGeminiEncoder = GeminiLoopAdapterCoreConfig["buildRequest"];
+
+export type NativeLoopTurn<TConversation> = {
+  stream: AsyncIterable<AgenticLoopChunk>;
+  resultPromise: Promise<AgenticLoopResult<TConversation>>;
+};
+
+export type NativeRunContext = Omit<RunStartEvent, "type"> & {
+  /** Hosts decide how cache and reasoning tokens contribute to totals. */
+  usage: (usage: AgenticLoopUsage) => TokenUsage;
+  /** Read after settlement because the engine does not return this count. */
+  stepsUsed?: () => number;
 };
 
 /** One retry policy: attempts and exponential backoff. */
@@ -456,6 +549,8 @@ export type ProviderFinalResultTool = {
 export type ProviderRequestDefaults = {
   /** Sampling temperature sent when the caller gives none. */
   temperature?: number;
+  topP?: number;
+  systemPrompt?: string;
   /** Above this many output tokens, a generate call gets a longer timeout. */
   largeOutputThresholdTokens?: number;
   /** The shortest timeout, in ms, for a generate call above that threshold. */

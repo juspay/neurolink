@@ -159,6 +159,14 @@ provider with its own wire.
 
 ---
 
+### native?
+
+> `optional` **native?**: [`NativeDialectPolicy`](NativeDialectPolicy.md)
+
+Native text transport metadata. Selecting a route does not start a request.
+
+---
+
 ### localRuntime
 
 > **localRuntime**: `boolean`

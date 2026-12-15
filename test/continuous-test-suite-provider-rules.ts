@@ -80,8 +80,21 @@ import { TimeoutError } from "../dist/utils/timeout.js";
 import {
   descriptorHasHook,
   findBuiltInDescriptor,
+  findModelEnvGroup,
+  matchProviderDescriptor,
+  matchesProviderTrait,
   PROVIDER_DESCRIPTORS,
 } from "../dist/factories/providerDescriptors.js";
+import { inModelFamily } from "../dist/providers/rules/modelFamilies.js";
+import {
+  nativeTransportMode,
+  resolveNativeDialect,
+} from "../dist/providers/rules/nativeDialect.js";
+import { getRequestDefault } from "../dist/providers/rules/requestDefaults.js";
+import {
+  collectNativeLoop,
+  nativeLoopEvents,
+} from "../dist/core/nativeDialect.js";
 import { PROVIDER_RETRY, RetryUtils } from "../dist/constants/retry.js";
 import { validateProviderEnvVars } from "../dist/utils/providerUtils.js";
 import { aiCoreServer } from "../dist/mcp/servers/aiProviders/aiCoreServer.js";
@@ -1994,6 +2007,262 @@ await test("a Vertex image count with no model is checked against vision.json's 
   assert(
     threw,
     "a Vertex call with no model and too many images passed validation",
+  );
+});
+
+await test("provider policies preserve spelling, aliases and match order", async () => {
+  assert(
+    matchesProviderTrait("bedrock", "canonicalLimitLookup") &&
+      !matchesProviderTrait("aws", "canonicalLimitLookup") &&
+      !matchesProviderTrait("AWS", "canonicalLimitLookup", { aliases: true }) &&
+      matchesProviderTrait("AWS", "canonicalLimitLookup", {
+        aliases: true,
+        caseSensitive: false,
+      }) &&
+      matchesProviderTrait("BEDROCK", "canonicalLimitLookup", {
+        caseSensitive: false,
+      }) &&
+      !matchesProviderTrait("AWS", "canonicalLimitLookup", {
+        caseSensitive: false,
+      }),
+    "alias expansion and case folding must be independent",
+  );
+  assert(
+    matchProviderDescriptor("googleVertex", { aliases: true })?.name ===
+      "vertex" &&
+      !matchProviderDescriptor("googlevertex", { aliases: true }) &&
+      findBuiltInDescriptor("googlevertex")?.name === "vertex",
+    "the original alias lookup changed",
+  );
+  assert(
+    matchesProviderTrait("google", "googleImageBase64") &&
+      !matchesProviderTrait("gemini", "googleImageBase64") &&
+      matchesProviderTrait("perplexity", "perplexityAttribution") &&
+      matchesProviderTrait("mistral", "handVisionModels") &&
+      matchesProviderTrait("codex", "proxyCodex") &&
+      matchesProviderTrait("anthropic-subscription", "subscriptionLogin"),
+    "literal catalog and proxy spellings changed",
+  );
+  assert(
+    descriptorHasHook("aws", "bedrock.healthConfig") &&
+      descriptorHasHook("ollama", "ollama.streamToolGate") &&
+      descriptorHasHook("litellm", "litellm.connectivityHeaders") &&
+      !descriptorHasHook("openai", "litellm.modelsEndpoint"),
+    "health hooks or existing Ollama hooks changed",
+  );
+  assert(
+    findModelEnvGroup("azureOpenai")?.vars[0] === "AZURE_OPENAI_MODEL" &&
+      findModelEnvGroup("googleVertex")?.label === "Vertex" &&
+      findModelEnvGroup("aws") === undefined,
+    "factory substring precedence changed",
+  );
+  assert(
+    inModelFamily("registryEconomy", "FLASH") &&
+      !inModelFamily("fastRoute", "FLASH") &&
+      inModelFamily("grokAdaptiveThinking", "claude-opus-4-6") &&
+      !inModelFamily("grokAdaptiveThinking", "claude-opus-4-6-preview") &&
+      !inModelFamily("geminiId", "Gemini-3"),
+    "model family case or boundaries changed",
+  );
+});
+
+await test("native routes retain each host's operation modes", async () => {
+  for (const [provider, model, wire, generate, stream] of [
+    ["aws", "x", "bedrock-converse", "json", "stream"],
+    ["anthropic", "x", "anthropic-messages", "json", "stream"],
+    ["vertex", "gateway/CLAUDE", "anthropic-messages", "json", "stream"],
+    ["vertex", "gemini-3", "gemini", "stream", "stream"],
+    ["google-ai", "gemini-3", "gemini", "stream", "stream"],
+    ["sagemaker", "x", "hf-tgi", "json", "stream-or-synthetic"],
+  ] as const) {
+    const route = resolveNativeDialect(provider, model);
+    assert(
+      route?.wire === wire &&
+        nativeTransportMode(route, "generate") === generate &&
+        nativeTransportMode(route, "stream") === stream,
+      `incorrect native route for ${provider} and ${model}`,
+    );
+  }
+  assert(
+    resolveNativeDialect("vertex", "claude-sonnet-5")?.transportHook ===
+      "vertex.messages" &&
+      resolveNativeDialect("vertex", "gemini-3")?.historyHook ===
+        "vertex.geminiHistory" &&
+      !resolveNativeDialect("openai", "claude") &&
+      !resolveNativeDialect("mistral", "gemini") &&
+      getRequestDefault("gemini", "temperature") === 1 &&
+      getRequestDefault("sagemaker", "temperature") === 0.7 &&
+      getRequestDefault("sagemaker", "topP") === 0.9 &&
+      getRequestDefault("bedrock", "systemPrompt").length > 0,
+    "native defaults, hooks or Chat Completions boundary changed",
+  );
+  const rules = getProviderRules("descriptors");
+  const descriptor = rules.descriptors?.find(
+    (entry) => entry.native && !entry.native.overrides,
+  );
+  if (!descriptor?.native) {
+    throw new HardFail("missing native descriptor");
+  }
+  const native = descriptor.native;
+  const override = { ...native, family: "claudeRoutedOnVertex" };
+  for (const invalid of [
+    { traitLists: { unknownPolicy: ["vertex"] } },
+    { traitLists: { healthKeyBypass: [] } },
+    { modelEnvGroups: [{ match: ["x"], label: "X", vars: ["bad"] }] },
+    { requestDefaults: { topP: 1.1 } },
+    { requestDefaults: { systemPrompt: "" } },
+    { descriptors: [{ ...descriptor, wire: "openai-chat" }] },
+    ...[
+      { wire: "unknown" },
+      { generate: "guess" },
+      { stream: "json" },
+      { system: "unknown" },
+      { transportHook: "unqualified" },
+      { historyHook: "" },
+      { overrides: [{ ...override, family: "unknownFamily" }] },
+      { overrides: [override, override] },
+      { unexpected: true },
+    ].map((patch) => ({
+      descriptors: [{ ...descriptor, native: { ...native, ...patch } }],
+    })),
+  ]) {
+    assert(
+      !providerRulesFileSchema.safeParse({ ...rules, ...invalid }).success,
+      "invalid native or policy data passed validation",
+    );
+  }
+});
+
+await test("stopping at start closes the native loop stream", async () => {
+  let closed = false;
+  const stream = (async function* () {
+    try {
+      yield { content: "unread" };
+    } finally {
+      closed = true;
+    }
+  })();
+  const events = nativeLoopEvents(
+    {
+      stream,
+      resultPromise: Promise.resolve({
+        text: "unread",
+        toolCalls: [],
+        toolExecutions: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishReason: "stop",
+        rawStopReason: undefined,
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      usage: () => ({ input: 1, output: 1, total: 2 }),
+    },
+  );
+  const first = await events.next();
+  assert(!first.done && first.value.type === "start", "expected start first");
+  await events.return(undefined);
+  assert(closed, "native stream stayed open after start");
+});
+
+await test("stopping at start does not wait for a native stream's first chunk", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let closed = false;
+  const stream = (async function* () {
+    try {
+      await gate;
+      yield { content: "late" };
+    } finally {
+      closed = true;
+    }
+  })();
+  const events = nativeLoopEvents(
+    {
+      stream,
+      resultPromise: Promise.resolve({
+        text: "late",
+        toolCalls: [],
+        toolExecutions: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishReason: "stop",
+        rawStopReason: undefined,
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      usage: () => ({ input: 1, output: 1, total: 2 }),
+    },
+  );
+  const first = await events.next();
+  assert(!first.done && first.value.type === "start", "expected start first");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = await Promise.race([
+    events.return(undefined).then(() => "returned"),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 1000);
+    }),
+  ]);
+  clearTimeout(timer);
+  release();
+  assert(outcome === "returned", "return() waited for the first chunk");
+  for (let tick = 0; tick < 10 && !closed; tick++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert(closed, "native stream was not closed once its first chunk arrived");
+});
+
+await test("a native loop keeps its final answer and paired tool records", async () => {
+  const collected = await collectNativeLoop(
+    {
+      stream: (async function* () {
+        yield { content: "earlier", reasoning: "why" };
+        yield { content: "answer" };
+      })(),
+      resultPromise: Promise.resolve({
+        text: "answer",
+        toolCalls: [{ id: "a", name: "lookup", args: { n: 1 } }],
+        toolExecutions: [
+          { id: "a", name: "lookup", input: { n: 1 }, output: 2 },
+        ],
+        usage: { inputTokens: 3, outputTokens: 2 },
+        finishReason: "stop",
+        rawStopReason: "end_turn",
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      stepsUsed: () => 2,
+      usage: ({ inputTokens, outputTokens }) => ({
+        input: inputTokens,
+        output: outputTokens,
+        total: inputTokens + outputTokens,
+      }),
+    },
+  );
+  assert(
+    collected.content === "answer" &&
+      collected.reasoning === "why" &&
+      collected.stepsUsed === 2 &&
+      collected.rawFinishReason === "end_turn" &&
+      collected.usage?.total === 5 &&
+      collected.toolCalls[0]?.toolCallId === "a" &&
+      collected.toolExecutions[0]?.output === 2,
+    "native collection lost the final answer or tool pairing",
   );
 });
 

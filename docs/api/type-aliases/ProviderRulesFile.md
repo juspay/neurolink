@@ -324,6 +324,14 @@ Provider labels kept as lists, so they can name catalog providers too.
 
 ---
 
+### modelEnvGroups?
+
+> `optional` **modelEnvGroups?**: [`ProviderModelEnvGroup`](ProviderModelEnvGroup.md)[]
+
+The first matching substring group wins before any variables are read.
+
+---
+
 ### retryPolicies?
 
 > `optional` **retryPolicies?**: [`ProviderRetryPolicies`](ProviderRetryPolicies.md)
