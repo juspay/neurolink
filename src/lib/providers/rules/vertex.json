@@ -56,10 +56,14 @@
     ]
   },
   "requestDefaults": {
+    "temperature": 1,
+    "clientTimeoutMs": 300000,
     "finalizationMinTokens": 1024,
     "finalizationHeadroomTokens": 4000
   },
   "requestDefaultNotes": {
+    "temperature": "Gemini sampling default for both operations. Claude omits unspecified sampling.",
+    "clientTimeoutMs": "Default Vertex Claude SDK timeout and stream turn deadline.",
     "finalizationMinTokens": "The forced finalization call after a Claude-on-Vertex loop stops always gets at least this many output tokens.",
     "finalizationHeadroomTokens": "Room kept free of the context window when sizing that call, beyond the projected prompt."
   },

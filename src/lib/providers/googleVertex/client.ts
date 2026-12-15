@@ -35,15 +35,13 @@ import {
 } from "../../core/constants.js";
 import { resolveRequestKind } from "../../core/resolveRequestKind.js";
 import { ModelConfigurationManager } from "../../core/modelConfiguration.js";
-import {
-  redactUrlForError,
-  stringifyContentSafe,
-} from "../../utils/logSanitize.js";
+import { redactUrlForError } from "../../utils/logSanitize.js";
 import type { NeuroLink } from "../../neurolink.js";
 import { googleSdkProxyHttpOptions } from "../../proxy/proxyFetch.js";
 import type {
   AgenticLoopOptions,
   GeminiTurnContent,
+  NativeClaudeEncoder,
   NativeToolDeclarationsResult,
   EmbedInput,
   UnknownRecord,
@@ -66,10 +64,6 @@ import type {
   VertexAnthropicMessage,
   VertexAnthropicTool,
   VertexAnthropicContentBlock,
-  VertexToolStep,
-  VertexSegment,
-  ChatMessage,
-  MinimalChatMessage,
   MultimodalAudioEntry,
   MultimodalVideoEntry,
   LanguageModelV3,
@@ -78,7 +72,6 @@ import type {
   ModelMessage,
   TokenUsage,
   MiddlewareFactoryOptions,
-  AnthropicThinkingParam,
 } from "../../types/index.js";
 import { AuthenticationError, ProviderError } from "../../types/index.js";
 import { ERROR_CODES, NeuroLinkError } from "../../utils/errorHandling.js";
@@ -113,13 +106,8 @@ import {
   planAnthropicLoopReclaim,
   previewAnthropicToolResultText,
 } from "../../context/anthropicLoopGuard.js";
-import {
-  hasRestrictedOutputLimit,
-  RESTRICTED_OUTPUT_TOKEN_LIMIT,
-  toVertexAnthropicModelId,
-} from "../../utils/modelDetection.js";
+import { toVertexAnthropicModelId } from "../../utils/modelDetection.js";
 import { detectImageMimeType } from "../../utils/imageDetection.js";
-import { resolveClaudeMaxTokens } from "../../utils/tokenLimits.js";
 import {
   validateApiKey,
   createVertexProjectConfig,
@@ -130,10 +118,6 @@ import {
   inlineJsonSchema,
   ensureNestedSchemaTypes,
 } from "../../utils/schemaConversion.js";
-import {
-  createNativeThinkingConfig,
-  resolveGeminiMaxOutputTokens,
-} from "../../utils/thinkingConfig.js";
 import { TimeoutError, withTimeout } from "../../utils/async/index.js";
 import {
   composeAbortSignalsScoped,
@@ -151,16 +135,12 @@ import {
   extractThoughtSignature,
   isAbortError,
   mapGeminiFinishReason,
-  prependConversationMessages,
   resolveTurnStopReason,
   DedupExecuteMap,
 } from "../googleNativeGemini3/index.js";
-import {
-  createGeminiLoopAdapter,
-  describeGeminiRequest,
-} from "../../core/geminiLoopAdapter.js";
+import { describeGeminiRequest } from "../../core/geminiLoopAdapter.js";
 import { runAgenticLoop } from "../../core/loopEngine.js";
-import { createAnthropicLoopAdapter } from "../anthropic/loopAdapter.js";
+import { createVertexDialect } from "./dialect.js";
 import { createStreamChannel } from "../../core/streamChannel.js";
 import { toNativeToolDeclarations } from "../../core/nativeToolFormat.js";
 import {
@@ -194,12 +174,6 @@ import {
 } from "@opentelemetry/api";
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
-import {
-  claudeThinkingIsOn,
-  fitClaudeThinkingToModel,
-  modelSupportsForcedToolChoice,
-  resolveSamplingParams,
-} from "../../models/modelRegistry.js";
 import { sanitizeAnthropicMessagesForTrace } from "../../utils/anthropicTraceSanitizer.js";
 import { extractToolFailureText } from "../../utils/mcpErrorText.js";
 import type {
@@ -213,14 +187,9 @@ import type {
 } from "../../types/index.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
-import { getThinkingLimits } from "../rules/thinkingLimits.js";
 import { inModelFamily } from "../rules/modelFamilies.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
-import {
-  toolDeclaration,
-  toolSchemaOf,
-  toWireParams,
-} from "../rules/requestFields.js";
+import { toolDeclaration, toolSchemaOf } from "../rules/requestFields.js";
 import {
   getDefaultGeminiModel,
   getFamilyDefaultModel,
@@ -278,182 +247,7 @@ const hasAnthropicSupport = (): boolean => {
   return true;
 };
 
-// Parse stored rows into ordered segments, grouping tool_call/tool_result by (turn, step).
-function collectHistorySegments(
-  conversationMessages: Array<ChatMessage | MinimalChatMessage>,
-): VertexSegment[] {
-  const segments: VertexSegment[] = [];
-  const stepMap = new Map<string, VertexToolStep>();
-  let turnCounter = 0;
-
-  const getStep = (stepIndex: number | undefined): VertexToolStep => {
-    const key = `${turnCounter}:${stepIndex ?? "x"}`;
-    let step = stepMap.get(key);
-    if (!step) {
-      step = { type: "tool_step", callParts: [], resultParts: [] };
-      stepMap.set(key, step);
-      segments.push(step);
-    }
-    return step;
-  };
-
-  for (const msg of conversationMessages) {
-    if (msg.role === "tool_call") {
-      getStep(msg.metadata?.stepIndex).callParts.push({
-        name: msg.tool || "unknown",
-        input: msg.args || {},
-      });
-      continue;
-    }
-    if (msg.role === "tool_result") {
-      getStep(msg.metadata?.stepIndex).resultParts.push(
-        msg.content && msg.content.length > 0 ? msg.content : "(no output)",
-      );
-      continue;
-    }
-    const role =
-      msg.role === "assistant"
-        ? "assistant"
-        : msg.role === "user"
-          ? "user"
-          : null;
-    if (!role || !msg.content || msg.content.trim().length === 0) {
-      continue;
-    }
-    // New turn → fresh step namespace for any following tool rows.
-    turnCounter++;
-    segments.push({ type: "regular", role, parts: [msg.content] });
-  }
-  return segments;
-}
-
-// Append blocks to the trailing turn if it shares the role, else start a new turn.
-function pushTurn(
-  messages: VertexAnthropicMessage[],
-  role: "user" | "assistant",
-  blocks: VertexAnthropicContentBlock[],
-): void {
-  const last = messages[messages.length - 1];
-  if (last && last.role === role && Array.isArray(last.content)) {
-    last.content.push(...blocks);
-  } else {
-    messages.push({ role, content: [...blocks] });
-  }
-}
-
-// Pair a tool step's calls/results by position; unbalanced extras are dropped
-// because Anthropic 400s on an orphaned tool_use/tool_result reference.
-function pairToolStep(
-  step: VertexToolStep,
-  ordinal: number,
-): {
-  uses: VertexAnthropicContentBlock[];
-  results: VertexAnthropicContentBlock[];
-} {
-  const calls = step.callParts as Array<{
-    name: string;
-    input: Record<string, unknown>;
-  }>;
-  const resultStrings = step.resultParts as string[];
-  const paired = Math.min(calls.length, resultStrings.length);
-  if (paired !== calls.length || paired !== resultStrings.length) {
-    logger.debug(
-      "[GoogleVertex] Unbalanced tool step in Claude history replay",
-      {
-        calls: calls.length,
-        results: resultStrings.length,
-        paired,
-      },
-    );
-  }
-  const uses: VertexAnthropicContentBlock[] = [];
-  const results: VertexAnthropicContentBlock[] = [];
-  for (let i = 0; i < paired; i++) {
-    const id = `hist_${ordinal}_${i}`;
-    uses.push({
-      type: "tool_use",
-      id,
-      name: calls[i].name,
-      input: calls[i].input,
-    });
-    results.push({
-      type: "tool_result",
-      tool_use_id: id,
-      content: resultStrings[i],
-    });
-  }
-  return { uses, results };
-}
-
-// Drop leading turns until the first is a real user turn — Anthropic requires it
-// (covers a leading assistant/tool step and an orphaned tool_result-only turn).
-function trimLeadingNonUser(messages: VertexAnthropicMessage[]): void {
-  const isToolResultOnly = (m: VertexAnthropicMessage): boolean =>
-    Array.isArray(m.content) &&
-    m.content.length > 0 &&
-    m.content.every((block) => block.type === "tool_result");
-  while (
-    messages.length > 0 &&
-    (messages[0].role !== "user" || isToolResultOnly(messages[0]))
-  ) {
-    messages.shift();
-  }
-}
-
-// Rebuild Anthropic history with paired tool_use/tool_result turns from stored rows.
-export function buildAnthropicHistoryMessages(
-  conversationMessages: Array<ChatMessage | MinimalChatMessage>,
-): VertexAnthropicMessage[] {
-  const messages: VertexAnthropicMessage[] = [];
-  let stepOrdinal = 0;
-  for (const seg of collectHistorySegments(conversationMessages)) {
-    if (seg.type === "regular") {
-      pushTurn(messages, seg.role === "assistant" ? "assistant" : "user", [
-        { type: "text", text: String(seg.parts[0] ?? "") },
-      ]);
-      continue;
-    }
-    const { uses, results } = pairToolStep(seg, stepOrdinal);
-    if (uses.length === 0) {
-      continue;
-    }
-    stepOrdinal++;
-    pushTurn(messages, "assistant", uses);
-    pushTurn(messages, "user", results);
-  }
-  trimLeadingNonUser(messages);
-
-  if (logger.shouldLog("debug")) {
-    const blocks = messages.flatMap((m) =>
-      Array.isArray(m.content) ? m.content : [],
-    );
-    logger.debug("[GoogleVertex] Replayed Claude history with tool turns", {
-      historyMessages: messages.length,
-      toolUseBlocks: blocks.filter((b) => b.type === "tool_use").length,
-      toolResultBlocks: blocks.filter((b) => b.type === "tool_result").length,
-    });
-  }
-  return messages;
-}
-
-// Append the live user turn, merging into a trailing user turn to avoid back-to-back user messages.
-export function appendUserMessage(
-  messages: VertexAnthropicMessage[],
-  content: VertexAnthropicMessage["content"],
-): void {
-  const last = messages[messages.length - 1];
-  if (last && last.role === "user") {
-    const head = Array.isArray(last.content)
-      ? last.content
-      : [{ type: "text" as const, text: last.content }];
-    const tail = Array.isArray(content)
-      ? content
-      : [{ type: "text" as const, text: content }];
-    last.content = [...head, ...tail];
-    return;
-  }
-  messages.push({ role: "user", content });
-}
+export { buildAnthropicHistoryMessages, appendUserMessage } from "./dialect.js";
 
 /**
  * Recursively strip JSON-schema fields that Vertex Gemini's function-call AND
@@ -767,11 +561,6 @@ const createVertexAnthropicSettings = async (
         }
       : {}),
   };
-};
-
-// Helper function to determine if a model is an Anthropic model
-const isAnthropicModel = (modelName: string): boolean => {
-  return inModelFamily("claudeRoutedOnVertex", modelName);
 };
 
 /**
@@ -1587,7 +1376,8 @@ export class GoogleVertexProvider extends BaseProvider {
         try {
           // Route Claude models to native Anthropic SDK
           let result: StreamResult;
-          if (isAnthropicModel(modelName)) {
+          const dialect = createVertexDialect(modelName, "stream");
+          if (dialect.wire === "anthropic-messages") {
             logger.info(
               "[GoogleVertex] Routing Claude model to native @anthropic-ai/vertex-sdk",
               {
@@ -1599,7 +1389,7 @@ export class GoogleVertexProvider extends BaseProvider {
               mergedOptions,
               modelName,
               (effectiveOptions) =>
-                this.executeNativeAnthropicStream(effectiveOptions),
+                this.executeNativeAnthropicStream(effectiveOptions, dialect),
             );
           } else {
             // ALL Gemini models use native @google/genai SDK
@@ -1614,7 +1404,7 @@ export class GoogleVertexProvider extends BaseProvider {
               mergedOptions,
               modelName,
               (effectiveOptions) =>
-                this.executeNativeGemini3Stream(effectiveOptions),
+                this.executeNativeGemini3Stream(effectiveOptions, dialect),
             );
           }
           // Wrap the result's async iterable to fire onChunk / onFinish
@@ -1972,957 +1762,26 @@ export class GoogleVertexProvider extends BaseProvider {
    */
   private async executeNativeGemini3Stream(
     options: StreamOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "gemini" }
+    >,
   ): Promise<StreamResult> {
-    const modelName =
-      options.model || this.modelName || getDefaultVertexModel();
-    const effectiveLocation = resolveVertexRegionForModel(
+    const {
       modelName,
-      options.region,
-    );
-    const client = await this.createVertexGenAIClient(effectiveLocation);
-
-    logger.debug("[GoogleVertex] Using native @google/genai for Gemini 3", {
-      model: modelName,
-      hasTools: !!options.tools && Object.keys(options.tools).length > 0,
-      project: this.projectId,
-      location: effectiveLocation,
-    });
-
-    // Build contents from input with multimodal support
-    const contents: Array<{
-      role: string;
-      parts: VertexNativePart[];
-    }> = [];
-
-    // Build user message parts - start with text.
-    // `options.input.text` is `string | undefined` in strict mode; the
-    // VertexNativePart `text` field requires `string`, so coerce to "" if
-    // unset (the multimodal-only path still appends other parts below).
-    const userParts: VertexNativePart[] = [{ text: options.input.text ?? "" }];
-
-    // Add PDF files as inlineData parts if present
-    // Cast input to access multimodal properties that may exist at runtime
-    const multimodalInput = options.input as {
-      text: string;
-      pdfFiles?: Array<Buffer | string>;
-      images?: Array<Buffer | string | ImageWithAltText>;
-      nativeAudioFiles?: MultimodalAudioEntry[];
-      nativeVideoFiles?: MultimodalVideoEntry[];
-    };
-
-    if (multimodalInput?.pdfFiles && multimodalInput.pdfFiles.length > 0) {
-      logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native stream`,
-      );
-
-      for (const pdfFile of multimodalInput.pdfFiles) {
-        let pdfBuffer: Buffer;
-
-        if (typeof pdfFile === "string") {
-          // Check if it's a file path
-          if (fs.existsSync(pdfFile)) {
-            pdfBuffer = fs.readFileSync(pdfFile);
-          } else {
-            // Assume it's already base64 encoded
-            pdfBuffer = Buffer.from(pdfFile, "base64");
-          }
-        } else {
-          pdfBuffer = pdfFile;
-        }
-
-        // Convert to base64 for the native SDK
-        const base64Data = pdfBuffer.toString("base64");
-        userParts.push({
-          inlineData: {
-            mimeType: "application/pdf",
-            data: base64Data,
-          },
-        });
-      }
-    }
-
-    await appendNativeAudioParts(
-      userParts,
-      multimodalInput?.nativeAudioFiles,
-      "[GoogleVertex]",
-    );
-
-    // Add images as inlineData parts if present
-    if (multimodalInput?.images && multimodalInput.images.length > 0) {
-      logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native stream`,
-      );
-
-      for (const rawImage of multimodalInput.images) {
-        // `input.images` accepts `{ data, altText }` as a documented public
-        // shape, but this loop only ever handled Buffer | string — a wrapper
-        // fell through to the "assume raw bytes" branch and base64-encoded the
-        // OBJECT, sending the literal "[object Object]" to Vertex. Unwrap once,
-        // here, so every branch below sees the payload it expects.
-        const image = unwrapImagePayload(rawImage);
-        let imageBuffer: Buffer;
-        let mimeType = "image/jpeg"; // Default
-
-        if (typeof image === "string") {
-          if (fs.existsSync(image)) {
-            imageBuffer = fs.readFileSync(image);
-            // Detect mime type from extension
-            // Registry lookup rather than a png/gif/webp switch defaulting to
-            // JPEG: that default labelled a .heic/.bmp/.tiff/.avif reference
-            // image as image/jpeg, which is simply untrue and is what Vertex
-            // then rejected. The registry answers "application/octet-stream"
-            // for a missing or unregistered extension though, and Vertex
-            // rejects a non-image media type just as firmly — so fall back to
-            // the bytes, which are already in hand, rather than sending either
-            // a guess or a non-image type.
-            const byExtension = getMimeTypeForExtension(image);
-            mimeType = byExtension.startsWith("image/")
-              ? byExtension
-              : this.detectImageType(imageBuffer);
-          } else if (image.startsWith("data:")) {
-            // Handle data URL
-            const matches = image.match(/^data:([^;]+);base64,(.+)$/);
-            if (matches) {
-              mimeType = matches[1];
-              imageBuffer = Buffer.from(matches[2], "base64");
-            } else {
-              continue; // Skip invalid data URL
-            }
-          } else if (
-            image.startsWith("http://") ||
-            image.startsWith("https://")
-          ) {
-            // Image URL — fetch and base64-encode. Without this, the URL
-            // string falls through to the "assume base64" branch below
-            // and Vertex returns "Provided image is not valid".
-            try {
-              const response = await fetch(image);
-              if (!response.ok) {
-                // The URL may be presigned or carry credentials in its query
-                // string, and wrapper URLs now reach this branch too.
-                logger.warn(
-                  `[GoogleVertex] Image fetch failed: ${response.status} ${response.statusText}, skipping`,
-                  { url: redactUrlForError(image) },
-                );
-                continue;
-              }
-              const arrayBuffer = await response.arrayBuffer();
-              imageBuffer = Buffer.from(arrayBuffer);
-              const headerMime = response.headers.get("content-type");
-              if (headerMime && headerMime.startsWith("image/")) {
-                mimeType = headerMime.split(";")[0];
-              }
-            } catch (fetchError) {
-              logger.warn(
-                `[GoogleVertex] Image URL fetch threw, skipping: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`,
-                { url: redactUrlForError(image) },
-              );
-              continue;
-            }
-          } else {
-            // Assume base64 string
-            imageBuffer = Buffer.from(image, "base64");
-            // Sniff the real format from magic bytes — bare base64 carries no
-            // mime hint, and leaving the image/jpeg default makes Anthropic
-            // reject PNG/GIF/WebP with a media-type mismatch 400.
-            mimeType = this.detectImageType(imageBuffer);
-          }
-        } else {
-          imageBuffer = image;
-          // Buffer input (e.g. Slack/REST uploads) carries no mime hint; sniff
-          // it instead of defaulting to image/jpeg (mislabels PNG -> 400).
-          mimeType = this.detectImageType(imageBuffer);
-        }
-
-        const base64Data = imageBuffer.toString("base64");
-        userParts.push({
-          inlineData: {
-            mimeType,
-            data: base64Data,
-          },
-        });
-      }
-    }
-
-    // Video last, after images: `appendNativeVideoParts` seeds its
-    // request-wide byte budget from whatever `inlineData` parts already sit
-    // in `userParts`, so the images above must be pushed before it runs or
-    // their bytes are invisible to the ceiling check that follows.
-    await appendNativeVideoParts(
-      userParts,
-      multimodalInput?.nativeVideoFiles,
-      "vertex",
-      modelName,
-      "[GoogleVertex]",
-    );
-
-    // Prepend prior conversation turns before the current user message so
-    // multi-turn callers (memory, loop REPL, agent flows) actually carry
-    // context. Without this, the native Vertex Gemini stream rebuilt the
-    // contents from only the current input on every call.
-    prependConversationMessages(
-      contents as Array<{ role: string; parts: unknown[] }>,
-      options.conversationMessages,
-    );
-
-    contents.push({
-      role: "user",
-      parts: userParts,
-    });
-
-    // Convert Vercel AI SDK tools to @google/genai FunctionDeclarations
-    let tools:
-      | Array<{ functionDeclarations: VertexGenaiFunctionDeclaration[] }>
-      | undefined;
-    const executeMap = new DedupExecuteMap();
-    let declarations: NativeToolDeclarationsResult | undefined;
-
-    if (
-      options.tools &&
-      Object.keys(options.tools).length > 0 &&
-      !options.disableTools
-    ) {
-      const declared = toNativeToolDeclarations(
-        options.tools,
-        "functionDeclarations",
-      );
-      // Kept, not discarded: the shared adapter needs originalNameMap to
-      // translate sanitized wire names back, and buildDedupedEngineTools
-      // reads executeMap through it — which is the DedupExecuteMap that makes
-      // an identical repeated call answer from cache instead of re-running.
-      declarations = declared;
-      tools = declared.toolsConfig;
-      for (const [name, execute] of declared.executeMap) {
-        executeMap.set(name, execute);
-      }
-
-      logger.debug("[GoogleVertex] Converted tools for native SDK", {
-        toolCount: declared.toolsConfig[0].functionDeclarations.length,
-        toolNames: declared.toolsConfig[0].functionDeclarations.map(
-          (t) => t.name,
-        ),
-      });
-    }
-
-    // Check if we need to use the final_result tool pattern for structured output with tools
-    // When both schema AND tools are present, we add final_result as a tool
-    const streamOptions = options as TextGenerationOptions;
-    let useFinalResultTool = false;
-    if (streamOptions.schema && tools) {
-      useFinalResultTool = true;
-
-      // Convert schema to JSON schema format
-      const schemaAsJson = convertZodToJsonSchema(
-        streamOptions.schema as ZodUnknownSchema,
-        "openApi3",
-      ) as Record<string, unknown>;
-      const inlinedSchema = inlineJsonSchema(schemaAsJson);
-      if (inlinedSchema.$schema) {
-        delete inlinedSchema.$schema;
-      }
-      const typedSchema = ensureNestedSchemaTypes(inlinedSchema);
-
-      // Add final_result tool to the existing function declarations
-      const existingDeclarations = tools[0]?.functionDeclarations || [];
-      existingDeclarations.push({
-        name: FINAL_RESULT_TOOL_NAME,
-        description: FINAL_RESULT_TOOL_DESCRIPTION,
-        parametersJsonSchema: typedSchema,
-      });
-      tools = [{ functionDeclarations: existingDeclarations }];
-
-      logger.debug(
-        "[GoogleVertex] Added final_result tool for structured output with tools (stream)",
-        {
-          schemaKeys: Object.keys(typedSchema),
-          totalTools: existingDeclarations.length,
-        },
-      );
-    }
-
-    // Build config. Registry-driven sampling strip applied for uniformity
-    // with every other provider path (inert for current Gemini models).
-    const geminiSampling = resolveSamplingParams(
-      this.providerName,
-      modelName,
-      {
-        temperature: options.temperature ?? 1.0, // Gemini 3 requires 1.0 for tool calling
-        ...(options.topP !== undefined && { topP: options.topP }),
-      },
-      "vertex.gemini",
-    );
-    const config: Record<string, unknown> = {
-      ...(geminiSampling.temperature !== undefined && {
-        temperature: geminiSampling.temperature,
-      }),
-      // Room for thoughts on models that think unasked, so a small maxTokens
-      // still leaves room for the answer (see resolveGeminiMaxOutputTokens).
-      maxOutputTokens: resolveGeminiMaxOutputTokens(
-        options.maxTokens,
-        options.thinkingConfig,
-        modelName,
-      ),
-    };
-
-    // Cap maxOutputTokens for models with restricted output token limits (32768)
-    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image)
-    if (hasRestrictedOutputLimit(modelName)) {
-      if (
-        config.maxOutputTokens &&
-        (config.maxOutputTokens as number) > RESTRICTED_OUTPUT_TOKEN_LIMIT
-      ) {
-        logger.warn(
-          `[GoogleVertex] Capping maxOutputTokens from ${config.maxOutputTokens} to ${RESTRICTED_OUTPUT_TOKEN_LIMIT} for ${modelName}`,
-        );
-        config.maxOutputTokens = RESTRICTED_OUTPUT_TOKEN_LIMIT;
-      }
-      // If maxOutputTokens is undefined, set a safe default
-      if (!config.maxOutputTokens) {
-        config.maxOutputTokens = RESTRICTED_OUTPUT_TOKEN_LIMIT;
-      }
-    }
-
-    // Add topP, topK, stopSequences if provided
-    if (geminiSampling.topP !== undefined) {
-      config.topP = geminiSampling.topP;
-    }
-    if (options.topK !== undefined) {
-      config.topK = options.topK;
-    }
-    if (options.stopSequences && options.stopSequences.length > 0) {
-      config.stopSequences = options.stopSequences;
-    }
-
-    if (tools) {
-      config.tools = tools;
-    }
-
-    // Build system prompt, adding final_result instruction if needed
-    let effectiveSystemPrompt = options.systemPrompt || "";
-    if (useFinalResultTool) {
-      const finalResultInstruction =
-        finalResultToolInstruction("callWhenReady");
-      effectiveSystemPrompt = effectiveSystemPrompt + finalResultInstruction;
-    }
-
-    if (effectiveSystemPrompt) {
-      config.systemInstruction = effectiveSystemPrompt;
-    }
-
-    // Add thinking config. Gemini 3 takes `thinkingLevel` directly; Gemini
-    // 2.5 rejects that field and needs a translated `thinkingBudget` instead
-    // — createNativeThinkingConfig picks the wire shape from modelName.
-    const nativeThinkingConfig = createNativeThinkingConfig(
-      options.thinkingConfig,
-      modelName,
-    );
-    if (nativeThinkingConfig) {
-      config.thinkingConfig = nativeThinkingConfig;
-    }
-
-    // Add JSON output format support for native SDK stream
-    // CRITICAL: Google Gemini API does NOT allow combining responseMimeType with function calling.
-    // Error: "Function calling with a response mime type: 'application/json' is unsupported"
-    // Additionally, responseSchema REQUIRES responseMimeType: "application/json" - they cannot be used separately.
-    // Error without it: "Response_schema with a response mime type 'text/plain' is unsupported"
-    // Therefore: When tools are present, we cannot use EITHER responseMimeType OR responseSchema.
-    // When using final_result tool pattern, we skip this entirely as schema is enforced via tool.
-    if (
-      (streamOptions.output?.format === "json" || streamOptions.schema) &&
-      !useFinalResultTool
-    ) {
-      // Only set responseMimeType AND responseSchema when NOT using tools
-      // Both must be set together, and neither can be used with function calling
-      if (!tools) {
-        config.responseMimeType = "application/json";
-
-        // Convert schema to JSON schema format for the native SDK
-        if (streamOptions.schema) {
-          const rawSchema = convertZodToJsonSchema(
-            streamOptions.schema as ZodUnknownSchema,
-            "openApi3",
-          ) as Record<string, unknown>;
-          const inlinedSchema = inlineJsonSchema(rawSchema);
-          // Remove $schema if present - @google/genai doesn't need it
-          if (inlinedSchema.$schema) {
-            delete inlinedSchema.$schema;
-          }
-          // CRITICAL: Google Vertex AI requires ALL nested schemas to have a type field
-          // ensureNestedSchemaTypes recursively adds missing type fields
-          // Note: convertZodToJsonSchema now uses openApi3 target which produces nullable: true
-          const typedSchema = ensureNestedSchemaTypes(inlinedSchema);
-          // Sanitize the same way tool schemas are (see tool path above):
-          // Vertex's responseSchema validator rejects extension keywords such
-          // as `errorMessage` (from convertZodToJsonSchema's errorMessages
-          // option) and `additionalProperties`. Without this a user schema with
-          // a `.regex(.., { message })` field 400s the whole structured-output
-          // request and the recovery loop retries the same poisoned payload.
-          stripAdditionalPropertiesDeep(typedSchema);
-          config.responseSchema = typedSchema;
-
-          logger.debug(
-            "[GoogleVertex] Added responseSchema for JSON output (stream)",
-            {
-              schemaKeys: Object.keys(typedSchema),
-            },
-          );
-        }
-      }
-    }
-
-    const startTime = Date.now();
-    // Ensure maxSteps is a valid positive integer to prevent infinite loops
-    const rawMaxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
-    const maxSteps =
-      Number.isFinite(rawMaxSteps) && rawMaxSteps > 0
-        ? Math.min(Math.floor(rawMaxSteps), 100) // Cap at 100 for safety
-        : Math.min(DEFAULT_MAX_STEPS, 100);
-    // Widened per-turn copy: the agentic loop appends functionCall /
-    // functionResponse parts on top of the plain text/inlineData parts the
-    // initial contents carry.
-    const currentContents: Array<{
-      role: string;
-      parts: VertexNativeLoopPart[];
-    }> = [...contents];
-    let finalText = "";
-    // Last SDK finish reason seen across steps (Bug 2: previously never read,
-    // so callers fell back to "unknown"). Last non-empty value wins — the
-    // terminal chunk is authoritative.
-    let lastFinishReason: string | undefined;
-    const allToolCalls: Array<{
-      toolName: string;
-      args: Record<string, unknown>;
-    }> = [];
-    // Mirrors the generate-path shape so StreamResult.toolExecutions can be
-    // populated (parity with AI-SDK-driven providers) and so the storage
-    // hook can persist actual tool outputs rather than the placeholder
-    // "success" string used by flushPendingToolData's default fallback.
-    const toolExecutions: Array<{
-      name: string;
-      input: Record<string, unknown>;
-      output: unknown;
-    }> = [];
-
-    // Track structured output from final_result tool (when using final_result pattern)
-    let finalResultStructuredOutput: Record<string, unknown> | undefined;
-
-    // In-loop context guard: stop calling tools when the accumulated
-    // conversation approaches the model's context window instead of stepping
-    // into a provider "prompt too long" rejection mid-loop.
-    const contextGuard = createContextGuard(
-      getContextWindowSize("vertex", modelName),
-    );
-    let hitContextLimit = false;
-
-    // Track token usage across all steps. Every loop step is a separate
-    // billed API call, so per-step usage is folded into these turn totals
-    // after each step's chunk drain — assigning them directly from chunk
-    // metadata would record only the last step of a multi-step tool loop.
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
-    let totalCacheReadTokens = 0;
-    let totalReasoningTokens = 0;
-
-    // Track text parts as they arrive from the SDK so the returned async
-    // iterable yields multiple chunks instead of a single buffered chunk.
-    // The CLI's chunk-count smoke test asserts > 1 stream chunks for any
-    // non-trivial response — collecting everything into `finalText` and
-    // yielding it once breaks that signal even though the underlying
-    // network stream is genuinely incremental.
-    const incrementalTextChunks: string[] = [];
-
-    // Abort scaffolding (mirrors executeNativeAnthropicStream). The native
-    // Gemini SDK cancels via config.abortSignal, so drive an internal
-    // AbortController: the caller's signal and the turn clock's watchdogs
-    // (whole-turn deadline + optional stall detector) all trip it, and every
-    // request/tool-exec receives effectiveSignal.
-    const streamTimeoutMs =
-      parseTimeout(options.timeout) ?? DEFAULT_GEMINI_STREAM_TIMEOUT_MS;
-    const toolExecTimeoutMs = resolveToolTimeoutMs(options.toolTimeoutMs);
-    const effectiveTurnDeadlineMs = options.turnTimeoutMs ?? streamTimeoutMs;
-    const internalAbort = new AbortController();
-    const onCallerAbort = () => internalAbort.abort();
-    options.abortSignal?.addEventListener("abort", onCallerAbort);
-    const turnClock = createTurnClock({
-      turnTimeoutMs: options.turnTimeoutMs,
-      // Preserve the pre-existing defensive whole-turn bound when the caller
-      // sets no explicit turn budget — a turn must never hang forever.
-      defaultTurnTimeoutMs: streamTimeoutMs,
-      stallTimeoutMs: options.stallTimeoutMs,
-      wrapupTimeLeadMs: options.wrapupTimeLeadMs,
-      onDeadline: (kind) => {
-        logger.warn(
-          kind === "timeout"
-            ? `[GoogleVertex] Native Gemini turn exceeded its ${effectiveTurnDeadlineMs}ms time budget — aborting`
-            : `[GoogleVertex] Native Gemini turn made no progress for ${options.stallTimeoutMs}ms — aborting`,
-        );
-        internalAbort.abort();
-      },
-    });
-    const effectiveSignal = internalAbort.signal;
-    if (options.abortSignal?.aborted) {
-      internalAbort.abort();
-    }
-    let wasAborted = false;
-
-    // Step-cap flags declared in the outer scope so the terminal block (also
-    // inside the try) and the finishReason mapping (after the finally) can
-    // both read them.
-    let hitStepLimit = false;
-    let synthesizedFinalAnswer = false;
-    // How many steps the ENGINE actually took, reported back from the per-step
-    // hook. The terminal block compares it against maxSteps, and counting hook
-    // invocations instead would drift by the number of malformed retries.
-    let stepsTaken = 0;
-
-    try {
-      // Agentic loop for tool calling
-      // The turn runs on the shared engine. The step cap, tool dispatch, the
-      // failure breaker, per-step usage accumulation, the single malformed
-      // retry and the pre-first-chunk provider retry all live there now; what
-      // stays here is everything the engine has no opinion about — the turn
-      // clock, the context guard, conversation-memory storage, the wrap-up
-      // nudge, and the terminal block below.
-      const engineAdapter = createGeminiLoopAdapter({
-        providerLabel: "GoogleVertex",
-        provider: this.providerName,
-        maxSteps,
-        // Ported verbatim: the same DEFAULT_TOOL_MAX_RETRIES threshold, plus
-        // the two rules this loop has always had and the engine did not.
-        toolFailureBreaker: {
-          maxRetries: DEFAULT_TOOL_MAX_RETRIES,
-          // Strikes are CONSECUTIVE here: a clean result clears the count, so
-          // an argument-dependent soft error cannot accumulate its way to
-          // disabling a tool that works.
-          consecutive: true,
-          // A result that reports failure without throwing — an MCP isError
-          // payload, a proxy-blocked call resolving with { error } — counts
-          // toward the breaker exactly as a throw does.
-          classifyResultFailure: (output) =>
-            extractToolFailureText(output) ?? undefined,
-        },
-        liveTools: options.tools ?? {},
-        // A tool hydrated mid-turn gets the SAME bound, abort race and stall
-        // ping as one declared up front — see guardToolExecutor.
-        toolGuards: {
-          toolTimeoutMs: toolExecTimeoutMs,
-          abortSignal: effectiveSignal,
-          onProgress: () => turnClock.noteProgress(),
-        },
-        ...(declarations ? { declarations } : {}),
-        ...(useFinalResultTool
-          ? {
-              finalResultToolName: FINAL_RESULT_TOOL_NAME,
-              onTerminalResult: (text) => {
-                try {
-                  finalResultStructuredOutput = JSON.parse(text) as Record<
-                    string,
-                    unknown
-                  >;
-                } catch {
-                  /* the caller's coercion layer repairs a partial payload */
-                }
-              },
-            }
-          : {}),
-        enableMalformedRetry: true,
-        buildMalformedRetryNote: (conversation, retriedStep) => {
-          this.emitTurnEvent({
-            phase: "malformed-retry",
-            step: retriedStep + 1,
-            maxSteps,
-          });
-          return [
-            ...conversation,
-            {
-              role: "user",
-              parts: [
-                {
-                  text:
-                    "Your previous function call was malformed and could not " +
-                    "be parsed. Re-issue it as a single valid function call, " +
-                    "or answer in plain text.",
-                },
-              ],
-            },
-          ];
-        },
-        // The turn clock's per-chunk ping and the context guard's per-step
-        // prompt size both ride the drain, which is why this loop keeps its
-        // own collector rather than the adapter's default.
-        collectStep: (stream, channel) =>
-          collectVertexStreamChunks(
-            stream as AsyncIterable<{
-              functionCalls?: NativeFunctionCall[];
-              [key: string]: unknown;
-            }>,
-            channel,
-            {
-              onProgress: () => turnClock.noteProgress(),
-              onUsage: (input, output) => contextGuard.noteUsage(input, output),
-              onUsageDelta: (counter, delta) => {
-                if (counter === "input") {
-                  totalInputTokens += delta;
-                } else if (counter === "output") {
-                  totalOutputTokens += delta;
-                } else if (counter === "cacheRead") {
-                  totalCacheReadTokens += delta;
-                } else {
-                  totalReasoningTokens += delta;
-                }
-              },
-            },
-          ),
-        planReclaim: (conversation) => {
-          if (!contextGuard.shouldStop()) {
-            return undefined;
-          }
-          // Try to RECLAIM budget and keep going before falling back to the
-          // historic stop-only behaviour. Ending the turn early is safe but
-          // throws away work the model was mid-way through; dropping the
-          // oldest complete tool exchanges usually buys enough room to finish.
-          const working = [...conversation] as Array<{
-            role: string;
-            parts: VertexNativeLoopPart[];
-          }>;
-          if (
-            reclaimVertexLoopContext(
-              working,
-              modelName,
-              contextGuard.projectedNextPromptTokens,
-            )
-          ) {
-            contextGuard.resetAfterReclaim();
-            return { conversation: working };
-          }
-          hitContextLimit = true;
-          logger.warn(
-            `[GoogleVertex] Gemini turn stopped by the context guard: ` +
-              `projected prompt ~${contextGuard.projectedNextPromptTokens} tokens ` +
-              `>= threshold ${contextGuard.thresholdTokens} — synthesizing a final answer.`,
-          );
-          return { stop: true };
-        },
-        buildRequest: (conversation) => ({
-          model: modelName,
-          contents: conversation,
-          config: { ...config, ...(tools ? { tools } : {}) },
-        }),
-        sendStep: async (request, signal) => {
-          turnClock.noteProgress();
-          const built = request as {
-            model: string;
-            contents: Array<{ role: string; parts: unknown[] }>;
-            config?: Record<string, unknown>;
-          };
-          return client.models.generateContentStream({
-            model: built.model,
-            contents: built.contents,
-            config: { ...(built.config ?? {}), abortSignal: signal },
-          }) as Promise<
-            AsyncIterable<{
-              functionCalls?: NativeFunctionCall[];
-              [key: string]: unknown;
-            }>
-          >;
-        },
-      });
-
-      // Wrapped rather than configured: these fire once PER STEP, and
-      // buildToolResultMessages is the only hook that runs per step with
-      // exactly that step's results. Reading them off the turn's final result
-      // would batch every step into one late write and lose the per-step
-      // thought signature.
-      const adapter: typeof engineAdapter = {
-        ...engineAdapter,
-        // Counted HERE, not in buildToolResultMessages: this runs once per
-        // step exactly as the old `step++` at the top of the loop did,
-        // malformed retries included. Counting in the tool-result hook would
-        // skip the final text-only step and quietly report one step fewer in
-        // `stepsUsed`, which is a public field on the result.
-        buildStepRequest: (conversation, step) => {
-          stepsTaken = step + 1;
-          return engineAdapter.buildStepRequest(conversation, step);
-        },
-        buildToolResultMessages: (
-          conversation,
-          stepResult,
-          toolResults,
-          engineStep,
-        ) => {
-          const next = engineAdapter.buildToolResultMessages(
-            conversation,
-            stepResult,
-            toolResults,
-            engineStep,
-          );
-          // Time-budget wrap-up nudge (twin of the Anthropic loops' soft step
-          // nudge): with the turn deadline approaching, tell the model to
-          // consolidate. Rides as a trailing text part on the tool-response
-          // user turn.
-          if (turnClock.shouldNudgeWrapup()) {
-            const last = next[next.length - 1];
-            if (last && Array.isArray(last.parts)) {
-              last.parts.push({
-                text: buildWrapupNudgeText(useFinalResultTool),
-              });
-            }
-          }
-          // Persist this step's tool calls/results into conversation memory.
-          // Without this, tool_call / tool_result rows never reach Redis and
-          // the chat-history UI loses every tool invocation. `thoughtSignature`
-          // rides as a sibling on the first call of the step — Gemini 3 needs
-          // it to match thinking patterns when the conversation is replayed.
-          const stepThoughtSig = extractThoughtSignature(
-            stepResult.raw.rawResponseParts,
-          );
-          withTimeout(
-            this.handleToolExecutionStorage(
-              toolResults.map((result, index) => ({
-                toolName: result.name,
-                args: result.args,
-                ...(index === 0 && stepThoughtSig
-                  ? { thoughtSignature: stepThoughtSig }
-                  : {}),
-                stepIndex: engineStep + 1,
-              })),
-              toolResults.map((result) => ({
-                toolName: result.name,
-                output: result.output,
-                stepIndex: engineStep + 1,
-              })),
-              options,
-              new Date(),
-            ),
-            TOOL_STORAGE_TIMEOUT_MS,
-            "tool storage write timed out",
-          ).catch((error: unknown) => {
-            logger.warn(
-              "[GoogleVertex] Failed to store native Gemini stream tool executions",
-              {
-                error: error instanceof Error ? error.message : String(error),
-              },
-            );
-          });
-          // Project this step's growth for the context guard: the appended
-          // tool results ride the next prompt (Gemini reports usage per call,
-          // but only for content it has already seen).
-          try {
-            const appended = next[next.length - 1];
-            contextGuard.noteAppendedChars(
-              JSON.stringify(appended?.parts ?? []).length,
-            );
-          } catch {
-            /* estimation is best-effort — never break the loop */
-          }
-          return next;
-        },
-      };
-
-      const { stream: engineStream, resultPromise } = runAgenticLoop(
-        adapter,
-        // A concrete parts array widens to the engine's `unknown[]` on its
-        // own; only the direction back needs an assertion.
-        currentContents as GeminiTurnContent[],
-        {
-          tools: buildDedupedEngineTools(declarations, options.tools, {
-            toolTimeoutMs: toolExecTimeoutMs,
-            abortSignal: effectiveSignal,
-            onProgress: () => turnClock.noteProgress(),
-          }),
-          abortSignal: effectiveSignal,
-          // The engine bounds every tool call itself. Passing the value this
-          // loop already gave `buildDedupedEngineTools` keeps the engine's
-          // backstop from being tighter than what the caller asked for.
-          toolTimeoutMs: toolExecTimeoutMs,
-        },
-      );
-
-      // Collected, NOT forwarded to the consumer here. This loop replays the
-      // gathered text after the turn rather than streaming it live, and a
-      // characterization case pins exactly that — pushing to the consumer
-      // channel from inside the pump would make the turn stream live and break
-      // it.
-      const pump = (async () => {
-        for await (const chunk of engineStream) {
-          if (chunk.content) {
-            incrementalTextChunks.push(chunk.content);
-          }
-        }
-      })();
-
-      let engineResult;
-      let turnFailure: unknown;
-      try {
-        engineResult = await resultPromise;
-      } catch (error) {
-        turnFailure = error;
-      }
-      // Drained unconditionally and tolerantly. When the turn ends by abort the
-      // channel rejects too, and re-awaiting a settled rejection here would
-      // rethrow the very error the branch below has already decided to absorb —
-      // which is what turned both turn-clock cases into failures instead of
-      // clean deadline exits.
-      await drainDetachedPump(pump, "GoogleVertex");
-      if (turnFailure !== undefined) {
-        // A mid-drain abort surfaces as an AbortError. End gracefully into the
-        // terminal block instead of re-throwing — a re-throw would route the
-        // caller's abort into a second unbounded fallback stream().
-        if (effectiveSignal.aborted || isAbortError(turnFailure)) {
-          wasAborted = true;
-        } else {
-          logger.error("[GoogleVertex] Native SDK error", turnFailure);
-          throw this.handleProviderError(turnFailure);
-        }
-      }
-
-      if (engineResult) {
-        finalText = engineResult.text;
-        lastFinishReason = engineResult.rawStopReason ?? lastFinishReason;
-        for (const call of engineResult.toolCalls) {
-          allToolCalls.push({ toolName: call.name, args: call.args });
-        }
-        for (const execution of engineResult.toolExecutions) {
-          toolExecutions.push({
-            name: execution.name,
-            input: execution.input,
-            output: execution.output,
-          });
-        }
-        // Replace in place: `currentContents` is a const the terminal block
-        // and the synth call both read.
-        currentContents.length = 0;
-        currentContents.push(
-          ...(engineResult.conversation as Array<{
-            role: string;
-            parts: VertexNativeLoopPart[];
-          }>),
-        );
-      }
-      if (effectiveSignal.aborted) {
-        wasAborted = true;
-      }
-
-      // Handle maxSteps termination / abort — the loop exited because the step
-      // cap was reached (or the turn was aborted) while the model was still
-      // calling tools. Surface a real answer instead of the canned placeholder
-      // (Bug 1) and a meaningful finishReason (Bug 2).
-      if (
-        !finalText &&
-        (stepsTaken >= maxSteps || wasAborted || hitContextLimit)
-      ) {
-        hitStepLimit = stepsTaken >= maxSteps && !wasAborted;
-        const toolCallCount = allToolCalls.filter(
-          (tc) => tc.toolName !== FINAL_RESULT_TOOL_NAME,
-        ).length;
-        // The consumer receives text via `incrementalTextChunks`; any text the
-        // model emitted across steps is already preserved there. Only produce a
-        // terminal message when NOTHING was produced (the pure-functionCall /
-        // abort case that otherwise surfaces the placeholder). When chunks
-        // exist, leave `finalText` empty so `textPartsToYield` keeps replaying
-        // the gathered chunks instead of collapsing to a single one.
-        if (incrementalTextChunks.length > 0) {
-          logger.warn(
-            hitContextLimit
-              ? `[GoogleVertex] Tool call loop stopped by the context guard; ` +
-                  `returning text already gathered from prior steps.`
-              : `[GoogleVertex] Tool call loop terminated after reaching maxSteps (${maxSteps}); ` +
-                  `returning text already gathered from prior steps.`,
-          );
-        } else if (wasAborted) {
-          // Turn ended on a time condition or caller abort — skip synth
-          // entirely so it can never add +300s after a blown budget, and
-          // deliver exactly one HONEST terminal chunk matching the actual
-          // exit cause (never the step-cap text — a killed healthy turn must
-          // not claim it "reached the step limit").
-          logger.warn(
-            `[GoogleVertex] Tool call loop ended mid-turn ` +
-              `(${turnClock.timedOut ? "turn time limit" : turnClock.stalled ? "stall watchdog" : "caller abort"}); ` +
-              `returning an honest terminal message.`,
-          );
-          finalText = this.buildLoopExitMessage({
-            turnClock,
-            wasAborted,
-            stallTimeoutMs: options.stallTimeoutMs,
-            maxSteps,
-            toolCallCount,
-          });
-        } else {
-          logger.warn(
-            hitContextLimit
-              ? `[GoogleVertex] Tool call loop stopped by the context guard ` +
-                  `with no text; synthesizing a final answer with tools disabled.`
-              : `[GoogleVertex] Tool call loop terminated after reaching maxSteps (${maxSteps}) ` +
-                  `with no text; synthesizing a final answer with tools disabled.`,
-          );
-          // synth self-bounds its connect+drain via withTimeout(timeoutMs) and
-          // never throws (returns empty on timeout/error), so it needs no outer
-          // withTimeout wrapper — see synthesizeFinalAnswerWithoutTools.
-          const synth = await this.synthesizeFinalAnswerWithoutTools(
-            client,
-            modelName,
-            config,
-            currentContents,
-            useFinalResultTool,
-            parseTimeout(options.timeout) ?? DEFAULT_GEMINI_STREAM_TIMEOUT_MS,
-            effectiveSignal,
-          );
-          if (synth.text) {
-            synthesizedFinalAnswer = true;
-            finalText = synth.text;
-            incrementalTextChunks.push(synth.text);
-            totalInputTokens += synth.inputTokens;
-            totalOutputTokens += synth.outputTokens;
-            totalReasoningTokens += synth.reasoningTokens ?? 0;
-            if (synth.finishReason) {
-              lastFinishReason = synth.finishReason;
-            }
-          } else {
-            finalText = hitContextLimit
-              ? buildContextCapMessage(toolCallCount)
-              : buildToolLoopCapMessage(maxSteps, toolCallCount);
-          }
-        }
-      }
-    } finally {
-      turnClock.dispose();
-      options.abortSignal?.removeEventListener("abort", onCallerAbort);
-    }
-
-    // Unified finish reason: a step-cap exhaustion that did NOT end in a clean
-    // synthesized answer is reported as "tool-calls" (the model still wanted
-    // tools) — NOT "length", which neurolink.ts treats as token truncation
-    // (jsonTruncated + WARNING span). A clean completion maps from the SDK
-    // finish reason.
-    const resolvedFinishReason =
-      hitStepLimit && !synthesizedFinalAnswer
-        ? "tool-calls"
-        : mapGeminiFinishReason(lastFinishReason);
-
-    // Turn-exit discriminator, independent of the provider-shaped
-    // finishReason — consumers branch on this instead of sniffing strings.
-    const stopReason = resolveTurnStopReason({
-      timedOut: turnClock.timedOut,
-      stalled: turnClock.stalled,
-      wasAborted,
-      cappedWithoutAnswer: hitStepLimit && !synthesizedFinalAnswer,
-      contextCappedWithoutAnswer: hitContextLimit && !synthesizedFinalAnswer,
-      finishReason: resolvedFinishReason,
-    });
-    if (stopReason !== "completed") {
-      this.emitTurnEvent({
-        phase: stopReason,
-        step: stepsTaken,
-        maxSteps,
-        toolCallCount: allToolCalls.filter(
-          (tc) => tc.toolName !== FINAL_RESULT_TOOL_NAME,
-        ).length,
-        elapsedMs: turnClock.elapsedMs(),
-      });
-    }
-
-    const responseTime = Date.now() - startTime;
-
+      startTime,
+      responseTime,
+      externalToolCalls,
+      externalToolExecutions,
+      finalText,
+      finalResultStructuredOutput,
+      resolvedFinishReason,
+      stopReason,
+      lastFinishReason,
+      stepsTaken,
+      usage,
+      incrementalTextChunks,
+    } = await this.runGeminiTurn(options, dialect);
     // Yield each text part separately so the CLI receives multiple stream
     // chunks instead of a single coalesced buffer. The SDK already gave us
     // the chunks during the for-await loop above; we just preserved them
@@ -2943,21 +1802,6 @@ export class GoogleVertexProvider extends BaseProvider {
       }
     }
 
-    // Filter out final_result from tool calls as it's an internal pattern
-    const externalToolCalls = allToolCalls.filter(
-      (tc) => tc.toolName !== FINAL_RESULT_TOOL_NAME,
-    );
-    const externalToolExecutions = toolExecutions.filter(
-      (te) => te.name !== FINAL_RESULT_TOOL_NAME,
-    );
-
-    // Gemini promptTokenCount is OVERLAPPING (already includes
-    // cachedContentTokenCount). Subtract once so the cached portion is billed at
-    // the cheaper cacheRead rate without double-counting; total is conserved.
-    const adjustedInputTokens = splitIncludedCount(
-      totalInputTokens,
-      totalCacheReadTokens,
-    ).rest;
     const result: StreamResult = {
       stream: createTextStream(),
       provider: this.providerName,
@@ -2965,30 +1809,7 @@ export class GoogleVertexProvider extends BaseProvider {
       finishReason: resolvedFinishReason,
       stopReason,
       rawFinishReason: lastFinishReason,
-      usage: {
-        input: adjustedInputTokens,
-        // Thinking tokens are billed at the output rate but Gemini does NOT
-        // include them in candidatesTokenCount (totalTokenCount = prompt +
-        // candidates + thoughts), so they are folded into `output` — that is
-        // what calculateCost bills at the output rate — with `reasoning`
-        // reporting the thinking subset.
-        output: outputWithReasoning(
-          GEMINI_USAGE,
-          totalOutputTokens,
-          totalReasoningTokens,
-        ),
-        total:
-          adjustedInputTokens +
-          totalCacheReadTokens +
-          totalOutputTokens +
-          totalReasoningTokens,
-        ...(totalCacheReadTokens > 0 && {
-          cacheReadTokens: totalCacheReadTokens,
-        }),
-        ...(totalReasoningTokens > 0 && {
-          reasoning: totalReasoningTokens,
-        }),
-      },
+      usage,
       toolCalls: externalToolCalls.map((tc) => ({
         toolName: tc.toolName,
         args: tc.args,
@@ -3074,7 +1895,79 @@ export class GoogleVertexProvider extends BaseProvider {
    */
   private async executeNativeGemini3Generate(
     options: TextGenerationOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "gemini" }
+    >,
   ): Promise<EnhancedGenerateResult> {
+    const {
+      modelName,
+      startTime,
+      responseTime,
+      externalToolCalls,
+      externalToolExecutions,
+      finalText,
+      finalResultStructuredOutput,
+      resolvedFinishReason,
+      stopReason,
+      lastFinishReason,
+      stepsTaken,
+      usage,
+      totalReasoningTokens,
+    } = await this.runGeminiTurn(options, dialect);
+    const result: EnhancedGenerateResult = {
+      content: finalText,
+      provider: this.providerName,
+      model: modelName,
+      finishReason: resolvedFinishReason,
+      stopReason,
+      rawFinishReason: lastFinishReason,
+      stepsUsed: stepsTaken,
+      usage,
+      ...(totalReasoningTokens > 0 && {
+        reasoningTokens: totalReasoningTokens,
+      }),
+      responseTime,
+      // The complete attempted-call record (name/args/id), independent of
+      // toolsUsed's success-only names — mirrors the native Anthropic direct
+      // / OpenAI-compatible / SageMaker paths (toolCallsFromSummaries) and
+      // the working Gemini-on-Vertex STREAM path just above. Previously
+      // absent here, so a tool the loop ran internally never reached the
+      // caller's result.toolCalls even though toolsUsed/toolExecutions did.
+      toolCalls: externalToolCalls.map((tc) => ({
+        toolCallId: tc.toolCallId,
+        toolName: tc.toolName,
+        args: tc.args,
+      })),
+      toolsUsed: externalToolCalls.map((tc) => tc.toolName),
+      toolExecutions: resolveToolExecutionRecords(
+        options,
+        externalToolExecutions,
+      ),
+      enhancedWithTools: externalToolCalls.length > 0,
+    };
+
+    // Add structured output if final_result tool was used
+    if (finalResultStructuredOutput) {
+      (
+        result as EnhancedGenerateResult & { structuredOutput?: unknown }
+      ).structuredOutput = finalResultStructuredOutput;
+    }
+
+    // Route through enhanceResult so analytics/evaluation/tracing get the
+    // same treatment as the BaseProvider.generate() path. Without this,
+    // enableAnalytics / enableEvaluation are silently ignored on the native
+    // Vertex Gemini generate path.
+    return this.enhanceResult(result, options, startTime);
+  }
+
+  private async runGeminiTurn(
+    options: TextGenerationOptions | StreamOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "gemini" }
+    >,
+  ) {
     const modelName =
       options.model || this.modelName || getDefaultVertexModel();
     const effectiveLocation = resolveVertexRegionForModel(
@@ -3084,7 +1977,7 @@ export class GoogleVertexProvider extends BaseProvider {
     const client = await this.createVertexGenAIClient(effectiveLocation);
 
     logger.debug(
-      "[GoogleVertex] Using native @google/genai for Gemini 3 generate",
+      `[GoogleVertex] Using native @google/genai for Gemini 3 ${dialect.operation}`,
       {
         model: modelName,
         project: this.projectId,
@@ -3095,7 +1988,10 @@ export class GoogleVertexProvider extends BaseProvider {
     // Build contents from input with multimodal support
     // Prioritize input.text over prompt since processCSVFilesForNativeSDK modifies input.text with CSV data
     // (see resolveNativeGenerateText for the full precedence + middleware-redaction rationale)
-    const inputText = this.resolveNativeGenerateText(options);
+    const inputText =
+      dialect.operation === "stream"
+        ? ((options as StreamOptions).input.text ?? "")
+        : this.resolveNativeGenerateText(options as TextGenerationOptions);
 
     const contents: Array<{
       role: string;
@@ -3119,7 +2015,7 @@ export class GoogleVertexProvider extends BaseProvider {
 
     if (multimodalInput?.pdfFiles && multimodalInput.pdfFiles.length > 0) {
       logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native generate`,
+        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native ${dialect.operation}`,
       );
 
       for (const pdfFile of multimodalInput.pdfFiles) {
@@ -3157,7 +2053,7 @@ export class GoogleVertexProvider extends BaseProvider {
     // Add images as inlineData parts if present
     if (multimodalInput?.images && multimodalInput.images.length > 0) {
       logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native generate`,
+        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native ${dialect.operation}`,
       );
 
       for (const rawImage of multimodalInput.images) {
@@ -3265,9 +2161,9 @@ export class GoogleVertexProvider extends BaseProvider {
 
     // Prepend prior conversation turns before the current user message so
     // multi-turn callers (memory, loop REPL, agent flows) carry context
-    // into native Vertex Gemini generate. Without this, every call started
+    // into native Vertex Gemini requests. Without this, every call started
     // fresh from the current input alone.
-    prependConversationMessages(
+    dialect.history(
       contents as Array<{ role: string; parts: unknown[] }>,
       options.conversationMessages,
     );
@@ -3303,12 +2199,15 @@ export class GoogleVertexProvider extends BaseProvider {
         executeMap.set(name, execute);
       }
 
-      logger.debug("[GoogleVertex] Converted tools for native SDK generate", {
-        toolCount: declared.toolsConfig[0].functionDeclarations.length,
-        toolNames: declared.toolsConfig[0].functionDeclarations.map(
-          (t) => t.name,
-        ),
-      });
+      logger.debug(
+        `[GoogleVertex] Converted tools for native SDK ${dialect.operation}`,
+        {
+          toolCount: declared.toolsConfig[0].functionDeclarations.length,
+          toolNames: declared.toolsConfig[0].functionDeclarations.map(
+            (t) => t.name,
+          ),
+        },
+      );
     }
 
     // Check if we need to use the final_result tool pattern for structured output with tools
@@ -3338,7 +2237,7 @@ export class GoogleVertexProvider extends BaseProvider {
       tools = [{ functionDeclarations: existingDeclarations }];
 
       logger.debug(
-        "[GoogleVertex] Added final_result tool for structured output with tools (generate)",
+        `[GoogleVertex] Added final_result tool for structured output with tools (${dialect.operation})`,
         {
           schemaKeys: Object.keys(typedSchema),
           totalTools: existingDeclarations.length,
@@ -3346,87 +2245,14 @@ export class GoogleVertexProvider extends BaseProvider {
       );
     }
 
-    // Build config. Registry-driven sampling strip applied for uniformity
-    // with every other provider path (inert for current Gemini models).
-    const geminiSampling = resolveSamplingParams(
+    const config = dialect.buildGeminiConfig(
       this.providerName,
       modelName,
-      {
-        temperature: options.temperature ?? 1.0, // Gemini 3 requires 1.0 for tool calling
-        ...(options.topP !== undefined && { topP: options.topP }),
-      },
-      "vertex.gemini",
+      options,
+      tools,
+      useFinalResultTool,
     );
-    const config: Record<string, unknown> = {
-      ...(geminiSampling.temperature !== undefined && {
-        temperature: geminiSampling.temperature,
-      }),
-      // Room for thoughts on models that think unasked, so a small maxTokens
-      // still leaves room for the answer (see resolveGeminiMaxOutputTokens).
-      maxOutputTokens: resolveGeminiMaxOutputTokens(
-        options.maxTokens,
-        options.thinkingConfig,
-        modelName,
-      ),
-    };
 
-    // Cap maxOutputTokens for models with restricted output token limits (32768)
-    // This applies to Gemini 3 models and image generation models (gemini-2.5-flash-image, gemini-3-pro-image)
-    if (hasRestrictedOutputLimit(modelName)) {
-      if (
-        config.maxOutputTokens &&
-        (config.maxOutputTokens as number) > RESTRICTED_OUTPUT_TOKEN_LIMIT
-      ) {
-        logger.warn(
-          `[GoogleVertex] Capping maxOutputTokens from ${config.maxOutputTokens} to ${RESTRICTED_OUTPUT_TOKEN_LIMIT} for ${modelName}`,
-        );
-        config.maxOutputTokens = RESTRICTED_OUTPUT_TOKEN_LIMIT;
-      }
-      // If maxOutputTokens is undefined, set a safe default
-      if (!config.maxOutputTokens) {
-        config.maxOutputTokens = RESTRICTED_OUTPUT_TOKEN_LIMIT;
-      }
-    }
-
-    // Add topP, topK, stopSequences if provided
-    if (geminiSampling.topP !== undefined) {
-      config.topP = geminiSampling.topP;
-    }
-    if (options.topK !== undefined) {
-      config.topK = options.topK;
-    }
-    if (options.stopSequences && options.stopSequences.length > 0) {
-      config.stopSequences = options.stopSequences;
-    }
-
-    if (tools) {
-      config.tools = tools;
-    }
-
-    // Build system prompt, adding final_result instruction if needed
-    let effectiveSystemPrompt = options.systemPrompt || "";
-    if (useFinalResultTool) {
-      const finalResultInstruction =
-        finalResultToolInstruction("callWhenReady");
-      effectiveSystemPrompt = effectiveSystemPrompt + finalResultInstruction;
-    }
-
-    if (effectiveSystemPrompt) {
-      config.systemInstruction = effectiveSystemPrompt;
-    }
-
-    // Add thinking config. Gemini 3 takes `thinkingLevel` directly; Gemini
-    // 2.5 rejects that field and needs a translated `thinkingBudget` instead
-    // — createNativeThinkingConfig picks the wire shape from modelName.
-    const nativeThinkingConfig2 = createNativeThinkingConfig(
-      options.thinkingConfig,
-      modelName,
-    );
-    if (nativeThinkingConfig2) {
-      config.thinkingConfig = nativeThinkingConfig2;
-    }
-
-    // Add JSON output format support for native SDK generate (matching stream implementation)
     // CRITICAL: Google Gemini API does NOT allow combining responseMimeType with function calling.
     // Error: "Function calling with a response mime type: 'application/json' is unsupported"
     // Additionally, responseSchema REQUIRES responseMimeType: "application/json" - they cannot be used separately.
@@ -3467,7 +2293,7 @@ export class GoogleVertexProvider extends BaseProvider {
           config.responseSchema = typedSchema;
 
           logger.debug(
-            "[GoogleVertex] Added responseSchema for JSON output (generate)",
+            `[GoogleVertex] Added responseSchema for JSON output (${dialect.operation})`,
             {
               schemaKeys: Object.keys(typedSchema),
             },
@@ -3491,10 +2317,7 @@ export class GoogleVertexProvider extends BaseProvider {
       parts: VertexNativeLoopPart[];
     }> = [...contents];
     let finalText = "";
-    // Cross-step text accumulation + last SDK finish reason, so the
-    // maxSteps-exhaustion exit can surface real gathered text (Bug 1) and a
-    // meaningful finishReason (Bug 2) instead of a placeholder / "unknown".
-    const accumulatedText = "";
+    const incrementalTextChunks: string[] = [];
     let lastFinishReason: string | undefined;
     const allToolCalls: Array<{
       toolCallId: string;
@@ -3578,7 +2401,7 @@ export class GoogleVertexProvider extends BaseProvider {
       // stays here is everything the engine has no opinion about — the turn
       // clock, the context guard, conversation-memory storage, the wrap-up
       // nudge, and the terminal block below.
-      const engineAdapter = createGeminiLoopAdapter({
+      const engineAdapter = dialect.createAdapter({
         providerLabel: "GoogleVertex",
         provider: this.providerName,
         maxSteps,
@@ -3698,29 +2521,9 @@ export class GoogleVertexProvider extends BaseProvider {
           );
           return { stop: true };
         },
-        buildRequest: (conversation) => ({
-          model: modelName,
-          contents: conversation,
-          config: { ...config, ...(tools ? { tools } : {}) },
-        }),
-        sendStep: async (request, signal) => {
-          turnClock.noteProgress();
-          const built = request as {
-            model: string;
-            contents: Array<{ role: string; parts: unknown[] }>;
-            config?: Record<string, unknown>;
-          };
-          return client.models.generateContentStream({
-            model: built.model,
-            contents: built.contents,
-            config: { ...(built.config ?? {}), abortSignal: signal },
-          }) as Promise<
-            AsyncIterable<{
-              functionCalls?: NativeFunctionCall[];
-              [key: string]: unknown;
-            }>
-          >;
-        },
+        ...dialect.geminiSteps(client, modelName, config, tools, () =>
+          turnClock.noteProgress(),
+        ),
       });
 
       // Wrapped rather than configured: these fire once PER STEP, and
@@ -3833,38 +2636,40 @@ export class GoogleVertexProvider extends BaseProvider {
         },
       );
 
-      // generate() returns one result rather than streaming, so the engine's
-      // chunks are drained and discarded — the answer comes off the turn's
-      // result. The drain still has to happen: leaving the channel unread
-      // would stall the engine once its buffer fills.
+      const replay = dialect.operation === "stream";
+      // Only stream replays buffered chunks. Generate discards them, even at the step cap.
       const pump = (async () => {
         for await (const chunk of engineStream) {
-          void chunk;
+          if (replay && chunk.content) {
+            incrementalTextChunks.push(chunk.content);
+          }
         }
       })();
 
       let engineResult;
+      let turnFailure: unknown;
+      let failed = false;
       try {
         engineResult = await resultPromise;
       } catch (error) {
+        failed = true;
+        turnFailure = error;
+      }
+      // Replay tolerates a rejected channel. Generate surfaces a rejected
+      // pump unless its own signal fired. Both drain before handling failure.
+
+      if (replay || failed) {
         await drainDetachedPump(pump, "GoogleVertex");
-        // A mid-drain abort surfaces as an AbortError. End gracefully into the
-        // terminal block instead of re-throwing — a re-throw would route the
-        // caller's abort into a second unbounded fallback stream().
-        if (effectiveSignal.aborted || isAbortError(error)) {
+      }
+      if (failed && (!replay || turnFailure !== undefined)) {
+        if (effectiveSignal.aborted || isAbortError(turnFailure)) {
           wasAborted = true;
         } else {
-          logger.error("[GoogleVertex] Native SDK error", error);
-          throw this.handleProviderError(error);
+          logger.error("[GoogleVertex] Native SDK error", turnFailure);
+          throw this.handleProviderError(turnFailure);
         }
       }
-      // When the signal fired (the caller's abort or the turn deadline) the
-      // catch above already drained the pump. Awaiting it again would rethrow
-      // the AbortError that branch chose to absorb, so a turn-time-limit exit
-      // reached the caller as a bare "This operation was aborted" instead of
-      // the turn's terminal result. An abort-shaped error with no signal
-      // behind it is an upstream failure, so it still surfaces here.
-      if (!effectiveSignal.aborted) {
+      if (!replay && !effectiveSignal.aborted) {
         await pump;
       }
 
@@ -3911,23 +2716,23 @@ export class GoogleVertexProvider extends BaseProvider {
         const toolCallCount = allToolCalls.filter(
           (tc) => tc.toolName !== FINAL_RESULT_TOOL_NAME,
         ).length;
-        if (accumulatedText) {
+        const loopLabel = replay ? "Tool call loop" : "Generate tool call loop";
+        if (incrementalTextChunks.length > 0) {
           // Prefer the prose the model already produced across steps.
           logger.warn(
             hitContextLimit
-              ? `[GoogleVertex] Generate tool call loop stopped by the context guard; ` +
+              ? `[GoogleVertex] ${loopLabel} stopped by the context guard; ` +
                   `returning text already gathered from prior steps.`
-              : `[GoogleVertex] Generate tool call loop terminated after reaching maxSteps (${maxSteps}); ` +
+              : `[GoogleVertex] ${loopLabel} terminated after reaching maxSteps (${maxSteps}); ` +
                   `returning text already gathered from prior steps.`,
           );
-          finalText = accumulatedText;
         } else if (wasAborted) {
           // Turn ended on a time condition or caller abort — skip synth
           // entirely so it can never add +300s after a blown budget, and
           // answer with an HONEST message matching the actual exit cause
           // (never the step-cap text).
           logger.warn(
-            `[GoogleVertex] Generate tool call loop ended mid-turn ` +
+            `[GoogleVertex] ${loopLabel} ended mid-turn ` +
               `(${turnClock.timedOut ? "turn time limit" : turnClock.stalled ? "stall watchdog" : "caller abort"}); ` +
               `returning an honest terminal message.`,
           );
@@ -3944,9 +2749,9 @@ export class GoogleVertexProvider extends BaseProvider {
           // canned placeholder.
           logger.warn(
             hitContextLimit
-              ? `[GoogleVertex] Generate tool call loop stopped by the context guard ` +
+              ? `[GoogleVertex] ${loopLabel} stopped by the context guard ` +
                   `with no text; synthesizing a final answer with tools disabled.`
-              : `[GoogleVertex] Generate tool call loop terminated after reaching maxSteps (${maxSteps}) ` +
+              : `[GoogleVertex] ${loopLabel} terminated after reaching maxSteps (${maxSteps}) ` +
                   `with no text; synthesizing a final answer with tools disabled.`,
           );
           // synth self-bounds its connect+drain via withTimeout(timeoutMs) and
@@ -3964,6 +2769,9 @@ export class GoogleVertexProvider extends BaseProvider {
           if (synth.text) {
             synthesizedFinalAnswer = true;
             finalText = synth.text;
+            if (replay) {
+              incrementalTextChunks.push(synth.text);
+            }
             totalInputTokens += synth.inputTokens;
             totalOutputTokens += synth.outputTokens;
             totalReasoningTokens += synth.reasoningTokens ?? 0;
@@ -4024,7 +2832,6 @@ export class GoogleVertexProvider extends BaseProvider {
       (te) => te.name !== FINAL_RESULT_TOOL_NAME,
     );
 
-    // Build EnhancedGenerateResult
     // Gemini promptTokenCount is OVERLAPPING (already includes
     // cachedContentTokenCount). Subtract once so the cached portion is billed at
     // the cheaper cacheRead rate without double-counting; total is conserved.
@@ -4032,73 +2839,46 @@ export class GoogleVertexProvider extends BaseProvider {
       totalInputTokens,
       totalCacheReadTokens,
     ).rest;
-    const result: EnhancedGenerateResult = {
-      content: finalText,
-      provider: this.providerName,
-      model: modelName,
-      finishReason: resolvedFinishReason,
-      stopReason,
-      rawFinishReason: lastFinishReason,
-      stepsUsed: stepsTaken,
-      usage: {
-        input: adjustedInputTokens,
-        // Thinking tokens are billed at the output rate but Gemini does NOT
-        // include them in candidatesTokenCount (totalTokenCount = prompt +
-        // candidates + thoughts), so they are folded into `output` — that is
-        // what calculateCost bills at the output rate — with `reasoning`
-        // reporting the thinking subset.
-        output: outputWithReasoning(
-          GEMINI_USAGE,
-          totalOutputTokens,
-          totalReasoningTokens,
-        ),
-        total:
-          adjustedInputTokens +
-          totalCacheReadTokens +
-          totalOutputTokens +
-          totalReasoningTokens,
-        ...(totalCacheReadTokens > 0 && {
-          cacheReadTokens: totalCacheReadTokens,
-        }),
-        ...(totalReasoningTokens > 0 && {
-          reasoning: totalReasoningTokens,
-        }),
-      },
-      ...(totalReasoningTokens > 0 && {
-        reasoningTokens: totalReasoningTokens,
-      }),
-      responseTime,
-      // The complete attempted-call record (name/args/id), independent of
-      // toolsUsed's success-only names — mirrors the native Anthropic direct
-      // / OpenAI-compatible / SageMaker paths (toolCallsFromSummaries) and
-      // the working Gemini-on-Vertex STREAM path just above. Previously
-      // absent here, so a tool the loop ran internally never reached the
-      // caller's result.toolCalls even though toolsUsed/toolExecutions did.
-      toolCalls: externalToolCalls.map((tc) => ({
-        toolCallId: tc.toolCallId,
-        toolName: tc.toolName,
-        args: tc.args,
-      })),
-      toolsUsed: externalToolCalls.map((tc) => tc.toolName),
-      toolExecutions: resolveToolExecutionRecords(
-        options,
-        externalToolExecutions,
+    const usage = {
+      input: adjustedInputTokens,
+      // Thinking tokens are billed at the output rate but Gemini does NOT
+      // include them in candidatesTokenCount (totalTokenCount = prompt +
+      // candidates + thoughts), so they are folded into `output` — that is
+      // what calculateCost bills at the output rate — with `reasoning`
+      // reporting the thinking subset.
+      output: outputWithReasoning(
+        GEMINI_USAGE,
+        totalOutputTokens,
+        totalReasoningTokens,
       ),
-      enhancedWithTools: externalToolCalls.length > 0,
+      total:
+        adjustedInputTokens +
+        totalCacheReadTokens +
+        totalOutputTokens +
+        totalReasoningTokens,
+      ...(totalCacheReadTokens > 0 && {
+        cacheReadTokens: totalCacheReadTokens,
+      }),
+      ...(totalReasoningTokens > 0 && {
+        reasoning: totalReasoningTokens,
+      }),
     };
-
-    // Add structured output if final_result tool was used
-    if (finalResultStructuredOutput) {
-      (
-        result as EnhancedGenerateResult & { structuredOutput?: unknown }
-      ).structuredOutput = finalResultStructuredOutput;
-    }
-
-    // Route through enhanceResult so analytics/evaluation/tracing get the
-    // same treatment as the BaseProvider.generate() path. Without this,
-    // enableAnalytics / enableEvaluation are silently ignored on the native
-    // Vertex Gemini generate path.
-    return this.enhanceResult(result, options, startTime);
+    return {
+      modelName,
+      startTime,
+      responseTime,
+      externalToolCalls,
+      externalToolExecutions,
+      finalText,
+      finalResultStructuredOutput,
+      resolvedFinishReason,
+      stopReason,
+      lastFinishReason,
+      stepsTaken,
+      usage,
+      incrementalTextChunks,
+      totalReasoningTokens,
+    };
   }
 
   /**
@@ -4338,158 +3118,24 @@ export class GoogleVertexProvider extends BaseProvider {
     return client;
   }
 
-  /**
-   * Execute stream using native @anthropic-ai/vertex-sdk for Claude models on Vertex AI
-   * This bypasses @ai-sdk/google-vertex completely and uses Anthropic's native SDK
-   */
-
-  /**
-   * Extended thinking for Claude-on-Vertex.
-   *
-   * The direct Anthropic provider has always translated `thinkingConfig` into
-   * the Messages API's `thinking` field (anthropic/client.ts). This path never
-   * did — it built the request without one — so `thinkingConfig` was accepted
-   * and silently ignored here: no error, `usage.reasoning` 0, no reasoning
-   * content. Measured against the raw @anthropic-ai/vertex-sdk with the same
-   * project, region, credentials and model, `thinking` is supported and
-   * returns a real thinking block, so the capability was ours to send.
-   *
-   * `thinkingLevel` is deliberately not mapped to a budget: the option's
-   * contract reserves `budgetTokens` for Anthropic models and `thinkingLevel`
-   * for Gemini 3, and inventing a conversion here would be guessing at the
-   * caller's intent.
-   *
-   * The budget must leave room inside `max_tokens` for an answer, so it is
-   * clamped below the ceiling rather than passed through — an over-large
-   * budget is a 400 from the API.
-   *
-   * `forcesToolChoice` (schema mode on a model that accepts a forced choice)
-   * pairs with a forced `tool_choice:{type:"any"}` in the request built right
-   * after this call — Anthropic hard-rejects `thinking` combined with a `tool_choice`
-   * that forces tool use: a live 400, "Thinking may not be enabled when
-   * tool_choice forces tool use." So `thinking` is omitted entirely in that
-   * mode, preserving the prior (pre-thinking-fix) behaviour of silently
-   * ignoring `thinkingConfig` for schema calls instead of hard-failing them —
-   * mirrors the same guard already applied to the OAuth proxy path in
-   * `src/lib/proxy/oauthFetch.ts` (`delete parsed.thinking` when
-   * `tool_choice.type` is `"any"` or `"tool"`). The step/context-cap
-   * finalization backstop reuses this same omission for free since it spreads
-   * `...requestParams`. `tool_choice:{type:"none"}` (the separate
-   * tools-disabled backstop, used only outside schema mode) does not force
-   * tool use — it forces the opposite — so it is not gated here, consistent
-   * with oauthFetch.ts leaving `"none"` alone too.
-   */
-  /**
-   * max_tokens, sampling and thinking for a forced finalization call, sized to
-   * its own token limit. Thinking is rebuilt for that limit, so the sampling
-   * the first request left out while thinking was on is sent again when
-   * thinking no longer fits.
-   */
-  private buildClaudeFinalizationParams(
-    model: string,
-    options: {
-      thinkingConfig?: {
-        enabled?: boolean;
-        type?: "enabled" | "disabled";
-        budgetTokens?: number;
-      };
-    },
-    maxTokens: number,
-    forcesToolChoice: boolean,
-    sampling: { temperature?: number; topP?: number },
-  ): Record<string, unknown> {
-    const thinking = this.buildClaudeThinkingParam(
-      model,
-      options,
-      maxTokens,
-      forcesToolChoice,
-    );
-    return {
-      ...toWireParams(
-        "anthropic",
-        {
-          maxTokens,
-          temperature: sampling.temperature,
-          topP: sampling.topP,
-        },
-        { thinkingOn: claudeThinkingIsOn(thinking) },
-      ),
-      thinking,
-    };
-  }
-
-  private buildClaudeThinkingParam(
-    model: string,
-    // Structural, not TextGenerationOptions: the streaming caller passes
-    // StreamOptions, and only these two fields are read.
-    options: {
-      thinkingConfig?: {
-        enabled?: boolean;
-        type?: "enabled" | "disabled";
-        budgetTokens?: number;
-      };
-    },
-    maxTokens: number,
-    forcesToolChoice: boolean,
-  ): AnthropicThinkingParam | undefined {
-    if (forcesToolChoice) {
-      if (options.thinkingConfig?.enabled) {
-        logger.debug(
-          "[GoogleVertex] Omitting thinking: schema mode forces tool_choice:any, which Anthropic rejects alongside thinking",
-        );
-      }
-      return undefined;
-    }
-    // An explicit "off": older Claude takes {type: "disabled"}; Claude 5.5
-    // refuses it and gets between_tools or nothing (fitClaudeThinkingToModel).
-    if (
-      options.thinkingConfig?.type === "disabled" &&
-      !options.thinkingConfig.enabled
-    ) {
-      return fitClaudeThinkingToModel(model, { type: "disabled" });
-    }
-    const budget = options.thinkingConfig?.budgetTokens;
-    if (!options.thinkingConfig?.enabled || !budget) {
-      return undefined;
-    }
-    // Two independent floors (anthropic.json `thinkingLimits`), checked
-    // explicitly rather than folded into one Math.max/min expression:
-    // Anthropic's own minimum on budget_tokens, and the reservation for the
-    // answer that follows thinking. When maxTokens leaves no room for both
-    // (1025..2047 with today's values) there is no valid budget, so thinking
-    // is omitted rather than silently coerced to the minimum regardless of
-    // what the caller asked for.
-    const { minBudgetTokens, answerReserveTokens } =
-      getThinkingLimits("anthropic");
-    if (maxTokens <= answerReserveTokens) {
-      return undefined;
-    }
-    const clamped = Math.min(budget, maxTokens - answerReserveTokens);
-    if (clamped < minBudgetTokens) {
-      return undefined;
-    }
-    // Claude 5 models take only adaptive thinking (model-families.json
-    // adaptiveThinkingOnly); the same rule the direct Anthropic path uses.
-    return fitClaudeThinkingToModel(model, {
-      type: "enabled",
-      budget_tokens: clamped,
-    });
-  }
-
-  private async executeNativeAnthropicStream(
-    options: StreamOptions,
-  ): Promise<StreamResult> {
+  private async prepareClaudeTurn(
+    options: StreamOptions | TextGenerationOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "anthropic-messages" }
+    >,
+  ) {
     const modelName = toVertexAnthropicModelId(
       options.model ||
         this.modelName ||
         getFamilyDefaultModel("vertex", "claude"),
     );
     const startTime = Date.now();
-    const streamTimeoutMs = parseTimeout(options.timeout) ?? 300_000;
-    const client = await this.createAnthropicVertexClient(streamTimeoutMs);
+    const timeoutMs = parseTimeout(options.timeout) ?? dialect.clientTimeoutMs;
+    const client = await this.createAnthropicVertexClient(timeoutMs);
 
     logger.debug(
-      "[GoogleVertex] Using native @anthropic-ai/vertex-sdk for Claude stream",
+      `[GoogleVertex] Using native @anthropic-ai/vertex-sdk for Claude ${dialect.operation}`,
       {
         model: modelName,
         project: this.projectId,
@@ -4497,38 +3143,21 @@ export class GoogleVertexProvider extends BaseProvider {
       },
     );
 
-    // Build messages from input
-    const messages: VertexAnthropicMessage[] = [];
-
-    // Replay conversationMessages (with tool turns), else the legacy text-only conversationHistory.
-    if (
-      options.conversationMessages &&
-      options.conversationMessages.length > 0
-    ) {
-      messages.push(
-        ...buildAnthropicHistoryMessages(options.conversationMessages),
-      );
-    } else if (
-      options.conversationHistory &&
-      options.conversationHistory.length > 0
-    ) {
-      for (const msg of options.conversationHistory) {
-        if (msg.role === "user" || msg.role === "assistant") {
-          messages.push({
-            role: msg.role,
-            content: stringifyContentSafe(msg.content),
-          });
-        }
-      }
-    }
+    const generateText =
+      dialect.operation === "generate"
+        ? this.resolveNativeGenerateText(options as TextGenerationOptions)
+        : undefined;
+    const messages = dialect.history(options);
 
     // Add current user input with multimodal support
     // Cast input to access multimodal properties that may exist at runtime
-    const multimodalInput = options.input as {
-      text: string;
-      pdfFiles?: Array<Buffer | string>;
-      images?: Array<Buffer | string | ImageWithAltText>;
-    };
+    const multimodalInput = options.input as
+      | {
+          text: string;
+          pdfFiles?: Array<Buffer | string>;
+          images?: Array<Buffer | string | ImageWithAltText>;
+        }
+      | undefined;
 
     // Build content parts for the user message
     const userContentParts: Array<
@@ -4546,7 +3175,7 @@ export class GoogleVertexProvider extends BaseProvider {
     // Add PDF files as document parts if present
     if (multimodalInput?.pdfFiles && multimodalInput.pdfFiles.length > 0) {
       logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native Anthropic stream`,
+        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native Anthropic ${dialect.operation}`,
       );
 
       for (const pdfFile of multimodalInput.pdfFiles) {
@@ -4580,7 +3209,7 @@ export class GoogleVertexProvider extends BaseProvider {
     // Add images as image parts if present
     if (multimodalInput?.images && multimodalInput.images.length > 0) {
       logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native Anthropic stream`,
+        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native Anthropic ${dialect.operation}`,
       );
 
       for (const rawImage of multimodalInput.images) {
@@ -4676,28 +3305,32 @@ export class GoogleVertexProvider extends BaseProvider {
       }
     }
 
-    // Always add the text content
+    // Streams read the original multimodal text verbatim, including an empty string.
+    const inputText =
+      generateText ?? (multimodalInput as { text: string }).text;
     userContentParts.push({
       type: "text",
-      text: multimodalInput.text,
+      text: inputText,
     });
 
     // Append the live user turn (merges into a trailing user turn if present).
-    appendUserMessage(
+    dialect.appendUserMessage(
       messages,
       userContentParts.length === 1 && userContentParts[0].type === "text"
-        ? multimodalInput.text
+        ? inputText
         : userContentParts,
     );
 
     // Convert tools to Anthropic format if present
     let tools: VertexAnthropicTool[] | undefined;
     const executeMap = new DedupExecuteMap();
-
+    // Defensive guard: Vertex generate() bypasses BaseProvider.generate(), so
+    // disableTools must be checked here before native tool declarations are
+    // ever sent to the Anthropic Vertex SDK.
     if (
+      !options.disableTools &&
       options.tools &&
-      Object.keys(options.tools).length > 0 &&
-      !options.disableTools
+      Object.keys(options.tools).length > 0
     ) {
       tools = [];
 
@@ -4707,26 +3340,21 @@ export class GoogleVertexProvider extends BaseProvider {
           executeMap.set(name, tool.execute);
         }
       }
-
-      logger.debug("[GoogleVertex] Converted tools for native Anthropic SDK", {
-        toolCount: tools.length,
-        toolNames: tools.map((t) => t.name),
-      });
     }
 
     // Handle JSON schema support via final_result tool pattern
     // Anthropic doesn't have native responseSchema, so we add a final_result tool
-    const streamOptions = options as StreamOptions & {
-      schema?: ZodUnknownSchema;
-    };
+    const schema = (options as TextGenerationOptions).schema;
     let useFinalResultTool = false;
     let schemaSystemPromptSuffix = "";
 
-    if (streamOptions.schema) {
+    if (schema) {
       useFinalResultTool = true;
 
       // Create final_result tool
-      const finalResultTool = this.buildFinalResultTool(streamOptions.schema);
+      const finalResultTool = this.buildFinalResultTool(
+        schema as ZodUnknownSchema,
+      );
 
       // Add to tools array or create new array
       if (!tools) {
@@ -4738,7 +3366,7 @@ export class GoogleVertexProvider extends BaseProvider {
       schemaSystemPromptSuffix = finalResultToolInstruction("mustCall");
 
       logger.debug(
-        "[GoogleVertex] Added final_result tool for Anthropic structured output (stream)",
+        `[GoogleVertex] Added final_result tool for Anthropic structured output (${dialect.operation})`,
         {
           schemaKeys: Object.keys(
             (toolSchemaOf("anthropic", finalResultTool)?.properties as
@@ -4757,84 +3385,178 @@ export class GoogleVertexProvider extends BaseProvider {
         ? schemaSystemPromptSuffix.trim()
         : undefined;
 
-    // Registry-driven strip: Sonnet 5 / Opus 4.7+ / Fable 5 on Vertex reject
-    // sampling params. Applied here so every rebuild that spreads
-    // `...requestParams` (forced finalization, tools-off backstop) inherits
-    // the strip automatically.
-    const streamSampling = resolveSamplingParams(
+    const {
+      maxTokens,
+      sampling,
+      forceFinalResult,
+      stepParams,
+      terminalParams,
+    } = dialect.claudeRequests(
       this.providerName,
       modelName,
-      {
-        ...(options.temperature !== undefined && {
-          temperature: options.temperature,
-        }),
-        ...(options.topP !== undefined && { topP: options.topP }),
-      },
-      "vertex.anthropic.stream",
-    );
-
-    const streamMaxTokens = resolveClaudeMaxTokens(
-      modelName,
-      options.maxTokens,
-    );
-    // Claude 5.5 / 5.1 400 on a forced tool_choice; schema mode leaves them on
-    // auto, steered by the final_result instruction already in the prompt.
-    const forceFinalResult =
-      useFinalResultTool && modelSupportsForcedToolChoice(modelName);
-    const streamThinking = this.buildClaudeThinkingParam(
-      modelName,
+      dialect.streaming,
       options,
-      streamMaxTokens,
-      forceFinalResult,
+      { messages, tools, systemPromptWithSchema, useFinalResultTool },
     );
 
-    const requestParams = {
-      model: modelName,
-      ...(streamThinking && { thinking: streamThinking }),
-      messages: messages as Parameters<
-        typeof client.messages.stream
-      >[0]["messages"],
-      ...(tools && tools.length > 0 && { tools }),
-      ...(forceFinalResult && { tool_choice: { type: "any" as const } }),
-      ...(systemPromptWithSchema && { system: systemPromptWithSchema }),
-      // max_tokens defaults to the model's real output ceiling (e.g. 64K for
-      // Sonnet 4.x) instead of the legacy 4096, which silently truncated large
-      // structured responses mid-JSON. resolveClaudeMaxTokens also clamps
-      // over-large caller values so the native Vertex path never 400s.
-      ...toWireParams(
-        "anthropic",
-        {
-          maxTokens: streamMaxTokens,
-          temperature: streamSampling.temperature,
-          topP: streamSampling.topP,
-          stopSequences: options.stopSequences,
-        },
-        { thinkingOn: claudeThinkingIsOn(streamThinking) },
-      ),
-    } as Parameters<typeof client.messages.stream>[0];
+    // Handle tool calling loop with max steps
+    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
+    // Reserve the LAST step of the budget for a forced final_result call when
+    // structured output is active. tool_choice:"any" (set above) forces a tool
+    // call on every assistant turn, so the toolUseBlocks.length===0 text exit
+    // is structurally unreachable — without a reserved finalization step, a
+    // turn whose budget is consumed by other tool calls (runaway loop, or all
+    // tools failing) ends with content:"" and a masking finishReason "stop".
+    const agenticStepBudget = useFinalResultTool
+      ? Math.max(maxSteps - 1, 0)
+      : maxSteps;
+    const failedTools = new Map<string, { count: number; lastError: string }>();
 
-    // ── Real-time streaming via stream.on('text', ...) ────────────────────
+    const buildParams: NativeClaudeEncoder<VertexAnthropicMessage> = (
+      conversation,
+    ) => {
+      // Refresh discovered tools before placing the rolling cache breakpoint.
+      this.refreshAnthropicToolDeclarations(
+        options.tools,
+        tools,
+        executeMap,
+        failedTools,
+      );
+      const cached = applyVertexAnthropicCacheBreakpoints({
+        system: systemPromptWithSchema,
+        tools,
+        messages: conversation,
+      });
+      return stepParams(cached);
+    };
+
+    const runTerminal = (
+      kind: "finalization" | "backstop",
+      currentMessages: VertexAnthropicMessage[],
+      terminalMaxTokens: number,
+      signal: AbortSignal,
+      track?: (
+        stream:
+          | Awaited<ReturnType<AnthropicVertexType["messages"]["stream"]>>
+          | undefined,
+      ) => void,
+    ) => {
+      const backstop = kind === "backstop";
+      const system = backstop
+        ? (systemPromptWithSchema ? systemPromptWithSchema + "\n\n" : "") +
+          "Tool calling is no longer available for this turn. Provide " +
+          "your final answer directly as plain text now, using the " +
+          "information gathered so far."
+        : systemPromptWithSchema;
+      const cached = applyVertexAnthropicCacheBreakpoints({
+        system,
+        tools,
+        messages: currentMessages,
+      });
+      return this.withClaudeGeneration(
+        {
+          stepNumber: maxSteps + 1,
+          model: modelName,
+          maxTokens: terminalMaxTokens,
+          temperature: sampling.temperature,
+          topP: sampling.topP,
+          system: cached.system,
+          messages: cached.messages,
+        },
+        async () => {
+          const params = terminalParams(cached, terminalMaxTokens, backstop);
+          if (!dialect.streaming) {
+            return withTimeout(
+              client.messages.create(params, { signal }),
+              timeoutMs,
+              `Anthropic ${kind} call timed out`,
+            );
+          }
+          const stream = await client.messages.stream(params);
+          track?.(stream);
+          const message = await stream.finalMessage();
+          track?.(undefined);
+          return message;
+        },
+      );
+    };
+
+    const createAdapter = (
+      hooks: Pick<
+        Parameters<typeof dialect.createAdapter>[0],
+        "planReclaim" | "noteObservedPromptTokens" | "onTerminalResult"
+      >,
+    ) =>
+      dialect.createAdapter({
+        client,
+        provider: this.providerName,
+        maxSteps: agenticStepBudget,
+        toolsRecord: options.tools ?? {},
+        toolFailureBreaker: {
+          maxRetries: DEFAULT_TOOL_MAX_RETRIES,
+          classifyResultFailure: (output) =>
+            extractToolFailureText(output) ?? undefined,
+        },
+        buildParams,
+        ...(useFinalResultTool
+          ? { finalResultToolName: FINAL_RESULT_TOOL_NAME }
+          : {}),
+        ...hooks,
+      });
+    return {
+      modelName,
+      startTime,
+      messages,
+      tools,
+      executeMap,
+      useFinalResultTool,
+      forceFinalResult,
+      maxTokens,
+      maxSteps,
+      failedTools,
+      createAdapter,
+      runTerminal,
+      systemPromptWithSchema,
+      timeoutMs,
+    };
+  }
+
+  private async executeNativeAnthropicStream(
+    options: StreamOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "anthropic-messages" }
+    >,
+  ): Promise<StreamResult> {
+    const {
+      modelName,
+      startTime,
+      messages,
+      tools,
+      executeMap,
+      useFinalResultTool,
+      forceFinalResult,
+      maxTokens,
+      maxSteps,
+      failedTools,
+      createAdapter,
+      runTerminal,
+      systemPromptWithSchema,
+      timeoutMs: streamTimeoutMs,
+    } = await this.prepareClaudeTurn(options, dialect);
+    // ── Real-time streaming through the shared Anthropic reader ───────────
     //
-    // The Anthropic SDK exposes per-delta streaming through `stream.on('text', listener)`:
-    // each content_block_delta SSE event fires the listener synchronously
-    // with that token's text — typically ~10 chars per delta, ~26ms apart
-    // on Claude Haiku. Awaiting `stream.finalMessage()` here would buffer
-    // the entire response before yielding anything; the listener pattern
-    // keeps the wire and the consumer in lockstep instead.
+    // Each step's raw SDK stream events are read by the shared Anthropic
+    // loop adapter (`createAnthropicLoopAdapter`, src/lib/providers/anthropic/
+    // loopAdapter.ts), which turns every `text_delta` into a chunk as it
+    // arrives. Nothing here waits for `stream.finalMessage()`, so the wire
+    // and the consumer stay in lockstep.
     //
     // Structure: push-channel + background agentic loop, returning the
     // StreamResult immediately so callers can iterate `channel.iterable`
     // while generation is still in progress. Mirrors the executeStream
     // pattern in googleAiStudio.ts.
 
-    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
-    // Reserve the LAST step of the budget for a forced final_result call when
-    // structured output is active — see the generate twin for the full
-    // rationale (tool_choice:"any" makes the text exit unreachable, so an
-    // un-reserved budget deadlocks into an empty stream).
-    const agenticStepBudget = useFinalResultTool
-      ? Math.max(maxSteps - 1, 0)
-      : maxSteps;
     const allToolCalls: Array<{
       toolName: string;
       args: Record<string, unknown>;
@@ -4941,7 +3663,7 @@ export class GoogleVertexProvider extends BaseProvider {
     // Track the active Anthropic stream so aborts can cancel it mid-flight
     // (pre-rewrite code had no abort handling — fixed for free).
     let activeStream:
-      | Awaited<ReturnType<typeof client.messages.stream>>
+      | Awaited<ReturnType<AnthropicVertexType["messages"]["stream"]>>
       | undefined;
     const abortHandler = () => {
       try {
@@ -4999,10 +3721,6 @@ export class GoogleVertexProvider extends BaseProvider {
       const contextGuard = createContextGuard(
         getContextWindowSize("vertex", modelName),
       );
-      const failedTools = new Map<
-        string,
-        { count: number; lastError: string }
-      >();
 
       try {
         // Executors handed to the engine, taken through the turn's
@@ -5030,79 +3748,7 @@ export class GoogleVertexProvider extends BaseProvider {
           };
         }
 
-        // maxSteps is agenticStepBudget, NOT maxSteps: when structured output is
-        // active the last slot is reserved for the forced final_result call, and
-        // the engine must never spend it.
-        // The type argument is explicit: without it TMessage infers as the SDK's
-        // MessageParam and every hook here is typed against the wrong shape.
-        const baseAdapter = createAnthropicLoopAdapter<VertexAnthropicMessage>({
-          client,
-          provider: this.providerName,
-          maxSteps: agenticStepBudget,
-          toolsRecord: options.tools ?? {},
-          // Set here and NOT for native Anthropic: these loops have always had
-          // the consecutive-failure strike breaker, and native Anthropic has
-          // never had one. Giving it one under cover of a shared refactor would
-          // be a behaviour change, not a migration.
-          toolFailureBreaker: {
-            maxRetries: DEFAULT_TOOL_MAX_RETRIES,
-            // MCP failures are RETURNED, not thrown. Counting only throws lets
-            // the model grind on a blocked tool for the whole step budget.
-            classifyResultFailure: (output) =>
-              extractToolFailureText(output) ?? undefined,
-          },
-          buildParams: (conversation) => {
-            // Mid-turn discovery sync: Claude only calls tools declared in the
-            // request, so tools hydrated by search_tools last step have to be
-            // advertised now. `tools` is held by reference in requestParams.
-            this.refreshAnthropicToolDeclarations(
-              options.tools,
-              tools,
-              executeMap,
-              failedTools,
-            );
-            // Vertex has no automatic prompt caching — explicit cache_control
-            // breakpoints (system, tools, rolling history) keep the conversation
-            // prefix cached across turns instead of re-billed as fresh input.
-            // Re-applied per step: the stable prefix stays byte-identical for a
-            // consistent cache key while the rolling breakpoint follows the tail.
-            const cached = applyVertexAnthropicCacheBreakpoints({
-              system: systemPromptWithSchema,
-              tools,
-              messages: conversation,
-            });
-            // `stream` is dropped from the spread: requestParams is typed for
-            // messages.stream so it carries an optional stream flag, and
-            // executeStep sets that itself. Passing it through would type this
-            // return as the streaming variant for a field the adapter owns.
-            const {
-              stream: _ignoredStreamFlag,
-              output_config: _ignoredOutputConfig,
-              ...baseParams
-            } = requestParams;
-            void _ignoredStreamFlag;
-            // output_config differs between the two param types as well — the
-            // streaming variant allows null where the non-streaming one does
-            // not. Nothing here sets it, so it is dropped rather than widened.
-            void _ignoredOutputConfig;
-            return {
-              ...baseParams,
-              ...(cached.system !== undefined && {
-                system: cached.system as Parameters<
-                  typeof client.messages.stream
-                >[0]["system"],
-              }),
-              ...(cached.tools &&
-                cached.tools.length > 0 && {
-                  tools: cached.tools as Parameters<
-                    typeof client.messages.stream
-                  >[0]["tools"],
-                }),
-              messages: cached.messages as Parameters<
-                typeof client.messages.stream
-              >[0]["messages"],
-            };
-          },
+        const baseAdapter = createAdapter({
           planReclaim: (conversation) => {
             if (!contextGuard.shouldStop()) {
               return undefined;
@@ -5133,7 +3779,6 @@ export class GoogleVertexProvider extends BaseProvider {
           },
           ...(useFinalResultTool
             ? {
-                finalResultToolName: FINAL_RESULT_TOOL_NAME,
                 onTerminalResult: (text: string) => {
                   // The engine ends the turn on a terminal call and hands back
                   // the payload as text; this loop also streams it, so the push
@@ -5372,10 +4017,11 @@ export class GoogleVertexProvider extends BaseProvider {
         // the stream empty: force the reserved final_result step on
         // structured-output turns, synthesize a plain-text answer on tool
         // turns, or push one graceful cap chunk. Mirrors the generate twin
-        // and the Gemini paths (ed289b7 / PR #1123). The finalization and
-        // backstop calls emit no per-call generation span (matching the
-        // Gemini synthesizeFinalAnswerWithoutTools precedent); their tokens
-        // still land in `usage` and the turn-span metadata.
+        // and the Gemini paths (ed289b7 / PR #1123). Both terminal calls, the
+        // forced final_result step and the plain-text backstop, run through
+        // `runTerminal` (prepareClaudeTurn), which wraps each in
+        // `withClaudeGeneration`, so each emits its own generation span; their
+        // tokens also land in `usage` and the turn-span metadata.
         if (!modelFinished) {
           // An abort that landed during the FINAL budgeted step's tool
           // execution leaves wasAborted=false (no loop-entry check runs after
@@ -5395,7 +4041,7 @@ export class GoogleVertexProvider extends BaseProvider {
           const terminalMaxTokens = Math.max(
             FINALIZATION_MIN_TOKENS,
             Math.min(
-              streamMaxTokens,
+              maxTokens,
               getContextWindowSize("vertex", modelName) -
                 contextGuard.projectedNextPromptTokens -
                 FINALIZATION_HEADROOM_TOKENS,
@@ -5437,68 +4083,13 @@ export class GoogleVertexProvider extends BaseProvider {
                 : `[GoogleVertex] Native Anthropic stream loop reached maxSteps (${maxSteps}) without final_result; forcing a finalization call.`,
             );
             try {
-              // Reserved finalization step: identical request except
-              // tool_choice pins final_result — Anthropic guarantees a
-              // final_result tool_use. Cache treatment is byte-identical to
-              // loop steps. No text listener: forced tool calls stream no
-              // text deltas, and the structured JSON is pushed once below.
-              const cachedFinal = applyVertexAnthropicCacheBreakpoints({
-                system: systemPromptWithSchema,
-                tools,
-                messages: currentMessages,
-              });
-              const response = await this.withClaudeGeneration(
-                {
-                  stepNumber: maxSteps + 1,
-                  model: requestParams.model,
-                  maxTokens: terminalMaxTokens,
-                  temperature: streamSampling.temperature,
-                  topP: streamSampling.topP,
-                  system: cachedFinal.system,
-                  messages: cachedFinal.messages,
-                },
-                async () => {
-                  const finalizationStream = await client.messages.stream({
-                    ...requestParams,
-                    // Resized, not inherited: terminalMaxTokens can sit below the budget
-                    // requestParams' thinking was sized for, and the sampling the first
-                    // request left out while thinking was on returns when thinking no
-                    // longer fits at this size.
-                    ...this.buildClaudeFinalizationParams(
-                      modelName,
-                      options,
-                      terminalMaxTokens,
-                      forceFinalResult,
-                      streamSampling,
-                    ),
-                    ...(forceFinalResult && {
-                      tool_choice: {
-                        type: "tool" as const,
-                        name: FINAL_RESULT_TOOL_NAME,
-                      },
-                    }),
-                    ...(cachedFinal.system !== undefined && {
-                      system: cachedFinal.system as Parameters<
-                        typeof client.messages.stream
-                      >[0]["system"],
-                    }),
-                    ...(cachedFinal.tools &&
-                      cachedFinal.tools.length > 0 && {
-                        tools: cachedFinal.tools as Parameters<
-                          typeof client.messages.stream
-                        >[0]["tools"],
-                      }),
-                    messages: cachedFinal.messages as Parameters<
-                      typeof client.messages.stream
-                    >[0]["messages"],
-                  });
-                  // Mid-flight aborts are covered by the shared abortHandler via
-                  // activeStream; already-fired aborts were handled by the
-                  // terminal-entry re-check above.
-                  activeStream = finalizationStream;
-                  const message = await finalizationStream.finalMessage();
-                  activeStream = undefined;
-                  return message;
+              const response = await runTerminal(
+                "finalization",
+                currentMessages,
+                terminalMaxTokens,
+                internalAbort.signal,
+                (stream) => {
+                  activeStream = stream;
                 },
               );
               usage.input += response.usage?.input_tokens || 0;
@@ -5610,76 +4201,13 @@ export class GoogleVertexProvider extends BaseProvider {
                   : `[GoogleVertex] Native Anthropic stream loop reached maxSteps (${maxSteps}) with no text; synthesizing a final answer with tools disabled.`,
               );
               try {
-                const backstopSystem =
-                  (systemPromptWithSchema
-                    ? systemPromptWithSchema + "\n\n"
-                    : "") +
-                  "Tool calling is no longer available for this turn. " +
-                  "Provide your final answer directly as plain text now, " +
-                  "using the information gathered so far.";
-                const cachedBackstop = applyVertexAnthropicCacheBreakpoints({
-                  system: backstopSystem,
-                  tools,
-                  messages: currentMessages,
-                });
-                // budget_tokens must stay below max_tokens or Anthropic 400s
-                // the call; terminalMaxTokens can land far below the ceiling
-                // streamThinking was sized against (the context guard can
-                // shrink it well under the original request), so the budget
-                // is rebuilt for the shrunk limit rather than inherited
-                // through the spread below.
-                const backstopThinking = this.buildClaudeThinkingParam(
-                  requestParams.model,
-                  options,
+                const response = await runTerminal(
+                  "backstop",
+                  currentMessages,
                   terminalMaxTokens,
-                  false,
-                );
-                const response = await this.withClaudeGeneration(
-                  {
-                    stepNumber: maxSteps + 1,
-                    model: requestParams.model,
-                    maxTokens: terminalMaxTokens,
-                    temperature: streamSampling.temperature,
-                    topP: streamSampling.topP,
-                    system: cachedBackstop.system,
-                    messages: cachedBackstop.messages,
-                  },
-                  async () => {
-                    const backstopStream = await client.messages.stream({
-                      ...requestParams,
-                      ...toWireParams(
-                        "anthropic",
-                        {
-                          maxTokens: terminalMaxTokens,
-                          temperature: streamSampling.temperature,
-                          topP: streamSampling.topP,
-                        },
-                        { thinkingOn: claudeThinkingIsOn(backstopThinking) },
-                      ),
-                      // Assigned outright, never a conditional spread: spreading
-                      // requestParams above may already carry a `thinking` sized
-                      // for the original max_tokens, and only adding a key when
-                      // backstopThinking is truthy would leave that stale value
-                      // in place instead of clearing it.
-                      thinking: backstopThinking,
-                      tool_choice: { type: "none" as const },
-                      system: cachedBackstop.system as Parameters<
-                        typeof client.messages.stream
-                      >[0]["system"],
-                      ...(cachedBackstop.tools &&
-                        cachedBackstop.tools.length > 0 && {
-                          tools: cachedBackstop.tools as Parameters<
-                            typeof client.messages.stream
-                          >[0]["tools"],
-                        }),
-                      messages: cachedBackstop.messages as Parameters<
-                        typeof client.messages.stream
-                      >[0]["messages"],
-                    });
-                    activeStream = backstopStream;
-                    const message = await backstopStream.finalMessage();
-                    activeStream = undefined;
-                    return message;
+                  internalAbort.signal,
+                  (stream) => {
+                    activeStream = stream;
                   },
                 );
                 usage.input += response.usage?.input_tokens || 0;
@@ -6009,362 +4537,30 @@ export class GoogleVertexProvider extends BaseProvider {
    */
   private async executeNativeAnthropicGenerate(
     options: TextGenerationOptions,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "anthropic-messages" }
+    >,
   ): Promise<EnhancedGenerateResult> {
-    const modelName = toVertexAnthropicModelId(
-      options.model ||
-        this.modelName ||
-        getFamilyDefaultModel("vertex", "claude"),
-    );
-    const startTime = Date.now();
-    const generateTimeoutMs = parseTimeout(options.timeout) ?? 300_000;
-    const client = await this.createAnthropicVertexClient(generateTimeoutMs);
-
-    logger.debug(
-      "[GoogleVertex] Using native @anthropic-ai/vertex-sdk for Claude generate",
-      {
-        model: modelName,
-        project: this.projectId,
-        location: this.location,
-      },
-    );
-
-    // Build messages from input
-    const messages: VertexAnthropicMessage[] = [];
-    // input.text FIRST — the file preprocessors (processUnifiedFilesArray,
-    // processCSVFilesForNativeSDK) append attached-file content to input.text,
-    // while options.prompt is snapshotted from the ORIGINAL input.text at
-    // baseOptions creation (neurolink.ts). With prompt-first precedence every
-    // attached file was silently dropped on the Claude generate path — the
-    // model answered "no file attached" to a request that carried one. The
-    // native Gemini path already reads input.text first for exactly this
-    // reason. (See resolveNativeGenerateText for the full precedence +
-    // middleware-redaction rationale.)
-    const inputText = this.resolveNativeGenerateText(options);
-
-    // Replay conversationMessages (with tool turns), else the legacy text-only conversationHistory.
-    if (
-      options.conversationMessages &&
-      options.conversationMessages.length > 0
-    ) {
-      messages.push(
-        ...buildAnthropicHistoryMessages(options.conversationMessages),
-      );
-    } else if (
-      options.conversationHistory &&
-      options.conversationHistory.length > 0
-    ) {
-      for (const msg of options.conversationHistory) {
-        if (msg.role === "user" || msg.role === "assistant") {
-          messages.push({
-            role: msg.role,
-            content: stringifyContentSafe(msg.content),
-          });
-        }
-      }
-    }
-
-    // Add current user input with multimodal support
-    // Cast input to access multimodal properties that may exist at runtime
-    const multimodalInput = options.input as
-      | {
-          text: string;
-          pdfFiles?: Array<Buffer | string>;
-          images?: Array<Buffer | string | ImageWithAltText>;
-        }
-      | undefined;
-
-    // Build content parts for the user message
-    const userContentParts: Array<
-      | { type: "text"; text: string }
-      | {
-          type: "image";
-          source: { type: "base64"; media_type: string; data: string };
-        }
-      | {
-          type: "document";
-          source: { type: "base64"; media_type: string; data: string };
-        }
-    > = [];
-
-    // Add PDF files as document parts if present
-    if (multimodalInput?.pdfFiles && multimodalInput.pdfFiles.length > 0) {
-      logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.pdfFiles.length} PDF file(s) for native Anthropic generate`,
-      );
-
-      for (const pdfFile of multimodalInput.pdfFiles) {
-        let pdfBuffer: Buffer;
-
-        if (typeof pdfFile === "string") {
-          // Check if it's a file path
-          if (fs.existsSync(pdfFile)) {
-            pdfBuffer = fs.readFileSync(pdfFile);
-          } else {
-            // Assume it's already base64 encoded
-            pdfBuffer = Buffer.from(pdfFile, "base64");
-          }
-        } else {
-          pdfBuffer = pdfFile;
-        }
-
-        // Convert to base64 for Anthropic's document format
-        const base64Data = pdfBuffer.toString("base64");
-        userContentParts.push({
-          type: "document",
-          source: {
-            type: "base64",
-            media_type: "application/pdf",
-            data: base64Data,
-          },
-        });
-      }
-    }
-
-    // Add images as image parts if present
-    if (multimodalInput?.images && multimodalInput.images.length > 0) {
-      logger.debug(
-        `[GoogleVertex] Processing ${multimodalInput.images.length} image(s) for native Anthropic generate`,
-      );
-
-      for (const rawImage of multimodalInput.images) {
-        // `input.images` accepts `{ data, altText }` as a documented public
-        // shape, but this loop only ever handled Buffer | string — a wrapper
-        // fell through to the "assume raw bytes" branch and base64-encoded the
-        // OBJECT, sending the literal "[object Object]" to Vertex. Unwrap once,
-        // here, so every branch below sees the payload it expects.
-        const image = unwrapImagePayload(rawImage);
-        let imageBuffer: Buffer;
-        let mimeType = "image/jpeg"; // Default
-
-        if (typeof image === "string") {
-          if (fs.existsSync(image)) {
-            imageBuffer = fs.readFileSync(image);
-            // Detect mime type from extension
-            // Registry lookup rather than a png/gif/webp switch defaulting to
-            // JPEG: that default labelled a .heic/.bmp/.tiff/.avif reference
-            // image as image/jpeg, which is simply untrue and is what Vertex
-            // then rejected. The registry answers "application/octet-stream"
-            // for a missing or unregistered extension though, and Vertex
-            // rejects a non-image media type just as firmly — so fall back to
-            // the bytes, which are already in hand, rather than sending either
-            // a guess or a non-image type.
-            const byExtension = getMimeTypeForExtension(image);
-            mimeType = byExtension.startsWith("image/")
-              ? byExtension
-              : this.detectImageType(imageBuffer);
-          } else if (image.startsWith("data:")) {
-            // Handle data URL
-            const matches = image.match(/^data:([^;]+);base64,(.+)$/);
-            if (matches) {
-              mimeType = matches[1];
-              imageBuffer = Buffer.from(matches[2], "base64");
-            } else {
-              continue; // Skip invalid data URL
-            }
-          } else if (
-            image.startsWith("http://") ||
-            image.startsWith("https://")
-          ) {
-            // Image URL — fetch and base64-encode. Without this, the URL
-            // string falls through to the "assume base64" branch below
-            // and Vertex returns "Provided image is not valid".
-            try {
-              const response = await fetch(image);
-              if (!response.ok) {
-                // The URL may be presigned or carry credentials in its query
-                // string, and wrapper URLs now reach this branch too.
-                logger.warn(
-                  `[GoogleVertex] Image fetch failed: ${response.status} ${response.statusText}, skipping`,
-                  { url: redactUrlForError(image) },
-                );
-                continue;
-              }
-              const arrayBuffer = await response.arrayBuffer();
-              imageBuffer = Buffer.from(arrayBuffer);
-              const headerMime = response.headers.get("content-type");
-              if (headerMime && headerMime.startsWith("image/")) {
-                mimeType = headerMime.split(";")[0];
-              }
-            } catch (fetchError) {
-              logger.warn(
-                `[GoogleVertex] Image URL fetch threw, skipping: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`,
-                { url: redactUrlForError(image) },
-              );
-              continue;
-            }
-          } else {
-            // Assume base64 string
-            imageBuffer = Buffer.from(image, "base64");
-            // Sniff the real format from magic bytes — bare base64 carries no
-            // mime hint, and leaving the image/jpeg default makes Anthropic
-            // reject PNG/GIF/WebP with a media-type mismatch 400.
-            mimeType = this.detectImageType(imageBuffer);
-          }
-        } else {
-          imageBuffer = image;
-          // Buffer input (e.g. Slack/REST uploads) carries no mime hint; sniff
-          // it instead of defaulting to image/jpeg (mislabels PNG -> 400).
-          mimeType = this.detectImageType(imageBuffer);
-        }
-
-        const base64Data = imageBuffer.toString("base64");
-        userContentParts.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: mimeType,
-            data: base64Data,
-          },
-        });
-      }
-    }
-
-    // Always add the text content
-    userContentParts.push({
-      type: "text",
-      text: inputText,
-    });
-
-    // Append the live user turn (merges into a trailing user turn if present).
-    appendUserMessage(
+    const {
+      modelName,
+      startTime,
       messages,
-      userContentParts.length === 1 && userContentParts[0].type === "text"
-        ? inputText
-        : userContentParts,
-    );
-
-    // Convert tools to Anthropic format if present
-    let tools: VertexAnthropicTool[] | undefined;
-    const executeMap = new DedupExecuteMap();
+      tools,
+      executeMap,
+      useFinalResultTool,
+      forceFinalResult,
+      maxTokens,
+      maxSteps,
+      failedTools,
+      createAdapter,
+      runTerminal,
+    } = await this.prepareClaudeTurn(options, dialect);
     const toolExecutions: Array<{
       name: string;
       input: Record<string, unknown>;
       output: unknown;
     }> = [];
-
-    // Defensive guard: Vertex generate() bypasses BaseProvider.generate(), so
-    // disableTools must be checked here before native tool declarations are
-    // ever sent to the Anthropic Vertex SDK.
-    if (
-      !options.disableTools &&
-      options.tools &&
-      Object.keys(options.tools).length > 0
-    ) {
-      tools = [];
-
-      for (const [name, tool] of Object.entries(options.tools)) {
-        tools.push(this.buildAnthropicToolDeclaration(name, tool));
-        if (tool.execute) {
-          executeMap.set(name, tool.execute);
-        }
-      }
-    }
-
-    // Handle JSON schema support via final_result tool pattern
-    // Anthropic doesn't have native responseSchema, so we add a final_result tool
-    let useFinalResultTool = false;
-    let schemaSystemPromptSuffix = "";
-
-    if (options.schema) {
-      useFinalResultTool = true;
-
-      // Create final_result tool
-      const finalResultTool = this.buildFinalResultTool(
-        options.schema as ZodUnknownSchema,
-      );
-
-      // Add to tools array or create new array
-      if (!tools) {
-        tools = [];
-      }
-      tools.push(finalResultTool);
-
-      // Add instruction to system prompt
-      schemaSystemPromptSuffix = finalResultToolInstruction("mustCall");
-
-      logger.debug(
-        "[GoogleVertex] Added final_result tool for Anthropic structured output (generate)",
-        {
-          schemaKeys: Object.keys(
-            (toolSchemaOf("anthropic", finalResultTool)?.properties as
-              | Record<string, unknown>
-              | undefined) ?? {},
-          ),
-          totalTools: tools.length,
-        },
-      );
-    }
-
-    // Build request options
-    const systemPromptWithSchema = options.systemPrompt
-      ? options.systemPrompt + schemaSystemPromptSuffix
-      : schemaSystemPromptSuffix
-        ? schemaSystemPromptSuffix.trim()
-        : undefined;
-
-    // Registry-driven strip: Sonnet 5 / Opus 4.7+ / Fable 5 on Vertex reject
-    // sampling params. Applied at the requestParams build so the forced
-    // finalization and tools-off backstop rebuilds (`...requestParams`)
-    // inherit the strip automatically.
-    const generateSampling = resolveSamplingParams(
-      this.providerName,
-      modelName,
-      {
-        ...(options.temperature !== undefined && {
-          temperature: options.temperature,
-        }),
-        ...(options.topP !== undefined && { topP: options.topP }),
-      },
-      "vertex.anthropic.generate",
-    );
-
-    const generateMaxTokens = resolveClaudeMaxTokens(
-      modelName,
-      options.maxTokens,
-    );
-    // Claude 5.5 / 5.1 400 on a forced tool_choice; schema mode leaves them on
-    // auto, steered by the final_result instruction already in the prompt.
-    const forceFinalResult =
-      useFinalResultTool && modelSupportsForcedToolChoice(modelName);
-    const generateThinking = this.buildClaudeThinkingParam(
-      modelName,
-      options,
-      generateMaxTokens,
-      forceFinalResult,
-    );
-
-    const requestParams = {
-      model: modelName,
-      ...(generateThinking && { thinking: generateThinking }),
-      messages,
-      ...(tools && tools.length > 0 && { tools }),
-      ...(forceFinalResult && { tool_choice: { type: "any" as const } }),
-      ...(systemPromptWithSchema && { system: systemPromptWithSchema }),
-      // max_tokens defaults to the model's real output ceiling (see the
-      // stream path note).
-      ...toWireParams(
-        "anthropic",
-        {
-          maxTokens: generateMaxTokens,
-          temperature: generateSampling.temperature,
-          topP: generateSampling.topP,
-          stopSequences: options.stopSequences,
-        },
-        { thinkingOn: claudeThinkingIsOn(generateThinking) },
-      ),
-    } as Parameters<typeof client.messages.create>[0] & { stream?: false };
-
-    // Handle tool calling loop with max steps
-    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
-    // Reserve the LAST step of the budget for a forced final_result call when
-    // structured output is active. tool_choice:"any" (set above) forces a tool
-    // call on every assistant turn, so the toolUseBlocks.length===0 text exit
-    // is structurally unreachable — without a reserved finalization step, a
-    // turn whose budget is consumed by other tool calls (runaway loop, or all
-    // tools failing) ends with content:"" and a masking finishReason "stop".
-    const agenticStepBudget = useFinalResultTool
-      ? Math.max(maxSteps - 1, 0)
-      : maxSteps;
     let step = 0;
     let finalText = "";
     // Prose produced mid-loop alongside tool calls, accumulated across steps
@@ -6416,12 +4612,6 @@ export class GoogleVertexProvider extends BaseProvider {
     const contextGuard = createContextGuard(
       getContextWindowSize("vertex", modelName),
     );
-    // Consecutive-failure breaker (ports the Gemini loops' failedTools map):
-    // a tool that keeps failing — thrown errors, timeouts, or error-shaped
-    // results like mcp-proxy blocks — is short-circuited after
-    // DEFAULT_TOOL_MAX_RETRIES instead of being retried for the remaining
-    // step budget.
-    const failedTools = new Map<string, { count: number; lastError: string }>();
 
     // Internal abort fan-in: the caller's signal and the turn clock's
     // watchdogs all trip it; it rides every SDK request and tool execution.
@@ -6478,53 +4668,7 @@ export class GoogleVertexProvider extends BaseProvider {
       };
     }
 
-    // The turn runs on the shared engine, exactly as the streaming twin does.
-    // maxSteps is agenticStepBudget, not maxSteps: the last slot is reserved
-    // for the forced final_result call in the terminal block below, and the
-    // engine must never spend it.
-    const baseAdapter = createAnthropicLoopAdapter<VertexAnthropicMessage>({
-      client,
-      provider: this.providerName,
-      maxSteps: agenticStepBudget,
-      toolsRecord: options.tools ?? {},
-      toolFailureBreaker: {
-        maxRetries: DEFAULT_TOOL_MAX_RETRIES,
-        // MCP failures are RETURNED, not thrown. Counting only throws lets
-        // the model grind on a blocked tool for the whole step budget.
-        classifyResultFailure: (output) =>
-          extractToolFailureText(output) ?? undefined,
-      },
-      buildParams: (conversation) => {
-        // Mid-turn discovery sync — see the stream twin.
-        this.refreshAnthropicToolDeclarations(
-          options.tools,
-          tools,
-          executeMap,
-          failedTools,
-        );
-        const cached = applyVertexAnthropicCacheBreakpoints({
-          system: systemPromptWithSchema,
-          tools,
-          messages: conversation,
-        });
-        return {
-          ...requestParams,
-          ...(cached.system !== undefined && {
-            system: cached.system as Parameters<
-              typeof client.messages.create
-            >[0]["system"],
-          }),
-          ...(cached.tools &&
-            cached.tools.length > 0 && {
-              tools: cached.tools as Parameters<
-                typeof client.messages.create
-              >[0]["tools"],
-            }),
-          messages: cached.messages as Parameters<
-            typeof client.messages.create
-          >[0]["messages"],
-        };
-      },
+    const baseAdapter = createAdapter({
       planReclaim: (conversation) => {
         if (!contextGuard.shouldStop()) {
           return undefined;
@@ -6555,7 +4699,6 @@ export class GoogleVertexProvider extends BaseProvider {
       },
       ...(useFinalResultTool
         ? {
-            finalResultToolName: FINAL_RESULT_TOOL_NAME,
             onTerminalResult: (text: string) => {
               try {
                 structuredOutput = JSON.parse(text) as Record<string, unknown>;
@@ -6788,7 +4931,7 @@ export class GoogleVertexProvider extends BaseProvider {
       const terminalMaxTokens = Math.max(
         FINALIZATION_MIN_TOKENS,
         Math.min(
-          generateMaxTokens,
+          maxTokens,
           getContextWindowSize("vertex", modelName) -
             contextGuard.projectedNextPromptTokens -
             FINALIZATION_HEADROOM_TOKENS,
@@ -6825,68 +4968,11 @@ export class GoogleVertexProvider extends BaseProvider {
             : `[GoogleVertex] Native Anthropic generate loop reached maxSteps (${maxSteps}) without final_result; forcing a finalization call.`,
         );
         try {
-          // Reserved finalization step: identical request except tool_choice
-          // pins final_result, so Anthropic guarantees the response is a
-          // final_result tool_use. Cache treatment is byte-identical to loop
-          // steps (same applyVertexAnthropicCacheBreakpoints on the same
-          // stable system/tools prefix), so caching is unaffected.
-          const cachedFinal = applyVertexAnthropicCacheBreakpoints({
-            system: systemPromptWithSchema,
-            tools,
-            messages: currentMessages,
-          });
-          const response = await this.withClaudeGeneration(
-            {
-              stepNumber: maxSteps + 1,
-              model: requestParams.model,
-              maxTokens: terminalMaxTokens,
-              temperature: generateSampling.temperature,
-              topP: generateSampling.topP,
-              system: cachedFinal.system,
-              messages: cachedFinal.messages,
-            },
-            () =>
-              withTimeout(
-                client.messages.create(
-                  {
-                    ...requestParams,
-                    // Resized, not inherited: terminalMaxTokens can sit below the budget
-                    // requestParams' thinking was sized for, and the sampling the first
-                    // request left out while thinking was on returns when thinking no
-                    // longer fits at this size.
-                    ...this.buildClaudeFinalizationParams(
-                      modelName,
-                      options,
-                      terminalMaxTokens,
-                      forceFinalResult,
-                      generateSampling,
-                    ),
-                    ...(forceFinalResult && {
-                      tool_choice: {
-                        type: "tool" as const,
-                        name: FINAL_RESULT_TOOL_NAME,
-                      },
-                    }),
-                    ...(cachedFinal.system !== undefined && {
-                      system: cachedFinal.system as Parameters<
-                        typeof client.messages.create
-                      >[0]["system"],
-                    }),
-                    ...(cachedFinal.tools &&
-                      cachedFinal.tools.length > 0 && {
-                        tools: cachedFinal.tools as Parameters<
-                          typeof client.messages.create
-                        >[0]["tools"],
-                      }),
-                    messages: cachedFinal.messages as Parameters<
-                      typeof client.messages.create
-                    >[0]["messages"],
-                  },
-                  { signal: internalAbort.signal },
-                ),
-                generateTimeoutMs,
-                "Anthropic finalization call timed out",
-              ),
+          const response = await runTerminal(
+            "finalization",
+            currentMessages,
+            terminalMaxTokens,
+            internalAbort.signal,
           );
           totalInputTokens += response.usage?.input_tokens || 0;
           totalOutputTokens += response.usage?.output_tokens || 0;
@@ -6983,77 +5069,11 @@ export class GoogleVertexProvider extends BaseProvider {
               : `[GoogleVertex] Native Anthropic generate loop reached maxSteps (${maxSteps}) with no text; synthesizing a final answer with tools disabled.`,
           );
           try {
-            const backstopSystem =
-              (systemPromptWithSchema ? systemPromptWithSchema + "\n\n" : "") +
-              "Tool calling is no longer available for this turn. Provide " +
-              "your final answer directly as plain text now, using the " +
-              "information gathered so far.";
-            const cachedBackstop = applyVertexAnthropicCacheBreakpoints({
-              system: backstopSystem,
-              tools,
-              messages: currentMessages,
-            });
-            // budget_tokens must stay below max_tokens or Anthropic 400s the
-            // call; terminalMaxTokens can land far below the ceiling
-            // generateThinking was sized against (the context guard can
-            // shrink it well under the original request), so the budget is
-            // rebuilt for the shrunk limit rather than inherited through the
-            // spread below.
-            const backstopThinking = this.buildClaudeThinkingParam(
-              requestParams.model,
-              options,
+            const response = await runTerminal(
+              "backstop",
+              currentMessages,
               terminalMaxTokens,
-              false,
-            );
-            const response = await this.withClaudeGeneration(
-              {
-                stepNumber: maxSteps + 1,
-                model: requestParams.model,
-                maxTokens: terminalMaxTokens,
-                temperature: generateSampling.temperature,
-                topP: generateSampling.topP,
-                system: cachedBackstop.system,
-                messages: cachedBackstop.messages,
-              },
-              () =>
-                withTimeout(
-                  client.messages.create(
-                    {
-                      ...requestParams,
-                      ...toWireParams(
-                        "anthropic",
-                        {
-                          maxTokens: terminalMaxTokens,
-                          temperature: generateSampling.temperature,
-                          topP: generateSampling.topP,
-                        },
-                        { thinkingOn: claudeThinkingIsOn(backstopThinking) },
-                      ),
-                      // Assigned outright, never a conditional spread: spreading
-                      // requestParams above may already carry a `thinking` sized
-                      // for the original max_tokens, and only adding a key when
-                      // backstopThinking is truthy would leave that stale value
-                      // in place instead of clearing it.
-                      thinking: backstopThinking,
-                      tool_choice: { type: "none" as const },
-                      system: cachedBackstop.system as Parameters<
-                        typeof client.messages.create
-                      >[0]["system"],
-                      ...(cachedBackstop.tools &&
-                        cachedBackstop.tools.length > 0 && {
-                          tools: cachedBackstop.tools as Parameters<
-                            typeof client.messages.create
-                          >[0]["tools"],
-                        }),
-                      messages: cachedBackstop.messages as Parameters<
-                        typeof client.messages.create
-                      >[0]["messages"],
-                    },
-                    { signal: internalAbort.signal },
-                  ),
-                  generateTimeoutMs,
-                  "Anthropic backstop call timed out",
-                ),
+              internalAbort.signal,
             );
             totalInputTokens += response.usage?.input_tokens || 0;
             totalOutputTokens += response.usage?.output_tokens || 0;
@@ -7621,6 +5641,7 @@ export class GoogleVertexProvider extends BaseProvider {
 
         try {
           let result: EnhancedGenerateResult;
+          const dialect = createVertexDialect(modelName, "generate");
           // Wrap the actual native generate call in `neurolink.executeGeneration`
           // so the observability span chain (tested by
           // "Tracing: Generate Span Chain") sees a third inner span on the
@@ -7634,9 +5655,10 @@ export class GoogleVertexProvider extends BaseProvider {
               attributes: {
                 [ATTR.NL_MODEL]: modelName,
                 [ATTR.NL_INTERNAL]: true,
-                path: isAnthropicModel(modelName)
-                  ? "native.anthropic"
-                  : "native.google-genai",
+                path:
+                  dialect.wire === "anthropic-messages"
+                    ? "native.anthropic"
+                    : "native.google-genai",
                 ...(generationInputAttribute !== undefined
                   ? {
                       [LangfuseOtelSpanAttributes.OBSERVATION_INPUT]:
@@ -7647,7 +5669,7 @@ export class GoogleVertexProvider extends BaseProvider {
             },
             async (executionSpan) => {
               let nativeResult: EnhancedGenerateResult;
-              if (isAnthropicModel(modelName)) {
+              if (dialect.wire === "anthropic-messages") {
                 logger.info(
                   "[GoogleVertex] Routing Claude generate to native @anthropic-ai/vertex-sdk",
                   {
@@ -7659,7 +5681,10 @@ export class GoogleVertexProvider extends BaseProvider {
                   mergedOptions,
                   modelName,
                   (effectiveOptions) =>
-                    this.executeNativeAnthropicGenerate(effectiveOptions),
+                    this.executeNativeAnthropicGenerate(
+                      effectiveOptions,
+                      dialect,
+                    ),
                 );
               } else {
                 logger.info(
@@ -7676,6 +5701,7 @@ export class GoogleVertexProvider extends BaseProvider {
                     this.executeNativeGemini3GenerateWithSchemaFallback(
                       effectiveOptions,
                       modelName,
+                      dialect,
                     ),
                 );
               }
@@ -8194,9 +6220,13 @@ export class GoogleVertexProvider extends BaseProvider {
   private async executeNativeGemini3GenerateWithSchemaFallback(
     options: TextGenerationOptions,
     modelName: string,
+    dialect: Extract<
+      ReturnType<typeof createVertexDialect>,
+      { wire: "gemini" }
+    >,
   ): Promise<EnhancedGenerateResult> {
     try {
-      return await this.executeNativeGemini3Generate(options);
+      return await this.executeNativeGemini3Generate(options, dialect);
     } catch (nativeError) {
       // Vertex rejects over-constrained responseSchemas with a
       // deterministic 400 ("too many states" — constrained-decoding
@@ -8232,11 +6262,14 @@ export class GoogleVertexProvider extends BaseProvider {
                 : String(nativeError),
           },
         );
-        return await this.executeNativeGemini3Generate({
-          ...options,
-          schema: undefined,
-          output: { format: "json" },
-        });
+        return await this.executeNativeGemini3Generate(
+          {
+            ...options,
+            schema: undefined,
+            output: { format: "json" },
+          },
+          dialect,
+        );
       }
       throw nativeError;
     }
