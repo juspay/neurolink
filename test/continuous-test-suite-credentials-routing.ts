@@ -31,7 +31,12 @@ import type { AddressInfo } from "node:net";
 import { defineSuite } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 
-import { AIProviderFactory, NeuroLink, runWorkflow } from "../dist/index.js";
+import {
+  AIProviderFactory,
+  isMissingCredentialError,
+  NeuroLink,
+  runWorkflow,
+} from "../dist/index.js";
 import type { NeurolinkCredentials } from "../dist/index.js";
 
 assertDistFresh();
@@ -934,6 +939,40 @@ await test("azure: a per-call endpoint without its own key is refused, so neithe
     await instance.close();
     await call.close();
     await host.close();
+  }
+});
+
+await test("azure: an endpoint with no key anywhere gets the missing-key error, not a plain one", async () => {
+  const call = await startStandIn();
+  try {
+    let refused: unknown;
+    await withEnv(
+      { AZURE_OPENAI_ENDPOINT: undefined, AZURE_OPENAI_API_KEY: undefined },
+      async () => {
+        refused = await azureCall(new NeuroLink(), {
+          endpoint: call.origin,
+        }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      },
+    );
+    assert.ok(
+      refused instanceof Error,
+      "the endpoint-only call was not refused",
+    );
+    assert.match(
+      refused.message,
+      /credentials\.azure\.apiKey/,
+      "the refusal does not name the missing key",
+    );
+    assert.ok(
+      isMissingCredentialError(refused),
+      "the refusal is not classified as a missing credential",
+    );
+    assert.equal(call.seen.length, 0, "a request reached the endpoint");
+  } finally {
+    await call.close();
   }
 });
 

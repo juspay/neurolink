@@ -29,11 +29,11 @@ import "dotenv/config";
  *         src/lib/evaluation/EvaluatorRegistry.ts,
  *         src/lib/middleware/utils/guardrailsUtils.ts,
  *         src/lib/workflow/workflows/multiJudgeWorkflow.ts,
- *         src/lib/providers/litellm/client.ts,
- *         src/lib/providers/openAI/client.ts,
- *         src/lib/providers/openRouter/client.ts,
+ *         src/lib/providers/catalog/chat/litellm.json,
+ *         src/lib/providers/catalog/chat/openai.json,
+ *         src/lib/providers/catalog/chat/hooks/openrouterDiscovery.ts,
  *         src/lib/providers/googleVertex/client.ts,
- *         src/lib/providers/nvidiaNim/client.ts,
+ *         src/lib/providers/catalog/chat/nvidia-nim.json,
  *         src/lib/factories/providerDescriptors.ts,
  *         src/lib/factories/providerRegistry.ts,
  *         src/lib/utils/modelChoices.ts,
@@ -147,50 +147,52 @@ await test("Workflow presets no longer pin retired models", async () => {
 });
 
 await test("LiteLLM provider default and fallback list are current, not stale/retired", async () => {
-  const content = read("providers/litellm/client.ts");
+  const content = read("providers/catalog/chat/litellm.json");
+  const { models } = JSON.parse(content);
   assert(
-    /const FALLBACK_LITELLM_MODEL = "openai\/gpt-5\.4-mini";/.test(content),
-    "litellm/client.ts FALLBACK_LITELLM_MODEL must be openai/gpt-5.4-mini (was stale openai/gpt-4o-mini)",
+    models.fallbackModelName === "openai/gpt-5.4-mini" &&
+      models.default === "openai/gpt-5.4-mini",
+    "LiteLLM default and fallback must both be openai/gpt-5.4-mini",
   );
   assert(
     !content.includes('"openai/gpt-4o-mini"'),
-    "litellm/client.ts must not contain the stale openai/gpt-4o-mini literal anywhere",
+    "catalog/chat/litellm.json must not contain the stale openai/gpt-4o-mini literal anywhere",
   );
   assert(
     !content.includes('"openai/gpt-4o"'),
-    "litellm/client.ts getFallbackModels() must not offer stale openai/gpt-4o",
+    "LiteLLM profile fallbacks must not offer stale openai/gpt-4o",
   );
   assert(
     content.includes('"openai/gpt-5.4"'),
-    "litellm/client.ts getFallbackModels() must offer current openai/gpt-5.4",
+    "LiteLLM profile fallbacks must offer current openai/gpt-5.4",
   );
   assert(
     !content.includes('"anthropic/claude-3-haiku"'),
-    "litellm/client.ts getFallbackModels() must not offer retired anthropic/claude-3-haiku",
+    "LiteLLM profile fallbacks must not offer retired anthropic/claude-3-haiku",
   );
   assert(
     content.includes('"anthropic/claude-haiku-4-5-20251001"'),
-    "litellm/client.ts getFallbackModels() must offer current anthropic/claude-haiku-4-5-20251001",
+    "LiteLLM profile fallbacks must offer current anthropic/claude-haiku-4-5-20251001",
   );
 });
 
 await test("OpenAI provider default is not stale gpt-4o", async () => {
-  const content = read("providers/openAI/client.ts");
+  const content = read("providers/catalog/chat/openai.json");
   assert(
-    /getProviderModel\("OPENAI_MODEL", "gpt-5\.4"\)/.test(content),
-    'openAI/client.ts getOpenAIModel() must default to "gpt-5.4" (was stale "gpt-4o")',
+    JSON.parse(content).models.default === "gpt-5.4",
+    'OpenAI profile must default to "gpt-5.4" (was stale "gpt-4o")',
   );
 });
 
 await test("OpenRouter fallback model list no longer offers retired google/gemini-1.5-pro", async () => {
-  const content = read("providers/openRouter/client.ts");
+  const content = read("providers/catalog/chat/hooks/openrouterDiscovery.ts");
   assert(
     !content.includes('"google/gemini-1.5-pro"'),
-    "openRouter/client.ts hardcoded fallback list must not offer retired google/gemini-1.5-pro",
+    "catalog/chat/hooks/openrouterDiscovery.ts hardcoded fallback list must not offer retired google/gemini-1.5-pro",
   );
   assert(
     content.includes('"google/gemini-2.5-pro"'),
-    "openRouter/client.ts hardcoded fallback list must offer current google/gemini-2.5-pro",
+    "catalog/chat/hooks/openrouterDiscovery.ts hardcoded fallback list must offer current google/gemini-2.5-pro",
   );
 });
 
@@ -304,14 +306,11 @@ await test("NVIDIA NIM default and model picker do not offer the models NVIDIA r
     "providerRegistry.ts must fall back to NvidiaNimModels.GPT_OSS_20B when NVIDIA_NIM_MODEL is unset",
   );
 
-  const client = read("providers/nvidiaNim/client.ts");
-  const clientDefault =
-    /getProviderModel\(\s*"NVIDIA_NIM_MODEL",[\s\S]*?(NvidiaNimModels\.\w+),/.exec(
-      client,
-    )?.[1];
+  const profile = JSON.parse(read("providers/catalog/chat/nvidia-nim.json"));
   assert(
-    clientDefault === "NvidiaNimModels.GPT_OSS_20B",
-    "nvidiaNim/client.ts getDefaultNimModel() must fall back to NvidiaNimModels.GPT_OSS_20B",
+    profile.models.env === "NVIDIA_NIM_MODEL" &&
+      (profile.models.default ?? nimDefault) === gptOss20b,
+    "NIM profile must resolve the current descriptor default",
   );
 
   const choices = read("utils/modelChoices.ts");

@@ -6,11 +6,7 @@ import type {
 import { isGemini25Model } from "../../../utils/modelDetection.js";
 import { parseTimeout } from "../../../utils/timeout.js";
 import { requiresMaxCompletionTokens } from "../../openaiChatCompletionsClient.js";
-import {
-  getOutputBudgetFields,
-  moveToCompletionBudgetField,
-} from "../../rules/requestFields.js";
-import { getToolSupportFallback } from "../../rules/topicRules.js";
+import { moveToCompletionBudgetField } from "../../rules/requestFields.js";
 import type { resolveProfile } from "./resolveProfile.js";
 
 export function profileBodyOptions(
@@ -39,21 +35,12 @@ export function profileRequestBody(
     return body;
   }
   const wire = chat.profile.rules.request;
-  const useCompletion =
-    budget === "deployment-override"
-      ? (chat.endpoint?.useMaxCompletionTokens ??
-        requiresMaxCompletionTokens(modelId))
-      : requiresMaxCompletionTokens(modelId);
-  if (!useCompletion) {
-    return body;
-  }
   if (budget === "deployment-override") {
-    const fields: Record<string, unknown> = body;
-    if (fields[getOutputBudgetFields(wire).maxTokens] === undefined) {
-      return body;
-    }
+    return chat.endpoint?.adjustRequestBody(body, modelId) ?? body;
   }
-  return moveToCompletionBudgetField(wire, body);
+  return requiresMaxCompletionTokens(modelId)
+    ? moveToCompletionBudgetField(wire, body)
+    : body;
 }
 
 export function profileToolSupport(
@@ -72,13 +59,7 @@ export function profileToolSupport(
     );
   }
   if (policy === "discovered") {
-    const model = modelName || chat.defaultModel();
-    return (
-      chat.capabilities?.supportsTools(model) ??
-      getToolSupportFallback(chat.profile.id).some((pattern) =>
-        model.toLowerCase().includes(pattern.toLowerCase()),
-      )
-    );
+    return chat.supportsTools?.(modelName || chat.defaultModel());
   }
   return undefined;
 }

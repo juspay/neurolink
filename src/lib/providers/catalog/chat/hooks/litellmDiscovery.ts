@@ -37,6 +37,10 @@ const modelInfoLimitsByURL = new Map<string, ReturnType<typeof emptyLimits>>();
 // The roster cache is shared across instances, independently of /model/info.
 const modelsCache = createRosterCache();
 
+export function clearLiteLLMModelsCache(): void {
+  modelsCache.clear();
+}
+
 export function clearLiteLLMModelLimitsCache(): void {
   modelInfoInFlight.clear();
   modelInfoLastSuccess.clear();

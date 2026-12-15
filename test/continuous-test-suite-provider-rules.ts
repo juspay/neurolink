@@ -1747,7 +1747,8 @@ await test("OpenAI Chat Completions request fields come from openai-chat.json", 
   const files = [
     "src/lib/providers/openaiChatCompletionsClient.ts",
     "src/lib/providers/openaiChatCompletionsBase.ts",
-    "src/lib/providers/azureOpenai.ts",
+    "src/lib/providers/catalog/chat/hooks/azureEndpoint.ts",
+    "src/lib/providers/catalog/chat/requestPolicies.ts",
     "src/lib/providers/configuredOpenAICompat.ts",
   ];
   const handCoded =

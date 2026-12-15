@@ -5,15 +5,9 @@ import type {
   CatalogChatProfile,
   CatalogChatResolution,
   CatalogChatValuePolicy,
-  EmbedInput,
-  EnhancedGenerateResult,
   NeurolinkCredentials,
-  OpenAICompatBuildBodyArgs,
-  OpenAICompatChatRequest,
   OpenAICompatCredentials,
   ProviderConfigOptions,
-  ProviderFieldRejection,
-  TextGenerationOptions,
 } from "../../../types/index.js";
 import {
   createAzureAPIKeyConfig,
@@ -34,12 +28,21 @@ import {
   getProviderErrorRules,
   getProviderRules,
 } from "../../rules/registry.js";
+import { authHeaders, getDefaultBaseURL } from "../../rules/topicRules.js";
+
+import { azureEndpoint } from "./hooks/azureEndpoint.js";
+import { cohereEmbeddings } from "./hooks/cohereEmbeddings.js";
 import {
-  authHeaders,
-  getCacheDurationMs,
-  getDefaultBaseURL,
-  getFieldRejection,
-} from "../../rules/topicRules.js";
+  ensureLiteLLMModelLimits,
+  getLiteLLMAvailableModels,
+  getLiteLLMModelAccessDeniedError,
+} from "./hooks/litellmDiscovery.js";
+import { createLiteLLMEmbeddings } from "./hooks/litellmEmbeddings.js";
+import { nimExtraBody, nimStripRejectedField } from "./hooks/nimRecovery.js";
+import { createOllamaEmbeddings } from "./hooks/ollamaEmbeddings.js";
+import { openaiEmbeddings } from "./hooks/openaiEmbeddings.js";
+import { openaiImageGeneration } from "./hooks/openaiImages.js";
+import { createOpenRouterDiscovery } from "./hooks/openrouterDiscovery.js";
 
 const validators: Partial<Record<CatalogChatId, () => ProviderConfigOptions>> =
   {
@@ -99,85 +102,24 @@ function normalizeURL(
   return raw;
 }
 
-export function chatHookContext(
-  providerName: AIProviderName,
-  modelName: string,
-  config: { baseURL: string; apiKey: string },
-  headers: Record<string, string>,
-  defaultEmbeddingModel: string | undefined,
-  formatProviderError: (error: unknown) => Error,
-) {
-  return {
-    providerName,
-    modelName,
-    config,
-    headers,
-    defaultEmbeddingModel,
-    formatProviderError,
-  };
-}
+const hooks = {
+  "azure.endpoint": azureEndpoint,
+  "cohere.embeddings": cohereEmbeddings,
+  "litellm.embeddings": createLiteLLMEmbeddings,
+  "litellm.modelInfoToLimits": ensureLiteLLMModelLimits,
+  "litellm.modelAccessDenied": getLiteLLMModelAccessDeniedError,
+  "nvidia-nim.extraBody": nimExtraBody,
+  "nvidia-nim.stripRejectedField": nimStripRejectedField,
+  "ollama.embeddings": createOllamaEmbeddings,
+  "openai.embeddings": openaiEmbeddings,
+  "openai.imageGeneration": openaiImageGeneration,
+  "openrouter.modelCapabilities": createOpenRouterDiscovery,
+} satisfies Record<CatalogChatHook, unknown>;
 
 export function resolveProfile(
   profile: CatalogChatProfile,
   modelName?: string,
   credentials?: OpenAICompatCredentials & NeurolinkCredentials["azure"],
-  hooks: Partial<
-    Record<
-      Extract<CatalogChatHook, `${string}.embeddings`>,
-      {
-        embed: (
-          context: ReturnType<typeof chatHookContext>,
-          input: string | EmbedInput,
-          modelName?: string,
-        ) => Promise<number[]>;
-        embedMany: (
-          context: ReturnType<typeof chatHookContext>,
-          texts: string[],
-          modelName?: string,
-        ) => Promise<number[][]>;
-      }
-    >
-  > & {
-    "azure.endpoint"?: (
-      modelName: string | undefined,
-      credentials: NeurolinkCredentials["azure"],
-    ) => {
-      baseURL: string;
-      deployment: string;
-      chatCompletionsURL: (modelId: string) => string;
-      useMaxCompletionTokens?: boolean;
-    };
-    "openai.imageGeneration"?: (
-      context: ReturnType<typeof chatHookContext>,
-      options: TextGenerationOptions,
-    ) => Promise<EnhancedGenerateResult>;
-    "litellm.modelInfoToLimits"?: (
-      baseURL: string,
-      apiKey: string,
-      cacheDurationMs: number,
-    ) => Promise<void>;
-    "litellm.modelAccessDenied"?: (
-      error: unknown,
-      providerName: AIProviderName,
-      modelName: string,
-    ) => Error | undefined;
-    "nvidia-nim.extraBody"?: (
-      modelId: string,
-      options: OpenAICompatBuildBodyArgs["options"],
-    ) => OpenAICompatBuildBodyArgs["options"];
-    "nvidia-nim.stripRejectedField"?: (
-      body: OpenAICompatChatRequest,
-      error: Error & { statusCode?: number; responseBody?: string },
-      rejection: ProviderFieldRejection,
-    ) => OpenAICompatChatRequest | undefined;
-    "openrouter.modelCapabilities"?: {
-      cacheModelCapabilities: (
-        context: ReturnType<typeof chatHookContext>,
-      ) => Promise<void>;
-      supportsTools: (model: string) => boolean | undefined;
-      fallbackModels: () => string[];
-    };
-  } = {},
 ) {
   const { id, models, rules, credentials: policy } = profile;
   const descriptor = getProviderRules("descriptors").descriptors?.find(
@@ -198,6 +140,14 @@ export function resolveProfile(
   const placeholder = placeholders[id];
   let apiKey: string | undefined;
   let baseURL: string | undefined;
+  // Azure's endpoint and key-pairing checks run before the generic key
+  // fallback, so a caller-named endpoint without its own key gets the
+  // structured missing-key error rather than the environment-key message.
+  const endpoint = selected("azure.endpoint")?.(
+    profile,
+    modelName,
+    credentials,
+  );
   if (policy.keySource === "required-pair") {
     // A partial credential override still requires both environment values.
     const pair =
@@ -236,7 +186,6 @@ export function resolveProfile(
         ) ?? getDefaultBaseURL(id);
     }
   }
-  const endpoint = selected("azure.endpoint")?.(modelName, credentials);
   baseURL = endpoint?.baseURL ?? baseURL;
   if (apiKey === undefined || baseURL === undefined) {
     throw new Error(`Incomplete chat transport for ${id}`);
@@ -282,12 +231,24 @@ export function resolveProfile(
     models.embeddingDefault;
   const info = selected("litellm.modelInfoToLimits");
   const infoCache = profile.discovery?.modelInfoCache;
-  const strip = selected("nvidia-nim.stripRejectedField");
-  const rejection = strip && rules.recover ? getFieldRejection(id) : undefined;
-  const embeddingName = profile.hooks?.find(
-    (name): name is Extract<CatalogChatHook, `${string}.embeddings`> =>
-      name.endsWith(".embeddings"),
+  const capabilities = selected("openrouter.modelCapabilities")?.(
+    config.baseURL,
+    headers,
+    profile,
   );
+  const embeddings = (
+    format: (error: unknown) => Error,
+    handle: (error: unknown) => Error,
+  ) =>
+    selected("openai.embeddings")?.(config, models, handle) ??
+    selected("cohere.embeddings")?.(config, models, format) ??
+    selected("ollama.embeddings")?.(profile, config.baseURL, headers, format) ??
+    selected("litellm.embeddings")?.(
+      config.baseURL,
+      config.apiKey,
+      models,
+      format,
+    );
   return {
     profile,
     providerName: id as AIProviderName,
@@ -302,22 +263,22 @@ export function resolveProfile(
     headers,
     endpoint,
     errors: getProviderErrorRules(rules.errors),
-    embeddings: embeddingName ? hooks[embeddingName] : undefined,
+    embeddings,
     imageGeneration: selected("openai.imageGeneration"),
     modelAccessDenied: selected("litellm.modelAccessDenied"),
     extraBody: selected("nvidia-nim.extraBody"),
-    capabilities: selected("openrouter.modelCapabilities"),
+    capabilities,
+    supportsTools: capabilities?.supportsTools,
+    availableModels:
+      capabilities?.getAvailableModels ??
+      (info
+        ? () =>
+            getLiteLLMAvailableModels(config.baseURL, config.apiKey, profile)
+        : undefined),
     ensureModelLimits:
       info && infoCache
-        ? () =>
-            info(config.baseURL, config.apiKey, getCacheDurationMs(infoCache))
+        ? () => info(config.baseURL, config.apiKey, infoCache)
         : undefined,
-    recover:
-      strip && rejection
-        ? (
-            body: OpenAICompatChatRequest,
-            error: Error & { statusCode?: number; responseBody?: string },
-          ) => strip(body, error, rejection)
-        : undefined,
+    recover: selected("nvidia-nim.stripRejectedField"),
   };
 }

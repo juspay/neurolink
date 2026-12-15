@@ -3458,24 +3458,10 @@ async function test_6_8_fullstream_providers_gate_on_content_yielded(): Promise<
     "6.8 — REGRESSION: OpenRouter/LiteLLM gate post-stream NoOutput detect on contentYielded, not raw chunkCount";
   const fs = await import("node:fs/promises");
 
-  // OpenRouter and LiteLLM are directories in src (client.ts + index.ts),
-  // not flat files, so the compiled output is `.../openRouter/client.js`
-  // — never a flat `openRouter.js`. Both provider classes `extends
-  // OpenAIChatCompletionsProvider` and inherit its stream loop rather than
-  // reimplementing it, so `contentYielded` itself only appears in the
-  // shared base class's compiled output, not in either provider's own
-  // file. The base class also doesn't call a `detectPostStreamNoOutput`
-  // helper (that's a separate mechanism StreamHandler.ts uses for
-  // providers that don't extend this base) — it builds the sentinel
-  // inline via `buildNoOutputSentinel`/`stampNoOutputSpan`. So this test
-  // checks two things: the shared base class still gates on
-  // `contentYielded` (not raw chunk count) before emitting the sentinel,
-  // and each provider still inherits that gate rather than growing its
-  // own unguarded stream path.
+  // Both profiles inherit the configured provider's stream loop.
   const basePath = "dist/providers/openaiChatCompletionsBase.js";
   const providerTargets: Record<string, string> = {
-    OpenRouter: "dist/providers/openRouter/client.js",
-    LiteLLM: "dist/providers/litellm/client.js",
+    "OpenRouter and LiteLLM": "dist/providers/configuredOpenAICompat.js",
   };
   const issues: string[] = [];
 
@@ -3565,12 +3551,7 @@ async function test_6_9_all_wired_sites_stamp_otel_span(): Promise<void> {
       );
     }
   }
-  const inheritingProviders = [
-    "providers/openAI/client",
-    "providers/openaiCompatible/client",
-    "providers/litellm/client",
-    "providers/openRouter/client",
-  ];
+  const inheritingProviders = ["providers/configuredOpenAICompat"];
   for (const t of inheritingProviders) {
     const testName = `6.9 — ${t} inherits the stamp from OpenAIChatCompletionsProvider`;
     const filePath = `dist/${t}.js`;
@@ -3781,14 +3762,7 @@ async function test_6_13_helper_accepts_underlying_error(): Promise<void> {
 // ---------------------------------------------------------------------------
 async function test_6_14_providers_capture_and_pass_error(): Promise<void> {
   const fs = await import("node:fs/promises");
-  const targets = [
-    "providers/openAI",
-    "providers/openaiCompatible",
-    "providers/litellm",
-    "providers/huggingFace",
-    "providers/openRouter",
-    "providers/anthropic",
-  ];
+  const targets = ["providers/configuredOpenAICompat", "providers/anthropic"];
   // Native-base providers (those that `extends OpenAIChatCompletionsProvider`)
   // capture the provider error centrally in the shared base rather than in
   // their own file — the AI-SDK-era per-provider streamText capture moved there
