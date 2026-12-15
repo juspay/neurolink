@@ -252,6 +252,91 @@ export function sanitizeSvgContent(svgContent: string): string {
 }
 
 /**
+ * Remove every complete `<?xml-stylesheet ... ?>` instruction from `svgContent`
+ * in one linear pass, counting what it removed.
+ *
+ * One pass over the four constructs that decide what is markup and what is
+ * text: a comment, a CDATA section, a processing instruction, and the
+ * stylesheet instruction itself. Text inside a comment or a CDATA section is
+ * character data, so a marker there is skipped along with it; a marker inside
+ * another processing instruction's body belongs to that instruction. Matching a
+ * marker wherever it appeared ran on to the next "?>" in the file, which could
+ * belong to an unrelated instruction, and removed the real markup in between.
+ *
+ * A construct left unterminated is not trusted to be what it looks like: the
+ * walk steps past its opener and carries on, so a marker after a stray "<!--"
+ * is still removed rather than being hidden behind it.
+ *
+ * The tokens are found by a case-insensitive pattern run against the original
+ * text, never against a lowercased copy: lowercasing can change a string's
+ * length ("\u0130" becomes two code units), and an index taken from that copy
+ * then points somewhere else in the original, which made the closing "?>"
+ * search start past the real one and left the instruction in the output.
+ */
+function stripXmlStylesheetInstructions(svgContent: string): {
+  content: string;
+  removed: number;
+} {
+  const tokenPattern = /<!--|<!\[CDATA\[|<\?/gi;
+  const ranges: Array<[number, number]> = [];
+  const STYLESHEET_MARKER = "<?xml-stylesheet";
+  // Where each closing delimiter last appears. An opener past that point has no
+  // terminator left to find, so it is answered without searching; otherwise
+  // every unterminated opener rescans the rest of the file, and a long run of
+  // them costs quadratic time.
+  const lastCommentEnd = svgContent.lastIndexOf("-->");
+  const lastCdataEnd = svgContent.lastIndexOf("]]>");
+  const lastInstructionEnd = svgContent.lastIndexOf("?>");
+  let match: RegExpExecArray | null;
+  while ((match = tokenPattern.exec(svgContent)) !== null) {
+    const start = match.index;
+    if (match[0] === "<!--") {
+      const commentEnd =
+        start + 4 > lastCommentEnd ? -1 : svgContent.indexOf("-->", start + 4);
+      // An unterminated comment could be hiding real markup from a reader that
+      // does not treat it as a comment; step past its opener and keep going.
+      tokenPattern.lastIndex = commentEnd === -1 ? start + 4 : commentEnd + 3;
+      continue;
+    }
+    if (match[0].toUpperCase() === "<![CDATA[") {
+      const cdataEnd =
+        start + 9 > lastCdataEnd ? -1 : svgContent.indexOf("]]>", start + 9);
+      tokenPattern.lastIndex = cdataEnd === -1 ? start + 9 : cdataEnd + 3;
+      continue;
+    }
+    // A processing instruction. The stylesheet one is the one being removed;
+    // any other is skipped whole, so its body is never read as markup.
+    if (start + 2 > lastInstructionEnd) {
+      break;
+    }
+    const instructionEnd = svgContent.indexOf("?>", start + 2);
+    if (instructionEnd === -1) {
+      break;
+    }
+    // Compared on a fixed-length slice and never used as an index, so
+    // lowercasing it here cannot move anything in the original string.
+    const marker = svgContent
+      .slice(start, start + STYLESHEET_MARKER.length)
+      .toLowerCase();
+    if (marker === STYLESHEET_MARKER) {
+      ranges.push([start, instructionEnd + 2]);
+    }
+    tokenPattern.lastIndex = instructionEnd + 2;
+  }
+  if (ranges.length === 0) {
+    return { content: svgContent, removed: 0 };
+  }
+  let content = "";
+  let cursor = 0;
+  for (const [rangeStart, rangeEnd] of ranges) {
+    content += svgContent.slice(cursor, rangeStart);
+    cursor = rangeEnd;
+  }
+  content += svgContent.slice(cursor);
+  return { content, removed: ranges.length };
+}
+
+/**
  * Sanitize SVG content with detailed information about what was removed.
  * Useful for logging and security auditing.
  *
@@ -283,11 +368,17 @@ export function sanitizeSvgContentDetailed(
     );
   }
 
-  // 2. Remove XML stylesheet processing instructions
-  const stylesheetRegex = /<\?xml-stylesheet[^?]*\?>/gi;
-  if (stylesheetRegex.test(content)) {
+  // 2. Remove XML stylesheet processing instructions, whose body runs to the
+  // closing "?>" and may hold question marks of its own (a query string on
+  // the href, "x.xsl?v=2", which a pattern of "anything but a question mark"
+  // stopped at, leaving the instruction in the output). Walked with indexOf
+  // rather than a lazy regular expression: that expression rescans to the end
+  // of the input at every "<?xml-stylesheet" it finds, so a large file full of
+  // unterminated prefixes took seconds of blocking time.
+  const stylesheet = stripXmlStylesheetInstructions(content);
+  if (stylesheet.removed > 0) {
     removedItems.push("XML stylesheet processing instruction");
-    content = content.replace(stylesheetRegex, "");
+    content = stylesheet.content;
   }
 
   // 3. Remove CDATA sections that might contain malicious content
@@ -534,6 +625,14 @@ export function isSvgContentSafe(svgContent: string): boolean {
     lowerContent.includes("<!entity") ||
     /<!\s*(?:doctype|entity)/i.test(svgContent)
   ) {
+    return false;
+  }
+
+  // Check for an XML stylesheet instruction, using the same scanner the
+  // sanitizer removes with, so the two cannot disagree: a marker inside a
+  // comment or a CDATA section is not an instruction, and reporting it as one
+  // would warn about a file that sanitization leaves untouched.
+  if (stripXmlStylesheetInstructions(svgContent).removed > 0) {
     return false;
   }
 
