@@ -80,19 +80,16 @@ import {
   serializeForEstimate,
 } from "../../utils/tokenEstimation.js";
 import { redactUrlCredentials } from "../../utils/logSanitize.js";
-import {
-  ANTHROPIC_MAX_CACHE_BREAKPOINTS,
-  applyAnthropicHistoryCacheBreakpoints,
-  countAnthropicCacheMarkers,
-} from "../../utils/anthropicCacheBreakpoints.js";
 import type {
   AnthropicThinkingParam,
+  NativeClaudeEncoder,
   SageMakerAsLanguageModel,
-  VertexAnthropicMessage,
 } from "../../types/index.js";
-import { stringifyAnthropicToolOutput } from "./toolOutput.js";
-import { createAnthropicLoopAdapter } from "./loopAdapter.js";
-import { getToolChoiceMap, translateToolChoice } from "../rules/toolRules.js";
+import {
+  createAnthropicDialect,
+  prepareAnthropicOutput,
+  requestedAnthropicThinking,
+} from "./dialect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   AnthropicThreadStore,
@@ -147,49 +144,24 @@ import {
   stampNoOutputSpan,
 } from "../../utils/noOutputSentinel.js";
 import { convertZodToJsonSchema } from "../../utils/schemaConversion.js";
-import { resolveClaudeMaxTokens } from "../../utils/tokenLimits.js";
-import {
-  toAnthropicImageBlock,
-  fileToAnthropicBlock,
-} from "../anthropicImageBlocks.js";
-import {
-  claudeThinkingIsOn,
-  fitClaudeThinkingToModel,
-  modelSupportsForcedToolChoice,
-  resolveSamplingParams,
-} from "../../models/modelRegistry.js";
-import {
-  createDeferredAnalytics,
-  stringifyToolInput,
-} from "../openaiChatCompletionsClient.js";
+import { modelSupportsForcedToolChoice } from "../../models/modelRegistry.js";
+import { createDeferredAnalytics } from "../openaiChatCompletionsClient.js";
 import { createStreamChannel } from "../../core/streamChannel.js";
 import { toNativeToolDeclarations } from "../../core/nativeToolFormat.js";
 
 import { ANTHROPIC_API_VERSION, ANTHROPIC_BETA_HEADERS } from "./constants.js";
-import { cacheControlOf, withLastToolCacheBreakpoint } from "./cacheControl.js";
+import { cacheControlOf } from "./cacheControl.js";
 import { createNativeGenerateGuard } from "../../context/nativeGenerateGuard.js";
-import {
-  appendFinalResultInstruction,
-  appendFinalResultTool,
-  appendToolAnswerInstruction,
-} from "./structuredOutput.js";
+import { appendToolAnswerInstruction } from "./structuredOutput.js";
 import { FINAL_RESULT_TOOL_NAME } from "../rules/finalResultTool.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
 import { getDefaultModel } from "../rules/fallbackModel.js";
 import { getRequestDefault } from "../rules/requestDefaults.js";
-import { toolDeclaration, toWireParams } from "../rules/requestFields.js";
+import { toolDeclaration } from "../rules/requestFields.js";
 import { asAnthropicTool } from "./wireTool.js";
-import { getThinkingLimits } from "../rules/thinkingLimits.js";
-import {
-  getFinishReasonMap,
-  translateFinishReason,
-} from "../rules/finishReasons.js";
-
 /** What the SDK itself defaults to when no base URL is given or found. */
 const ANTHROPIC_DEFAULT_SDK_BASE_URL = "https://api.anthropic.com";
-
-const ANTHROPIC_FINISH_REASONS = getFinishReasonMap("anthropic", "messages");
 
 const ANTHROPIC_ERROR_RULES = getProviderErrorRules("anthropic");
 
@@ -405,359 +377,6 @@ const detectAuthMethod = (
 // windows and the legacy per-tier counters). The module-private copy that used
 // to sit here parsed only the legacy family and had no callers.
 
-// ───────────────────────────────────────────────────────────────────────────
-// Native Messages-API conversion helpers (NeuroLink/V3 shapes → Anthropic)
-// ───────────────────────────────────────────────────────────────────────────
-
-/**
- * Convert NeuroLink/V3-shaped messages (the shape produced by
- * buildMessagesForStream and by the AI-SDK prompt on the V3 doGenerate path)
- * into the Anthropic Messages payload: a top-level `system` string plus
- * alternating user/assistant messages with typed content blocks.
- */
-const messagesToAnthropic = (
-  msgs: ReadonlyArray<{
-    role: string;
-    content: unknown;
-    toolCallId?: string;
-  }>,
-): {
-  system?: string | Anthropic.Messages.TextBlockParam[];
-  messages: Anthropic.Messages.MessageParam[];
-} => {
-  const systemBlocks: Anthropic.Messages.TextBlockParam[] = [];
-  const messages: Anthropic.Messages.MessageParam[] = [];
-
-  const partsOf = (content: unknown): unknown[] =>
-    Array.isArray(content) ? content : [content];
-
-  // Message-level cache breakpoints apply to the message's LAST content
-  // block (the AI-SDK convention MessageBuilder relies on).
-  const applyMessageCacheControl = (
-    blocks: Anthropic.Messages.ContentBlockParam[],
-    msg: unknown,
-  ): void => {
-    const cc = cacheControlOf(msg);
-    if (cc && blocks.length > 0) {
-      const last = blocks[blocks.length - 1] as { cache_control?: unknown };
-      last.cache_control = cc;
-    }
-  };
-
-  for (const msg of msgs) {
-    switch (msg.role) {
-      case "system": {
-        const text =
-          typeof msg.content === "string"
-            ? msg.content
-            : partsOf(msg.content)
-                .map((p) =>
-                  typeof p === "string"
-                    ? p
-                    : String((p as { text?: string })?.text ?? ""),
-                )
-                .join("\n");
-        const cc = cacheControlOf(msg);
-        systemBlocks.push({
-          type: "text",
-          text,
-          ...(cc ? { cache_control: cc } : {}),
-        });
-        break;
-      }
-      case "user": {
-        const blocks: Anthropic.Messages.ContentBlockParam[] = [];
-        for (const part of partsOf(msg.content)) {
-          if (typeof part === "string") {
-            if (part.length > 0) {
-              blocks.push({ type: "text", text: part });
-            }
-            continue;
-          }
-          const p = part as {
-            type?: string;
-            text?: string;
-            image?: unknown;
-            data?: unknown;
-            url?: unknown;
-          };
-          if (p?.type === "text" && typeof p.text === "string") {
-            const cc = cacheControlOf(p);
-            blocks.push({
-              type: "text",
-              text: p.text,
-              ...(cc ? { cache_control: cc } : {}),
-            });
-          } else if (p?.type === "image" || p?.type === "image_url") {
-            const img = toAnthropicImageBlock(p.image ?? p.data ?? p.url);
-            if (img) {
-              const cc = cacheControlOf(p);
-              blocks.push(cc ? { ...img, cache_control: cc } : img);
-            }
-          } else if (p?.type === "file") {
-            // AI-SDK v6 encodes images AND PDFs as `type:"file"` parts in the
-            // LanguageModel prompt that `doGenerate` receives. Without this
-            // branch the image is dropped on the tool-using generate path and
-            // the model never sees it ("no image detected").
-            //
-            // Runtime guard: p comes from message parsing and may not match the
-            // expected shape. Verify p is an object and that mediaType, if
-            // present, is a string (not an object/array from a malformed part).
-            // Skip gracefully rather than passing a bad shape to fileToAnthropicBlock.
-            const isValidFilePart =
-              typeof p === "object" &&
-              p !== null &&
-              ("mediaType" in p
-                ? typeof (p as Record<string, unknown>).mediaType === "string"
-                : true);
-            const block = isValidFilePart
-              ? fileToAnthropicBlock(
-                  p as { mediaType?: string; data?: unknown },
-                )
-              : undefined;
-            if (block) {
-              const cc = cacheControlOf(p);
-              if (cc) {
-                // block is a fresh object from fileToAnthropicBlock; mutate in
-                // place to keep the discriminated-union type (a spread widens it
-                // past ContentBlockParam).
-                (
-                  block as {
-                    cache_control?: Anthropic.Messages.CacheControlEphemeral;
-                  }
-                ).cache_control = cc;
-              }
-              blocks.push(block);
-            }
-          }
-        }
-        if (blocks.length > 0) {
-          applyMessageCacheControl(blocks, msg);
-          messages.push({ role: "user", content: blocks });
-        }
-        break;
-      }
-      case "assistant": {
-        const blocks: Anthropic.Messages.ContentBlockParam[] = [];
-        // Extended thinking must come back byte-identical — signature
-        // included — or Anthropic rejects the turn, and the loop replays this
-        // message on every tool step. Blocks are emitted in content order
-        // rather than hoisted: `interleaved-thinking-2025-05-14` (requested in
-        // the beta header) lets thinking appear between tool calls, so
-        // reordering would corrupt the chain it validates.
-        for (const part of partsOf(msg.content)) {
-          if (typeof part === "string") {
-            if (part.length > 0) {
-              blocks.push({ type: "text", text: part });
-            }
-            continue;
-          }
-          const p = part as {
-            type?: string;
-            text?: string;
-            toolCallId?: string;
-            toolName?: string;
-            input?: unknown;
-            providerOptions?: Record<string, Record<string, unknown>>;
-          };
-          if (p?.type === "reasoning") {
-            const meta = p.providerOptions?.anthropic;
-            const redacted = meta?.redactedData;
-            if (typeof redacted === "string" && redacted.length > 0) {
-              blocks.push({ type: "redacted_thinking", data: redacted });
-              continue;
-            }
-            const signature = meta?.signature;
-            // Both halves required, matching loopAdapter's check on the
-            // streaming path: Anthropic rejects a thinking block that is
-            // unsigned, and equally one whose text is empty. Reasoning from a
-            // provider that never produced a signature (a reasoner model's
-            // plain text) is not an Anthropic thinking block at all, and an
-            // empty one carries nothing worth replaying — either way, dropping
-            // it beats sending a block that will be refused.
-            if (
-              typeof signature === "string" &&
-              signature.length > 0 &&
-              typeof p.text === "string" &&
-              p.text.length > 0
-            ) {
-              blocks.push({ type: "thinking", thinking: p.text, signature });
-            }
-            continue;
-          }
-          if (p?.type === "text" && typeof p.text === "string") {
-            if (p.text.length > 0) {
-              const cc = cacheControlOf(p);
-              blocks.push({
-                type: "text",
-                text: p.text,
-                ...(cc ? { cache_control: cc } : {}),
-              });
-            }
-          } else if (p?.type === "tool-call") {
-            let input: unknown = p.input;
-            if (typeof input === "string") {
-              try {
-                input = JSON.parse(input);
-              } catch {
-                input = {};
-              }
-            }
-            blocks.push({
-              type: "tool_use",
-              id: p.toolCallId ?? "",
-              name: p.toolName ?? "",
-              input: input ?? {},
-            });
-          }
-        }
-        if (blocks.length > 0) {
-          applyMessageCacheControl(blocks, msg);
-          messages.push({ role: "assistant", content: blocks });
-        }
-        break;
-      }
-      case "tool": {
-        // Tool results are user-role messages with tool_result blocks.
-        const blocks: Anthropic.Messages.ContentBlockParam[] = [];
-        if (Array.isArray(msg.content)) {
-          for (const part of msg.content) {
-            const p = part as {
-              type?: string;
-              toolCallId?: string;
-              output?: unknown;
-            };
-            if (p?.type === "tool-result") {
-              blocks.push({
-                type: "tool_result",
-                tool_use_id: p.toolCallId ?? "",
-                content: stringifyAnthropicToolOutput(p.output),
-              });
-            }
-          }
-        } else if (typeof msg.content === "string") {
-          blocks.push({
-            type: "tool_result",
-            tool_use_id: msg.toolCallId ?? "",
-            content: msg.content,
-          });
-        }
-        if (blocks.length > 0) {
-          messages.push({ role: "user", content: blocks });
-        }
-        break;
-      }
-    }
-  }
-
-  // Plain-string system when no cache breakpoints are present (matches the
-  // previous wire shape); block form only when cache_control must ride along.
-  const system =
-    systemBlocks.length === 0
-      ? undefined
-      : systemBlocks.some((b) => b.cache_control)
-        ? systemBlocks
-        : systemBlocks.map((b) => b.text).join("\n\n");
-
-  return {
-    ...(system !== undefined ? { system } : {}),
-    messages,
-  };
-};
-
-const ANTHROPIC_TOOL_CHOICE = getToolChoiceMap("anthropic", "messages");
-
-/** Map a NeuroLink tool choice onto Anthropic's tool_choice shape (anthropic.json). */
-const toolChoiceToAnthropic = (
-  choice: unknown,
-): Anthropic.Messages.MessageCreateParams["tool_choice"] =>
-  translateToolChoice(ANTHROPIC_TOOL_CHOICE, choice) as
-    | Anthropic.Messages.MessageCreateParams["tool_choice"]
-    | undefined;
-
-/**
- * Claude 5.5 / 5.1 models answer a forced choice with a 400, so for them it
- * becomes `auto`: the tool stays declared and the model still picks it.
- */
-const relaxForcedToolChoice = (
-  modelId: string,
-  choice: Anthropic.Messages.MessageCreateParams["tool_choice"],
-): Anthropic.Messages.MessageCreateParams["tool_choice"] => {
-  if (
-    (choice?.type !== "any" && choice?.type !== "tool") ||
-    modelSupportsForcedToolChoice(modelId)
-  ) {
-    return choice;
-  }
-  logger.warn(
-    `[anthropic] ${modelId} rejects tool_choice "${choice.type}"; sending "auto" instead`,
-  );
-  return {
-    type: "auto",
-    ...(choice.disable_parallel_tool_use !== undefined
-      ? { disable_parallel_tool_use: choice.disable_parallel_tool_use }
-      : {}),
-  };
-};
-
-/**
- * Whether the request continues a tool turn whose tool call was made without
- * thinking: the final assistant message calls a tool (`tool_use`) and does not
- * open with a thinking block.
- *
- * Only user messages follow the final assistant message, and Anthropic merges
- * consecutive user messages into one turn, so that turn still answers the
- * tool call however it is split: one tool-result message per tool (as
- * `messagesToAnthropic` emits them), or tool results followed by a new user
- * prompt when a tool turn was interrupted. Anthropic requires the final
- * assistant message to open with a thinking block whenever thinking is on
- * and that message calls a tool.
- */
-const continuesToolTurnWithoutThinking = (
-  messages: readonly Anthropic.Messages.MessageParam[],
-): boolean => {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message.role !== "assistant") {
-      continue;
-    }
-    if (
-      !Array.isArray(message.content) ||
-      !message.content.some((block) => block.type === "tool_use")
-    ) {
-      return false;
-    }
-    const first = message.content[0];
-    return first?.type !== "thinking" && first?.type !== "redacted_thinking";
-  }
-  return false;
-};
-
-/**
- * Make an extended-thinking block fit the request it rides on.
- *
- * - A `tool_choice` that forces tool use (`any`, or a named `tool`) cannot be
- *   sent with thinking on: Anthropic answers "Thinking may not be enabled when
- *   tool_choice forces tool use." with a 400. The forced choice wins and
- *   thinking is omitted, as on the Vertex schema path and in oauthFetch.ts.
- *   `none` and `auto` do not force tool use and leave thinking alone.
- * - `budget_tokens` must be at least `minBudgetTokens` and below
- *   `max_tokens` (anthropic.json `thinkingLimits`). As on the Vertex path, it
- *   is clamped to leave `answerReserveTokens` for the answer, and thinking is
- *   omitted when no budget of at least the minimum fits.
- *
- * - Thinking cannot be switched on partway through a tool-use turn: when the
- *   final assistant message calls a tool and does not start with a thinking
- *   block, Anthropic requires one and rejects the request. That is what
- *   follows a forced first step, where thinking was omitted, so it stays
- *   omitted until the turn ends with an assistant message that calls no tool.
- * - A `budget_tokens` that is not a finite number cannot be sent, so thinking
- *   is omitted. A fractional budget is rounded down.
- *
- * `{ type: "disabled" }` and an absent block pass through unchanged. Every
- * omission is logged, since the caller asked for thinking.
- */
-const THINKING_LIMITS = getThinkingLimits("anthropic");
 const LARGE_OUTPUT_THRESHOLD_TOKENS = getRequestDefault(
   "anthropic",
   "largeOutputThresholdTokens",
@@ -766,69 +385,6 @@ const LARGE_OUTPUT_TIMEOUT_FLOOR_MS = getRequestDefault(
   "anthropic",
   "largeOutputTimeoutFloorMs",
 );
-
-const fitThinkingToRequest = (
-  thinking: AnthropicThinkingParam | undefined,
-  toolChoice: Anthropic.Messages.MessageCreateParams["tool_choice"],
-  maxTokens: number,
-  messages: readonly Anthropic.Messages.MessageParam[],
-): AnthropicThinkingParam | undefined => {
-  if (thinking?.type !== "enabled") {
-    return thinking;
-  }
-  if (toolChoice?.type === "any" || toolChoice?.type === "tool") {
-    logger.warn(
-      `[anthropic] Omitting extended thinking: tool_choice "${toolChoice.type}" forces tool use, which Anthropic rejects alongside thinking`,
-    );
-    return undefined;
-  }
-  if (continuesToolTurnWithoutThinking(messages)) {
-    logger.warn(
-      "[anthropic] Omitting extended thinking: this request continues a tool call made without thinking, and Anthropic does not allow thinking to start mid-turn",
-    );
-    return undefined;
-  }
-  // A budget that is not a finite number would survive the comparisons below
-  // (NaN compares false against everything) and reach the API as invalid JSON
-  // (NaN and Infinity serialize to null), so it is treated as unusable.
-  if (
-    typeof thinking.budget_tokens !== "number" ||
-    !Number.isFinite(thinking.budget_tokens) ||
-    !Number.isFinite(maxTokens)
-  ) {
-    logger.warn(
-      `[anthropic] Omitting extended thinking: budget_tokens ${String(thinking.budget_tokens)} (max_tokens ${String(maxTokens)}) is not a finite number`,
-    );
-    return undefined;
-  }
-  const budget = Math.floor(
-    Math.min(
-      thinking.budget_tokens,
-      maxTokens - THINKING_LIMITS.answerReserveTokens,
-    ),
-  );
-  if (budget < THINKING_LIMITS.minBudgetTokens) {
-    logger.warn(
-      `[anthropic] Omitting extended thinking: max_tokens ${maxTokens} leaves no room for a thinking budget of at least ${THINKING_LIMITS.minBudgetTokens} tokens plus an answer`,
-    );
-    return undefined;
-  }
-  if (budget !== thinking.budget_tokens) {
-    logger.debug(
-      `[anthropic] Clamping thinking budget_tokens ${thinking.budget_tokens} to ${budget} so it stays below max_tokens ${maxTokens}`,
-    );
-    return { type: "enabled", budget_tokens: budget };
-  }
-  return thinking;
-};
-
-/** Map Anthropic stop_reason onto the V3 unified finish reason. */
-const mapAnthropicStopReason = (raw: string | null | undefined) =>
-  translateFinishReason(ANTHROPIC_FINISH_REASONS, raw) as
-    | "stop"
-    | "length"
-    | "tool-calls"
-    | "content-filter";
 
 // Anthropic's Messages API requires max_tokens on every request. When the
 // caller omits it, default to the model's real output ceiling via
@@ -1718,7 +1274,12 @@ export class AnthropicProvider extends BaseProvider {
         } & Record<string, unknown>,
       ) => {
         await refreshAuth();
-        const built = messagesToAnthropic(
+        const dialect = createAnthropicDialect(
+          providerName,
+          modelId,
+          "generate",
+        );
+        const built = dialect.history(
           options.prompt as Array<{ role: string; content: unknown }>,
         );
         const messages = built.messages;
@@ -1762,7 +1323,7 @@ export class AnthropicProvider extends BaseProvider {
           options.toolChoice,
         );
         let toolChoice = normalisedToolChoice
-          ? toolChoiceToAnthropic(normalisedToolChoice)
+          ? dialect.toolChoiceToAnthropic(normalisedToolChoice)
           : undefined;
 
         // JSON/structured output: Anthropic has no response_format — emulate
@@ -1792,7 +1353,7 @@ export class AnthropicProvider extends BaseProvider {
             system = appendToolAnswerInstruction(system, jsonTool);
           }
         }
-        toolChoice = relaxForcedToolChoice(modelId, toolChoice);
+        toolChoice = dialect.relaxToolChoice(toolChoice);
 
         // Additive structured output: when the caller wants a schema AND real
         // tools, the forced-json path above cannot be used (it replaces the
@@ -1803,114 +1364,28 @@ export class AnthropicProvider extends BaseProvider {
         // the model self-selects final_result when it is ready to answer.
         const finalResultSchema = options.providerOptions?.anthropic
           ?.finalResultSchema as Record<string, unknown> | undefined;
-        let finalResultActive = false;
-        if (!jsonTool && finalResultSchema) {
-          const appended = appendFinalResultTool(tools, finalResultSchema);
-          tools = appended.tools;
-          finalResultActive = appended.applied;
-          if (appended.applied) {
-            system = appendFinalResultInstruction(system);
-          }
-        }
-
-        // Extended thinking passthrough (providerOptions.anthropic.thinking),
-        // fitted to the forced tool_choice and max_tokens above.
-        const maxTokens = resolveClaudeMaxTokens(
-          modelId,
-          options.maxOutputTokens,
-        );
-        // Fitted to the request first (budget, forced tool_choice, tool
-        // turns), then to the model: Claude 5 takes only adaptive thinking.
-        const thinking = fitClaudeThinkingToModel(
-          modelId,
-          fitThinkingToRequest(
-            options.providerOptions?.anthropic?.thinking as
-              | AnthropicThinkingParam
-              | undefined,
-            toolChoice,
-            maxTokens,
-            messages,
-          ),
-        );
-        // `disabled` is sent so a model that thinks by default (claude-sonnet-5
-        // does, unasked) is told not to, but it fixes nothing about sampling: only a
-        // block that turns thinking ON makes Anthropic reject temperature.
-        const thinkingOn = claudeThinkingIsOn(thinking);
-
-        // Close the stable prefix with a breakpoint on the last tool. The
-        // stream path does the same, just before its own marker count.
-        tools = withLastToolCacheBreakpoint(tools);
-
-        // Prompt-cache parity with the native Vertex+Claude path: upstream
-        // layers mark the stable prefix (system via MessageBuilder, and the
-        // last tool just above) — the growing conversation
-        // history has no breakpoint, so on every turn it falls after the
-        // last marker and is re-billed as fresh input. Add rolling history
-        // breakpoints in whatever budget remains under Anthropic's
-        // four-marker ceiling; pre-existing markers are counted so the
-        // request can never exceed the cap.
-        const cacheMarkersUsed = countAnthropicCacheMarkers({
+        const prepared = prepareAnthropicOutput(
           system,
           tools,
-          messages: messages as VertexAnthropicMessage[],
-        });
-        const cachedMessages = applyAnthropicHistoryCacheBreakpoints(
-          messages as VertexAnthropicMessage[],
-          ANTHROPIC_MAX_CACHE_BREAKPOINTS - cacheMarkersUsed,
-        ) as Anthropic.Messages.MessageParam[];
-
-        // Registry-driven strip: Sonnet 5 / Opus 4.7+ / Fable 5 families
-        // reject sampling params (also covers the retry paths — this params
-        // object is what any rebuild spreads).
-        const samplingParams = resolveSamplingParams(
-          "anthropic",
-          modelId,
-          {
-            ...(options.temperature !== undefined &&
-            options.temperature !== null
-              ? { temperature: options.temperature }
-              : {}),
-            ...(options.topP !== undefined && options.topP !== null
-              ? { topP: options.topP }
-              : {}),
-          },
-          "anthropic.doGenerate",
+          !jsonTool ? finalResultSchema : undefined,
         );
-        // Dropping a caller's explicit sampling parameters is exactly the
-        // kind of silent discard this change fixes elsewhere, so say so.
-        if (
-          thinkingOn &&
-          (samplingParams.temperature !== undefined ||
-            samplingParams.topP !== undefined)
-        ) {
-          logger.debug(
-            "[anthropic] extended thinking is enabled, so temperature/top_p are omitted — Anthropic rejects any temperature but 1 while thinking is set",
-          );
-        }
-        const params = {
-          model: modelId,
-          messages: cachedMessages,
-          ...(system ? { system } : {}),
-          // Extended thinking fixes sampling: Anthropic rejects any
-          // temperature but 1 while `thinking` is set, and does not honour
-          // top_p there. The CLI always sends a default temperature, so
-          // forwarding it alongside thinking turns a call that used to work
-          // into a 400. Drop the sampling knobs for exactly those turns and
-          // let Anthropic's thinking defaults stand.
-          ...toWireParams(
-            "anthropic",
-            {
-              maxTokens,
-              temperature: samplingParams.temperature,
-              topP: samplingParams.topP,
-              stopSequences: options.stopSequences,
-            },
-            { thinkingOn },
-          ),
-          ...(tools ? { tools } : {}),
-          ...(toolChoice ? { tool_choice: toolChoice } : {}),
-          ...(thinking ? { thinking } : {}),
-        } as Anthropic.Messages.MessageCreateParamsNonStreaming;
+        const finalResultActive = prepared.applied;
+        system = prepared.system;
+        tools = prepared.tools;
+
+        const { params, maxTokens } = dialect.buildParams({
+          messages,
+          system,
+          tools,
+          toolChoice,
+          maxTokens: options.maxOutputTokens,
+          thinking: options.providerOptions?.anthropic?.thinking as
+            | AnthropicThinkingParam
+            | undefined,
+          temperature: options.temperature,
+          topP: options.topP,
+          stopSequences: options.stopSequences,
+        });
 
         // The caller's resolved `timeout` reaches this layer only through
         // providerOptions.neurolink.timeoutMs (AI-SDK call options carry no
@@ -2007,133 +1482,8 @@ export class AnthropicProvider extends BaseProvider {
           timeoutController?.cleanup();
         }
 
-        const content: Array<{ type: string } & Record<string, unknown>> = [];
-        let finalResultText: string | undefined;
-        // Text emitted in forced-json mode, kept only as a fallback (see below).
-        const jsonModeText: string[] = [];
-        let jsonToolAnswered = false;
-        for (const block of response.content) {
-          if (block.type === "thinking") {
-            // The signature rides along in providerOptions because Anthropic
-            // rejects a replayed thinking block without it, and the tool loop
-            // pushes this part straight back into the conversation.
-            content.push({
-              type: "reasoning",
-              text: block.thinking,
-              providerOptions: {
-                anthropic: { signature: block.signature },
-              },
-            });
-          } else if (block.type === "redacted_thinking") {
-            // Encrypted reasoning: no readable text, but it must still be
-            // replayed verbatim or the turn is rejected.
-            content.push({
-              type: "reasoning",
-              text: "",
-              providerOptions: {
-                anthropic: {
-                  redactedData: (block as { data?: string }).data,
-                },
-              },
-            });
-          } else if (block.type === "text") {
-            // In forced-json mode the payload arrives via the tool input, not
-            // text — pass text through only in normal mode.
-            if (jsonTool) {
-              jsonModeText.push(block.text);
-            } else {
-              content.push({ type: "text", text: block.text });
-            }
-          } else if (block.type === "tool_use") {
-            if (jsonTool && block.name === jsonTool) {
-              // Unwrap the synthetic tool call back into text JSON.
-              jsonToolAnswered = true;
-              content.push({
-                type: "text",
-                text: stringifyToolInput(block.input),
-              });
-            } else if (
-              finalResultActive &&
-              block.name === FINAL_RESULT_TOOL_NAME
-            ) {
-              // Internal pattern: never surfaced as a tool call. Its arguments
-              // ARE the structured answer.
-              finalResultText = stringifyToolInput(block.input);
-            } else {
-              content.push({
-                type: "tool-call",
-                toolCallId: block.id,
-                toolName: block.name,
-                input: stringifyToolInput(block.input),
-              });
-            }
-          }
-        }
-        // Forced-json mode normally drops text blocks because the payload rides
-        // in the synthetic tool's input. But when the response is cut short
-        // (stop_reason "max_tokens") the tool call can be missing entirely, and
-        // dropping the text would leave an EMPTY completion with nothing for
-        // coerceJsonToSchema to recover. Fall back to the text so a partial
-        // object can still be salvaged and flagged truncated.
-        if (jsonTool && !jsonToolAnswered && jsonModeText.length > 0) {
-          content.push({ type: "text", text: jsonModeText.join("") });
-        }
-
-        // final_result is terminal — parity with the native Claude-on-Vertex
-        // and Gemini loops, which break out of the tool loop the moment it
-        // arrives. Reasoning blocks are kept; any prose preamble and any tool
-        // calls issued alongside it are dropped so `text` is exactly the
-        // structured payload and the AI-SDK loop stops here.
-        if (finalResultText !== undefined) {
-          const reasoning = content.filter((part) => part.type === "reasoning");
-          content.length = 0;
-          content.push(...reasoning, { type: "text", text: finalResultText });
-          logger.debug(
-            "[Anthropic] Extracted structured output from final_result tool (generate)",
-            { chars: finalResultText.length },
-          );
-        }
-
-        const cacheRead = response.usage.cache_read_input_tokens ?? 0;
-        const cacheWrite = response.usage.cache_creation_input_tokens ?? 0;
         return {
-          content,
-          finishReason: {
-            // A final_result call ends the turn: the provider reports
-            // stop_reason "tool_use", but no tool call is surfaced, so
-            // reporting "tool-calls" would misread as a step-capped turn.
-            // `raw` still carries the provider's verbatim stop_reason.
-            //
-            // Only "tool-calls" is substituted, never every reason. The turn
-            // can also end at stop_reason "max_tokens" — the model was still
-            // writing the final_result arguments when the output ceiling hit,
-            // so the structured payload is cut mid-JSON. Reporting that as
-            // "stop" told the caller the response was complete: neurolink.ts's
-            // `finishReason === "length"` check never fired, so `jsonTruncated`
-            // stayed unset and no truncation warning was logged, leaving a
-            // partial object indistinguishable from a whole one. This mirrors
-            // the streaming path, which already narrows the same substitution
-            // to a "tool-calls" reason.
-            unified:
-              finalResultText !== undefined &&
-              mapAnthropicStopReason(response.stop_reason) === "tool-calls"
-                ? ("stop" as const)
-                : mapAnthropicStopReason(response.stop_reason),
-            raw: response.stop_reason ?? "stop",
-          },
-          usage: {
-            inputTokens: {
-              total: response.usage.input_tokens + cacheRead + cacheWrite,
-              noCache: response.usage.input_tokens,
-              cacheRead,
-              cacheWrite,
-            },
-            outputTokens: {
-              total: response.usage.output_tokens,
-              text: response.usage.output_tokens,
-              reasoning: undefined,
-            },
-          },
+          ...dialect.readMessage(response, jsonTool, finalResultActive),
           warnings: [],
           request: { body: params },
           response: {
@@ -2283,19 +1633,9 @@ export class AnthropicProvider extends BaseProvider {
     if (schemaJson && hasTools) {
       anthropicNamespace.finalResultSchema = schemaJson;
     }
-    if (
-      options.thinkingConfig?.enabled &&
-      options.thinkingConfig.budgetTokens
-    ) {
-      anthropicNamespace.thinking = {
-        type: "enabled" as const,
-        budget_tokens: options.thinkingConfig.budgetTokens,
-      };
-    } else if (options.thinkingConfig?.type === "disabled") {
-      // Without this the request carries no `thinking` field at all, which on
-      // a model that thinks by default means "think" — the explicit
-      // `type: "disabled"` the type already offered was silently dropped.
-      anthropicNamespace.thinking = { type: "disabled" as const };
+    const requestedThinking = requestedAnthropicThinking(options);
+    if (requestedThinking) {
+      anthropicNamespace.thinking = requestedThinking;
     }
     // The per-call `timeout` keeps its per-MODEL-CALL meaning once
     // `turnTimeoutMs` owns the whole-turn deadline, and it reaches the model
@@ -2554,6 +1894,7 @@ export class AnthropicProvider extends BaseProvider {
 
     let toolsRecord: Record<string, Tool>;
     let anthropicTools: Anthropic.Messages.Tool[] | undefined;
+    let dialect: ReturnType<typeof createAnthropicDialect>;
     let payload: {
       system?: string | Anthropic.Messages.TextBlockParam[];
       messages: Anthropic.Messages.MessageParam[];
@@ -2582,7 +1923,12 @@ export class AnthropicProvider extends BaseProvider {
       // Build message array from options with multimodal support, then
       // convert to the Anthropic Messages payload (system + content blocks).
       const built = await this.buildMessagesForStream(options);
-      payload = messagesToAnthropic(
+      dialect = createAnthropicDialect(
+        this.providerName,
+        this.modelName || getDefaultAnthropicModel(),
+        "stream",
+      );
+      payload = dialect.history(
         built as Array<{ role: string; content: unknown }>,
       );
       // Schema + tools: append final_result rather than pinning tool_choice to
@@ -2590,7 +1936,8 @@ export class AnthropicProvider extends BaseProvider {
       // Unlike generate, no plumbing is needed — this is a native loop, so the
       // caller's Zod/JSON schema is right here on the options.
       if (options.schema && anthropicTools && anthropicTools.length > 0) {
-        const appended = appendFinalResultTool(
+        const appended = prepareAnthropicOutput(
+          payload.system,
           anthropicTools,
           convertZodToJsonSchema(options.schema as ZodUnknownSchema) as Record<
             string,
@@ -2599,16 +1946,14 @@ export class AnthropicProvider extends BaseProvider {
         );
         anthropicTools = appended.tools;
         finalResultActive = appended.applied;
-        if (appended.applied) {
-          payload.system = appendFinalResultInstruction(payload.system);
-        }
+        payload.system = appended.system;
       }
     } catch (setupErr) {
       cleanupTimeouts();
       throw this.handleProviderError(setupErr);
     }
 
-    const modelId = this.modelName || getDefaultAnthropicModel();
+    const { modelId } = dialect;
     // The turn's choice in NeuroLink shape. Translated to the wire PER STEP
     // inside buildParams, because a forced choice applies only to the first
     // `toolChoiceSteps` steps — baked in once, it compelled a tool call on
@@ -2626,15 +1971,7 @@ export class AnthropicProvider extends BaseProvider {
     // budget (mirrors the previous experimental_thinking gating). Thinking
     // deltas stream out on the `reasoning` chunk channel. Fitted per step in
     // buildParams, since the step's tool_choice decides whether it may be sent.
-    const requestedThinking: AnthropicThinkingParam | undefined =
-      options.thinkingConfig?.enabled && options.thinkingConfig.budgetTokens
-        ? {
-            type: "enabled" as const,
-            budget_tokens: options.thinkingConfig.budgetTokens,
-          }
-        : options.thinkingConfig?.type === "disabled"
-          ? { type: "disabled" as const }
-          : undefined;
+    const requestedThinking = requestedAnthropicThinking(options);
 
     const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
     const channel = createStreamChannel<{
@@ -2834,10 +2171,9 @@ export class AnthropicProvider extends BaseProvider {
         return { conversation: rebuilt };
       };
 
-      const buildParams = async (
-        conversation: Anthropic.Messages.MessageParam[],
-        step: number,
-      ): Promise<Anthropic.Messages.MessageCreateParamsNonStreaming> => {
+      const buildParams: NativeClaudeEncoder<
+        Anthropic.Messages.MessageParam
+      > = async (conversation, step) => {
         // Consulted whenever there is a base choice OR a hook: a hook with
         // no base choice still gets to force a tool on a given step.
         // No declared tools → no tool_choice and no hook call; Anthropic
@@ -2848,9 +2184,8 @@ export class AnthropicProvider extends BaseProvider {
           anthropicTools.length > 0
             ? // Per step, so a prepareStep-forced choice gets the same
               // Claude 5.5/5.1 relaxation as the turn's base choice.
-              relaxForcedToolChoice(
-                modelId,
-                toolChoiceToAnthropic(
+              dialect.relaxToolChoice(
+                dialect.toolChoiceToAnthropic(
                   await resolveStepToolChoice({
                     base: turnToolChoice,
                     step,
@@ -2883,81 +2218,17 @@ export class AnthropicProvider extends BaseProvider {
           }
         }
 
-        // Close the stable prefix with a breakpoint on the last tool, exactly
-        // as the generate path does. This was missing: the marker was applied
-        // only in doGenerate, so a streaming turn re-billed the entire tools
-        // block every step and could not reuse the prefix generate() cached.
-        const cachedTools = withLastToolCacheBreakpoint(anthropicTools);
-
-        // Prompt-cache parity with the native Vertex+Claude path — rolling
-        // history breakpoints, re-applied per step so the stable prefix stays
-        // byte-identical while the breakpoint follows the growing tail.
-        const cacheMarkersUsed = countAnthropicCacheMarkers({
+        return dialect.buildParams({
+          messages: conversation,
           system: payload.system,
-          tools: cachedTools,
-          messages: conversation as VertexAnthropicMessage[],
-        });
-        const cachedConversation = applyAnthropicHistoryCacheBreakpoints(
-          conversation as VertexAnthropicMessage[],
-          ANTHROPIC_MAX_CACHE_BREAKPOINTS - cacheMarkersUsed,
-        ) as Anthropic.Messages.MessageParam[];
-        const streamSamplingParams = resolveSamplingParams(
-          "anthropic",
-          modelId,
-          {
-            ...(options.temperature !== undefined &&
-            options.temperature !== null
-              ? { temperature: options.temperature }
-              : {}),
-            ...(options.topP !== undefined && options.topP !== null
-              ? { topP: options.topP }
-              : {}),
-          },
-          "anthropic.executeStream",
-        );
-        const maxTokens = resolveClaudeMaxTokens(modelId, options.maxTokens);
-        const thinking = fitClaudeThinkingToModel(
-          modelId,
-          fitThinkingToRequest(
-            requestedThinking,
-            anthropicToolChoice,
-            maxTokens,
-            conversation,
-          ),
-        );
-        // See the generate path: `disabled` is sent, but only ON constrains sampling.
-        const thinkingOn = claudeThinkingIsOn(thinking);
-        if (thinkingOn && streamSamplingParams.temperature !== undefined) {
-          logger.debug(
-            "[anthropic] extended thinking is enabled, so temperature is omitted on the stream path — Anthropic rejects any temperature but 1 while thinking is set",
-          );
-        }
-        return {
-          model: modelId,
-          messages: cachedConversation,
-          // No `stream: true` here: executeStep sets it when it calls
-          // messages.create, so declaring it made the caller assert a literal
-          // the adapter immediately overwrites — and forced this whole params
-          // object into the streaming variant for a field it does not own.
-          ...(payload.system ? { system: payload.system } : {}),
-          // Same constraint on the streaming path: a temperature alongside
-          // `thinking` is rejected outright.
-          ...toWireParams(
-            "anthropic",
-            {
-              maxTokens,
-              temperature: streamSamplingParams.temperature,
-              topP: streamSamplingParams.topP,
-              stopSequences: options.stopSequences,
-            },
-            { thinkingOn },
-          ),
-          ...(cachedTools && cachedTools.length > 0
-            ? { tools: cachedTools }
-            : {}),
-          ...(anthropicToolChoice ? { tool_choice: anthropicToolChoice } : {}),
-          ...(thinking ? { thinking } : {}),
-        } as Anthropic.Messages.MessageCreateParamsNonStreaming;
+          tools: anthropicTools,
+          toolChoice: anthropicToolChoice,
+          maxTokens: options.maxTokens,
+          thinking: requestedThinking,
+          temperature: options.temperature,
+          topP: options.topP,
+          stopSequences: options.stopSequences,
+        }).params;
       };
 
       const threadState = this.createMessageThreadSession(options);
@@ -2966,7 +2237,7 @@ export class AnthropicProvider extends BaseProvider {
       // memory will keep as this turn's reply.
       let streamedText = "";
 
-      const baseAdapter = createAnthropicLoopAdapter({
+      const baseAdapter = dialect.createStreamAdapter({
         client,
         provider: this.providerName,
         maxSteps,
