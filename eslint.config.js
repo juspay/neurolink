@@ -355,6 +355,48 @@ export default [
         },
       ],
 
+      "neurolink/no-provider-name-comparisons": [
+        "error",
+        {
+          // Each exception covers one source line and provider name. Keep
+          // enforcing the rule everywhere else in these files.
+          allow: [
+            // Legacy text-provider defaults still read provider-specific env vars.
+            "src/lib/factories/providerFactory.ts:199:vertex",
+            "src/lib/factories/providerFactory.ts:202:bedrock",
+            // Login methods and credential storage use auth account identities.
+            "src/cli/commands/auth.ts:958:anthropic",
+            "src/cli/commands/auth.ts:1010:anthropic",
+            "src/cli/commands/auth.ts:1024:anthropic",
+            "src/cli/commands/auth.ts:2556:anthropic",
+            "src/cli/commands/auth.ts:2594:anthropic",
+            "src/cli/commands/auth.ts:2686:anthropic",
+            "src/cli/commands/auth.ts:2914:anthropic",
+            "src/cli/commands/auth.ts:3156:anthropic",
+            "src/cli/commands/auth.ts:3403:anthropic",
+            "src/cli/commands/auth.ts:3528:anthropic",
+            // Proxy account keys, quota storage and subscription account types.
+            "src/cli/commands/proxy.ts:2845:anthropic",
+            "src/cli/commands/proxy.ts:2914:anthropic",
+            "src/cli/commands/proxy.ts:6824:anthropic",
+            "src/lib/proxy/codexAccountUsage.ts:79:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:425:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:1834:anthropic",
+            "src/lib/server/routes/claudeProxyRoutes.ts:5757:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:9738:vertex",
+            // LiveKit realtime voice backends have their own registry.
+            "src/lib/voice/livekit/config.ts:110:xai",
+            "src/lib/voice/livekit/config.ts:124:xai",
+            "src/lib/voice/livekit/config.ts:246:xai",
+            "src/lib/voice/livekit/realtimeModel.ts:182:xai",
+            "src/lib/voice/livekit/realtimeVoiceAgent.ts:423:xai",
+            // A credential slice key: one Replicate account serves every
+            // Replicate-hosted music and avatar model.
+            "src/lib/utils/mediaCredentials.ts:71:replicate",
+          ],
+        },
+      ],
+
       // The Vercel AI SDK is gone: "ai" and "@ai-sdk/*" are banned outright by
       // scripts/check-banned-deps.ts and are not installed, so there is no
       // import of them left to route through a seam. The V3 protocol types are
