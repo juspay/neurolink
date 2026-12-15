@@ -47742,6 +47742,137 @@ function preprocess(fn, schema) {
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const KEBAB_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const chatIdSchema = schemas_enum([
+    "azure",
+    "cohere",
+    "llamacpp",
+    "lm-studio",
+    "litellm",
+    "nvidia-nim",
+    "ollama",
+    "openai",
+    "openai-compatible",
+    "openrouter",
+]);
+const chatHookSchema = schemas_enum([
+    "azure.endpoint",
+    "cohere.embeddings",
+    "litellm.modelInfoToLimits",
+    "litellm.modelAccessDenied",
+    "litellm.embeddings",
+    "nvidia-nim.extraBody",
+    "nvidia-nim.stripRejectedField",
+    "ollama.embeddings",
+    "openai.embeddings",
+    "openai.imageGeneration",
+    "openrouter.modelCapabilities",
+]);
+const chatEnvSchema = schemas_string().regex(/^[A-Z][A-Z0-9_]*$/);
+const chatValuePolicySchema = schemas_enum(["nullish", "nonempty", "trimmed"]);
+const chatResolutionSchema = strictObject({
+    credential: chatValuePolicySchema,
+    env: chatValuePolicySchema,
+});
+const chatModelSchema = schemas_string().regex(/\S/);
+const catalogChatProfileSchema = strictObject({
+    $schema: schemas_string().optional(),
+    id: chatIdSchema,
+    rules: strictObject({
+        transport: literal("transport"),
+        routing: literal("routing").optional(),
+        families: literal("model-families").optional(),
+        request: literal("openai-chat"),
+        exclusions: literal("model-families").optional(),
+        reasoning: literal("openai-chat").optional(),
+        structured: literal("structured-output").optional(),
+        limits: literal("limits").optional(),
+        decode: literal("openai-chat"),
+        errors: chatIdSchema,
+        recover: literal("recovery").optional(),
+        discovery: literal("discovery").optional(),
+    }),
+    credentials: strictObject({
+        apiKey: chatResolutionSchema,
+        baseURL: chatResolutionSchema,
+        keySource: schemas_enum([
+            "validated",
+            "required",
+            "placeholder",
+            "required-pair",
+        ]),
+        urlSource: schemas_enum(["transport", "required-pair", "deployment"]),
+        normalize: schemas_enum(["canonical-openai-v1", "ensure-v1"]).optional(),
+        auth: schemas_enum(["bearer", "header"]),
+        refererEnv: chatEnvSchema.optional(),
+        titleEnv: chatEnvSchema.optional(),
+    }),
+    models: strictObject({
+        default: union([literal(""), chatModelSchema]).optional(),
+        env: chatEnvSchema.optional(),
+        fallbackModelName: chatModelSchema.optional(),
+        fallbackFrom: schemas_enum(["default", "rules"]).optional(),
+        fallbacks: array(chatModelSchema).min(1).optional(),
+        fallbacksEnv: chatEnvSchema.optional(),
+        embeddingDefault: chatModelSchema.optional(),
+        embeddingEnv: chatEnvSchema.optional(),
+    }),
+    request: strictObject({
+        completionBudget: schemas_enum(["maxCompletionTokens", "deployment-override"])
+            .optional(),
+        omitMaxTokensFor: literal("gemini25").optional(),
+        structuredOutputWithTools: schemas_boolean().optional(),
+        streamingGenerateEnv: chatEnvSchema.optional(),
+        tools: schemas_enum(["model-config", "discovered"]).optional(),
+        timeoutEnv: chatEnvSchema.optional(),
+    })
+        .optional(),
+    discovery: strictObject({
+        modelsCache: schemas_enum(["litellm.models", "openrouter.models"]).optional(),
+        modelInfoCache: literal("litellm.modelInfo").optional(),
+        configurationModel: schemas_enum(["resolved-or-default", "resolved-or-fallback"])
+            .optional(),
+    })
+        .optional(),
+    validation: schemas_enum(["api-key", "models", "models-without-placeholder"])
+        .optional(),
+    hooks: array(chatHookSchema).optional(),
+})
+    .superRefine(({ id, rules, credentials, models, hooks, discovery }, ctx) => {
+    const issue = (path, message) => {
+        ctx.addIssue({ code: "custom", path, message });
+    };
+    if (rules.errors !== id) {
+        issue(["rules", "errors"], "error rules must belong to this provider");
+    }
+    if ((credentials.keySource === "required-pair") !==
+        (credentials.urlSource === "required-pair")) {
+        issue(["credentials"], "required-pair applies to both the key and URL");
+    }
+    if (models.fallbackModelName !== undefined &&
+        models.fallbackFrom !== undefined) {
+        issue(["models", "fallbackFrom"], "choose one fallback model source");
+    }
+    if (models.fallbackFrom === "rules" && id !== "ollama") {
+        issue(["models", "fallbackFrom"], "this provider has no fallbackModel rule");
+    }
+    for (const field of ["modelsCache", "modelInfoCache"]) {
+        const key = discovery?.[field];
+        if (key && (!rules.discovery || !key.startsWith(`${id}.`))) {
+            issue(["discovery", field], "cache needs this provider's discovery rules");
+        }
+    }
+    const seen = new Set();
+    hooks?.forEach((hook, index) => {
+        if (!hook.startsWith(`${id}.`) || seen.has(hook)) {
+            issue(["hooks", index], "hook must be unique and belong to this provider");
+        }
+        seen.add(hook);
+    });
+    if ((credentials.urlSource === "deployment") !==
+        !!hooks?.includes("azure.endpoint")) {
+        issue(["credentials", "urlSource"], "deployment and azure.endpoint require each other");
+    }
+});
 const catalogPricingPerMTokSchema = strictObject({
     input: schemas_number(),
     output: schemas_number(),
@@ -48640,6 +48771,14 @@ function carriesInferenceKinds(raw) {
     return (typeof raw === "object" &&
         raw !== null &&
         raw.inferenceKinds !== undefined);
+}
+/** Companion profiles never enter the catalog code generator or its entry union. */
+function parseCatalogChatProfile(raw, sourcePath = "<in-memory chat profile>") {
+    const result = catalogChatProfileSchema.safeParse(raw);
+    if (!result.success) {
+        throw new Error(`Invalid chat profile ${sourcePath}: ${describeIssues(result.error)}`);
+    }
+    return result.data;
 }
 function parseCatalogEntry(raw, sourcePath = "<in-memory entry>") {
     if (!carriesInferenceKinds(raw)) {
