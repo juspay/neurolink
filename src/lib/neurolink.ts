@@ -603,6 +603,7 @@ import {
   runNonText,
   streamResultToRunEvents,
 } from "./core/runCore.js";
+import { videoRunIterator } from "./core/runVideo.js";
 import { decideLegacy } from "./core/runDecide.js";
 import {
   transcribeLegacy,
@@ -11144,7 +11145,20 @@ Current user's request: ${currentInput}`;
     request: R & { input?: never },
   ): AsyncGenerator<RunRequestEvent<R["kind"]>>;
   run(options: RunOptions | DynamicOptions): AsyncGenerator<RunEvent>;
-  async *run(
+  run(
+    request: RunRequest | RunOptions | DynamicOptions,
+  ): AsyncGenerator<RunRequestEvent> {
+    // The shared check treats `input: undefined` as absent, so a request built
+    // with an optional spread still gets close-to-cancel for its render.
+    if (isRunNonTextRequest(request) && request.kind === "video") {
+      return videoRunIterator(request.options, (options) =>
+        this.runEvents({ kind: "video", options }),
+      );
+    }
+    return this.runEvents(request);
+  }
+
+  private async *runEvents(
     request: RunRequest | RunOptions | DynamicOptions,
   ): AsyncGenerator<RunRequestEvent> {
     if (isRunNonTextRequest(request)) {

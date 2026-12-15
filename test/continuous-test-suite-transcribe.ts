@@ -4197,6 +4197,314 @@ const slicedBatch = (fallback: string) => ({
   correction: { rewrite: false as const },
 });
 
+await test("run transcribe preserves the whole recording, word timings and engine result", async () => {
+  const provider = `${NS}-run-recording`;
+  const { calls } = stub(
+    provider,
+    fixed("hello there", {
+      language: "en",
+      duration: 1,
+      words: [
+        { word: "hello", startTime: 0, endTime: 0.4 },
+        { word: "there", startTime: 0.5, endTime: 0.9 },
+      ],
+      metadata: { model: "recording-v1" },
+    }),
+  );
+  const types: string[] = [];
+  let result: TranscribeResult | undefined;
+  for await (const event of nl.run({
+    kind: "transcribe",
+    options: { audio: ONE_SECOND_WAV, provider, wordTimestamps: true },
+  })) {
+    types.push(event.type);
+    if (event.type === "transcript" && !event.stream) {
+      result = event.result;
+    }
+  }
+  assertEqual(
+    types.join(","),
+    "start,transcript,finish",
+    "recording lifecycle",
+  );
+  assertEqual(calls.length, 1, "one whole-recording engine call");
+  assert(calls[0].audio.equals(ONE_SECOND_WAV), "recording bytes must survive");
+  assertEqual(result?.text, "hello there", "recording text");
+  assertEqual(result?.raw, "hello there", "raw engine text");
+  assertEqual(result?.language, "en", "recording language");
+  assertEqual(result?.duration, 1, "recording duration");
+  assertEqual(result?.words?.[1]?.startTime, 0.5, "word start time");
+  assertEqual(result?.words?.[1]?.endTime, 0.9, "word end time");
+  assertEqual(result?.engine.provider, provider, "resolved engine");
+  assertEqual(result?.engine.model, "recording-v1", "resolved model");
+  assertEqual(result?.steps[0], `transcribed ${provider}`, "engine trail");
+  assert(typeof result?.timings.totalMs === "number", "recording timings");
+});
+
+await test("run transcribe keeps utterance collection and dictionary correction", async () => {
+  const provider = `${NS}-run-utterances`;
+  stub(provider, fixed("please call jasper tomorrow", { language: "en" }));
+  const types: string[] = [];
+  let result: TranscribeResult | undefined;
+  for await (const event of nl.run({
+    kind: "transcribe",
+    options: {
+      audio: burstsWav([2, 2]),
+      provider,
+      chunking: "utterances",
+      streaming: { vad: { engine: "energy" } },
+      dictionary: [{ term: "Jaspr", heardAs: ["jasper"] }],
+      correction: { rewrite: false, guard: "none" },
+    },
+  })) {
+    types.push(event.type);
+    if (event.type === "transcript" && !event.stream) {
+      result = event.result;
+    }
+  }
+  assertEqual(
+    types.join(","),
+    "start,transcript,finish",
+    "collected lifecycle",
+  );
+  assertEqual(result?.segments?.length, 2, "one segment per utterance");
+  assert(result?.raw.includes("jasper") === true, "keep the original words");
+  assert(
+    result?.text.includes("Jaspr") === true,
+    "keep dictionary corrections",
+  );
+});
+
+async function* runPcmFrames(): AsyncGenerator<Buffer> {
+  const pcm = wavOf(burstSamples(1, 2, 1.2)).subarray(44);
+  for (let at = 0; at < pcm.length; at += 3200) {
+    yield pcm.subarray(at, at + 3200);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+await test("run transcribe forwards native captions, corrections and outputs in order", async () => {
+  await withOwnedWhistle(
+    {
+      transcribeStream: async function* () {
+        yield { index: 0, text: "please call", isFinal: false, language: "en" };
+        yield {
+          index: 1,
+          text: "please call jasper tomorrow. We meet at noon.",
+          isFinal: true,
+          language: "en",
+        };
+      },
+    },
+    async (owned) => {
+      const types: string[] = [];
+      for await (const event of nl.run({
+        kind: "transcribe",
+        stream: true,
+        options: {
+          audio: runPcmFrames(),
+          provider: "whistle",
+          credentials: { stt: SLICE },
+          dictionary: [{ term: "Jaspr", heardAs: ["jasper"] }],
+          correction: { rewrite: false, guard: "none" },
+          output: { languages: ["source"] },
+        },
+      })) {
+        if (event.type !== "transcript" || !event.stream) {
+          types.push(event.type);
+          continue;
+        }
+        const native = event.event;
+        types.push(native.type);
+        if (native.type === "interim") {
+          assertEqual(native.text, "please call", "interim text");
+        } else if (native.type === "final") {
+          assert(
+            native.text.includes("jasper"),
+            "final keeps the engine words",
+          );
+          assertEqual(native.segment.isFinal, true, "native segment");
+        } else if (native.type === "corrected") {
+          assert(native.raw.includes("jasper"), "uncorrected text survives");
+          assert(
+            native.text.includes("Jaspr"),
+            "dictionary correction survives",
+          );
+          assert(native.decisions.length > 0, "correction decisions survive");
+        } else if (native.type === "output") {
+          assertEqual(native.basedOn, "corrected", "output follows correction");
+          assert(
+            native.text.includes("Jaspr"),
+            "source output uses corrected text",
+          );
+        }
+      }
+      assertEqual(
+        types.join(","),
+        "start,language,interim,final,correcting,correcting,corrected,output,finish",
+        "native stream event order",
+      );
+      assert(owned.seen.size > 0, "native stream builds a handler");
+      assertEqual(
+        owned.disposed.size,
+        owned.seen.size,
+        "all handlers released",
+      );
+      assertEqual(owned.attempts, owned.seen.size, "one disposal per handler");
+    },
+  );
+});
+
+await test("run transcribe keeps recoverable errors and reports unreadable audio as silence", async () => {
+  const provider = `${NS}-run-recoverable`;
+  stub(provider, () => {
+    throw new Error("unreadable utterance");
+  });
+  const types: string[] = [];
+  for await (const event of nl.run({
+    kind: "transcribe",
+    stream: true,
+    options: {
+      audio: runPcmFrames(),
+      provider,
+      streaming: { mode: "chunked", vad: { engine: "energy" } },
+    },
+  })) {
+    if (event.type === "transcript" && event.stream) {
+      const native = event.event;
+      types.push(native.type);
+      if (native.type === "error") {
+        assert(native.recoverable, "engine pass failures are recoverable");
+      } else if (native.type === "silence") {
+        assert(native.seconds > 0, "silence carries the unreadable duration");
+      }
+    } else {
+      types.push(`run-${event.type}`);
+    }
+  }
+  assertEqual(types[0], "run-start", "start precedes engine events");
+  assert(types.includes("error"), "a recoverable error must reach the caller");
+  assertEqual(types.at(-2), "silence", "the failed utterance stays visible");
+  assertEqual(types.at(-1), "run-finish", "a recoverable error permits finish");
+  assert(!types.includes("run-error"), "recoverable errors stay in the stream");
+});
+
+await test("run transcribe releases native handlers once on failure or early return", async () => {
+  for (const stopEarly of [false, true]) {
+    await withOwnedWhistle(
+      {
+        transcribeStream: async function* () {
+          yield { index: 0, text: "first words", isFinal: false };
+          throw new Error("native transcription failed");
+        },
+      },
+      async (owned) => {
+        const types: string[] = [];
+        for await (const event of nl.run({
+          kind: "transcribe",
+          stream: true,
+          options: {
+            audio: runPcmFrames(),
+            provider: "whistle",
+            credentials: { stt: SLICE },
+          },
+        })) {
+          types.push(event.type);
+          if (event.type === "transcript" && event.stream) {
+            assertEqual(event.event.type, "interim", "first live event");
+            if (stopEarly) {
+              break;
+            }
+          } else if (event.type === "error") {
+            assertEqual(
+              event.message,
+              "native transcription failed",
+              "failure",
+            );
+          }
+        }
+        assertEqual(
+          types.join(","),
+          stopEarly ? "start,transcript" : "start,transcript,error",
+          "native stream terminal events",
+        );
+        assert(owned.seen.size > 0, "the stream builds a handler");
+        assertEqual(
+          owned.disposed.size,
+          owned.seen.size,
+          "all handlers released",
+        );
+        assertEqual(
+          owned.attempts,
+          owned.seen.size,
+          "one disposal per handler",
+        );
+      },
+    );
+  }
+});
+
+await test("run transcribe cancellation wakes a live reader waiting for audio", async () => {
+  const controller = new AbortController();
+  const reason = new Error("live transcription cancelled");
+  let resume!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await withOwnedWhistle(
+    {
+      transcribeStream: async function* () {
+        yield { index: 0, text: "first words", isFinal: false };
+        setImmediate(() => controller.abort(reason));
+        await parked;
+      },
+    },
+    async (owned) => {
+      const types: string[] = [];
+      // The timer only frees the parked source so a broken run cannot hang
+      // the suite; it must never be what ends the stream.
+      let rescued = false;
+      const timer = setTimeout(() => {
+        rescued = true;
+        resume();
+      }, 2000);
+      try {
+        for await (const event of nl.run({
+          kind: "transcribe",
+          stream: true,
+          signal: controller.signal,
+          options: {
+            audio: runPcmFrames(),
+            provider: "whistle",
+            credentials: { stt: SLICE },
+          },
+        })) {
+          types.push(event.type);
+          if (event.type === "error") {
+            assert(event.error === reason, "preserve the cancellation reason");
+          }
+        }
+        assertEqual(types.join(","), "start,transcript,error", "cancelled run");
+        assert(!rescued, "the rescue timer, not the abort, ended the stream");
+        assert(owned.seen.size > 0, "the stream builds a handler");
+        assertEqual(
+          owned.disposed.size,
+          owned.seen.size,
+          "all handlers released",
+        );
+        assertEqual(
+          owned.attempts,
+          owned.seen.size,
+          "one disposal per handler",
+        );
+      } finally {
+        clearTimeout(timer);
+        resume();
+      }
+    },
+  );
+});
+
 await test("transcribe disposes every handler a credentials slice builds: on success, on an engine error and on an aborted engine call", async () => {
   stub(`${NS}-owned-fallback`, fixed("unused"));
   const failures: Array<[string, Error | undefined]> = [

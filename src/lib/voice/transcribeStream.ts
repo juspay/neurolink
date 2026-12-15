@@ -34,6 +34,7 @@ import {
   SpanType,
   getMetricsAggregator,
 } from "../observability/index.js";
+import { transcriptionSignal } from "../core/runTranscribe.js";
 import { createWavFile } from "./audio-utils.js";
 import { normalizeSpeechLevel } from "./audioLevel.js";
 import { normalizeLanguageCode } from "./languages.js";
@@ -551,6 +552,8 @@ export async function* runTranscribeStream(
   options: TranscribeStreamOptions,
   deps: TranscribeDeps,
 ): AsyncIterable<TranscribeStreamEvent> {
+  const signal = transcriptionSignal(options);
+  signal?.throwIfAborted();
   const provider = deps.resolveProvider(options.provider);
   const handler = deps.getHandler(provider);
   const mode = options.streaming?.mode ?? "auto";
@@ -1147,9 +1150,20 @@ export async function* runTranscribeStream(
   // native handler stream or the chunked adapter) instead of leaving it
   // running on a live audio feed that never ends by itself.
   const iterator = source[Symbol.asyncIterator]();
+  // A live source can wait indefinitely for another frame. Wake the reader
+  // so its finally block can close the source and release the SDK handlers.
+  const onAbort = () => {
+    aborted = true;
+    failure = signal?.reason;
+    out.close();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) {
+    onAbort();
+  }
   const producer = (async () => {
     try {
-      for (;;) {
+      while (!aborted) {
         const next = await iterator.next();
         if (next.done || aborted) {
           break;
@@ -1249,8 +1263,10 @@ export async function* runTranscribeStream(
 
   try {
     yield* out.drain();
+    signal?.throwIfAborted();
     await producer;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     aborted = true;
     // Close the source; a generator parked on an `await` (waiting for the
     // next frame) only honours this once that await settles, so it is not

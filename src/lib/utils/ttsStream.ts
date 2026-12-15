@@ -17,8 +17,26 @@ import {
   TTS_ERROR_CODES,
   TTSProcessor,
 } from "./ttsProcessor.js";
-import { TimeoutError as AsyncTimeoutError } from "./async/withTimeout.js";
+import {
+  raceWithAbort,
+  TimeoutError as AsyncTimeoutError,
+} from "./async/withTimeout.js";
 import { cancelStream } from "./streamCancellation.js";
+
+// Only tagged runs interrupt the interleaver itself. Legacy stream callers
+// can still pass a synthesis signal without cancelling their text stream.
+const speechRunSignals = new WeakMap<AbortSignal, AbortSignal>();
+
+export function withSpeechRunSignal(
+  options: TTSOptions,
+  runSignal: AbortSignal,
+): TTSOptions {
+  const signal = AbortSignal.any(
+    options.signal ? [runSignal, options.signal] : [runSignal],
+  );
+  speechRunSignals.set(signal, runSignal);
+  return { ...options, signal };
+}
 
 function getStreamingTTSErrorDetails(
   error: unknown,
@@ -251,6 +269,9 @@ async function* interleaveTTSStreamBody<T>(params: {
     return;
   }
 
+  const runSignal = options.signal
+    ? speechRunSignals.get(options.signal)
+    : undefined;
   const textQueue = new AsyncTextQueue();
   const sourceIterator = stream[Symbol.asyncIterator]();
   let cancelled = false;
@@ -271,19 +292,26 @@ async function* interleaveTTSStreamBody<T>(params: {
 
   try {
     while (nextSource || nextAudio) {
-      const event =
+      const pending =
         nextSource && nextAudio
-          ? await Promise.race(
+          ? Promise.race(
               preferAudio ? [nextAudio, nextSource] : [nextSource, nextAudio],
             )
-          : nextSource
-            ? await nextSource
-            : nextAudio
-              ? await nextAudio
-              : undefined;
-      if (!event) {
+          : (nextSource ?? nextAudio);
+      if (!pending) {
         break;
       }
+      // raceWithAbort rejects with its own AbortError; surface the caller's
+      // abort reason instead, as every other run() path does.
+      const event = runSignal
+        ? await raceWithAbort(Promise.resolve(pending), runSignal).catch(
+            (error: unknown) => {
+              runSignal.throwIfAborted();
+              throw error;
+            },
+          )
+        : await pending;
+      runSignal?.throwIfAborted();
 
       if (event.kind === "source-error") {
         textQueue.fail(event.error);
@@ -371,7 +399,21 @@ async function* interleaveTTSStreamBody<T>(params: {
     // upstream is responsive — which is every case where awaiting them was
     // doing anything useful. We only stop making the consumer's exit depend on
     // an upstream that may never answer.
-    await Promise.race([Promise.allSettled(releases), releaseGraceTimer()]);
+    const released = Promise.allSettled(releases);
+    if (!runSignal?.aborted) {
+      // A run abort during this wait ends it too: the grace only bounds an
+      // upstream that will not answer, not a caller that has given up.
+      let onAbort = () => {};
+      const aborted = new Promise<void>((resolve) => {
+        onAbort = () => resolve();
+        runSignal?.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        await Promise.race([released, releaseGraceTimer(), aborted]);
+      } finally {
+        runSignal?.removeEventListener("abort", onAbort);
+      }
+    }
     if (!completed) {
       onComplete?.(undefined);
     }

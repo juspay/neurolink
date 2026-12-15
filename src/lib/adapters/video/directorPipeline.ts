@@ -13,6 +13,7 @@
  */
 
 import pLimit from "p-limit";
+import { videoRunSignal } from "../../core/runVideo.js";
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import type {
   AttachmentPolicy,
@@ -287,6 +288,8 @@ async function generateSingleClip(
   }
 
   const clipStart = Date.now();
+  const signal = videoRunSignal(videoOptions.abortSignal);
+  signal?.throwIfAborted();
   try {
     const imageBuffer = await resolveImageToBuffer(
       segment.image,
@@ -308,6 +311,7 @@ async function generateSingleClip(
       });
     }
 
+    signal?.throwIfAborted();
     const result = await generateVideoWithVertex(
       imageBuffer,
       segment.prompt,
@@ -439,8 +443,10 @@ async function generateTransitions(
 
   const limit = pLimit(CLIP_CONCURRENCY);
 
+  const signal = videoRunSignal(videoOptions.abortSignal);
   const transitionPromises = Array.from({ length: transitionCount }, (_, i) =>
     limit(async (): Promise<TransitionResult> => {
+      signal?.throwIfAborted();
       const transStart = Date.now();
       const transPrompt = transitionPrompts[i] ?? DEFAULT_TRANSITION_PROMPT;
       const transDuration =
@@ -453,6 +459,7 @@ async function generateTransitions(
           "last",
           i,
         );
+        signal?.throwIfAborted();
         const firstFrameOfNext = await extractFrameWithRetry(
           clipResults[i + 1].buffer,
           "first",
@@ -460,6 +467,7 @@ async function generateTransitions(
         );
 
         // Generate transition clip
+        signal?.throwIfAborted();
         const transBuffer = await generateTransitionWithVertex(
           lastFrameOfPrev,
           firstFrameOfNext,
@@ -475,6 +483,7 @@ async function generateTransitions(
                   ? undefined
                   : "720p",
             audio: videoOptions.audio,
+            ...(signal ? { abortSignal: signal } : {}),
           },
           transDuration,
           region,
@@ -494,6 +503,7 @@ async function generateTransitions(
           processingTime: Date.now() - transStart,
         };
       } catch (error) {
+        signal?.throwIfAborted();
         // Non-fatal — fall back to hard cut
         logger.warn(
           `Transition ${i}→${i + 1} failed, falling back to hard cut`,
@@ -663,6 +673,7 @@ export async function executeDirectorPipeline(
   });
 
   // Phase 3: Merge
+  videoRunSignal(videoOptions.abortSignal)?.throwIfAborted();
   const mergedBuffer = await mergeAllClips(clipResults, transitionResults);
 
   // Build metadata
