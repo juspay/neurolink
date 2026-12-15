@@ -1,0 +1,85 @@
+{
+  "_note": "Source-derived expectations for the pre-migration providers. Compare serialized request bodies against both builds. The NIM template pair also appears in provider-recovery-requests.json.",
+  "chat": {
+    "openaiClassic": {
+      "url": "https://api.openai.com/v1/chat/completions",
+      "body": "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64}"
+    },
+    "openaiReasoning": {
+      "url": "https://openai.example.test/proxy/chat/completions",
+      "body": "{\"model\":\"gpt-5-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":64}"
+    },
+    "azureClassic": {
+      "url": "https://resource.openai.azure.com/openai/deployments/gpt-5/chat/completions?api-version=2025-04-01-preview",
+      "body": "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":64}"
+    },
+    "azureFoundry": {
+      "url": "https://company.services.ai.azure.com/gateway/openai/v1/deployments/chat-prod/chat/completions?api-version=2024-10-21",
+      "body": "{\"model\":\"chat-prod\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":64}"
+    },
+    "azureExplicitFalse": {
+      "url": "https://company.services.ai.azure.com/gateway/openai/deployments/gpt-5/chat/completions?api-version=2025-01-01-preview",
+      "body": "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64}"
+    },
+    "azureCognitive": {
+      "url": "https://resource.cognitiveservices.azure.com/openai/deployments/chat-prod/chat/completions?api-version=2025-04-01-preview",
+      "body": "{\"model\":\"chat-prod\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":64}"
+    },
+    "cohere": {
+      "url": "https://cohere.example.test/prefix/compatibility/v1/chat/completions",
+      "body": "{\"model\":\"command-r-plus-08-2024\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64}"
+    }
+  },
+  "images": [
+    {
+      "model": "gpt-image-1",
+      "aspectRatio": "16:9",
+      "numberOfImages": 4,
+      "quality": "high",
+      "style": "vivid",
+      "body": "{\"model\":\"gpt-image-1\",\"prompt\":\"draw a kite\",\"n\":1,\"size\":\"1536x1024\",\"quality\":\"high\"}"
+    },
+    {
+      "model": "dall-e-3",
+      "aspectRatio": "9:16",
+      "numberOfImages": 3,
+      "quality": "hd",
+      "style": "natural",
+      "body": "{\"model\":\"dall-e-3\",\"prompt\":\"draw a kite\",\"n\":1,\"size\":\"1024x1792\",\"response_format\":\"b64_json\",\"quality\":\"hd\",\"style\":\"natural\"}"
+    },
+    {
+      "model": "dall-e-2",
+      "aspectRatio": "16:9",
+      "size": "512x512",
+      "numberOfImages": 14,
+      "quality": "hd",
+      "style": "vivid",
+      "body": "{\"model\":\"dall-e-2\",\"prompt\":\"draw a kite\",\"n\":10,\"size\":\"512x512\",\"response_format\":\"b64_json\"}"
+    }
+  ],
+  "openaiEmbeddings": {
+    "url": "https://openai.example.test/proxy/embeddings",
+    "single": "{\"model\":\"text-embedding-3-small\",\"input\":\"alpha\"}",
+    "singleBatch": "{\"model\":\"fixture-embedding\",\"input\":\"alpha\"}",
+    "batch": "{\"model\":\"override-model\",\"input\":[\"alpha\",\"beta\"]}",
+    "empty": "{\"model\":\"text-embedding-3-small\",\"input\":[]}"
+  },
+  "cohereEmbeddings": {
+    "url": "https://cohere.example.test/prefix/v2/embed",
+    "single": "{\"model\":\"embed-english-v3.0\",\"texts\":[\"alpha\"],\"input_type\":\"search_document\",\"embedding_types\":[\"float\"]}",
+    "batch": "{\"model\":\"embed-multilingual-v3.0\",\"texts\":[\"alpha\",\"beta\"],\"input_type\":\"search_document\",\"embedding_types\":[\"float\"]}",
+    "emptyModel": "{\"model\":\"\",\"texts\":[\"alpha\"],\"input_type\":\"search_document\",\"embedding_types\":[\"float\"]}"
+  },
+  "nim": {
+    "url": "https://nim.example.test/v1/chat/completions",
+    "template": [
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"chat_template\":\"{{ messages }}\"}",
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+    ],
+    "reasoning": [
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64,\"top_k\":5,\"min_p\":0.2,\"repetition_penalty\":1.1,\"min_tokens\":2,\"chat_template\":\"{{ messages }}\",\"chat_template_kwargs\":{\"thinking\":true,\"enable_thinking\":true,\"reasoning_budget\":64}}",
+      "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64,\"top_k\":5,\"min_p\":0.2,\"repetition_penalty\":1.1,\"min_tokens\":2,\"chat_template\":\"{{ messages }}\",\"chat_template_kwargs\":{\"thinking\":true,\"enable_thinking\":true}}"
+    ],
+    "bothRemoved": "{\"model\":\"meta/llama-3.1-8b-instruct\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":64,\"top_k\":5,\"min_p\":0.2,\"repetition_penalty\":1.1,\"min_tokens\":2,\"chat_template_kwargs\":{\"thinking\":true,\"enable_thinking\":true}}"
+  }
+}

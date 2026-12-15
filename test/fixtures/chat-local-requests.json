@@ -1,0 +1,67 @@
+{
+  "providers": [
+    {
+      "id": "lm-studio",
+      "baseURL": "http://localhost:1234/v1",
+      "authorization": "Bearer lm-studio",
+      "probeAuthorization": null,
+      "initialModel": "local-model",
+      "defaultModel": "",
+      "resolvedModel": "fixture-chat",
+      "fallbacks": [],
+      "generate": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":32}",
+      "stream": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":32}"
+    },
+    {
+      "id": "llamacpp",
+      "baseURL": "http://localhost:8080/v1",
+      "authorization": "Bearer llamacpp",
+      "probeAuthorization": "Bearer llamacpp",
+      "initialModel": "",
+      "defaultModel": "",
+      "resolvedModel": "fixture-chat",
+      "fallbacks": ["loaded-model"],
+      "generate": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":32}",
+      "stream": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":32}"
+    },
+    {
+      "id": "openai-compatible",
+      "baseURL": "https://compatible.invalid/v1",
+      "authorization": "Bearer fixture-compatible",
+      "probeAuthorization": null,
+      "initialModel": "",
+      "defaultModel": "",
+      "resolvedModel": "fixture-chat",
+      "fallbacks": [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4-turbo",
+        "gpt-3.5-turbo",
+        "claude-3-5-sonnet",
+        "claude-3-haiku",
+        "gemini-pro"
+      ],
+      "generate": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":32}",
+      "stream": "{\"model\":\"fixture-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":32}"
+    },
+    {
+      "id": "ollama",
+      "baseURL": "http://localhost:11434/v1",
+      "authorization": "Bearer ollama",
+      "probeAuthorization": "Bearer ollama",
+      "initialModel": "gemma4:e2b",
+      "defaultModel": "gemma4:e2b",
+      "resolvedModel": "gemma4:e2b",
+      "fallbacks": [],
+      "generate": "{\"model\":\"gemma4:e2b\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":32}",
+      "stream": "{\"model\":\"gemma4:e2b\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":32}"
+    }
+  ],
+  "embeddings": [
+    "{\"model\":\"nomic-embed-text\",\"input\":\"one\"}",
+    "{\"model\":\"fixture-embedding\",\"input\":\"two\"}",
+    "{\"model\":\"explicit-embedding\",\"input\":[\"three\",\"four\"]}",
+    "{\"model\":\"fixture-embedding\",\"input\":\"five\"}",
+    "{\"model\":\"fixture-embedding\",\"input\":\"\"}"
+  ]
+}

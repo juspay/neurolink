@@ -1,0 +1,52 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "litellm",
+  "rules": {
+    "transport": "transport",
+    "families": "model-families",
+    "request": "openai-chat",
+    "exclusions": "model-families",
+    "reasoning": "openai-chat",
+    "structured": "structured-output",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "litellm",
+    "recover": "recovery",
+    "discovery": "discovery"
+  },
+  "credentials": {
+    "apiKey": { "credential": "nullish", "env": "nonempty" },
+    "baseURL": { "credential": "nullish", "env": "nonempty" },
+    "keySource": "placeholder",
+    "urlSource": "transport",
+    "auth": "bearer"
+  },
+  "models": {
+    "default": "openai/gpt-5.4-mini",
+    "env": "LITELLM_MODEL",
+    "fallbackModelName": "openai/gpt-5.4-mini",
+    "fallbacks": [
+      "openai/gpt-5.4",
+      "anthropic/claude-haiku-4-5-20251001",
+      "meta-llama/llama-3.1-8b-instruct",
+      "google/gemini-2.5-flash"
+    ],
+    "fallbacksEnv": "LITELLM_FALLBACK_MODELS",
+    "embeddingDefault": "gemini-embedding-001",
+    "embeddingEnv": "LITELLM_EMBEDDING_MODEL"
+  },
+  "request": {
+    "omitMaxTokensFor": "gemini25",
+    "streamingGenerateEnv": "NEUROLINK_LITELLM_SSE_GENERATE"
+  },
+  "discovery": {
+    "modelsCache": "litellm.models",
+    "modelInfoCache": "litellm.modelInfo"
+  },
+  "validation": "api-key",
+  "hooks": [
+    "litellm.modelInfoToLimits",
+    "litellm.modelAccessDenied",
+    "litellm.embeddings"
+  ]
+}

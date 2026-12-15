@@ -1,0 +1,26 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "lm-studio",
+  "rules": {
+    "transport": "transport",
+    "request": "openai-chat",
+    "reasoning": "openai-chat",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "lm-studio"
+  },
+  "credentials": {
+    "apiKey": { "credential": "nullish", "env": "nullish" },
+    "baseURL": { "credential": "nullish", "env": "nonempty" },
+    "keySource": "placeholder",
+    "urlSource": "transport",
+    "auth": "bearer"
+  },
+  "models": {
+    "default": "",
+    "env": "LM_STUDIO_MODEL",
+    "fallbackModelName": "local-model"
+  },
+  "discovery": { "configurationModel": "resolved-or-fallback" },
+  "validation": "models-without-placeholder"
+}

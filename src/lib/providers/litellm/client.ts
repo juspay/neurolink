@@ -555,6 +555,17 @@ export class LiteLLMProvider extends OpenAIChatCompletionsProvider {
           this.providerName,
         );
       }
+      if (!values.every((value) => Number.isFinite(value))) {
+        logger.error("Embedding held a non-numeric value", {
+          provider: this.providerName,
+          model: modelName,
+          index,
+        });
+        throw new ProviderError(
+          `Embedding for the text at index ${index} held a non-numeric value`,
+          this.providerName,
+        );
+      }
       return values;
     });
   }

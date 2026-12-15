@@ -1,0 +1,28 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "nvidia-nim",
+  "rules": {
+    "transport": "transport",
+    "families": "model-families",
+    "request": "openai-chat",
+    "exclusions": "model-families",
+    "reasoning": "openai-chat",
+    "structured": "structured-output",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "nvidia-nim",
+    "recover": "recovery"
+  },
+  "credentials": {
+    "apiKey": { "credential": "trimmed", "env": "nonempty" },
+    "baseURL": { "credential": "nullish", "env": "nullish" },
+    "keySource": "validated",
+    "urlSource": "transport",
+    "auth": "bearer"
+  },
+  "models": {
+    "env": "NVIDIA_NIM_MODEL"
+  },
+  "validation": "api-key",
+  "hooks": ["nvidia-nim.extraBody", "nvidia-nim.stripRejectedField"]
+}
