@@ -1090,6 +1090,8 @@ export type STTChunkedRun = (
 
 /** Options of `chunkedTranscribeStream`: the streaming tuning plus engine labels and hooks. */
 export type STTChunkedStreamOptions = STTStreamingOptions & {
+  /** Stop reading live audio and discard queued passes on cancellation. */
+  signal?: AbortSignal;
   /** Label of the primary engine in events. Default "primary". */
   engineLabel?: string;
   /** Language takeover: hand an utterance the primary cannot read to the `fallback` role. */

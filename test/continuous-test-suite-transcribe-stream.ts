@@ -18,6 +18,8 @@
  * event ordering. No live engine could be made to emit those sequences on
  * demand: a real recogniser decides for itself when it is unsure, what it
  * hears on a second pass, and how long it takes.
+ * Cancellation cases park audio and engine replies at fixed barriers so cleanup
+ * can be asserted before either is released, without starting a real worker.
  *
  * `chunkedTranscribeStream` and `runTranscribeStream` are not exported from
  * the package root, so — one module graph per suite — everything here comes
@@ -36,6 +38,9 @@ import {
 } from "../src/lib/voice/streaming/chunkedStreamAdapter.js";
 import { runTranscribeStream } from "../src/lib/voice/transcribeStream.js";
 import { runTranscribe } from "../src/lib/voice/transcribe.js";
+import { WhistleSTT } from "../src/lib/voice/providers/WhistleSTT.js";
+import { WhistleEngine } from "../src/lib/voice/whistle/engine.js";
+import { fileURLToPath } from "node:url";
 import { TranscriptionSession } from "../src/lib/voice/session/transcriptionSession.js";
 import { createWavFile } from "../src/lib/voice/audio-utils.js";
 import type {
@@ -2246,6 +2251,171 @@ await test("outputs: tags are case-insensitive (ES, Fr-CA render like es, fr-CA)
     outs.length === 2 && outs.every((o) => o.status === "ok"),
     "upper-case tags must render, not fail as invalid",
   );
+});
+
+// A parked audio generator cannot run its finally until the rescue releases it.
+// The engine stand-in makes disposal observable without starting a real worker.
+await test("Whistle: abort disposes its per-stream engine while audio is parked", async () => {
+  const originalProcess = WhistleEngine.prototype.streamProcess;
+  const originalStop = WhistleEngine.prototype.streamStop;
+  const originalDispose = WhistleEngine.prototype.dispose;
+  let disposed = 0;
+  let stopped = 0;
+  let release!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let markParked!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markParked = resolve;
+  });
+  let rescued = false;
+  const rescue = setTimeout(() => {
+    rescued = true;
+    release();
+  }, 1500);
+  WhistleEngine.prototype.streamProcess = async () => ({
+    text: "",
+    words: [],
+    pending: "live words",
+    language: "en",
+    received: 1,
+    passMs: 0,
+  });
+  WhistleEngine.prototype.streamStop = async () => {
+    stopped++;
+    return {
+      text: "last words",
+      words: [],
+      pending: "",
+      language: "en",
+      received: 1,
+      passMs: 0,
+    };
+  };
+  WhistleEngine.prototype.dispose = async () => {
+    disposed++;
+  };
+  const controller = new AbortController();
+  const handler = new WhistleSTT({
+    modelDir: fileURLToPath(new URL("../models/whistle", import.meta.url)),
+    autoDownload: false,
+  });
+  const audio = (async function* () {
+    yield Buffer.alloc(RATE * 2);
+    markParked();
+    await parked;
+  })();
+  const stream = handler.transcribeStream(audio, { signal: controller.signal });
+  const iterator = stream[Symbol.asyncIterator]();
+  try {
+    await iterator.next();
+    const pending = iterator.next();
+    await entered;
+    controller.abort();
+    assertEqual(
+      disposed,
+      1,
+      "abort must immediately dispose the stream's engine",
+    );
+    assert(
+      (await pending).done === true,
+      "abort must wake the pending audio read",
+    );
+    assertEqual(
+      stopped,
+      0,
+      "cancellation must not flush or restart the disposed engine",
+    );
+    assert(
+      !rescued,
+      "cleanup must happen before the rescue releases any audio",
+    );
+    assertEqual(disposed, 1, "abort and finally must share one disposal");
+    const normal: TranscriptionSegment[] = [];
+    for await (const segment of handler.transcribeStream(
+      (async function* () {
+        yield Buffer.alloc(RATE * 2 + 2);
+      })(),
+    )) {
+      normal.push(segment);
+    }
+    assertEqual(
+      stopped,
+      1,
+      "normal completion must still flush the engine's pending words",
+    );
+    assert(
+      normal.some(
+        (segment) => segment.isFinal && segment.text === "last words",
+      ),
+      "normal completion must retain the final transcript",
+    );
+    assertEqual(disposed, 2, "each completed stream must dispose exactly once");
+  } finally {
+    clearTimeout(rescue);
+    release();
+    await iterator.return?.();
+    WhistleEngine.prototype.streamProcess = originalProcess;
+    WhistleEngine.prototype.streamStop = originalStop;
+    WhistleEngine.prototype.dispose = originalDispose;
+  }
+});
+
+await test("chunked: abort wakes an idle source without draining in-flight passes", async () => {
+  let releaseAudio!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    releaseAudio = resolve;
+  });
+  let markParked!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markParked = resolve;
+  });
+  let releasePass!: () => void;
+  const pass = new Promise<void>((resolve) => {
+    releasePass = resolve;
+  });
+  let calls = 0;
+  const controller = new AbortController();
+  let rescued = false;
+  const rescue = setTimeout(() => {
+    rescued = true;
+    releaseAudio();
+    releasePass();
+  }, 1500);
+  const audio = (async function* () {
+    yield* frames(signal([3]));
+    markParked();
+    await parked;
+  })();
+  const iterator = chunkedTranscribeStream(
+    audio,
+    async () => {
+      calls++;
+      await pass;
+      return asResult({ text: "spoken words" });
+    },
+    { signal: controller.signal, vad: { engine: "energy" } },
+  )[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  try {
+    await entered;
+    assertEqual(calls, 1, "precondition: one engine pass must be in flight");
+    controller.abort();
+    assert(
+      (await pending).done === true,
+      "abort must end the adapter without waiting for audio or the engine",
+    );
+    assert(!rescued, "the rescue must not cause adapter completion");
+    releasePass();
+    await pass;
+    assertEqual(calls, 1, "cancelled queued passes must not start");
+  } finally {
+    clearTimeout(rescue);
+    releaseAudio();
+    releasePass();
+    await iterator.return?.();
+  }
 });
 
 await runSuite();

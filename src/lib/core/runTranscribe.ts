@@ -33,7 +33,10 @@ export async function* runTranscribe(
     return;
   }
 
-  for await (const event of execute.transcribeStream(request.options)) {
+  for await (const event of execute.transcribeStream({
+    ...request.options,
+    signal: request.signal ?? request.options.signal,
+  })) {
     request.signal?.throwIfAborted();
     if (event.type === "error" && !event.recoverable) {
       throw event;
