@@ -190,7 +190,7 @@ Stop the warm worker. The handler stays usable; the next call starts a new one.
 
 ### transcribeStream()
 
-> **transcribeStream**(`audioStream`, `options?`): `AsyncIterable`\<[`TranscriptionSegment`](../type-aliases/TranscriptionSegment.md)\>
+> **transcribeStream**(`audioStream`, `options?`, `context?`): `AsyncIterable`\<[`TranscriptionSegment`](../type-aliases/TranscriptionSegment.md)\>
 
 Native streaming. `audioStream` yields PCM16LE mono frames at
 `options.sampleRate` (default 16 kHz), any frame size. Yields a final
@@ -208,6 +208,10 @@ interim segment carrying the unconfirmed tail whenever it changes.
 
 [`STTOptions`](../type-aliases/STTOptions.md) = `{}`
 
+##### context?
+
+[`STTStreamContext`](../type-aliases/STTStreamContext.md) = `{}`
+
 #### Returns
 
 `AsyncIterable`\<[`TranscriptionSegment`](../type-aliases/TranscriptionSegment.md)\>
@@ -215,3 +219,15 @@ interim segment carrying the unconfirmed tail whenever it changes.
 #### Implementation of
 
 `STTHandler.transcribeStream`
+
+---
+
+### createStreamEngine()
+
+> `protected` **createStreamEngine**(): `Promise`\<`WhistleEngine`\>
+
+A worker of its own for one stream; a seam so tests can stand one in.
+
+#### Returns
+
+`Promise`\<`WhistleEngine`\>

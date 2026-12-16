@@ -55,6 +55,7 @@ import type {
   STTLanguage,
   STTOptions,
   STTResult,
+  STTStreamContext,
   TranscriptionSegment,
   TTSAudioFormat,
   WhistleWord,
@@ -233,19 +234,39 @@ export class WhistleSTT implements STTHandler {
   async *transcribeStream(
     audioStream: AsyncIterable<Buffer>,
     options: STTOptions = {},
+    context: STTStreamContext = {},
   ): AsyncIterable<TranscriptionSegment> {
+    const signal = context.signal;
+    if (signal?.aborted) {
+      return;
+    }
     const rate = options.sampleRate ?? WHISTLE_SAMPLE_RATE;
     const language = normalizeLanguage(options.language);
     const keywords = keywordsFor(options);
-    const paths = await ensureWhistleAssets(this.modelDir, this.autoDownload);
     // The engine's stream state is global to its instance: a stream gets a worker of its own,
     // so batch calls on this handler are never interleaved with it.
-    const engine = new WhistleEngine(paths);
+    let engine: WhistleEngine;
+    if (signal) {
+      // Preparing the worker can mean a download. A stream cancelled meanwhile
+      // ends at once; a worker that arrives later is disposed, and a failure
+      // that lands after the abort is not the stream's.
+      const creating = this.createStreamEngine();
+      const created = await untilAborted(creating, signal);
+      if (created === undefined) {
+        void creating.then((late) => late.dispose()).catch(() => undefined);
+        return;
+      }
+      engine = created;
+    } else {
+      engine = await this.createStreamEngine();
+    }
     const blockBytes = rate * 2; // about a second per engine pass
     let pending = Buffer.alloc(0);
     let index = 0;
     let lastInterim = "";
     let finished = false;
+    // Set once the source has ended or failed: it is owed no return().
+    let sourceDone = false;
 
     const segmentsOf = function* (step: {
       text: string;
@@ -253,6 +274,11 @@ export class WhistleSTT implements STTHandler {
       pending: string;
       language: string | null;
     }): Generator<TranscriptionSegment> {
+      // Checked before each yield: a caller that aborts after taking the
+      // final resumes here, and must not be handed the step's interim.
+      if (signal?.aborted) {
+        return;
+      }
       if (step.text) {
         const words = step.words.map(toWordTiming);
         yield {
@@ -266,6 +292,9 @@ export class WhistleSTT implements STTHandler {
           language: step.language ?? language ?? undefined,
         };
       }
+      if (signal?.aborted) {
+        return;
+      }
       if (step.pending !== lastInterim) {
         lastInterim = step.pending;
         yield {
@@ -277,48 +306,176 @@ export class WhistleSTT implements STTHandler {
       }
     };
 
+    let disposal: Promise<void> | undefined;
+    const disposeOnce = (): Promise<void> => {
+      disposal ??= engine.dispose().catch(() => undefined);
+      return disposal;
+    };
+    // A pass can be parked inside the worker, where nothing reads the signal;
+    // ending the worker is what frees it.
+    const onAbort = signal
+      ? () => {
+          void disposeOnce();
+        }
+      : undefined;
+    // Cancelled just as the worker arrived: dispose it and end here, before a
+    // listener is attached that no finally would remove.
+    if (signal?.aborted) {
+      await disposeOnce();
+      return;
+    }
+    if (signal && onAbort) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    let iterator: AsyncIterator<Buffer> | undefined;
+    // A read of the source: on cancellation it is not started, and one
+    // already pending is abandoned at once (`undefined`). A read that fails
+    // leaves the source owed no return(), as with `for await`.
+    const readFrame = async (
+      source: AsyncIterator<Buffer>,
+    ): Promise<IteratorResult<Buffer> | undefined> => {
+      if (signal?.aborted) {
+        return undefined;
+      }
+      try {
+        return signal
+          ? // A plain result from next() is allowed, as `for await` took it.
+            await untilAborted(Promise.resolve(source.next()), signal)
+          : await source.next();
+      } catch (error) {
+        sourceDone = true;
+        throw error;
+      }
+    };
+    // Set when the stream stops on an error, which wins over the source's own
+    // failure to close (as with `for await`).
+    let threw = false;
+    // The stream's error, thrown once cleanup is done, unless a cancellation
+    // lands meanwhile: then the stream ends quietly.
+    let failure: { error: unknown } | undefined;
+
     try {
-      for await (const frame of audioStream) {
-        pending = pending.length
-          ? Buffer.concat([pending, frame])
-          : Buffer.from(frame);
-        while (pending.length >= blockBytes) {
-          const block = pending.subarray(0, blockBytes);
-          pending = pending.subarray(blockBytes);
+      iterator = frameIterator(audioStream);
+      try {
+        while (true) {
+          const read = await readFrame(iterator);
+          if (read === undefined || signal?.aborted) {
+            // Cancelled: end quietly; the finally below releases the worker.
+            // A frame that won the race against the abort is dropped too, so
+            // no pass restarts a worker that was already disposed.
+            return;
+          }
+          if (read.done) {
+            sourceDone = true;
+            break;
+          }
+          const frame = read.value;
+          pending = pending.length
+            ? Buffer.concat([pending, frame])
+            : Buffer.from(frame);
+          while (pending.length >= blockBytes) {
+            if (signal?.aborted) {
+              return;
+            }
+            const block = pending.subarray(0, blockBytes);
+            pending = pending.subarray(blockBytes);
+            const step = await engine.streamProcess(
+              decodePcm16(block, rate),
+              language,
+              keywords,
+            );
+            yield* segmentsOf(step);
+          }
+        }
+        if (signal?.aborted) {
+          return;
+        }
+        const tail = pending.subarray(0, pending.length - (pending.length & 1));
+        if (tail.length > 0) {
           const step = await engine.streamProcess(
-            decodePcm16(block, rate),
+            decodePcm16(tail, rate),
             language,
             keywords,
           );
           yield* segmentsOf(step);
         }
-      }
-      const tail = pending.subarray(0, pending.length - (pending.length & 1));
-      if (tail.length > 0) {
-        const step = await engine.streamProcess(
-          decodePcm16(tail, rate),
-          language,
-          keywords,
-        );
-        yield* segmentsOf(step);
-      }
-      const last = await engine.streamStop();
-      yield* segmentsOf(last);
-      finished = true;
-    } catch (error) {
-      if (error instanceof STTError) {
+        if (signal?.aborted) {
+          return;
+        }
+        const last = await engine.streamStop();
+        yield* segmentsOf(last);
+        finished = true;
+      } catch (error) {
+        threw = true;
         throw error;
+      } finally {
+        if (!sourceDone && !threw && !signal?.aborted) {
+          // The consumer closed the stream early: close the source and wait
+          // for it, as `for await` did; a failure to close is the stream's.
+          // An abort meanwhile stops the wait.
+          sourceDone = true;
+          const closing = Promise.resolve(iterator.return?.());
+          if (signal) {
+            await untilAborted(closing, signal);
+          } else {
+            await closing;
+          }
+        }
       }
-      throw STTError.streamError(
-        error instanceof Error ? error.message : String(error),
-        PROVIDER,
-      );
+    } catch (error) {
+      // The worker ended on purpose has no error to report.
+      if (!signal?.aborted) {
+        failure = {
+          error:
+            error instanceof STTError
+              ? error
+              : STTError.streamError(
+                  error instanceof Error ? error.message : String(error),
+                  PROVIDER,
+                ),
+        };
+      }
     } finally {
-      if (!finished) {
-        logger.debug("[whistle] stream ended early; discarding its worker");
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
       }
-      await engine.dispose();
+      try {
+        const source = iterator;
+        if (source && !sourceDone) {
+          sourceDone = true;
+          if (signal?.aborted) {
+            // Cancelled: the source's own return() may queue behind its
+            // pending read; ask for it but never wait on it. Deferred, so a
+            // return() that throws synchronously cannot skip the disposal.
+            void Promise.resolve()
+              .then(() => source.return?.())
+              .catch(() => undefined);
+          } else {
+            // The stream failed: close the source as `for await` did, waiting
+            // for it (until an abort) but keeping the stream's own error.
+            const closing = Promise.resolve()
+              .then(() => source.return?.())
+              .catch(() => undefined);
+            await (signal ? untilAborted(closing, signal) : closing);
+          }
+        }
+        if (!finished) {
+          logger.debug("[whistle] stream ended early; discarding its worker");
+        }
+      } finally {
+        await disposeOnce();
+      }
     }
+    // Rechecked after the close, which an abort can interrupt.
+    if (failure && !signal?.aborted) {
+      throw failure.error;
+    }
+  }
+
+  /** A worker of its own for one stream; a seam so tests can stand one in. */
+  protected async createStreamEngine(): Promise<WhistleEngine> {
+    const paths = await ensureWhistleAssets(this.modelDir, this.autoDownload);
+    return new WhistleEngine(paths);
   }
 
   private getEngine(): Promise<WhistleEngine> {
@@ -397,4 +554,50 @@ function toWordTiming(w: WhistleWord): WordTiming {
     endTime: w.end,
     confidence: w.probability,
   };
+}
+
+/**
+ * Settles as `work` does, or with `undefined` as soon as `signal` aborts. The
+ * listener is removed once either side settles, so a long stream keeps none
+ * per call, and a `work` abandoned on abort that fails later is not left
+ * unhandled.
+ */
+async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  work.catch(() => undefined);
+  if (signal.aborted) {
+    return undefined;
+  }
+  let onAbort: (() => void) | undefined;
+  const cancelled = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+/**
+ * The source's iterator. `for await` also took a plain iterable, such as an
+ * array of frames, so that still works; anything else fails as it did.
+ */
+function frameIterator(source: AsyncIterable<Buffer>): AsyncIterator<Buffer> {
+  const loose: AsyncIterable<Buffer> & Partial<Iterable<Buffer>> = source;
+  const sync = loose[Symbol.iterator];
+  if (typeof loose[Symbol.asyncIterator] !== "function" && sync) {
+    const frames: Iterable<Buffer> = {
+      [Symbol.iterator]: () => sync.call(source),
+    };
+    return (async function* () {
+      yield* frames;
+    })();
+  }
+  return source[Symbol.asyncIterator]();
 }

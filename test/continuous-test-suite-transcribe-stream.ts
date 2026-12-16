@@ -33,8 +33,11 @@ import { assert, assertEqual, defineSuite } from "./helpers/harness.js";
 import {
   chunkedTranscribeStream,
   ENGINE_TAIL_PAD_MS,
+  StreamEventQueue,
 } from "../src/lib/voice/streaming/chunkedStreamAdapter.js";
 import { runTranscribeStream } from "../src/lib/voice/transcribeStream.js";
+import { runTranscribe as runTranscribeRequest } from "../src/lib/core/runTranscribe.js";
+import { logger } from "../src/lib/utils/logger.js";
 import { runTranscribe } from "../src/lib/voice/transcribe.js";
 import { TranscriptionSession } from "../src/lib/voice/session/transcriptionSession.js";
 import { createWavFile } from "../src/lib/voice/audio-utils.js";
@@ -2246,6 +2249,761 @@ await test("outputs: tags are case-insensitive (ES, Fr-CA render like es, fr-CA)
     outs.length === 2 && outs.every((o) => o.status === "ok"),
     "upper-case tags must render, not fail as invalid",
   );
+});
+
+await test("cancellation does no new work for audio the pump already holds: no flush, no new pass", async () => {
+  const controller = new AbortController();
+  let abortedAt = -1;
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let passesAtAbort = -1;
+  let endedAfterAbort = 0;
+  // Speech is still open when the feed stalls, so a flush would close it.
+  async function* stalled(): AsyncGenerator<Buffer> {
+    yield* frames(signal([3]).subarray(0, Math.round(2.5 * RATE)));
+    setTimeout(() => {
+      passesAtAbort = engine.passes.length;
+      abortedAt = Date.now();
+      controller.abort(new Error("cancelled"));
+    }, 50);
+    await new Promise<void>(() => undefined);
+  }
+  await collect(
+    chunkedTranscribeStream(
+      stalled(),
+      engine.run,
+      {
+        onUtteranceEnd: () => {
+          if (abortedAt >= 0) {
+            endedAfterAbort++;
+          }
+        },
+      },
+      { signal: controller.signal },
+    ),
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 200));
+  assert(abortedAt >= 0, "the feed must have aborted the stream");
+  assertEqual(endedAfterAbort, 0, "no utterance is closed after the abort");
+  assertEqual(
+    engine.passes.length,
+    passesAtAbort,
+    "no engine pass starts after the abort",
+  );
+});
+
+await test("a consumer that stops early, with no signal, still lets pending work finish", async () => {
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let ended = 0;
+  for await (const _event of chunkedTranscribeStream(
+    frames(signal([3, 3])),
+    engine.run,
+    { onUtteranceEnd: () => ended++ },
+  )) {
+    break;
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 300));
+  assert(engine.passes.length > 0, "the engine ran for the audio it was given");
+  assert(ended >= 1, "the flush still closed the open utterance");
+});
+
+/**
+ * A scripted engine whose first final pass hangs until the test rejects it.
+ * `started` resolves when that pass begins; `atHang` is the pass count then.
+ * Fed one 4 s burst with endSilenceMs 400, so the utterance ends before an
+ * interim covers its trailing silence and a final pass runs.
+ */
+function hangingFinal(): {
+  engine: ReturnType<typeof scripted>;
+  started: Promise<void>;
+  fail: () => void;
+  atHang: () => number;
+} {
+  let fail!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let hung = false;
+  let atHang = -1;
+  const engine = scripted((p) => {
+    if (!p.final || hung) {
+      return { text: wordsFor(p.utterance, p.seconds) };
+    }
+    hung = true;
+    atHang = engine.passes.length;
+    markStarted();
+    return new Promise<ScriptResult>((_, reject) => {
+      fail = () => reject(new Error("gateway timeout"));
+    });
+  });
+  return { engine, started, fail: () => fail(), atHang: () => atHang };
+}
+
+await test("cancellation while a final pass is pending starts no retry when that pass fails", async () => {
+  const controller = new AbortController();
+  const h = hangingFinal();
+  const run = collect(
+    chunkedTranscribeStream(
+      frames(signal([4])),
+      h.engine.run,
+      { finalRetries: 1, endSilenceMs: 400 },
+      { signal: controller.signal },
+    ),
+  );
+  await h.started;
+  controller.abort(new Error("cancelled"));
+  h.fail();
+  await run;
+  await new Promise<void>((resolve) => setTimeout(resolve, 150));
+  assertEqual(
+    h.engine.passes.length,
+    h.atHang(),
+    "no engine call starts after the abort",
+  );
+});
+
+await test("a consumer that stops early, with no signal, still retries its pending final pass", async () => {
+  const h = hangingFinal();
+  const iterator = chunkedTranscribeStream(frames(signal([4])), h.engine.run, {
+    finalRetries: 1,
+    endSilenceMs: 400,
+  })[Symbol.asyncIterator]();
+  const first = iterator.next();
+  await h.started;
+  await first;
+  await iterator.return?.(undefined);
+  h.fail();
+  await new Promise<void>((resolve) => setTimeout(resolve, 150));
+  assertEqual(
+    h.engine.passes.length,
+    h.atHang() + 1,
+    "the failed final pass is retried once",
+  );
+});
+
+await test("cancellation while a frame is being scored does not close an utterance with that frame", async () => {
+  const controller = new AbortController();
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let cancelledAt = -1;
+  let endedAfterCancel = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let parked = false;
+  let heardSpeech = false;
+  // Speech scores normally; the first quiet frame after it parks, so the frame
+  // that would end the utterance is held inside scoreFrames when cancel lands.
+  const detector: STTSpeechDetector = {
+    name: "parking",
+    frameSamples: 512,
+    score: async (frame) => {
+      let sum = 0;
+      for (const v of frame) {
+        sum += v * v;
+      }
+      const loud = Math.sqrt(sum / frame.length) > 0.05;
+      heardSpeech ||= loud;
+      if (!loud && heardSpeech && !parked) {
+        parked = true;
+        setTimeout(() => {
+          cancelledAt = Date.now();
+          controller.abort(new Error("cancelled"));
+          setTimeout(release, 30);
+        }, 30);
+        await gate;
+      }
+      return loud ? 0.95 : 0.02;
+    },
+    reset: () => undefined,
+  };
+  async function* feed(): AsyncGenerator<Buffer> {
+    yield* frames(signal([2], 0));
+    const quiet = Buffer.alloc(RATE * 2 * 2);
+    yield quiet;
+    await new Promise<void>(() => undefined);
+  }
+  await collect(
+    chunkedTranscribeStream(
+      feed(),
+      engine.run,
+      {
+        speechDetector: detector,
+        onUtteranceEnd: () => {
+          if (cancelledAt >= 0) {
+            endedAfterCancel++;
+          }
+        },
+      },
+      { signal: controller.signal },
+    ),
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 150));
+  assert(cancelledAt >= 0, "the stream must have been cancelled while parked");
+  assertEqual(endedAfterCancel, 0, "the held frame must not end an utterance");
+});
+
+/** A promise and the function that settles it, to order a case by events rather than by time. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+/** Fails the case if `work` has not settled within `ms`; `release` frees the fixture first. */
+async function withinMs<T>(
+  ms: number,
+  what: string,
+  work: Promise<T>,
+  release: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<"expired">((resolve) => {
+    timer = setTimeout(() => resolve("expired"), ms);
+  });
+  const outcome = await Promise.race([
+    work.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    ),
+    expired,
+  ]);
+  clearTimeout(timer);
+  if (outcome === "expired") {
+    release();
+    throw new Error(`${what} did not finish within ${ms}ms`);
+  }
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+  return outcome.value;
+}
+
+/** Waits up to `ms` for `done()`. */
+async function waitUntil(done: () => boolean, ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  while (!done() && Date.now() < until) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+await test("a consumer that stops early, with no signal, does not leave the pump parked on a read that never settles", async () => {
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let ended = 0;
+  let returns = 0;
+  const parkedRead = deferred();
+  // Speech still open when the feed goes quiet on the wire; its return() is
+  // queued behind the parked read, as a generator's is.
+  const inner = frames(signal([3]).subarray(0, Math.round(2.5 * RATE)));
+  const feed: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: async () => {
+        const read = await inner.next();
+        if (!read.done) {
+          return read;
+        }
+        parkedRead.resolve();
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+      return: () => {
+        returns += 1;
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+    }),
+  };
+  const iterator = chunkedTranscribeStream(feed, engine.run, {
+    onUtteranceEnd: () => ended++,
+  })[Symbol.asyncIterator]();
+  const first = await withinMs(1500, "the first event", iterator.next(), () =>
+    parkedRead.resolve(),
+  );
+  assert(first.done !== true, "the stream must yield an event");
+  await withinMs(1500, "the parked read", parkedRead.promise, () => undefined);
+  assertEqual(ended, 0, "the utterance was closed before the feed went quiet");
+  await withinMs(
+    1500,
+    "the early close",
+    Promise.resolve(iterator.return?.(undefined)),
+    () => undefined,
+  );
+  await waitUntil(() => ended > 0, 500);
+  assert(
+    ended >= 1,
+    "the pump must leave the parked read and flush the open utterance",
+  );
+  assertEqual(returns, 1, "the source's return() is asked for once");
+});
+
+await test("a chunked stream cancelled while its speech detector fails to load asks its source to return once", async () => {
+  const controller = new AbortController();
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let returns = 0;
+  const feed: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<Buffer>>(() => undefined),
+      return: async () => {
+        returns += 1;
+        return { done: true as const, value: undefined };
+      },
+    }),
+  };
+  // A detector asked for by name that cannot load is fatal to the stream; no
+  // files and downloads off, so nothing is written.
+  const run = collect(
+    chunkedTranscribeStream(
+      feed,
+      engine.run,
+      {
+        vad: {
+          engine: "silero",
+          modelDir: "/nonexistent/neurolink-test-vad",
+          autoDownload: false,
+        },
+      },
+      { signal: controller.signal },
+    ),
+  );
+  controller.abort(new Error("cancelled"));
+  await withinMs(1500, "the cancelled stream", run, () => undefined);
+  // The detector's failure lands after the abort; give it time to land.
+  await waitUntil(() => returns > 1, 1000);
+  assertEqual(returns, 1, "the source's return() is asked for once");
+});
+
+await test("a chunked stream does not call return() on a source that ended or failed", async () => {
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  for (const ending of ["ended", "failed"] as const) {
+    let reads = 0;
+    let returns = 0;
+    const feed: AsyncIterable<Buffer> = {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<Buffer>> => {
+          reads += 1;
+          if (reads <= 3) {
+            return { done: false, value: Buffer.alloc(3200) };
+          }
+          if (ending === "failed") {
+            throw new Error("the feed failed");
+          }
+          return { done: true, value: undefined };
+        },
+        return: async () => {
+          returns += 1;
+          return { done: true as const, value: undefined };
+        },
+      }),
+    };
+    await withinMs(
+      1500,
+      `the stream whose source ${ending}`,
+      collect(chunkedTranscribeStream(feed, engine.run, {})),
+      () => undefined,
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assertEqual(returns, 0, `a source that ${ending} owes no return()`);
+  }
+});
+
+await test("a consumer that stops early and then aborts its signal starts no retry of a pending final pass; without the abort the retry still runs", async () => {
+  for (const abort of [true, false]) {
+    const label = abort ? "aborted after the close" : "never aborted";
+    const controller = new AbortController();
+    const h = hangingFinal();
+    const iterator = chunkedTranscribeStream(
+      frames(signal([4])),
+      h.engine.run,
+      { finalRetries: 1, endSilenceMs: 400 },
+      { signal: controller.signal },
+    )[Symbol.asyncIterator]();
+    const first = iterator.next();
+    await withinMs(1500, "the pending final pass", h.started, () => undefined);
+    await first;
+    await iterator.return?.(undefined);
+    if (abort) {
+      controller.abort(new Error("cancelled"));
+    }
+    h.fail();
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    assertEqual(
+      h.engine.passes.length,
+      h.atHang() + (abort ? 0 : 1),
+      `${label}: the failed final pass is retried only without the abort`,
+    );
+  }
+});
+
+await test("a chunked stream whose source aborts the signal inside next() lets its pump leave that read at once", async () => {
+  const controller = new AbortController();
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  // The pump closes the queue as it leaves; the abort listener closes it too.
+  // A pump still parked on the read never makes the second close.
+  const closes = new Map<object, number>();
+  const proto = StreamEventQueue.prototype;
+  const close = proto.close;
+  proto.close = function (this: StreamEventQueue<unknown>) {
+    closes.set(this, (closes.get(this) ?? 0) + 1);
+    close.call(this);
+  };
+  try {
+    let reads = 0;
+    let returns = 0;
+    const feed: AsyncIterable<Buffer> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => {
+          reads += 1;
+          if (reads === 1) {
+            return Promise.resolve({
+              done: false as const,
+              value: Buffer.alloc(3200),
+            });
+          }
+          // The abort fires inside the read, before it returns; the read
+          // itself never settles, and return() queues behind it.
+          controller.abort(new Error("cancelled"));
+          return new Promise<IteratorResult<Buffer>>(() => undefined);
+        },
+        return: () => {
+          returns += 1;
+          return new Promise<IteratorResult<Buffer>>(() => undefined);
+        },
+      }),
+    };
+    await withinMs(
+      1500,
+      "the cancelled stream",
+      collect(
+        chunkedTranscribeStream(
+          feed,
+          engine.run,
+          {},
+          {
+            signal: controller.signal,
+          },
+        ),
+      ),
+      () => undefined,
+    );
+    const most = () => Math.max(0, ...closes.values());
+    await waitUntil(() => most() >= 2, 300);
+    assertEqual(
+      reads,
+      2,
+      "precondition: the abort fired inside the second read",
+    );
+    assertEqual(most(), 2, "the pump must leave the parked read and end");
+    assertEqual(returns, 1, "the source's return() is asked for once");
+  } finally {
+    proto.close = close;
+  }
+});
+
+/**
+ * Batch deps whose first primary pass on 4 s or more of audio (the final)
+ * hangs until `settle` is called: rejecting it, or answering with `answer`.
+ * Every request is recorded, so a case can count those made after an abort.
+ */
+function hangingFinalDeps(answer: ScriptResult): TranscribeDeps & {
+  calls: string[];
+  hung: Promise<void>;
+  settle: (ok: boolean) => void;
+} {
+  const hung = deferred();
+  let settle: (ok: boolean) => void = () => undefined;
+  let hanging = false;
+  const calls: string[] = [];
+  return {
+    calls,
+    hung: hung.promise,
+    settle: (ok) => settle(ok),
+    transcribe: async (audio, provider) => {
+      const seconds = (audio.length - 44) / (2 * 16000);
+      calls.push(provider);
+      if (provider === "primary" && seconds >= 4 && !hanging) {
+        hanging = true;
+        return new Promise<STTResult>((resolve, reject) => {
+          settle = (ok) =>
+            ok
+              ? resolve(asResult(answer))
+              : reject(new Error("gateway timeout"));
+          hung.resolve();
+        });
+      }
+      return asResult({ text: wordsFor(1, seconds) });
+    },
+    resolveProvider: (name) => name?.trim() || "primary",
+    getHandler: () => undefined,
+    decide: async () => null,
+    rewrite: async () => {
+      throw new Error("no rewrite model in this case");
+    },
+  };
+}
+
+await test("a cancelled stream starts no half-audio retry, loop re-run or routed request once its pending final settles; uncancelled, each still runs", async () => {
+  const cases = [
+    // The final rejects: a final of 4 s or more is re-run as two halves.
+    { path: "halves", ok: false, answer: { text: "unused" }, extra: 2 },
+    // The final was mostly a loop, on a file: re-run as two halves.
+    {
+      path: "loop",
+      ok: true,
+      answer: {
+        text: "a short answer",
+        metadata: { loopShare: 0.6 },
+      },
+      extra: 2,
+    },
+    // The final names a language another engine is routed for.
+    {
+      path: "route",
+      ok: true,
+      answer: { text: "a short answer", language: "hi" },
+      extra: 1,
+    },
+  ] as const;
+  const wrong: string[] = [];
+  for (const c of cases) {
+    for (const abort of [true, false]) {
+      const label = `${c.path}, ${abort ? "cancelled" : "not cancelled"}`;
+      const controller = new AbortController();
+      const d = hangingFinalDeps(c.answer);
+      const run = (async () => {
+        try {
+          for await (const _event of runTranscribeRequest(
+            {
+              kind: "transcribe",
+              stream: true,
+              signal: controller.signal,
+              options: {
+                audio: frames(signal([5])),
+                streaming: {
+                  intervalMs: Number.POSITIVE_INFINITY,
+                  endSilenceMs: 400,
+                },
+                ...(c.path === "route"
+                  ? { routing: { engines: { hi: "indic" } } }
+                  : {}),
+              },
+            },
+            {
+              transcribe: async () => {
+                throw new Error("not used");
+              },
+              transcribeStream: (o: TranscribeStreamOptions) =>
+                runTranscribeStream(o, d),
+            },
+          )) {
+            // drained
+          }
+        } catch {
+          // The cancelled run rejects with the abort reason.
+        }
+      })();
+      await withinMs(1500, `${label}: the pending final`, d.hung, () =>
+        controller.abort(new Error("rescue")),
+      );
+      const before = d.calls.length;
+      if (abort) {
+        controller.abort(new Error("cancelled"));
+      }
+      d.settle(c.ok);
+      await withinMs(1500, `${label}: the run`, run, () => undefined);
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      const after = d.calls.length - before;
+      if (after !== (abort ? 0 : c.extra)) {
+        wrong.push(`${label}: ${after}`);
+      }
+    }
+  }
+  assertEqual(
+    wrong.join("; "),
+    "",
+    `provider requests after the final settled, where wrong: ${wrong.join("; ")}`,
+  );
+});
+
+await test("a stream cancelled while its final is being corrected sentence by sentence pays for no further rewrite", async () => {
+  for (const abort of [true, false]) {
+    const label = abort ? "cancelled" : "not cancelled";
+    const controller = new AbortController();
+    const started = deferred();
+    const rewrites: Array<() => void> = [];
+    let calls = 0;
+    const sentence = (n: number) => `sentence number ${n} is here.`;
+    const d: TranscribeDeps = {
+      transcribe: async () =>
+        asResult({ text: [1, 2, 3, 4, 5].map(sentence).join(" ") }),
+      resolveProvider: (name) => name?.trim() || "primary",
+      getHandler: () => undefined,
+      decide: async () => null,
+      // Three sentences are corrected at a time: the first three park here.
+      rewrite: (opts) => {
+        calls += 1;
+        return new Promise<string>((resolve) => {
+          rewrites.push(() => resolve(opts.user));
+          if (rewrites.length === 3) {
+            started.resolve();
+          }
+        });
+      },
+    };
+    const run = (async () => {
+      try {
+        for await (const _event of runTranscribeRequest(
+          {
+            kind: "transcribe",
+            stream: true,
+            signal: controller.signal,
+            options: {
+              audio: frames(signal([2])),
+              correction: { rewrite: { mode: "always" } },
+            },
+          },
+          {
+            transcribe: async () => {
+              throw new Error("not used");
+            },
+            transcribeStream: (o: TranscribeStreamOptions) =>
+              runTranscribeStream(o, d),
+          },
+        )) {
+          // drained
+        }
+      } catch {
+        // The cancelled run rejects with the abort reason.
+      }
+    })();
+    await withinMs(1500, `${label}: three rewrites`, started.promise, () =>
+      controller.abort(new Error("rescue")),
+    );
+    const rewritesAtAbort = calls;
+    if (abort) {
+      controller.abort(new Error("cancelled"));
+    }
+    for (const settle of rewrites.splice(0)) {
+      settle();
+    }
+    // Uncancelled, the last two sentences park too: let them through.
+    await waitUntil(() => abort || rewrites.length === 2, 500);
+    for (const settle of rewrites.splice(0)) {
+      settle();
+    }
+    await withinMs(1500, `${label}: the run`, run, () => undefined);
+    assertEqual(
+      calls - rewritesAtAbort,
+      abort ? 0 : 2,
+      `${label}: rewrites started after the first three (${calls - rewritesAtAbort})`,
+    );
+  }
+});
+
+await test("a pass that fails after a cancellation does not hand the utterance to the fallback or report the primary as failed", async () => {
+  const controller = new AbortController();
+  const hung = deferred();
+  let failHung: (() => void) | undefined;
+  let afterCancel = 0;
+  let cancelled = false;
+  const engine = scripted((p) => {
+    if (cancelled) {
+      afterCancel += 1;
+    }
+    if (p.engine === "fallback") {
+      return { text: wordsFor(p.utterance, p.seconds) };
+    }
+    // The primary fails every pass, so it is one failure short of a
+    // takeover when its first pass on 3 s of audio parks.
+    if (p.seconds < 3 || failHung) {
+      throw new Error("primary down");
+    }
+    return new Promise<ScriptResult>((_, reject) => {
+      failHung = () => reject(new Error("gateway timeout"));
+      hung.resolve();
+    });
+  });
+  const errors: string[] = [];
+  const error = logger.error;
+  logger.error = (...args: Parameters<typeof logger.error>) => {
+    errors.push(String(args[0]));
+  };
+  try {
+    const run = collect(
+      chunkedTranscribeStream(
+        frames(signal([6])),
+        engine.run,
+        {
+          fallback: { label: "spare", when: ["error"] },
+          routing: { probe: false },
+        },
+        { signal: controller.signal },
+      ),
+    );
+    await withinMs(1500, "the parked pass", hung.promise, () =>
+      controller.abort(new Error("rescue")),
+    );
+    assert(
+      !errors.some((e) => e.includes("transcribing instead")),
+      "precondition: no takeover before the cancel",
+    );
+    cancelled = true;
+    controller.abort(new Error("cancelled"));
+    failHung?.();
+    await withinMs(1500, "the cancelled stream", run, () => undefined);
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  } finally {
+    logger.error = error;
+  }
+  assertEqual(afterCancel, 0, "no engine call after the cancel");
+  assertEqual(
+    errors.filter((e) => e.includes("transcribing instead")).length,
+    0,
+    "no takeover is reported after the cancel",
+  );
+});
+
+await test("a chunked stream cancelled before its speech detector loads never starts the load", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled"));
+  const engine = scripted((p) => ({ text: wordsFor(p.utterance, p.seconds) }));
+  let touched = 0;
+  // Any read of the detector's directory means the load started.
+  const vad = {
+    engine: "silero" as const,
+    autoDownload: false,
+    get modelDir(): string {
+      touched += 1;
+      return "/nonexistent/neurolink-test-vad";
+    },
+  };
+  let reads = 0;
+  const feed: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => {
+        reads += 1;
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+      return: async () => ({ done: true as const, value: undefined }),
+    }),
+  };
+  await withinMs(
+    1500,
+    "the cancelled stream",
+    collect(
+      chunkedTranscribeStream(
+        feed,
+        engine.run,
+        { vad },
+        {
+          signal: controller.signal,
+        },
+      ),
+    ),
+    () => undefined,
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  assertEqual(touched, 0, "the detector load must not start");
+  assertEqual(reads, 0, "no frame is read");
 });
 
 await runSuite();

@@ -194,6 +194,15 @@ export type TranscriptionSegment = {
 // STT HANDLER TYPE
 // ============================================================================
 
+/**
+ * What a live stream is told besides its audio. `signal` aborts when the
+ * stream is cancelled or its consumer leaves, so an engine parked on a frame
+ * that never comes can release its worker at once.
+ */
+export type STTStreamContext = {
+  signal?: AbortSignal;
+};
+
 export type STTHandler = {
   transcribe(
     audio: Buffer | ArrayBuffer,
@@ -202,6 +211,7 @@ export type STTHandler = {
   transcribeStream?(
     audioStream: AsyncIterable<Buffer>,
     options: STTOptions,
+    context?: STTStreamContext,
   ): AsyncIterable<TranscriptionSegment>;
   getSupportedLanguages?(): Promise<STTLanguage[]>;
   getSupportedFormats(): TTSAudioFormat[];
