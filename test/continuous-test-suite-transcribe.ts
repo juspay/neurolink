@@ -4122,6 +4122,7 @@ async function withOwnedWhistle(
     dispose?: (handler: unknown, nth: number) => Promise<void> | void;
     transcribeStream?: (
       audio: AsyncIterable<Buffer>,
+      options: STTOptions,
     ) => AsyncIterable<{ index: number; text: string; isFinal: boolean }>;
   },
   run: (owned: {
@@ -4167,9 +4168,13 @@ async function withOwnedWhistle(
       : asResult({ text: "spoken words" });
   };
   if (engine.transcribeStream) {
-    proto.transcribeStream = function (this: unknown, audio: unknown) {
+    proto.transcribeStream = function (
+      this: unknown,
+      audio: unknown,
+      options: STTOptions,
+    ) {
       owned.seen.add(this);
-      return engine.transcribeStream!(audio as AsyncIterable<Buffer>);
+      return engine.transcribeStream!(audio as AsyncIterable<Buffer>, options);
     };
   } else {
     proto.transcribeStream = undefined;
@@ -4351,6 +4356,101 @@ for (const [name, handler] of baselineHandlers) {
   if (handler) {
     STTProcessor.registerHandler(name, handler);
   }
+}
+
+for (const cancellation of ["signal", "return"] as const) {
+  await test(`run transcribe: ${cancellation} releases an idle native source before another caption`, async () => {
+    let release!: () => void;
+    const parked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let markParked!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markParked = resolve;
+    });
+    let disposed = false;
+    let rescued = false;
+    const rescue = setTimeout(() => {
+      rescued = true;
+      release();
+    }, 1500);
+    const controller = new AbortController();
+    const reason = new Error("caller cancelled transcription");
+    try {
+      await withOwnedWhistle(
+        {
+          transcribeStream: async function* (_audio, options) {
+            const dispose = () => {
+              disposed = true;
+            };
+            options.signal?.addEventListener("abort", dispose, { once: true });
+            try {
+              yield { index: 0, text: "live caption", isFinal: false };
+              markParked();
+              await parked;
+            } finally {
+              options.signal?.removeEventListener("abort", dispose);
+            }
+          },
+        },
+        async () => {
+          const sdk = new NeuroLink();
+          const stream = sdk.run({
+            kind: "transcribe",
+            stream: true,
+            signal: controller.signal,
+            options: {
+              audio: (async function* () {
+                yield Buffer.alloc(2);
+              })(),
+              provider: "whistle",
+              credentials: { stt: SLICE },
+            },
+          });
+          const iterator = stream[Symbol.asyncIterator]();
+          try {
+            let first = await iterator.next();
+            while (!first.done && first.value.type !== "transcript") {
+              first = await iterator.next();
+            }
+            assert(
+              !first.done,
+              "precondition: the source must emit a live caption",
+            );
+            await entered;
+            if (cancellation === "signal") {
+              const pending = iterator.next();
+              controller.abort(reason);
+              const cancelled = await pending;
+              assert(
+                !cancelled.done &&
+                  cancelled.value.type === "error" &&
+                  cancelled.value.error === reason,
+                "run must report the caller's cancellation reason in its error event",
+              );
+            } else {
+              await iterator.return?.(undefined);
+            }
+            assert(
+              disposed,
+              "source resources must be released while its await is still parked",
+            );
+            assert(
+              !rescued,
+              "the rescue timer must not be what releases the source",
+            );
+          } finally {
+            release();
+            await iterator.return?.(undefined);
+            await sdk.shutdown();
+          }
+        },
+      );
+    } finally {
+      clearTimeout(rescue);
+      release();
+    }
+  });
 }
 
 await runSuite();

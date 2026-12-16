@@ -26,6 +26,8 @@
  * @module voice/streaming/chunkedStreamAdapter
  */
 import { logger } from "../../utils/logger.js";
+import { releaseIterator } from "../../utils/streamCancellation.js";
+import { abortableFrames } from "./abortableFrames.js";
 import { STTError } from "../errors.js";
 import type {
   STTChunkedRun,
@@ -424,15 +426,27 @@ class ChunkedStreamSession {
   async *events(
     frames: AsyncIterable<Buffer | Uint8Array>,
   ): AsyncGenerator<TranscribeStreamEvent> {
-    const iterator = frames[Symbol.asyncIterator]();
-    void this.pump(iterator);
+    const signal = this.options.signal;
+    const iterator = abortableFrames(frames, signal)[Symbol.asyncIterator]();
+    const onAbort = () => {
+      this.aborted = true;
+      this.queue.close();
+      releaseIterator(iterator);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+    } else {
+      void this.pump(iterator);
+    }
     try {
       yield* this.queue.drain();
     } finally {
+      signal?.removeEventListener("abort", onAbort);
       // The consumer stopped early: stop pulling frames and let pending passes finish unseen.
       if (!this.aborted) {
         this.aborted = true;
-        void Promise.resolve(iterator.return?.()).catch(() => undefined);
+        releaseIterator(iterator);
       }
     }
   }
@@ -476,6 +490,9 @@ class ChunkedStreamSession {
     iterator: AsyncIterator<Buffer | Uint8Array>,
   ): Promise<void> {
     const fatal = await this.initDetector();
+    if (this.aborted) {
+      return;
+    }
     if (fatal !== undefined) {
       this.queue.push({ type: "error", message: fatal, recoverable: false });
       this.queue.close();
@@ -517,6 +534,9 @@ class ChunkedStreamSession {
       }
     } catch (err) {
       sourceError = err;
+    }
+    if (this.aborted) {
+      return;
     }
     // Whatever was being said when the source ended (or failed) is still finalized.
     this.handle(this.endpointer.flush());
@@ -701,7 +721,7 @@ class ChunkedStreamSession {
       return;
     }
     void this.withEngine(async () => {
-      if (!r.final) {
+      if (!this.aborted && !r.final) {
         await this.runPass(r, false);
       }
     });
@@ -746,6 +766,9 @@ class ChunkedStreamSession {
     engine: STTStreamEngineRole = r.engine,
     pin: string | undefined = r.fallbackPin,
   ): Promise<{ res?: STTResult; err?: unknown }> {
+    if (this.aborted) {
+      return {};
+    }
     try {
       const res = await this.run(pcm, {
         utterance: r.u.id,

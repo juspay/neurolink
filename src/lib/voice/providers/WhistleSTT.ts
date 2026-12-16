@@ -77,6 +77,7 @@ import {
   decodeToWhistlePcm,
 } from "../whistle/audio.js";
 import { WhistleEngine } from "../whistle/engine.js";
+import { abortableFrames } from "../streaming/abortableFrames.js";
 
 const PROVIDER = "whistle";
 const MODEL = "whistle";
@@ -234,13 +235,22 @@ export class WhistleSTT implements STTHandler {
     audioStream: AsyncIterable<Buffer>,
     options: STTOptions = {},
   ): AsyncIterable<TranscriptionSegment> {
+    const signal = options.signal;
+    signal?.throwIfAborted();
     const rate = options.sampleRate ?? WHISTLE_SAMPLE_RATE;
     const language = normalizeLanguage(options.language);
     const keywords = keywordsFor(options);
     const paths = await ensureWhistleAssets(this.modelDir, this.autoDownload);
+    signal?.throwIfAborted();
     // The engine's stream state is global to its instance: a stream gets a worker of its own,
     // so batch calls on this handler are never interleaved with it.
     const engine = new WhistleEngine(paths);
+    let disposal: Promise<void> | undefined;
+    const dispose = () => (disposal ??= engine.dispose());
+    const onAbort = () => {
+      void dispose().catch(() => undefined);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const blockBytes = rate * 2; // about a second per engine pass
     let pending = Buffer.alloc(0);
     let index = 0;
@@ -278,11 +288,14 @@ export class WhistleSTT implements STTHandler {
     };
 
     try {
-      for await (const frame of audioStream) {
+      for await (const frame of abortableFrames(audioStream, signal)) {
         pending = pending.length
           ? Buffer.concat([pending, frame])
           : Buffer.from(frame);
         while (pending.length >= blockBytes) {
+          if (signal?.aborted) {
+            return;
+          }
           const block = pending.subarray(0, blockBytes);
           pending = pending.subarray(blockBytes);
           const step = await engine.streamProcess(
@@ -290,8 +303,14 @@ export class WhistleSTT implements STTHandler {
             language,
             keywords,
           );
+          if (signal?.aborted) {
+            return;
+          }
           yield* segmentsOf(step);
         }
+      }
+      if (signal?.aborted) {
+        return;
       }
       const tail = pending.subarray(0, pending.length - (pending.length & 1));
       if (tail.length > 0) {
@@ -301,6 +320,9 @@ export class WhistleSTT implements STTHandler {
           keywords,
         );
         yield* segmentsOf(step);
+      }
+      if (signal?.aborted) {
+        return;
       }
       const last = await engine.streamStop();
       yield* segmentsOf(last);
@@ -314,10 +336,11 @@ export class WhistleSTT implements STTHandler {
         PROVIDER,
       );
     } finally {
+      signal?.removeEventListener("abort", onAbort);
       if (!finished) {
         logger.debug("[whistle] stream ended early; discarding its worker");
       }
-      await engine.dispose();
+      await dispose();
     }
   }
 

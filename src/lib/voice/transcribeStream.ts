@@ -551,6 +551,7 @@ export async function* runTranscribeStream(
   options: TranscribeStreamOptions,
   deps: TranscribeDeps,
 ): AsyncIterable<TranscribeStreamEvent> {
+  options.signal?.throwIfAborted();
   const provider = deps.resolveProvider(options.provider);
   const handler = deps.getHandler(provider);
   const mode = options.streaming?.mode ?? "auto";
@@ -561,6 +562,10 @@ export async function* runTranscribeStream(
   const useNative = chooseNative(mode, handler, provider);
 
   const out = new StreamEventQueue<TranscribeStreamEvent>();
+  const sourceController = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([sourceController.signal, options.signal])
+    : sourceController.signal;
   const span = SpanSerializer.createSpan(SpanType.STT, "stt.transcribeStream", {
     "stt.operation": "transcribeStream",
     "stt.provider": provider,
@@ -873,7 +878,7 @@ export async function* runTranscribeStream(
           transcribeStream: NonNullable<STTHandler["transcribeStream"]>;
         },
         options.audio,
-        buildEngineOptions(options, options.model, {
+        buildEngineOptions({ ...options, signal }, options.model, {
           format: "pcm16",
           sampleRate: inputRate,
         }),
@@ -884,6 +889,7 @@ export async function* runTranscribeStream(
       )
     : chunkedTranscribeStream(options.audio, run, {
         ...options.streaming,
+        signal,
         sampleRate: inputRate,
         engineLabel: provider,
         ...(options.routing ? { routing: options.routing } : {}),
@@ -1147,9 +1153,18 @@ export async function* runTranscribeStream(
   // native handler stream or the chunked adapter) instead of leaving it
   // running on a live audio feed that never ends by itself.
   const iterator = source[Symbol.asyncIterator]();
+  const onAbort = () => {
+    aborted = true;
+    failure = signal.reason;
+    out.close();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) {
+    onAbort();
+  }
   const producer = (async () => {
     try {
-      for (;;) {
+      while (!aborted) {
         const next = await iterator.next();
         if (next.done || aborted) {
           break;
@@ -1240,7 +1255,7 @@ export async function* runTranscribeStream(
         recoverable: false,
       });
     } finally {
-      while (pending.size > 0) {
+      while (!aborted && pending.size > 0) {
         await Promise.allSettled([...pending]);
       }
       out.close();
@@ -1249,12 +1264,14 @@ export async function* runTranscribeStream(
 
   try {
     yield* out.drain();
+    signal.throwIfAborted();
     await producer;
   } finally {
+    signal.removeEventListener("abort", onAbort);
     aborted = true;
-    // Close the source; a generator parked on an `await` (waiting for the
-    // next frame) only honours this once that await settles, so it is not
-    // awaited here — the flag above already stops every later step.
+    // Interrupt the source's idle wait before requesting generator teardown:
+    // return() alone queues behind a pending next() and cannot release it.
+    sourceController.abort();
     void iterator.return?.().catch(() => undefined);
     const ended = SpanSerializer.endSpan(
       span,

@@ -60,6 +60,8 @@ export type STTOptions = {
   languagePrior?: string;
   /** Per-request timeout in milliseconds, for handlers that honour one. */
   timeoutMs?: number;
+  /** Cancellation signal for streaming handlers. */
+  signal?: AbortSignal;
   /** Minimum confidence threshold */
   confidenceThreshold?: number;
   /**
