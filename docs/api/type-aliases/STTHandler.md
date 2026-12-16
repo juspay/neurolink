@@ -44,7 +44,7 @@
 
 ### transcribeStream()?
 
-> `optional` **transcribeStream**(`audioStream`, `options`): `AsyncIterable`\<[`TranscriptionSegment`](TranscriptionSegment.md)\>
+> `optional` **transcribeStream**(`audioStream`, `options`, `context?`): `AsyncIterable`\<[`TranscriptionSegment`](TranscriptionSegment.md)\>
 
 #### Parameters
 
@@ -55,6 +55,10 @@
 ##### options
 
 [`STTOptions`](STTOptions.md)
+
+##### context?
+
+[`STTStreamContext`](STTStreamContext.md)
 
 #### Returns
 

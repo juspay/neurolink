@@ -40,11 +40,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promiseHooks } from "node:v8";
 import {
   assert,
   assertEqual,
   defineSuite,
   runCLI,
+  scaleTimeoutMs,
   Skip,
   tempDir,
 } from "./helpers/harness.js";
@@ -4122,7 +4124,14 @@ async function withOwnedWhistle(
     dispose?: (handler: unknown, nth: number) => Promise<void> | void;
     transcribeStream?: (
       audio: AsyncIterable<Buffer>,
+      options?: STTOptions,
+      context?: { signal?: AbortSignal },
     ) => AsyncIterable<{ index: number; text: string; isFinal: boolean }>;
+    /**
+     * Stands in for the worker a real `transcribeStream` builds, leaving
+     * `WhistleSTT.transcribeStream` itself in place.
+     */
+    createStreamEngine?: () => unknown;
   },
   run: (owned: {
     seen: Set<unknown>;
@@ -4136,6 +4145,7 @@ async function withOwnedWhistle(
     "languageProbeModel",
     "transcribe",
     "transcribeStream",
+    "createStreamEngine",
     "dispose",
   ];
   const originals = new Map(keys.map((key) => [key, proto[key]]));
@@ -4166,10 +4176,21 @@ async function withOwnedWhistle(
       ? engine.transcribe(options)
       : asResult({ text: "spoken words" });
   };
-  if (engine.transcribeStream) {
-    proto.transcribeStream = function (this: unknown, audio: unknown) {
+  if (engine.createStreamEngine) {
+    proto.createStreamEngine = async () => engine.createStreamEngine!();
+  } else if (engine.transcribeStream) {
+    proto.transcribeStream = function (
+      this: unknown,
+      audio: unknown,
+      options?: STTOptions,
+      context?: { signal?: AbortSignal },
+    ) {
       owned.seen.add(this);
-      return engine.transcribeStream!(audio as AsyncIterable<Buffer>);
+      return engine.transcribeStream!(
+        audio as AsyncIterable<Buffer>,
+        options,
+        context,
+      );
     };
   } else {
     proto.transcribeStream = undefined;
@@ -4527,6 +4548,1631 @@ await test("run transcribe aborts a non-streaming call that never settles with t
   assertEqual(types.join(","), "start,error", "aborted recording lifecycle");
   assert(terminal === reason, "preserve the cancellation reason");
   assert(Date.now() - started < 2000, "the abort must not wait for the engine");
+});
+
+/** Waits up to `ms` for `done()`; the release is asynchronous by a few ticks. */
+async function waitUntil(done: () => boolean, ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  while (!done() && Date.now() < until) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+await test("run transcribe cancellation releases a native source that is parked waiting for audio", async () => {
+  const controller = new AbortController();
+  let released = false;
+  let sawSignal = false;
+  let resume!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await withOwnedWhistle(
+    {
+      transcribeStream: async function* (_audio, _options, context) {
+        sawSignal = context?.signal !== undefined;
+        context?.signal?.addEventListener("abort", resume, { once: true });
+        try {
+          yield { index: 0, text: "first words", isFinal: false };
+          setImmediate(() => controller.abort(new Error("cancelled")));
+          await parked;
+        } finally {
+          released = true;
+        }
+      },
+    },
+    async () => {
+      let rescued = false;
+      const timer = setTimeout(() => {
+        rescued = true;
+        resume();
+      }, 2000);
+      try {
+        for await (const _event of nl.run({
+          kind: "transcribe",
+          stream: true,
+          signal: controller.signal,
+          options: {
+            audio: runPcmFrames(),
+            provider: "whistle",
+            credentials: { stt: SLICE },
+          },
+        })) {
+          // drain until the run ends
+        }
+        await waitUntil(() => released, 500);
+        assert(sawSignal, "the engine must be handed a release signal");
+        assert(released, "the parked source must be released by the abort");
+        assert(!rescued, "the rescue timer, not the abort, released it");
+      } finally {
+        clearTimeout(timer);
+        resume();
+      }
+    },
+  );
+});
+
+await test("transcribeStream over a source whose iterator method returns undefined fails on the first read, as for await did", async () => {
+  // for await throws a TypeError when [Symbol.asyncIterator]() returns
+  // something that is not an object; the SDK must not end quietly instead.
+  const broken = {
+    [Symbol.asyncIterator]: () => undefined,
+  } as unknown as AsyncIterable<Buffer>;
+  let reads = 0;
+  await withOwnedWhistle(
+    {
+      transcribeStream: async function* (audio) {
+        for await (const _frame of audio) {
+          reads += 1;
+        }
+        yield { index: 0, text: "never", isFinal: true };
+      },
+    },
+    async () => {
+      let failure: string | undefined;
+      let events = 0;
+      try {
+        for await (const event of nl.transcribeStream({
+          audio: broken,
+          provider: "whistle",
+          credentials: { stt: SLICE },
+        })) {
+          if (event.type === "error") {
+            failure = event.message;
+          }
+          events += 1;
+        }
+      } catch (caught) {
+        failure = caught instanceof Error ? caught.message : String(caught);
+      }
+      assertEqual(
+        reads,
+        0,
+        "no frame can be read from a source with no iterator",
+      );
+      assert(
+        failure !== undefined && /iterator/i.test(failure),
+        `a source whose iterator method returns undefined must fail on its iterator, not end quietly (${events} event(s), failure: ${failure ?? "none"})`,
+      );
+    },
+  );
+});
+
+await test("transcribeStream releases a native source when the consumer breaks, with no caller signal", async () => {
+  let released = false;
+  let resume!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await withOwnedWhistle(
+    {
+      transcribeStream: async function* (_audio, _options, context) {
+        context?.signal?.addEventListener("abort", resume, { once: true });
+        try {
+          yield { index: 0, text: "first words", isFinal: false };
+          await parked;
+        } finally {
+          released = true;
+        }
+      },
+    },
+    async () => {
+      let rescued = false;
+      const timer = setTimeout(() => {
+        rescued = true;
+        resume();
+      }, 2000);
+      try {
+        for await (const _event of nl.transcribeStream({
+          audio: runPcmFrames(),
+          provider: "whistle",
+          credentials: { stt: SLICE },
+        })) {
+          break;
+        }
+        await waitUntil(() => released, 500);
+        assert(released, "breaking out must release the parked source");
+        assert(!rescued, "the rescue timer, not the break, released it");
+      } finally {
+        clearTimeout(timer);
+        resume();
+      }
+    },
+  );
+});
+
+await test("run transcribe cancellation returns the audio source of a chunked stream parked on the next frame", async () => {
+  const provider = `${NS}-chunked-cancel`;
+  stub(provider, fixed("unused"));
+  const controller = new AbortController();
+  let released = false;
+  let calls = 0;
+  const secondRead = deferred();
+  const frame = Buffer.alloc(3200);
+  // A live feed: one frame, then silence on the wire. Like a generator, it
+  // is only released by return(); next() never settles on its own.
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.resolve({ done: false as const, value: frame });
+          }
+          secondRead.resolve();
+          return new Promise<IteratorResult<Buffer>>(() => undefined);
+        },
+        return: async () => {
+          released = true;
+          return { done: true as const, value: undefined };
+        },
+      };
+    },
+  };
+  const run = (async () => {
+    for await (const _event of nl.run({
+      kind: "transcribe",
+      stream: true,
+      signal: controller.signal,
+      options: {
+        audio,
+        provider,
+        streaming: { mode: "chunked", vad: { engine: "energy" } },
+      },
+    })) {
+      // drain until the run ends
+    }
+  })();
+  // Abort only once the pump is parked inside its second read, so what is
+  // tested is the return of a source with a read pending.
+  await withinMs(1500, "the second frame read", secondRead.promise, () =>
+    controller.abort(new Error("rescue")),
+  );
+  assert(!released, "the source was returned before the abort");
+  controller.abort(new Error("cancelled"));
+  await withinMs(1500, "the cancelled chunked run", run, () => undefined);
+  await waitUntil(() => released, 500);
+  assert(released, "the audio source must be returned on cancellation");
+});
+
+await test("run transcribe cancellation makes the real Whistle handler dispose a stand-in worker with an engine pass in flight, and its stream unwinds", async () => {
+  const controller = new AbortController();
+  let disposeCalls = 0;
+  let rescued = false;
+  const passStarted = deferred();
+  let failPass: ((error: Error) => void) | undefined;
+  // A wedged stand-in worker: its pass never answers by itself. Like the
+  // real WhistleEngine.dispose(), disposing it rejects the pass in flight.
+  const fakeEngine = {
+    streamProcess: () =>
+      new Promise<never>((_, reject) => {
+        failPass = reject;
+        passStarted.resolve();
+      }),
+    streamStop: async () => ({
+      text: "",
+      words: [],
+      pending: "",
+      language: null,
+    }),
+    dispose: async () => {
+      disposeCalls += 1;
+      failPass?.(new Error("Whistle engine disposed"));
+    },
+  };
+  let disposedAtAbort = -1;
+  let unwoundBeforeRescue = false;
+  const unwound = deferred();
+  await withOwnedWhistle({ createStreamEngine: () => fakeEngine }, async () => {
+    // The real handler, wrapped to see when its own stream ends; the run
+    // itself ends at once on abort whatever the handler does.
+    const proto = WhistleSTT.prototype as unknown as Record<string, unknown>;
+    const real = proto.transcribeStream as (
+      ...args: unknown[]
+    ) => AsyncIterable<unknown>;
+    proto.transcribeStream = async function* (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      try {
+        yield* real.apply(this, args);
+      } finally {
+        unwoundBeforeRescue = !rescued;
+        unwound.resolve();
+      }
+    };
+    const run = (async () => {
+      for await (const _event of nl.run({
+        kind: "transcribe",
+        stream: true,
+        signal: controller.signal,
+        options: {
+          audio: runPcmFrames(),
+          provider: "whistle",
+          credentials: { stt: SLICE },
+        },
+      })) {
+        // drain until the run ends
+      }
+    })();
+    const rescue = () => {
+      rescued = true;
+      failPass?.(new Error("rescued by the test"));
+    };
+    try {
+      await withinMs(1500, "the engine pass", passStarted.promise, () =>
+        controller.abort(new Error("rescue")),
+      );
+      disposedAtAbort = disposeCalls;
+      controller.abort(new Error("cancelled"));
+      await withinMs(
+        1500,
+        "the cancelled Whistle stream",
+        unwound.promise,
+        rescue,
+      );
+      await withinMs(1500, "the cancelled run", run, rescue);
+    } finally {
+      rescue();
+    }
+  });
+  assertEqual(disposedAtAbort, 0, "the worker was disposed before the abort");
+  assert(controller.signal.aborted, "the run must have been aborted");
+  assert(disposeCalls > 0, "the worker must be disposed on abort");
+  assert(
+    unwoundBeforeRescue,
+    "the stream unwound only when the rescue released the pass",
+  );
+});
+
+/** A stand-in Whistle worker that counts how many times it was (re)started. */
+function countingWorker(text = "") {
+  const worker = {
+    running: false,
+    started: 0,
+    disposed: 0,
+    callsAfterDispose: 0,
+    streamProcess: async () => {
+      if (worker.disposed > 0) {
+        worker.callsAfterDispose += 1;
+      }
+      if (!worker.running) {
+        worker.running = true;
+        worker.started += 1;
+      }
+      return { text, words: [], pending: "", language: null };
+    },
+    streamStop: async () => worker.streamProcess(),
+    dispose: async () => {
+      worker.disposed += 1;
+      worker.running = false;
+    },
+  };
+  return worker;
+}
+
+/** A promise and the function that settles it, to order a case by events rather than by time. */
+function deferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+/**
+ * A case whose failure mode is a hang (a worker or source that is never
+ * released) fails here, with a reason, instead of stalling the suite. On
+ * expiry `release` aborts the case's signal and frees its fixtures, and the
+ * work is given a moment to unwind, so the caller's cleanup (restoring
+ * prototypes and hooks) never runs under a stream that is still live. The
+ * deadline stays under half the per-test budget, so it is what reports.
+ */
+async function withinMs<T>(
+  ms: number,
+  what: string,
+  work: Promise<T>,
+  release: () => void,
+): Promise<T> {
+  const limit = Math.min(ms, Math.floor(scaleTimeoutMs(240_000) / 2));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<"expired">((resolve) => {
+    timer = setTimeout(() => resolve("expired"), limit);
+  });
+  const settled = work.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  const outcome = await Promise.race([settled, expired]);
+  clearTimeout(timer);
+  if (outcome !== "expired") {
+    if ("error" in outcome) {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+  release();
+  const grace = new Promise<"pending">((resolve) => {
+    timer = setTimeout(() => resolve("pending"), 200);
+  });
+  const after = await Promise.race([settled, grace]);
+  clearTimeout(timer);
+  throw new Error(
+    `${what} did not finish within ${limit}ms${after === "pending" ? ", and was still pending after its release" : ""}`,
+  );
+}
+
+await test("a Whistle stream cancelled during engine creation never starts a worker after the abort, and leaks none", async () => {
+  const controller = new AbortController();
+  const worker = countingWorker("words");
+  // Every read is an already-fulfilled promise, so a read can win the race
+  // against the abort. The handler is driven directly: nothing in front of it
+  // delays the source. The source is finite: a stream that ignores the abort
+  // then ends on its own and fails the assertions below, instead of spinning
+  // through reads that never yield to a timer.
+  let frames = 0;
+  const eager: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        Promise.resolve(
+          frames++ < 20
+            ? { done: false as const, value: Buffer.alloc(32000) }
+            : { done: true as const, value: undefined },
+        ),
+      return: () => Promise.resolve({ done: true as const, value: undefined }),
+    }),
+  };
+  await withOwnedWhistle(
+    {
+      createStreamEngine: async () => {
+        controller.abort(new Error("cancelled"));
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        return worker;
+      },
+    },
+    async () => {
+      const handler = new WhistleSTT();
+      await withinMs(
+        3000,
+        "the cancelled Whistle stream",
+        (async () => {
+          for await (const _segment of handler.transcribeStream(
+            eager,
+            {},
+            { signal: controller.signal },
+          )) {
+            // a cancelled stream ends quietly
+          }
+        })(),
+        () => {
+          frames = Number.POSITIVE_INFINITY;
+        },
+      );
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      assertEqual(
+        worker.callsAfterDispose,
+        0,
+        "no engine call after the worker was disposed",
+      );
+      assert(!worker.running, "a worker started after the abort leaked");
+    },
+  );
+});
+
+await test("a Whistle stream cancelled during engine creation leaves no abort listener on the caller's signal", async () => {
+  const controller = new AbortController();
+  const worker = countingWorker("words");
+  // Count the listeners the stream leaves on the caller's signal.
+  let live = 0;
+  const add = controller.signal.addEventListener.bind(controller.signal);
+  const remove = controller.signal.removeEventListener.bind(controller.signal);
+  controller.signal.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (type === "abort") {
+      live += 1;
+    }
+    add(type, listener, options);
+  }) as typeof controller.signal.addEventListener;
+  controller.signal.removeEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    if (type === "abort") {
+      live -= 1;
+    }
+    remove(type, listener, options);
+  }) as typeof controller.signal.removeEventListener;
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.resolve({ done: true as const, value: undefined }),
+      return: () => Promise.resolve({ done: true as const, value: undefined }),
+    }),
+  };
+  await withOwnedWhistle(
+    {
+      createStreamEngine: async () => {
+        controller.abort(new Error("cancelled"));
+        return worker;
+      },
+    },
+    async () => {
+      const handler = new WhistleSTT();
+      await withinMs(
+        3000,
+        "the stream cancelled during engine creation",
+        (async () => {
+          for await (const _segment of handler.transcribeStream(
+            audio,
+            {},
+            { signal: controller.signal },
+          )) {
+            // a cancelled stream ends quietly
+          }
+        })(),
+        () => undefined,
+      );
+      // The stream does not wait for a worker it no longer needs; that worker
+      // is disposed as soon as it arrives.
+      await waitUntil(() => worker.disposed > 0, 500);
+      assert(worker.disposed > 0, "the worker must be disposed");
+      assertEqual(live, 0, "no abort listener is left on the caller's signal");
+    },
+  );
+});
+
+await test("a long Whistle stream with a signal keeps no reaction or listener per frame read", async () => {
+  // Each frame read races the run's cancellation. A cancellation promise
+  // shared by every read keeps one reaction per frame until the stream ends;
+  // a per-read subscription leaves at most one on each promise. Counted
+  // directly through the promise hooks, so the check does not depend on heap
+  // size or garbage collection.
+  const total = 20_000;
+  let sent = 0;
+  const source: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        Promise.resolve(
+          sent++ < total
+            ? { done: false as const, value: Buffer.alloc(2) }
+            : { done: true as const, value: undefined },
+        ),
+      return: () => Promise.resolve({ done: true as const, value: undefined }),
+    }),
+  };
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let live = 0;
+  let maxLive = 0;
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  const registered = new Set<unknown>();
+  signal.addEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (type === "abort" && !registered.has(listener)) {
+      registered.add(listener);
+      live += 1;
+      maxLive = Math.max(maxLive, live);
+    }
+    add(type, listener, options);
+  };
+  signal.removeEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    if (type === "abort" && registered.delete(listener)) {
+      live -= 1;
+    }
+    remove(type, listener, options);
+  };
+  const children = new WeakMap<Promise<unknown>, number>();
+  let maxChildren = 0;
+  const worker = countingWorker("");
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    const handler = new WhistleSTT();
+    const stopHook = promiseHooks.onInit((_promise, parent) => {
+      if (!parent) {
+        return;
+      }
+      const n = (children.get(parent) ?? 0) + 1;
+      children.set(parent, n);
+      maxChildren = Math.max(maxChildren, n);
+    });
+    try {
+      await withinMs(
+        20_000,
+        "the long Whistle stream",
+        (async () => {
+          for await (const _segment of handler.transcribeStream(
+            source,
+            {},
+            { signal },
+          )) {
+            // segments are not under test here
+          }
+        })(),
+        () => controller.abort(new Error("the long stream stalled")),
+      );
+    } finally {
+      stopHook();
+    }
+  });
+  assert(sent > total, "the whole source must have been read");
+  assert(
+    maxChildren <= 16,
+    `a promise collected ${maxChildren} reactions over ${total} reads; per-read cancellation keeps it bounded`,
+  );
+  assert(
+    maxLive <= 2,
+    `${maxLive} abort listeners were live at once; at most the worker's and one read's`,
+  );
+  assertEqual(live, 0, "every abort listener is removed when the stream ends");
+});
+
+await test("a Whistle stream closed early with no signal calls a source return() that throws synchronously, reports it as for await did, and still disposes its worker", async () => {
+  const worker = countingWorker("words");
+  let returnCalls = 0;
+  // The fixture's own release: no signal here, so a stall is freed by ending
+  // the source.
+  let ended = false;
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]() {
+      let n = 0;
+      return {
+        next: async () =>
+          n++ === 0 && !ended
+            ? { done: false as const, value: Buffer.alloc(32000) }
+            : { done: true as const, value: undefined },
+        return: () => {
+          returnCalls += 1;
+          throw new Error("return() threw synchronously");
+        },
+      };
+    },
+  };
+  const release = () => {
+    ended = true;
+  };
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    // A direct caller has no signal, so the finally block is the only release.
+    const handler = new WhistleSTT();
+    const stream = handler.transcribeStream(audio, {});
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await withinMs(
+      1500,
+      "the first segment",
+      iterator.next(),
+      release,
+    );
+    assert(
+      first.done !== true && first.value.text === "words",
+      "the first next() must yield a segment before the early close",
+    );
+    // The generator is left mid-stream, as a consumer that stops early does.
+    let closeError: unknown;
+    await withinMs(
+      1500,
+      "the early-stopped Whistle stream",
+      Promise.resolve(iterator.return?.(undefined as never)).then(
+        () => undefined,
+        (error: unknown) => {
+          closeError = error;
+        },
+      ),
+      release,
+    );
+    assertEqual(returnCalls, 1, "the source's return() must be called once");
+    // As with `for await`, the source's failure to close is the stream's.
+    assert(
+      closeError instanceof STTError &&
+        closeError.message.includes("return() threw synchronously"),
+      "the early close must report the source's failed return()",
+    );
+    assert(worker.disposed > 0, "the worker must be disposed");
+  });
+});
+
+/**
+ * Counts the abort listeners live on `signal`. A listener counts from its
+ * first add until it is explicitly removed, so one that fired and was never
+ * removed still counts.
+ */
+function countAbortListeners(signal: AbortSignal): () => number {
+  const registered = new Set<unknown>();
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  signal.addEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (type === "abort") {
+      registered.add(listener);
+    }
+    add(type, listener, options);
+  };
+  signal.removeEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    if (type === "abort") {
+      registered.delete(listener);
+    }
+    remove(type, listener, options);
+  };
+  return () => registered.size;
+}
+
+/** The iterator a consumer drives by hand. */
+function iterate<T>(stream: AsyncIterable<T>): AsyncIterator<T> {
+  return stream[Symbol.asyncIterator]();
+}
+
+/** A finite source of `sizes.length` frames; it counts its reads and return() calls. */
+function countedSource(
+  sizes: number[],
+  onReturn: () => Promise<IteratorResult<Buffer>> = async () => ({
+    done: true,
+    value: undefined,
+  }),
+): AsyncIterable<Buffer> & { reads: number; returns: number } {
+  const source = {
+    reads: 0,
+    returns: 0,
+    [Symbol.asyncIterator]: () => ({
+      next: async (): Promise<IteratorResult<Buffer>> => {
+        const size = sizes[source.reads++];
+        return size === undefined
+          ? { done: true, value: undefined }
+          : { done: false, value: Buffer.alloc(size) };
+      },
+      return: () => {
+        source.returns += 1;
+        return onReturn();
+      },
+    }),
+  };
+  return source;
+}
+
+await test("a Whistle stream whose asset preparation fails after its signal aborted ends quietly; without an abort the asset error surfaces unchanged", async () => {
+  // The real preparation, with no files and downloads off: it fails with
+  // PROVIDER_NOT_CONFIGURED and writes nothing.
+  const slice = {
+    modelDir: `/nonexistent/${SLICE_MARK}-assets`,
+    autoDownload: false,
+  };
+  for (const context of [undefined, { signal: new AbortController().signal }]) {
+    let error: unknown;
+    try {
+      for await (const _segment of new WhistleSTT(slice).transcribeStream(
+        countedSource([32000]),
+        {},
+        context,
+      )) {
+        // not reached
+      }
+    } catch (caught) {
+      error = caught;
+    }
+    assert(
+      error instanceof STTError &&
+        error.code === STT_ERROR_CODES.PROVIDER_NOT_CONFIGURED,
+      `${context ? "a signal that never aborts" : "no signal"}: the asset error must surface unchanged`,
+    );
+  }
+  const controller = new AbortController();
+  const iterator = iterate(
+    new WhistleSTT(slice).transcribeStream(
+      countedSource([32000]),
+      {},
+      { signal: controller.signal },
+    ),
+  );
+  // next() runs the stream up to its asset check; the abort lands while the
+  // check is pending, and the check then fails.
+  const pending = iterator.next();
+  controller.abort(new Error("cancelled"));
+  let error: unknown;
+  const result = await withinMs(
+    1500,
+    "the stream cancelled during asset preparation",
+    pending.catch((caught: unknown) => {
+      error = caught;
+      return undefined;
+    }),
+    () => undefined,
+  );
+  assert(
+    error === undefined,
+    "a stream cancelled during asset preparation must not report the asset error",
+  );
+  assert(result?.done === true, "the cancelled stream ends quietly");
+});
+
+await test("a Whistle stream cancelled while its worker is still being prepared ends at once, and disposes that worker when it arrives", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const preparing = deferred();
+  const ready = deferred<typeof worker>();
+  await withOwnedWhistle(
+    {
+      createStreamEngine: () => {
+        preparing.resolve();
+        return ready.promise;
+      },
+    },
+    async () => {
+      const iterator = iterate(
+        new WhistleSTT().transcribeStream(
+          countedSource([32000]),
+          {},
+          {
+            signal: controller.signal,
+          },
+        ),
+      );
+      const pending = iterator.next();
+      try {
+        await withinMs(1500, "the worker preparation", preparing.promise, () =>
+          controller.abort(new Error("rescue")),
+        );
+        controller.abort(new Error("cancelled"));
+        const result = await withinMs(
+          1500,
+          "the stream cancelled during worker preparation",
+          pending,
+          () => ready.resolve(worker),
+        );
+        assert(result.done === true, "the cancelled stream ends quietly");
+        assertEqual(worker.disposed, 0, "the worker has not arrived yet");
+      } finally {
+        ready.resolve(worker);
+      }
+      await waitUntil(() => worker.disposed > 0, 500);
+      assert(worker.disposed > 0, "the late worker must be disposed");
+      assertEqual(worker.started, 0, "the late worker must never run a pass");
+      assertEqual(live(), 0, "no abort listener is left on the signal");
+    },
+  );
+});
+
+await test("a Whistle stream whose source cannot give an iterator reports a stream error, disposes its worker and leaves no listener", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const broken: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]() {
+      throw new Error("the source has no iterator");
+    },
+  };
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    for (const context of [undefined, { signal: controller.signal }]) {
+      let error: unknown;
+      await withinMs(
+        1500,
+        "the stream over a broken source",
+        (async () => {
+          try {
+            for await (const _segment of new WhistleSTT().transcribeStream(
+              broken,
+              {},
+              context,
+            )) {
+              // not reached
+            }
+          } catch (caught) {
+            error = caught;
+          }
+        })(),
+        () => controller.abort(new Error("rescue")),
+      );
+      const label = context ? "with a signal" : "no signal";
+      assert(
+        error instanceof STTError &&
+          error.code === STT_ERROR_CODES.STREAM_ERROR &&
+          error.message.includes("the source has no iterator"),
+        `${label}: the failure must be a stream error, as for await reported it`,
+      );
+    }
+  });
+  assertEqual(worker.disposed, 2, "each stream must dispose its worker");
+  assertEqual(live(), 0, "no abort listener is left on the signal");
+});
+
+await test("a Whistle stream still takes a plain array of frames, as for await did", async () => {
+  const worker = countingWorker("words");
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    for (const context of [
+      undefined,
+      { signal: new AbortController().signal },
+    ]) {
+      const frames = [Buffer.alloc(32000)];
+      const texts: string[] = [];
+      await withinMs(
+        1500,
+        "the stream over an array",
+        (async () => {
+          for await (const segment of new WhistleSTT().transcribeStream(
+            // A JavaScript caller can pass any iterable for await accepted.
+            frames as unknown as AsyncIterable<Buffer>,
+            {},
+            context,
+          )) {
+            texts.push(segment.text);
+          }
+        })(),
+        () => undefined,
+      );
+      assert(
+        texts.includes("words"),
+        `${context ? "with a signal" : "no signal"}: the array's frames must be transcribed`,
+      );
+    }
+  });
+});
+
+await test("a Whistle stream cancelled between segments reads no more audio", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const source = countedSource([32000, 32000, 32000]);
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    const iterator = iterate(
+      new WhistleSTT().transcribeStream(
+        source,
+        {},
+        { signal: controller.signal },
+      ),
+    );
+    const first = await withinMs(
+      1500,
+      "the first segment",
+      iterator.next(),
+      () => controller.abort(new Error("rescue")),
+    );
+    assert(first.done !== true, "the first next() must yield a segment");
+    assertEqual(source.reads, 1, "one frame read for the first segment");
+    controller.abort(new Error("cancelled"));
+    const after = await withinMs(
+      1500,
+      "the cancelled stream",
+      iterator.next(),
+      () => undefined,
+    );
+    assert(after.done === true, "the cancelled stream ends quietly");
+    assertEqual(source.reads, 1, "no frame is read after the abort");
+    assert(worker.disposed > 0, "the worker must be disposed");
+  });
+});
+
+await test("a Whistle stream closed early with no signal, or a signal that never aborts, waits for its source's return() and reports its failure", async () => {
+  const worker = countingWorker("words");
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    for (const context of [
+      undefined,
+      { signal: new AbortController().signal },
+    ]) {
+      const label = context ? "a signal that never aborts" : "no signal";
+      // An asynchronous return(): the close must wait for it.
+      let cleaned = false;
+      const slow = countedSource([32000, 32000], async () => {
+        await tick();
+        await tick();
+        cleaned = true;
+        return { done: true, value: undefined };
+      });
+      let iterator = iterate(
+        new WhistleSTT().transcribeStream(slow, {}, context),
+      );
+      const first = await withinMs(
+        1500,
+        "the first segment",
+        iterator.next(),
+        () => undefined,
+      );
+      assert(first.done !== true, `${label}: the first next() must yield`);
+      await withinMs(
+        1500,
+        "the early close",
+        Promise.resolve(iterator.return?.(undefined as never)),
+        () => undefined,
+      );
+      assertEqual(slow.returns, 1, `${label}: the source's return() is called`);
+      assert(
+        cleaned,
+        `${label}: the close must wait for the source's return()`,
+      );
+      // A return() that rejects: the close reports it.
+      const failing = countedSource([32000, 32000], async () => {
+        await tick();
+        throw new Error("the source failed to close");
+      });
+      iterator = iterate(
+        new WhistleSTT().transcribeStream(failing, {}, context),
+      );
+      await withinMs(
+        1500,
+        "the first segment",
+        iterator.next(),
+        () => undefined,
+      );
+      let closeError: unknown;
+      await withinMs(
+        1500,
+        "the failed close",
+        Promise.resolve(iterator.return?.(undefined as never)).then(
+          () => undefined,
+          (error: unknown) => {
+            closeError = error;
+          },
+        ),
+        () => undefined,
+      );
+      assertEqual(
+        failing.returns,
+        1,
+        `${label}: the source's return() is called`,
+      );
+      assert(
+        closeError instanceof STTError &&
+          closeError.message.includes("the source failed to close"),
+        `${label}: the close must report the source's failure`,
+      );
+    }
+  });
+  assertEqual(worker.disposed, 4, "every stream disposes its worker");
+});
+
+await test("a Whistle stream whose engine pass fails closes its source and waits for it, as for await did, and reports the engine's error, not the source's", async () => {
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const worker = {
+    streamProcess: async () => {
+      throw new Error("the engine broke");
+    },
+    streamStop: async () => ({
+      text: "",
+      words: [],
+      pending: "",
+      language: null,
+    }),
+    disposed: 0,
+    dispose: async () => {
+      worker.disposed += 1;
+    },
+  };
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    for (const context of [
+      undefined,
+      { signal: new AbortController().signal },
+    ]) {
+      const label = context ? "a signal that never aborts" : "no signal";
+      let cleaned = false;
+      const source = countedSource([32000, 32000], async () => {
+        await tick();
+        cleaned = true;
+        throw new Error("the source failed to close");
+      });
+      let error: unknown;
+      let cleanedAtError = false;
+      await withinMs(
+        1500,
+        "the failing stream",
+        (async () => {
+          try {
+            for await (const _segment of new WhistleSTT().transcribeStream(
+              source,
+              {},
+              context,
+            )) {
+              // not reached
+            }
+          } catch (caught) {
+            error = caught;
+            cleanedAtError = cleaned;
+          }
+        })(),
+        () => undefined,
+      );
+      assert(
+        error instanceof STTError && error.message.includes("the engine broke"),
+        `${label}: the engine's error is the stream's`,
+      );
+      assertEqual(
+        source.returns,
+        1,
+        `${label}: the source's return() is called`,
+      );
+      assert(
+        cleanedAtError,
+        `${label}: the error waits for the source's close`,
+      );
+    }
+  });
+  assertEqual(worker.disposed, 2, "every stream disposes its worker");
+});
+
+await test("a cancelled Whistle stream does not wait for a source return() that never settles, aborted before or during the close", async () => {
+  const worker = countingWorker("words");
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    for (const when of ["before the close", "during the close"] as const) {
+      const controller = new AbortController();
+      const live = countAbortListeners(controller.signal);
+      const returning = deferred();
+      // Like a generator parked on a read: its return() never settles.
+      const source = countedSource([32000, 32000], () => {
+        returning.resolve();
+        return new Promise<never>(() => undefined);
+      });
+      const iterator = iterate(
+        new WhistleSTT().transcribeStream(
+          source,
+          {},
+          { signal: controller.signal },
+        ),
+      );
+      await withinMs(1500, "the first segment", iterator.next(), () =>
+        controller.abort(new Error("rescue")),
+      );
+      if (when === "before the close") {
+        controller.abort(new Error("cancelled"));
+      }
+      const closing = Promise.resolve(iterator.return?.(undefined as never));
+      await withinMs(1500, "the return() request", returning.promise, () =>
+        controller.abort(new Error("rescue")),
+      );
+      if (when === "during the close") {
+        controller.abort(new Error("cancelled"));
+      }
+      const closed = await withinMs(
+        1500,
+        `the stream cancelled ${when}`,
+        closing,
+        () => undefined,
+      );
+      assert(closed?.done === true, `${when}: the close ends quietly`);
+      assertEqual(source.returns, 1, `${when}: return() is asked for once`);
+      assertEqual(live(), 0, `${when}: no abort listener is left`);
+    }
+  });
+  assertEqual(worker.disposed, 2, "every stream disposes its worker");
+});
+
+await test("a Whistle stream cancelled while parked on a frame read ends at once and asks its source to return", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const secondRead = deferred();
+  let reads = 0;
+  let returns = 0;
+  // A live feed: one frame, then a read that never settles, and a return()
+  // queued behind it, as a generator's is.
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => {
+        reads += 1;
+        if (reads === 1) {
+          return Promise.resolve({
+            done: false as const,
+            value: Buffer.alloc(32000),
+          });
+        }
+        secondRead.resolve();
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+      return: () => {
+        returns += 1;
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+    }),
+  };
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    const iterator = iterate(
+      new WhistleSTT().transcribeStream(
+        audio,
+        {},
+        { signal: controller.signal },
+      ),
+    );
+    await withinMs(1500, "the first segment", iterator.next(), () =>
+      controller.abort(new Error("rescue")),
+    );
+    const parked = iterator.next();
+    await withinMs(1500, "the second frame read", secondRead.promise, () =>
+      controller.abort(new Error("rescue")),
+    );
+    controller.abort(new Error("cancelled"));
+    const result = await withinMs(
+      1500,
+      "the stream parked on a read",
+      parked,
+      () => undefined,
+    );
+    assert(result.done === true, "the cancelled stream ends quietly");
+    await waitUntil(() => returns > 0, 500);
+    assertEqual(returns, 1, "the source's return() is asked for once");
+    assert(worker.disposed > 0, "the worker must be disposed");
+    assertEqual(live(), 0, "no abort listener is left on the signal");
+  });
+});
+
+await test("a Whistle stream cancelled during an engine pass, the tail pass or the final flush ends quietly and starts no further engine call", async () => {
+  for (const parkOn of ["pass", "tail", "stop"] as const) {
+    const controller = new AbortController();
+    const live = countAbortListeners(controller.signal);
+    const entered = deferred();
+    let failParked: ((error: Error) => void) | undefined;
+    const calls = { pass: 0, stop: 0, afterDispose: 0, disposed: 0 };
+    const step = { text: "", words: [], pending: "", language: null };
+    // A stand-in worker that parks on one call; like the real
+    // WhistleEngine.dispose(), disposing it rejects the call in flight.
+    const park = () =>
+      new Promise<never>((_, reject) => {
+        failParked = reject;
+        entered.resolve();
+      });
+    const worker = {
+      streamProcess: async (pcm: Float32Array) => {
+        if (calls.disposed > 0) {
+          calls.afterDispose += 1;
+        }
+        calls.pass += 1;
+        const isTail = pcm.length < 16000;
+        if ((parkOn === "pass" && !isTail) || (parkOn === "tail" && isTail)) {
+          return park();
+        }
+        return step;
+      },
+      streamStop: async () => {
+        if (calls.disposed > 0) {
+          calls.afterDispose += 1;
+        }
+        calls.stop += 1;
+        return parkOn === "stop" ? park() : step;
+      },
+      dispose: async () => {
+        calls.disposed += 1;
+        failParked?.(new Error("Whistle engine disposed"));
+      },
+    };
+    // One full block then a short tail; "pass" parks on the block.
+    const source = countedSource(parkOn === "pass" ? [32000, 1000] : [1000]);
+    await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+      const iterator = iterate(
+        new WhistleSTT().transcribeStream(
+          source,
+          {},
+          { signal: controller.signal },
+        ),
+      );
+      const pending = iterator.next();
+      await withinMs(1500, `the parked ${parkOn}`, entered.promise, () =>
+        controller.abort(new Error("rescue")),
+      );
+      const passes = calls.pass;
+      controller.abort(new Error("cancelled"));
+      let error: unknown;
+      const result = await withinMs(
+        1500,
+        `the stream cancelled during the ${parkOn}`,
+        pending.catch((caught: unknown) => {
+          error = caught;
+          return undefined;
+        }),
+        () => failParked?.(new Error("rescued by the test")),
+      );
+      assert(
+        error === undefined,
+        `${parkOn}: a cancelled stream reports nothing`,
+      );
+      assert(result?.done === true, `${parkOn}: the stream ends quietly`);
+      assertEqual(calls.pass, passes, `${parkOn}: no pass after the abort`);
+      assertEqual(
+        calls.stop,
+        parkOn === "stop" ? 1 : 0,
+        `${parkOn}: the final flush runs only if it was what parked`,
+      );
+      assertEqual(calls.afterDispose, 0, `${parkOn}: no call after dispose`);
+      assert(calls.disposed > 0, `${parkOn}: the worker must be disposed`);
+      await waitUntil(() => source.returns > 0, 100);
+      assertEqual(
+        source.returns,
+        parkOn === "pass" ? 1 : 0,
+        `${parkOn}: return() is owed only to a source that has not ended`,
+      );
+      assertEqual(live(), 0, `${parkOn}: no abort listener is left`);
+    });
+  }
+});
+
+await test("a Whistle stream aborted after a final segment does not yield that step's interim, from a block pass, the tail pass or the final flush; without the abort both arrive", async () => {
+  const rich = {
+    text: "settled words",
+    words: [],
+    pending: "unsettled tail",
+    language: null,
+  };
+  const empty = { text: "", words: [], pending: "", language: null };
+  const wrong: string[] = [];
+  for (const place of ["block", "tail", "stop"] as const) {
+    for (const abort of [true, false]) {
+      const label = `${place}, ${abort ? "aborted" : "not aborted"}`;
+      const controller = new AbortController();
+      const worker = {
+        streamProcess: async () => (place === "stop" ? empty : rich),
+        streamStop: async () => (place === "stop" ? rich : empty),
+        disposed: 0,
+        dispose: async () => {
+          worker.disposed += 1;
+        },
+      };
+      // A full block, or only a short tail.
+      const source = countedSource(place === "block" ? [32000] : [1000]);
+      await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+        const iterator = iterate(
+          new WhistleSTT().transcribeStream(
+            source,
+            {},
+            { signal: controller.signal },
+          ),
+        );
+        const first = await withinMs(
+          1500,
+          `${label}: the first segment`,
+          iterator.next(),
+          () => controller.abort(new Error("rescue")),
+        );
+        assert(
+          first.done !== true && first.value.isFinal,
+          `${label}: the first segment is the final`,
+        );
+        if (abort) {
+          controller.abort(new Error("cancelled"));
+        }
+        const second = await withinMs(
+          1500,
+          `${label}: the next segment`,
+          iterator.next(),
+          () => controller.abort(new Error("rescue")),
+        );
+        if (abort) {
+          if (second.done !== true) {
+            wrong.push(`${label}: a segment arrived after the abort`);
+            await iterator.return?.(undefined as never);
+          }
+        } else if (second.done === true || second.value.isFinal) {
+          wrong.push(`${label}: no interim followed the final`);
+        } else {
+          await iterator.return?.(undefined as never);
+        }
+        assert(worker.disposed > 0, `${label}: the worker must be disposed`);
+      });
+    }
+  }
+  assertEqual(wrong.join("; "), "", `wrong cases: ${wrong.join("; ")}`);
+});
+
+await test("a Whistle stream whose engine pass fails and is then aborted while its source closes ends quietly", async () => {
+  const worker = {
+    streamProcess: async () => {
+      throw new Error("the engine broke");
+    },
+    streamStop: async () => ({
+      text: "",
+      words: [],
+      pending: "",
+      language: null,
+    }),
+    disposed: 0,
+    dispose: async () => {
+      worker.disposed += 1;
+    },
+  };
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const returning = deferred();
+  // Its return() never settles, as a generator's does behind a parked read.
+  const source = countedSource([32000, 32000], () => {
+    returning.resolve();
+    return new Promise<never>(() => undefined);
+  });
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    const iterator = iterate(
+      new WhistleSTT().transcribeStream(
+        source,
+        {},
+        { signal: controller.signal },
+      ),
+    );
+    let error: unknown;
+    const pending = iterator.next().catch((caught: unknown) => {
+      error = caught;
+      return undefined;
+    });
+    await withinMs(1500, "the source's close", returning.promise, () =>
+      controller.abort(new Error("rescue")),
+    );
+    controller.abort(new Error("cancelled"));
+    const result = await withinMs(
+      1500,
+      "the stream aborted during the close",
+      pending,
+      () => undefined,
+    );
+    assert(error === undefined, "an aborted stream reports nothing");
+    assert(result?.done === true, "the aborted stream ends quietly");
+    assertEqual(source.returns, 1, "return() is asked for once");
+    assert(worker.disposed > 0, "the worker must be disposed");
+    assertEqual(live(), 0, "no abort listener is left");
+  });
+});
+
+/**
+ * A caller's live source: `frames` frames, then a read that never settles.
+ * It counts reads and return() calls; `parked` resolves on the stalled read.
+ */
+function liveCallerSource(frames: number): {
+  audio: AsyncIterable<Buffer>;
+  reads: () => number;
+  returns: () => number;
+  parked: Promise<void>;
+} {
+  let reads = 0;
+  let returns = 0;
+  const parked = deferred();
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => {
+        reads += 1;
+        if (reads <= frames) {
+          return Promise.resolve({
+            done: false as const,
+            value: Buffer.alloc(32000),
+          });
+        }
+        parked.resolve();
+        return new Promise<IteratorResult<Buffer>>(() => undefined);
+      },
+      return: () => {
+        returns += 1;
+        return Promise.resolve({ done: true as const, value: undefined });
+      },
+    }),
+  };
+  return {
+    audio,
+    reads: () => reads,
+    returns: () => returns,
+    parked: parked.promise,
+  };
+}
+
+/** A native Whistle run over `audio`, cancelled by `controller`; never rejects. */
+function nativeWhistleRun(
+  audio: AsyncIterable<Buffer>,
+  controller: AbortController,
+): Promise<void> {
+  return (async () => {
+    try {
+      for await (const _event of nl.run({
+        kind: "transcribe",
+        stream: true,
+        signal: controller.signal,
+        options: {
+          audio,
+          provider: "whistle",
+          credentials: { stt: SLICE },
+        },
+      })) {
+        // drain until the run ends
+      }
+    } catch {
+      // The cancelled run rejects with its reason.
+    }
+  })();
+}
+
+await test("run transcribe cancellation on the native Whistle path returns the caller's source while it is parked on a read", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const source = liveCallerSource(1);
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    const run = nativeWhistleRun(source.audio, controller);
+    await withinMs(1500, "the parked read", source.parked, () =>
+      controller.abort(new Error("rescue")),
+    );
+    assertEqual(
+      source.returns(),
+      0,
+      "the source was returned before the abort",
+    );
+    controller.abort(new Error("cancelled"));
+    await withinMs(1500, "the cancelled run", run, () => undefined);
+    await waitUntil(() => source.returns() > 0, 500);
+    assertEqual(source.returns(), 1, "the caller's return() is called once");
+    assertEqual(source.reads(), 2, "no frame is read after the abort");
+  });
+});
+
+await test("run transcribe cancellation on the native Whistle path during worker creation returns the caller's source", async () => {
+  const worker = countingWorker("words");
+  const controller = new AbortController();
+  const source = liveCallerSource(1);
+  const creating = deferred();
+  const arrive = deferred();
+  await withOwnedWhistle(
+    {
+      createStreamEngine: async () => {
+        creating.resolve();
+        await arrive.promise;
+        return worker;
+      },
+    },
+    async () => {
+      const run = nativeWhistleRun(source.audio, controller);
+      try {
+        await withinMs(1500, "the worker creation", creating.promise, () =>
+          controller.abort(new Error("rescue")),
+        );
+        controller.abort(new Error("cancelled"));
+        await withinMs(1500, "the cancelled run", run, () => undefined);
+        await waitUntil(() => source.returns() > 0, 500);
+        assertEqual(
+          source.returns(),
+          1,
+          "the caller's return() is called once",
+        );
+        assertEqual(source.reads(), 0, "no frame is read");
+      } finally {
+        arrive.resolve();
+      }
+    },
+  );
+});
+
+await test("a Whistle stream with a signal reads a custom iterator whose next() returns a plain result, as for await did", async () => {
+  const worker = countingWorker("words");
+  let reads = 0;
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]: () =>
+      ({
+        next: () => {
+          reads += 1;
+          return reads <= 2
+            ? { done: false, value: Buffer.alloc(32000) }
+            : { done: true, value: undefined };
+        },
+      }) as unknown as AsyncIterator<Buffer>,
+  };
+  await withOwnedWhistle({ createStreamEngine: () => worker }, async () => {
+    let error: unknown;
+    const texts: string[] = [];
+    await withinMs(
+      1500,
+      "the stream",
+      (async () => {
+        try {
+          for await (const segment of new WhistleSTT().transcribeStream(
+            audio,
+            {},
+            { signal: new AbortController().signal },
+          )) {
+            texts.push(segment.text);
+          }
+        } catch (caught) {
+          error = caught;
+        }
+      })(),
+      () => undefined,
+    );
+    assert(
+      error === undefined,
+      "a plain next() result must not fail the stream",
+    );
+    assert(texts.includes("words"), "the frames must be transcribed");
+  });
+});
+
+await test("run transcribe cancellation survives a chunked audio source whose return() throws synchronously", async () => {
+  const provider = `${NS}-chunked-throwing-return`;
+  stub(provider, fixed("unused"));
+  const controller = new AbortController();
+  const reason = new Error("cancelled");
+  let uncaught: unknown;
+  const onUncaught = (error: unknown) => {
+    uncaught = error;
+  };
+  process.on("uncaughtException", onUncaught);
+  let calls = 0;
+  let returnCalls = 0;
+  const secondRead = deferred();
+  const audio: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.resolve({
+              done: false as const,
+              value: Buffer.alloc(3200),
+            });
+          }
+          secondRead.resolve();
+          return new Promise<IteratorResult<Buffer>>(() => undefined);
+        },
+        return: () => {
+          returnCalls += 1;
+          throw new Error("return() threw synchronously");
+        },
+      };
+    },
+  };
+  let surfaced: unknown;
+  try {
+    const run = (async () => {
+      for await (const event of nl.run({
+        kind: "transcribe",
+        stream: true,
+        signal: controller.signal,
+        options: {
+          audio,
+          provider,
+          streaming: { mode: "chunked", vad: { engine: "energy" } },
+        },
+      })) {
+        if (event.type === "error") {
+          surfaced = event.error;
+        }
+      }
+    })();
+    // Abort only once the pump is parked inside its second read.
+    await withinMs(1500, "the second frame read", secondRead.promise, () =>
+      controller.abort(new Error("rescue")),
+    );
+    controller.abort(reason);
+    await withinMs(1500, "the cancelled chunked run", run, () => undefined);
+    await waitUntil(() => returnCalls > 0, 500);
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  } finally {
+    process.off("uncaughtException", onUncaught);
+  }
+  assertEqual(returnCalls, 1, "the source's return() must be called once");
+  assert(
+    uncaught === undefined,
+    "a throwing return() must not crash the process",
+  );
+  assert(surfaced === reason, "the run must end with the abort reason");
 });
 
 await test("transcribe disposes every handler a credentials slice builds: on success, on an engine error and on an aborted engine call", async () => {

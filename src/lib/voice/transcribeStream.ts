@@ -61,6 +61,7 @@ import {
 import type {
   STTChunkedPassOptions,
   STTChunkedRun,
+  STTCorrectionDeps,
   STTDictionaryEntry,
   STTHandler,
   STTOptions,
@@ -263,17 +264,113 @@ function confidentLanguage(final: {
   return final.languageDetected === false ? undefined : final.language;
 }
 
-/** Uint8Array frames → Buffers (no copy), reporting each frame as it is handed over. */
-async function* asBuffers(
+/** The frames' iterator, taking a plain iterable (an array of frames) as `for await` does. */
+function frameIteratorOf(
+  frames: AsyncIterable<Buffer | Uint8Array>,
+): AsyncIterator<Buffer | Uint8Array> {
+  const loose: AsyncIterable<Buffer | Uint8Array> &
+    Partial<Iterable<Buffer | Uint8Array>> = frames;
+  const sync = loose[Symbol.iterator];
+  if (typeof loose[Symbol.asyncIterator] !== "function" && sync) {
+    const inner = sync.call(frames);
+    return {
+      next: async () => {
+        const read = inner.next();
+        return read.done ? read : { done: false, value: await read.value };
+      },
+      return: async (value?: unknown) => {
+        inner.return?.();
+        return { done: true, value };
+      },
+    };
+  }
+  return frames[Symbol.asyncIterator]();
+}
+
+/**
+ * Uint8Array frames → Buffers (no copy), reporting each frame as it is handed
+ * over. Hand-written rather than a generator: a generator answers return()
+ * only once its pending read settles, while `release()` must reach the
+ * caller's source at once on cancellation, even before the first read. It
+ * asks for return() once, only while the source is open, without waiting.
+ */
+function bufferedFrames(
   frames: AsyncIterable<Buffer | Uint8Array>,
   onFrame: (bytes: number) => void,
-): AsyncGenerator<Buffer> {
-  for await (const f of frames) {
-    onFrame(f.byteLength);
-    yield Buffer.isBuffer(f)
-      ? f
-      : Buffer.from(f.buffer, f.byteOffset, f.byteLength);
+): { frames: AsyncIterableIterator<Buffer>; release: () => void } {
+  let iterator: AsyncIterator<Buffer | Uint8Array> | undefined;
+  // A source that cannot give an iterator fails on the first read, as the
+  // `for await` this replaces did.
+  let openError: { error: unknown } | undefined;
+  try {
+    iterator = frameIteratorOf(frames);
+    // for await throws a TypeError when the method returns a non-object.
+    if (iterator === null || typeof iterator !== "object") {
+      iterator = undefined;
+      throw new TypeError(
+        "Result of the Symbol.asyncIterator method is not an object",
+      );
+    }
+  } catch (error) {
+    openError = { error };
   }
+  // Ended, failed or asked to return: no return() is owed.
+  let settled = iterator === undefined;
+  const buffers: AsyncIterableIterator<Buffer> = {
+    [Symbol.asyncIterator]() {
+      return buffers;
+    },
+    async next(): Promise<IteratorResult<Buffer>> {
+      if (openError) {
+        const { error } = openError;
+        openError = undefined;
+        throw error;
+      }
+      if (!iterator || settled) {
+        return { done: true, value: undefined };
+      }
+      let read: IteratorResult<Buffer | Uint8Array>;
+      try {
+        read = await iterator.next();
+      } catch (error) {
+        settled = true;
+        throw error;
+      }
+      if (read.done) {
+        settled = true;
+        return { done: true, value: undefined };
+      }
+      const f = read.value;
+      onFrame(f.byteLength);
+      return {
+        done: false,
+        value: Buffer.isBuffer(f)
+          ? f
+          : Buffer.from(f.buffer, f.byteOffset, f.byteLength),
+      };
+    },
+    // As `for await` closed it: waited for, and its failure reported.
+    async return(): Promise<IteratorResult<Buffer>> {
+      if (iterator && !settled) {
+        settled = true;
+        await iterator.return?.();
+      }
+      return { done: true, value: undefined };
+    },
+  };
+  const release = (): void => {
+    if (settled || !iterator) {
+      return;
+    }
+    settled = true;
+    const source = iterator;
+    // Deferred, so a return() that throws synchronously cannot escape the
+    // abort listener this runs in.
+    void Promise.resolve()
+      .then(() => source.return?.())
+      .catch(() => undefined);
+  };
+  return { frames: buffers, release };
 }
 
 /** The second engine on one utterance; never rejects (`text: null` when it heard nothing or failed). */
@@ -363,7 +460,7 @@ async function* nativeEvents(
   engineOptions: STTOptions,
   engine: string,
   inputRate: number,
-  maxUtteranceSeconds: number,
+  run: { maxUtteranceSeconds: number; signal: AbortSignal },
 ): AsyncGenerator<TranscribeStreamEvent> {
   let lastFrameAt = Date.now();
   let bytesIn = 0;
@@ -442,88 +539,100 @@ async function* nativeEvents(
     };
   };
 
-  const stream = handler.transcribeStream(
-    asBuffers(frames, (bytes) => {
-      bytesIn += bytes;
-      lastFrameAt = Date.now();
-    }),
-    engineOptions,
-  );
-  for await (const seg of stream) {
-    if (seg.language && seg.language !== lastLanguage) {
-      lastLanguage = seg.language;
-      yield {
-        type: "language",
-        utterance: u.id,
-        language: seg.language,
-        detected: true,
-      };
-    }
-    if (seg.language) {
-      u.language = seg.language;
-    }
-    const text = seg.text.trim();
-    if (!seg.isFinal) {
-      if (text) {
-        u.tail = text;
-        yield interim(true);
-      } else if (!u.empty) {
-        // The engine has nothing pending any more: what it committed is the utterance.
-        u.tail = "";
-        const ev = close();
-        if (ev) {
-          yield ev;
-        }
+  const source = bufferedFrames(frames, (bytes) => {
+    bytesIn += bytes;
+    lastFrameAt = Date.now();
+  });
+  // The engine may never read (cancelled while its worker is prepared), or
+  // be parked on a read when the run is released: the caller's source, a
+  // microphone or a push queue, is returned at once either way.
+  const onRelease = () => source.release();
+  run.signal.addEventListener("abort", onRelease, { once: true });
+  if (run.signal.aborted) {
+    onRelease();
+  }
+  const stream = handler.transcribeStream(source.frames, engineOptions, {
+    signal: run.signal,
+  });
+  try {
+    for await (const seg of stream) {
+      if (seg.language && seg.language !== lastLanguage) {
+        lastLanguage = seg.language;
+        yield {
+          type: "language",
+          utterance: u.id,
+          language: seg.language,
+          detected: true,
+        };
       }
-      continue;
-    }
-    if (!text) {
-      continue;
-    }
-    const pending = splitWords(u.tail);
-    const committedWords = splitWords(text);
-    u.commits.push(text);
-    u.startTime ??= segStart(seg);
-    u.endTime = segEnd(seg) ?? u.endTime;
-    if (seg.words?.length) {
-      u.words.push(...seg.words);
-    }
-    if (typeof seg.confidence === "number") {
-      u.confidence = seg.confidence;
-    }
-    if (committedWords.length >= pending.length) {
-      // The commit covers everything shown as pending. That ends the
-      // utterance when the engine ended a sentence, or the turn has run past
-      // `maxUtteranceSeconds`; a commit like "Let us review the" (measured on
-      // Whistle mid-sentence, the rest arriving a second later) leaves it open.
-      // An empty tail from the engine, or the end of the stream, closes it too.
-      u.tail = "";
-      if (
-        SENTENCE_END.test(text) ||
-        (u.endTime ?? clock()) - u.start >= maxUtteranceSeconds
-      ) {
-        const ev = close();
-        if (ev) {
-          yield ev;
+      if (seg.language) {
+        u.language = seg.language;
+      }
+      const text = seg.text.trim();
+      if (!seg.isFinal) {
+        if (text) {
+          u.tail = text;
+          yield interim(true);
+        } else if (!u.empty) {
+          // The engine has nothing pending any more: what it committed is the utterance.
+          u.tail = "";
+          const ev = close();
+          if (ev) {
+            yield ev;
+          }
+        }
+        continue;
+      }
+      if (!text) {
+        continue;
+      }
+      const pending = splitWords(u.tail);
+      const committedWords = splitWords(text);
+      u.commits.push(text);
+      u.startTime ??= segStart(seg);
+      u.endTime = segEnd(seg) ?? u.endTime;
+      if (seg.words?.length) {
+        u.words.push(...seg.words);
+      }
+      if (typeof seg.confidence === "number") {
+        u.confidence = seg.confidence;
+      }
+      if (committedWords.length >= pending.length) {
+        // The commit covers everything shown as pending. That ends the
+        // utterance when the engine ended a sentence, or the turn has run past
+        // `maxUtteranceSeconds`; a commit like "Let us review the" (measured on
+        // Whistle mid-sentence, the rest arriving a second later) leaves it open.
+        // An empty tail from the engine, or the end of the stream, closes it too.
+        u.tail = "";
+        if (
+          SENTENCE_END.test(text) ||
+          (u.endTime ?? clock()) - u.start >= run.maxUtteranceSeconds
+        ) {
+          const ev = close();
+          if (ev) {
+            yield ev;
+          }
+        } else {
+          resetLocalAgreement(u.la);
         }
       } else {
-        resetLocalAgreement(u.la);
+        // A partial commit: the rest of the shown tail is still pending in this utterance.
+        u.tail = pending.slice(committedWords.length).join(" ");
+        // Shift LocalAgreement past the committed words rather than resetting
+        // it, so the committed text an interim reports never shrinks.
+        u.la.prevWords = u.la.prevWords.slice(committedWords.length);
+        u.la.committedWords = u.la.committedWords.slice(committedWords.length);
+        u.la.committedN = u.la.committedWords.length;
+        yield interim(false);
       }
-    } else {
-      // A partial commit: the rest of the shown tail is still pending in this utterance.
-      u.tail = pending.slice(committedWords.length).join(" ");
-      // Shift LocalAgreement past the committed words rather than resetting
-      // it, so the committed text an interim reports never shrinks.
-      u.la.prevWords = u.la.prevWords.slice(committedWords.length);
-      u.la.committedWords = u.la.committedWords.slice(committedWords.length);
-      u.la.committedN = u.la.committedWords.length;
-      yield interim(false);
     }
-  }
-  // Stream over: anything committed or still shown is finalized.
-  const last = close();
-  if (last) {
-    yield last;
+    // Stream over: anything committed or still shown is finalized.
+    const last = close();
+    if (last) {
+      yield last;
+    }
+  } finally {
+    run.signal.removeEventListener("abort", onRelease);
   }
 }
 
@@ -667,23 +776,33 @@ export async function* runTranscribeStream(
   // a live caller cannot send one (JSON has no Infinity).
   const fileMode = options.streaming?.intervalMs === Number.POSITIVE_INFINITY;
 
+  // Aborts when the run is cancelled or the consumer leaves, so a source
+  // parked on a frame that never arrives (its own return() is queued behind
+  // that pending read) is told to release its worker now. Every provider
+  // request below reads it first: a pass admitted before the abort can still
+  // reach a retry or a route after it, and those would be billed for nothing.
+  const release = new AbortController();
+  const cancelledError = (): Error => new Error("transcription cancelled");
+
   const callEngine = (
     wav: Buffer,
     engine: STTStreamEngineRole,
     prior: string | undefined,
     hint?: string,
   ): Promise<STTResult> =>
-    engine === "fallback" && fallbackProvider
-      ? deps.transcribe(
-          wav,
-          fallbackProvider,
-          hint ? { ...fallbackOpts, language: hint } : fallbackOpts,
-        )
-      : deps.transcribe(
-          wav,
-          provider,
-          prior ? { ...primaryOpts, languagePrior: prior } : primaryOpts,
-        );
+    release.signal.aborted
+      ? Promise.reject(cancelledError())
+      : engine === "fallback" && fallbackProvider
+        ? deps.transcribe(
+            wav,
+            fallbackProvider,
+            hint ? { ...fallbackOpts, language: hint } : fallbackOpts,
+          )
+        : deps.transcribe(
+            wav,
+            provider,
+            prior ? { ...primaryOpts, languagePrior: prior } : primaryOpts,
+          );
 
   /** The utterance as two halves, joined: what an engine that choked on the whole gets instead. */
   const runHalves = async (
@@ -730,6 +849,9 @@ export async function* runTranscribeStream(
     lang: string,
     fallbackLanguage: string | undefined,
   ): Promise<STTResult | undefined> => {
+    if (release.signal.aborted) {
+      return undefined;
+    }
     try {
       const alt = guardEngineResult(
         await deps.transcribe(encodeWav16k(pcm), target, {
@@ -882,43 +1004,66 @@ export async function* runTranscribeStream(
         }),
         provider,
         inputRate,
-        options.streaming?.maxUtteranceSeconds ??
-          ENDPOINTER_DEFAULTS.maxUtteranceSeconds,
-      )
-    : chunkedTranscribeStream(options.audio, run, {
-        ...options.streaming,
-        sampleRate: inputRate,
-        engineLabel: provider,
-        ...(options.routing ? { routing: options.routing } : {}),
-        ...(fallbackProvider
-          ? {
-              fallback: {
-                label: fallbackProvider,
-                ...(options.fallback?.when
-                  ? { when: options.fallback.when }
-                  : {}),
-              },
-            }
-          : {}),
-        onUtteranceEnd: (pcm, utterance, engine) => {
-          endedAt.set(utterance, Date.now());
-          // After a takeover the fallback's text is the transcript; a second
-          // opinion of it would only reconcile against the primary's noise.
-          if (!secondProvider || engine !== "primary") {
-            return;
-          }
-          secondOpinions.set(
-            utterance,
-            runSecondOpinion(
-              deps,
-              levelled(pcm),
-              secondProvider,
-              secondOpts,
-              utterance,
-            ),
-          );
+        {
+          maxUtteranceSeconds:
+            options.streaming?.maxUtteranceSeconds ??
+            ENDPOINTER_DEFAULTS.maxUtteranceSeconds,
+          signal: release.signal,
         },
-      });
+      )
+    : chunkedTranscribeStream(
+        options.audio,
+        run,
+        {
+          ...options.streaming,
+          sampleRate: inputRate,
+          engineLabel: provider,
+          ...(options.routing ? { routing: options.routing } : {}),
+          ...(fallbackProvider
+            ? {
+                fallback: {
+                  label: fallbackProvider,
+                  ...(options.fallback?.when
+                    ? { when: options.fallback.when }
+                    : {}),
+                },
+              }
+            : {}),
+          onUtteranceEnd: (pcm, utterance, engine) => {
+            endedAt.set(utterance, Date.now());
+            // After a takeover the fallback's text is the transcript; a second
+            // opinion of it would only reconcile against the primary's noise.
+            if (!secondProvider || engine !== "primary") {
+              return;
+            }
+            secondOpinions.set(
+              utterance,
+              runSecondOpinion(
+                deps,
+                levelled(pcm),
+                secondProvider,
+                secondOpts,
+                utterance,
+              ),
+            );
+          },
+        },
+        { signal: release.signal },
+      );
+
+  // Correction and rendering run after a final settles; once the run is
+  // cancelled or the consumer has left, a sentence or rendering not yet
+  // started is not sent (each fails open, and nobody reads the result).
+  const whileLive =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> =>
+      release.signal.aborted ? Promise.reject(cancelledError()) : call(...args);
+  const render = deps.render;
+  const correctionDeps: STTCorrectionDeps = {
+    decide: whileLive(deps.decide),
+    rewrite: whileLive(deps.rewrite),
+    ...(render ? { render: whileLive(render) } : {}),
+  };
 
   const takeSecondOpinion = async (
     utterance: number,
@@ -982,7 +1127,7 @@ export async function* runTranscribeStream(
         ...(options.dictionary ? { dictionary: options.dictionary } : {}),
         ...(options.output ? { options: options.output } : {}),
       },
-      deps,
+      correctionDeps,
     );
     if (aborted) {
       return;
@@ -1082,7 +1227,7 @@ export async function* runTranscribeStream(
             }
           },
         },
-        deps,
+        correctionDeps,
       );
       out.push({
         type: "corrected",
@@ -1155,6 +1300,7 @@ export async function* runTranscribeStream(
   const onAbort = () => {
     aborted = true;
     failure = signal?.reason;
+    release.abort(signal?.reason);
     out.close();
   };
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -1247,6 +1393,11 @@ export async function* runTranscribeStream(
         }
       }
     } catch (err) {
+      if (aborted) {
+        // The source was released on purpose; its disposal error is not the
+        // run's failure.
+        return;
+      }
       failure = err;
       out.push({
         type: "error",
@@ -1268,10 +1419,13 @@ export async function* runTranscribeStream(
   } finally {
     signal?.removeEventListener("abort", onAbort);
     aborted = true;
+    release.abort();
     // Close the source; a generator parked on an `await` (waiting for the
     // next frame) only honours this once that await settles, so it is not
     // awaited here — the flag above already stops every later step.
-    void iterator.return?.().catch(() => undefined);
+    void Promise.resolve()
+      .then(() => iterator.return?.())
+      .catch(() => undefined);
     const ended = SpanSerializer.endSpan(
       span,
       failure === undefined ? SpanStatus.OK : SpanStatus.ERROR,
