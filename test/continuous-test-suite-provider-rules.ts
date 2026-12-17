@@ -523,13 +523,14 @@ const CASES: Array<[provider: string, scenario: string, ruleIndex: number]> = [
   ["openrouter", "402-credits", 5],
   ["openrouter", "400-no-endpoints", 6],
   ["openrouter", "400-tools", 7],
-  ["vertex", "401-invalid-key", 1],
-  ["vertex", "404-model", 2],
-  ["vertex", "400-QUOTA_EXCEEDED", 3],
-  ["vertex", "400-ECONNRESET", 4],
-  ["vertex", "400-server-error", 5],
-  ["vertex", "400-invalid-argument", 6],
-  ["vertex", "400-tools", 7],
+  // Rule #1 is the VPC Service Controls refusal; the matrix has no such case.
+  ["vertex", "401-invalid-key", 2],
+  ["vertex", "404-model", 3],
+  ["vertex", "400-QUOTA_EXCEEDED", 4],
+  ["vertex", "400-ECONNRESET", 5],
+  ["vertex", "400-server-error", 6],
+  ["vertex", "400-invalid-argument", 7],
+  ["vertex", "400-tools", 8],
 ];
 
 // The fixed text of a message hook, for rules whose wording is built in code.
