@@ -140,6 +140,17 @@ const chatOptions = { prompt: "hi", maxTokens: 64, disableTools: true };
 const nimModel = "meta/llama-3.1-8b-instruct";
 
 reset();
+// A machine with Langfuse configured would export traces through the fetch
+// stub below and add calls the cases count. Turn tracing off for the suite;
+// the `finally` puts the ambient values back.
+for (const name of [
+  "LANGFUSE_PUBLIC_KEY",
+  "LANGFUSE_SECRET_KEY",
+  "LANGFUSE_BASE_URL",
+]) {
+  setEnv(name);
+}
+setEnv("LANGFUSE_ENABLED", "false");
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
   const body = await request.text();
