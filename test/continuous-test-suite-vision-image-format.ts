@@ -214,7 +214,21 @@ await test("a dated Mistral Small variant retains the hand-maintained vision mat
 });
 
 await test("an Anthropic proxy accepts an image for an upstream-only model", async () => {
-  const previous = process.env.ANTHROPIC_BASE_URL;
+  // The provider's fetch honours the ambient proxy settings, and the mock
+  // host would be sent to a real proxy instead of the mock. Clear every
+  // proxy variable for this case and put each one back afterwards.
+  const touched = [
+    "ANTHROPIC_BASE_URL",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "SOCKS_PROXY",
+    "socks_proxy",
+  ];
+  const previous = new Map(touched.map((key) => [key, process.env[key]]));
   const baseURL = "https://mock-vision-proxy.test";
   const model = "upstream-vision-custom";
   const handle = installMockFetch([
@@ -237,6 +251,9 @@ await test("an Anthropic proxy accepts an image for an upstream-only model", asy
     },
   ]);
   try {
+    for (const key of touched.slice(1)) {
+      delete process.env[key];
+    }
     process.env.ANTHROPIC_BASE_URL = baseURL;
     const image = await sharp(await makeTiffFixture())
       .png()
@@ -282,10 +299,12 @@ await test("an Anthropic proxy accepts an image for an upstream-only model", asy
     );
   } finally {
     handle.unset();
-    if (previous === undefined) {
-      delete process.env.ANTHROPIC_BASE_URL;
-    } else {
-      process.env.ANTHROPIC_BASE_URL = previous;
+    for (const [key, value] of previous) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
   }
 });

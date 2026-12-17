@@ -373,7 +373,7 @@
     "test:video-openai": "pnpm exec tsx test/continuous-test-suite-video-openai.ts",
     "test:model-default-resolution": "pnpm exec tsx test/continuous-test-suite-model-default-resolution.ts",
     "test:provider-model-resolution": "pnpm exec tsx test/continuous-test-suite-provider-model-resolution.ts",
-    "test:video-native": "pnpm exec tsx test/continuous-test-suite-video-native.ts",
+    "test:video-native": "pnpm exec tsx test/continuous-test-suite-video-native.ts && pnpm exec tsx test/continuous-test-suite-video-native-live.ts",
     "test:mcp-result-cache": "pnpm exec tsx test/continuous-test-suite-mcp-result-cache.ts",
     "test:mcp-breaker-resolved-errors": "pnpm exec tsx test/continuous-test-suite-mcp-breaker-resolved-errors.ts",
     "test:archive:security": "pnpm exec tsx test/continuous-test-suite-archive-security.ts",

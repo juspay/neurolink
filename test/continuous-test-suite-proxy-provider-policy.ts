@@ -13,6 +13,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { defineSuite } from "./helpers/harness.js";
+
+const { test, runSuite } = defineSuite("Proxy provider policy", {
+  offline: true,
+});
 
 const cli = resolve("dist/cli/index.js");
 const sdk = pathToFileURL(resolve("dist/index.js")).href;
@@ -227,97 +232,108 @@ try {
     return { reply, attempts: calls.slice(start) };
   }
 
-  for (const [from, provider, model, tier, images, thinking] of rows) {
-    const { reply, attempts } = await send(from, true);
-    assert(reply.includes("policy-ok"), `missing completion for ${from}`);
-    assert.deepEqual(
-      attempts,
-      [
-        {
-          tiers: [tier],
-          body: {
-            input: {
-              text: "policy input",
-              ...(images ? { images: [image] } : {}),
+  await test("every policy row translates to the expected provider options", async () => {
+    for (const [from, provider, model, tier, images, thinking] of rows) {
+      const { reply, attempts } = await send(from, true);
+      assert(reply.includes("policy-ok"), `missing completion for ${from}`);
+      assert.deepEqual(
+        attempts,
+        [
+          {
+            tiers: [tier],
+            body: {
+              input: {
+                text: "policy input",
+                ...(images ? { images: [image] } : {}),
+              },
+              provider,
+              model,
+              maxTokens: 2048,
+              ...(thinking
+                ? { thinkingConfig: { enabled: true, budgetTokens: 1024 } }
+                : {}),
+              disableTools: true,
+              disableInternalFallback: true,
+              skipToolPromptInjection: true,
+              maxSteps: 1,
             },
-            provider,
-            model,
-            maxTokens: 2048,
-            ...(thinking
-              ? { thinkingConfig: { enabled: true, budgetTokens: 1024 } }
-              : {}),
-            disableTools: true,
-            disableInternalFallback: true,
-            skipToolPromptInjection: true,
-            maxSteps: 1,
           },
-        },
-      ],
-      `translated options differ for ${from}`,
-    );
-  }
-
-  const implicit = await send("gemini-2.5-pro", true);
-  assert.equal(implicit.attempts.length, 1);
-  assert.deepEqual(implicit.attempts[0].body, {
-    input: { text: "policy input", images: [image] },
-    provider: "vertex",
-    model: "gemini-2.5-pro",
-    maxTokens: 2048,
-    thinkingConfig: { enabled: true, budgetTokens: 1024 },
-    disableTools: true,
-    disableInternalFallback: true,
-    skipToolPromptInjection: true,
-    maxSteps: 1,
+        ],
+        `translated options differ for ${from}`,
+      );
+    }
   });
 
-  for (const unknown of ["unknown-model", "Claude-unknown", "Gemini-unknown"]) {
-    const { reply, attempts } = await send(unknown);
-    assert(
-      reply.includes("not_found_error"),
-      `unexpected route for ${unknown}`,
-    );
-    assert.equal(attempts.length, 0);
-  }
-
-  const wireStart = wire.length;
-  for (const model of [
-    "wire-a",
-    "wire-b",
-    "custom-pass",
-    "gemini-passthrough",
-    "claude-default",
-    "try-next",
-  ]) {
-    const { reply, attempts } = await send(model);
-    assert(
-      reply.includes("policy-ok"),
-      `missing loopback completion for ${model}`,
-    );
-    const providers = attempts.map((entry) => {
-      const body = entry.body as Record<string, unknown>;
-      return body.provider;
+  await test("an unmapped Gemini model routes to Vertex implicitly", async () => {
+    const implicit = await send("gemini-2.5-pro", true);
+    assert.equal(implicit.attempts.length, 1);
+    assert.deepEqual(implicit.attempts[0].body, {
+      input: { text: "policy input", images: [image] },
+      provider: "vertex",
+      model: "gemini-2.5-pro",
+      maxTokens: 2048,
+      thinkingConfig: { enabled: true, budgetTokens: 1024 },
+      disableTools: true,
+      disableInternalFallback: true,
+      skipToolPromptInjection: true,
+      maxSteps: 1,
     });
-    assert.deepEqual(
-      providers,
-      model === "try-next" ? ["policy-failure", "openai"] : ["openai"],
-      `unexpected attempt order for ${model}`,
-    );
-  }
-  const recorded = wire.slice(wireStart);
-  assert.equal(recorded.length, 6, "unexpected upstream request count");
-  const first = JSON.parse(recorded[0]);
-  assert.equal(first.model, "gpt-4o");
-  assert.equal(first.stream, true);
-  assert(JSON.stringify(first.messages).includes("policy input"));
-  for (const body of recorded.slice(1)) {
-    assert.equal(
-      body,
-      recorded[0],
-      "loopback request body changed across equivalent routes",
-    );
-  }
-  console.log("PASS: proxy provider policy and loopback request matrix");
+  });
+
+  await test("unknown models are rejected before any provider call", async () => {
+    for (const unknown of [
+      "unknown-model",
+      "Claude-unknown",
+      "Gemini-unknown",
+    ]) {
+      const { reply, attempts } = await send(unknown);
+      assert(
+        reply.includes("not_found_error"),
+        `unexpected route for ${unknown}`,
+      );
+      assert.equal(attempts.length, 0);
+    }
+  });
+
+  await test("loopback requests are identical across equivalent routes", async () => {
+    const wireStart = wire.length;
+    for (const model of [
+      "wire-a",
+      "wire-b",
+      "custom-pass",
+      "gemini-passthrough",
+      "claude-default",
+      "try-next",
+    ]) {
+      const { reply, attempts } = await send(model);
+      assert(
+        reply.includes("policy-ok"),
+        `missing loopback completion for ${model}`,
+      );
+      const providers = attempts.map((entry) => {
+        const body = entry.body as Record<string, unknown>;
+        return body.provider;
+      });
+      assert.deepEqual(
+        providers,
+        model === "try-next" ? ["policy-failure", "openai"] : ["openai"],
+        `unexpected attempt order for ${model}`,
+      );
+    }
+    const recorded = wire.slice(wireStart);
+    assert.equal(recorded.length, 6, "unexpected upstream request count");
+    const first = JSON.parse(recorded[0]);
+    assert.equal(first.model, "gpt-4o");
+    assert.equal(first.stream, true);
+    assert(JSON.stringify(first.messages).includes("policy input"));
+    for (const body of recorded.slice(1)) {
+      assert.equal(
+        body,
+        recorded[0],
+        "loopback request body changed across equivalent routes",
+      );
+    }
+  });
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {
     const closed = once(child, "close");
@@ -332,3 +348,5 @@ try {
   }
   await rm(home, { recursive: true, force: true });
 }
+
+await runSuite();
