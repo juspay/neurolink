@@ -173,7 +173,12 @@ export type ScriptedChatServer = MockChatServer & {
 
 export type ScriptedReply =
   | Record<string, unknown>
-  | { status: number; body: Record<string, unknown> };
+  | {
+      status: number;
+      body: Record<string, unknown>;
+      /** Extra response headers, e.g. a `Retry-After` on a 429. */
+      headers?: Record<string, string>;
+    };
 
 const replyStatus = (reply: ScriptedReply): number =>
   typeof (reply as { status?: unknown }).status === "number"
@@ -184,6 +189,11 @@ const replyBody = (reply: ScriptedReply): Record<string, unknown> =>
   typeof (reply as { status?: unknown }).status === "number"
     ? (reply as { body: Record<string, unknown> }).body
     : (reply as Record<string, unknown>);
+
+const replyHeaders = (reply: ScriptedReply): Record<string, string> =>
+  typeof (reply as { status?: unknown }).status === "number"
+    ? ((reply as { headers?: Record<string, string> }).headers ?? {})
+    : {};
 
 /**
  * A scripted chat-completion body re-framed as the SSE stream a real server
@@ -272,6 +282,7 @@ export function startScriptedChatServer(
         }
         res.writeHead(replyStatus(reply), {
           "Content-Type": "application/json",
+          ...replyHeaders(reply),
         });
         res.end(JSON.stringify(replyBody(reply)));
       })
@@ -503,7 +514,10 @@ export function startScriptedStreamingChatServer(
         // status first — so an error reply stays a JSON body, exactly as the
         // real endpoints answer it.
         if (status !== 200) {
-          res.writeHead(status, { "Content-Type": "application/json" });
+          res.writeHead(status, {
+            "Content-Type": "application/json",
+            ...replyHeaders(reply),
+          });
           res.end(JSON.stringify(body));
           return;
         }

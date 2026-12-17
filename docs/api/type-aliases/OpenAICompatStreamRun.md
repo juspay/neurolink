@@ -18,6 +18,23 @@ One inner stream a `wrapStream` started, and what its request was sent with.
 
 ---
 
+### cancel
+
+> **cancel**: `AbortController`
+
+Cancels this request alone (never the turn): aborted once the middleware
+has passed another stream on, so a stream it discarded stops.
+
+---
+
+### settled?
+
+> `optional` **settled?**: `boolean`
+
+`ran` has settled, fulfilled or rejected.
+
+---
+
 ### rewrite
 
 > **rewrite**: [`OpenAICompatStepRewrite`](OpenAICompatStepRewrite.md)

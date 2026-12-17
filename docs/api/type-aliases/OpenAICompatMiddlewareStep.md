@@ -59,6 +59,13 @@ The tool choice this step sends, before any middleware.
 
 True when this request declares no tools, whatever a middleware adds.
 
+#### onFailedUsage?
+
+(`usage`) => `void`
+
+Usage the step spent before it failed (inspections a middleware completed),
+billed by the loop when the step settles. Called at most once per step.
+
 ## Returns
 
 `Promise`\<[`OpenAICompatSSEResult`](OpenAICompatSSEResult.md)\>
