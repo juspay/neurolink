@@ -398,6 +398,42 @@ await runSuite(async () => {
     }
   });
 
+  await test("prepareRAGTool: token strategy with chunkOverlap: 0 produces non-overlapping chunks", async () => {
+    const path = owned(
+      "token-zero-overlap.txt",
+      "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima",
+    );
+    const prepared = await prepareRAGTool({
+      files: [path],
+      strategy: "token",
+      chunkSize: 5,
+      chunkOverlap: 0,
+    });
+    const execute = prepared.tool.execute;
+    if (typeof execute !== "function") {
+      throw new Error("the prepared RAG tool has no execute()");
+    }
+    const result = (await execute(
+      { query: "alpha echo india", topK: 10 },
+      { toolCallId: "token-zero-overlap", messages: [] },
+    )) as {
+      sources: Array<{ id: string; text: string }>;
+    };
+    const texts = result.sources
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((s) => s.text);
+    assertEqual(
+      JSON.stringify(texts),
+      JSON.stringify([
+        "alpha bravo charlie delta",
+        "echo foxtrot golf hotel",
+        "india juliet kilo lima",
+      ]),
+      "token chunker with chunkOverlap: 0 must not repeat prior words across chunks",
+    );
+  });
+
   await test("generate({ rag }): an over-limit chunk leaves the search tool off the request, an in-limit one attaches it", async () => {
     const local = await startLocalOpenAICompatible();
     const saved = {
