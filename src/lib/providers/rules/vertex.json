@@ -13,6 +13,12 @@
         "patternWhenNoStatus": true
       },
       {
+        "patternStatuses": [403],
+        "pattern": "SECURITY_POLICY_VIOLATED|prohibited by organization's policy|vpcServiceControls|VPC_SERVICE_CONTROLS|VPC Service Controls",
+        "class": "authentication",
+        "message": "Google Vertex AI refused the request under your organization's VPC Service Controls perimeter (SECURITY_POLICY_VIOLATED). The credentials may be valid: call Vertex AI from inside the perimeter, for example on the corporate network or VPN, or ask an administrator to add an access level for this network."
+      },
+      {
         "status": [401, 403],
         "pattern": "PERMISSION_DENIED|UNAUTHENTICATED|Invalid API key",
         "class": "authentication",

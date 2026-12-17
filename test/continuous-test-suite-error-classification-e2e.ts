@@ -1800,6 +1800,67 @@ async function main(): Promise<void> {
         );
       }
 
+      // --- a VPC Service Controls refusal (403) ---------------------------
+      // The organization's perimeter refused the call. Role or API advice
+      // would send the reader the wrong way: the fix is to call from inside
+      // the perimeter.
+      await vertexCase(
+        "a VPC Service Controls refusal names the perimeter, not missing roles",
+        () => ({
+          status: 403,
+          headers: {},
+          body: JSON.stringify({
+            error: {
+              code: 403,
+              message:
+                "Request is prohibited by organization's policy. vpcServiceControlsUniqueIdentifier: test-identifier",
+              status: "PERMISSION_DENIED",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  reason: "SECURITY_POLICY_VIOLATED",
+                  domain: "googleapis.com",
+                },
+              ],
+            },
+          }),
+        }),
+        {
+          expectClass: AuthenticationError,
+          messageIncludes: ["VPC Service Controls"],
+          messageExcludes: ["Vertex AI User role"],
+        },
+      );
+
+      await vertexCase(
+        "a refusal worded 'Request violates VPC Service Controls.' names the perimeter",
+        googleError(403, {
+          code: 403,
+          message: "Request violates VPC Service Controls.",
+          status: "PERMISSION_DENIED",
+        }),
+        {
+          expectClass: AuthenticationError,
+          messageIncludes: ["VPC Service Controls perimeter"],
+          messageExcludes: ["Vertex AI User role"],
+        },
+      );
+
+      await vertexCase(
+        "an ordinary 403 permission refusal keeps the role and API advice",
+        googleError(403, {
+          code: 403,
+          message:
+            "Permission 'aiplatform.endpoints.predict' denied on resource",
+          status: "PERMISSION_DENIED",
+        }),
+        {
+          expectClass: AuthenticationError,
+          messageIncludes: ["Vertex AI User role"],
+          messageExcludes: ["VPC Service Controls"],
+        },
+      );
+
       // --- the server-error rule (500, 502, 503, 504) ---------------------
       for (const { code, label, text } of [
         {
