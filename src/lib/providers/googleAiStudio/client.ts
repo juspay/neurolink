@@ -29,6 +29,7 @@ import {
 } from "../../telemetry/index.js";
 import type {
   AnalyticsData,
+  EmbedCallOptions,
   EmbedInput,
   ZodUnknownSchema,
   EnhancedGenerateResult,
@@ -2561,13 +2562,17 @@ export class GoogleAIStudioProvider extends BaseProvider {
   async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
-    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbedding(
     input: string | EmbedInput,
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -2593,6 +2598,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
       const result = await client.models.embedContent({
         model: embeddingModelName,
         contents: [text],
+        ...(abortSignal ? { config: { abortSignal } } : {}),
       });
 
       const embedding = result.embeddings?.[0]?.values;
@@ -2627,13 +2633,20 @@ export class GoogleAIStudioProvider extends BaseProvider {
    * @param modelName - The embedding model to use (default: gemini-embedding-001)
    * @returns Promise resolving to an array of embedding vectors
    */
-  async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
-    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+  async embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbeddings(
     texts: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     const embeddingModelName =
       modelName || this.getDefaultEmbeddingModel() || "gemini-embedding-001";
@@ -2656,12 +2669,14 @@ export class GoogleAIStudioProvider extends BaseProvider {
         // vector. Embed each text on its own, a few at a time, in order.
         const concurrency = 8;
         for (let start = 0; start < texts.length; start += concurrency) {
+          abortSignal?.throwIfAborted();
           const group = texts.slice(start, start + concurrency);
           const results = await Promise.all(
             group.map((text) =>
               client.models.embedContent({
                 model: embeddingModelName,
                 contents: [text],
+                ...(abortSignal ? { config: { abortSignal } } : {}),
               }),
             ),
           );
@@ -2673,6 +2688,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
         const result = await client.models.embedContent({
           model: embeddingModelName,
           contents: texts,
+          ...(abortSignal ? { config: { abortSignal } } : {}),
         });
         rows.push(
           ...(result.embeddings || []).map(

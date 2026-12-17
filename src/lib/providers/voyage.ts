@@ -14,6 +14,7 @@ import {
   RateLimitError,
 } from "../types/index.js";
 import type {
+  EmbedCallOptions,
   EmbedInput,
   NeurolinkCredentials,
   StreamOptions,
@@ -161,13 +162,17 @@ export class VoyageProvider extends BaseProvider {
   override async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
-    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbedding(
     input: string | EmbedInput,
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -177,7 +182,7 @@ export class VoyageProvider extends BaseProvider {
     }
 
     const text = typeof input === "string" ? input : (input.text ?? "");
-    const vectors = await this.callEmbeddings([text], modelName);
+    const vectors = await this.callEmbeddings([text], modelName, abortSignal);
     if (!vectors[0]) {
       throw new ProviderError(
         "Voyage AI returned no embedding for the provided text",
@@ -190,13 +195,17 @@ export class VoyageProvider extends BaseProvider {
   override async embedMany(
     texts: string[],
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[][]> {
-    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbeddings(
     texts: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     if (texts.length === 0) {
       return [];
@@ -206,8 +215,9 @@ export class VoyageProvider extends BaseProvider {
     const VOYAGE_MAX_BATCH_SIZE = 128;
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += VOYAGE_MAX_BATCH_SIZE) {
+      abortSignal?.throwIfAborted();
       const batch = texts.slice(i, i + VOYAGE_MAX_BATCH_SIZE);
-      const vectors = await this.callEmbeddings(batch, modelName);
+      const vectors = await this.callEmbeddings(batch, modelName, abortSignal);
       out.push(...vectors);
     }
     return out;
@@ -220,6 +230,7 @@ export class VoyageProvider extends BaseProvider {
   private async callEmbeddings(
     inputs: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     const model = modelName ?? this.modelName;
 
@@ -236,6 +247,7 @@ export class VoyageProvider extends BaseProvider {
             input: inputs,
             model,
           }),
+          ...(abortSignal ? { signal: abortSignal } : {}),
         }),
         REQUEST_TIMEOUT_MS,
         new ProviderError(

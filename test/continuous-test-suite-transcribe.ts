@@ -4505,6 +4505,30 @@ await test("run transcribe cancellation wakes a live reader waiting for audio", 
   );
 });
 
+await test("run transcribe aborts a non-streaming call that never settles with the caller's reason", async () => {
+  const provider = `${NS}-run-hang`;
+  const controller = new AbortController();
+  const reason = new Error("transcription deadline");
+  stub(provider, () => new Promise<never>(() => {}));
+  const types: string[] = [];
+  let terminal: unknown;
+  const started = Date.now();
+  setTimeout(() => controller.abort(reason), 50);
+  for await (const event of nl.run({
+    kind: "transcribe",
+    signal: controller.signal,
+    options: { audio: ONE_SECOND_WAV, provider },
+  })) {
+    types.push(event.type);
+    if (event.type === "error") {
+      terminal = event.error;
+    }
+  }
+  assertEqual(types.join(","), "start,error", "aborted recording lifecycle");
+  assert(terminal === reason, "preserve the cancellation reason");
+  assert(Date.now() - started < 2000, "the abort must not wait for the engine");
+});
+
 await test("transcribe disposes every handler a credentials slice builds: on success, on an engine error and on an aborted engine call", async () => {
   stub(`${NS}-owned-fallback`, fixed("unused"));
   const failures: Array<[string, Error | undefined]> = [

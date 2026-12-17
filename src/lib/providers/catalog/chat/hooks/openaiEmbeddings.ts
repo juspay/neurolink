@@ -1,12 +1,16 @@
 import { createProxyFetch } from "../../../../proxy/proxyFetch.js";
 import type {
   CatalogChatProfile,
+  EmbedCallOptions,
   EmbedInput,
   OpenAICompatConfig,
 } from "../../../../types/index.js";
 import { ProviderError } from "../../../../types/index.js";
 import { logger } from "../../../../utils/logger.js";
-import { createTimeoutController } from "../../../../utils/timeout.js";
+import {
+  composeAbortSignals,
+  createTimeoutController,
+} from "../../../../utils/timeout.js";
 import { stripTrailingSlash } from "../../../openaiChatCompletionsClient.js";
 import { authHeaders } from "../../../rules/topicRules.js";
 
@@ -29,13 +33,19 @@ export function openaiEmbeddings(
     modelName: string,
     input: string[],
     operation: "embed" | "embedMany",
+    abortSignal?: AbortSignal,
   ): Promise<Array<number[] | undefined>> {
+    abortSignal?.throwIfAborted();
     const url = `${stripTrailingSlash(config.baseURL)}/embeddings`;
     const fetchImpl = createProxyFetch();
     const timeoutController = createTimeoutController(
       30_000,
       "openai",
       "generate",
+    );
+    const requestSignal = composeAbortSignals(
+      abortSignal,
+      timeoutController?.controller.signal,
     );
     try {
       const res = await fetchImpl(url, {
@@ -48,9 +58,7 @@ export function openaiEmbeddings(
           model: modelName,
           input: input.length === 1 ? input[0] : input,
         }),
-        ...(timeoutController?.controller.signal
-          ? { signal: timeoutController.controller.signal }
-          : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
       });
       if (!res.ok) {
         const bodyText = await res.text().catch(() => "");
@@ -127,6 +135,7 @@ export function openaiEmbeddings(
   async function embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -143,7 +152,12 @@ export function openaiEmbeddings(
     });
     let rows: Array<number[] | undefined>;
     try {
-      rows = await callEmbeddings(embeddingModelName, [text], "embed");
+      rows = await callEmbeddings(
+        embeddingModelName,
+        [text],
+        "embed",
+        callOptions?.abortSignal,
+      );
     } catch (error) {
       logger.error("Embedding generation failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -164,6 +178,7 @@ export function openaiEmbeddings(
   async function embedMany(
     texts: string[],
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[][]> {
     const embeddingModelName = modelName || getDefaultEmbeddingModel();
     logger.debug("Generating batch embeddings", {
@@ -173,7 +188,12 @@ export function openaiEmbeddings(
     });
     let rows: Array<number[] | undefined>;
     try {
-      rows = await callEmbeddings(embeddingModelName, texts, "embedMany");
+      rows = await callEmbeddings(
+        embeddingModelName,
+        texts,
+        "embedMany",
+        callOptions?.abortSignal,
+      );
     } catch (error) {
       logger.error("Batch embedding generation failed", {
         error: error instanceof Error ? error.message : String(error),

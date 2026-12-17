@@ -1,11 +1,15 @@
 import { createProxyFetch } from "../../../../proxy/proxyFetch.js";
 import type {
   CatalogChatProfile,
+  EmbedCallOptions,
   EmbedInput,
 } from "../../../../types/index.js";
 import { ProviderError } from "../../../../types/index.js";
 import { logger } from "../../../../utils/logger.js";
-import { createTimeoutController } from "../../../../utils/timeout.js";
+import {
+  composeAbortSignals,
+  createTimeoutController,
+} from "../../../../utils/timeout.js";
 import { stripTrailingSlash } from "../../../openaiChatCompletionsClient.js";
 
 const EMBEDDINGS_TIMEOUT_MS = 30_000;
@@ -65,13 +69,19 @@ export function createOllamaEmbeddings(
     modelName: string,
     input: string[],
     operation: "embed" | "embedMany",
+    abortSignal?: AbortSignal,
   ): Promise<Array<number[] | undefined>> {
+    abortSignal?.throwIfAborted();
     const url = `${stripTrailingSlash(baseURL)}/embeddings`;
     const fetchImpl = createProxyFetch();
     const timeoutController = createTimeoutController(
       EMBEDDINGS_TIMEOUT_MS,
       providerName,
       "generate",
+    );
+    const requestSignal = composeAbortSignals(
+      abortSignal,
+      timeoutController?.controller.signal,
     );
     try {
       const res = await fetchImpl(url, {
@@ -84,9 +94,7 @@ export function createOllamaEmbeddings(
           model: modelName,
           input: input.length === 1 ? input[0] : input,
         }),
-        ...(timeoutController?.controller.signal
-          ? { signal: timeoutController.controller.signal }
-          : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
       });
       if (!res.ok) {
         const bodyText = await res.text().catch(() => "");
@@ -128,6 +136,7 @@ export function createOllamaEmbeddings(
     async embed(
       input: string | EmbedInput,
       modelName?: string,
+      callOptions?: EmbedCallOptions,
     ): Promise<number[]> {
       if (typeof input !== "string" && input.image) {
         throw new ProviderError(
@@ -137,14 +146,28 @@ export function createOllamaEmbeddings(
       }
       const text = typeof input === "string" ? input : (input.text ?? "");
       const model = resolveModel(modelName);
-      const rows = await callEmbeddings(model, [text], "embed");
+      const rows = await callEmbeddings(
+        model,
+        [text],
+        "embed",
+        callOptions?.abortSignal,
+      );
       const [embedding] = requireEmbeddings(rows, 1, model);
       return embedding;
     },
 
-    async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
+    async embedMany(
+      texts: string[],
+      modelName?: string,
+      callOptions?: EmbedCallOptions,
+    ): Promise<number[][]> {
       const model = resolveModel(modelName);
-      const rows = await callEmbeddings(model, texts, "embedMany");
+      const rows = await callEmbeddings(
+        model,
+        texts,
+        "embedMany",
+        callOptions?.abortSignal,
+      );
       return requireEmbeddings(rows, texts.length, model);
     },
   };

@@ -34,6 +34,22 @@ let requests: string[][] = [];
 let recording = false;
 let malformed = false;
 let wire: string[] = [];
+// While set, the endpoints take the request and never reply, and count how
+// many of those requests the client later cancelled.
+let hang: { opened: number; closed: number; onOpen?: () => void } | undefined;
+
+function holdRequest(res: { on(event: "close", cb: () => void): unknown }) {
+  const state = hang;
+  if (!state) {
+    return false;
+  }
+  state.opened++;
+  res.on("close", () => {
+    state.closed++;
+  });
+  state.onOpen?.();
+  return true;
+}
 
 function fixtureVector(text: string): number[] {
   return [text.charCodeAt(0) || 0, -1.25, text.length];
@@ -101,6 +117,9 @@ const server = createServer(async (req, res) => {
     parts.push(Buffer.from(part));
   }
   const raw = Buffer.concat(parts).toString();
+  if (holdRequest(res)) {
+    return;
+  }
   if (recording) {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(recordedResponse(req.url ?? "", raw)));
@@ -240,6 +259,61 @@ async function checkRunParity(
   deepStrictEqual(payload.vectors, direct, "run changed embedding values");
 }
 
+// A request the endpoint never answers: the abort must end the run with the
+// caller's own reason, well inside the provider's own timeout, and the
+// provider must drop the connection instead of leaving the request open.
+async function checkHungRunAborts(
+  sdk: NeuroLink,
+  options: RunEmbedOptions,
+): Promise<void> {
+  const controller = new AbortController();
+  const reason = new Error("embedding deadline");
+  const state = {
+    opened: 0,
+    closed: 0,
+    onOpen: () => {
+      setTimeout(() => controller.abort(reason), 50);
+    },
+  };
+  hang = state;
+  // Only frees a broken run; it must never be what ends a passing one.
+  const rescue = setTimeout(() => controller.abort(new Error("rescue")), 5000);
+  try {
+    const started = Date.now();
+    const events: RunRequestEvent<"embed">[] = [];
+    for await (const event of sdk.run({
+      kind: "embed",
+      options: { ...options, abortSignal: controller.signal },
+    })) {
+      events.push(event);
+    }
+    deepStrictEqual(
+      events.map((event) => event.type),
+      ["start", "error"],
+      "aborted embedding lifecycle changed",
+    );
+    const terminal = events[1];
+    assert(
+      terminal.type === "error" && terminal.error === reason,
+      "the abort reason was replaced",
+    );
+    assert(Date.now() - started < 2000, "the abort waited for the endpoint");
+    assert(state.opened >= 1, "the endpoint never saw a request");
+    const deadline = Date.now() + 2000;
+    while (state.closed < state.opened && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assertEqual(
+      state.closed,
+      state.opened,
+      "the endpoint still holds an open request",
+    );
+  } finally {
+    clearTimeout(rescue);
+    hang = undefined;
+  }
+}
+
 async function exerciseRunEmbeddings(): Promise<void> {
   const h2 = createH2Server();
   const sessions = new Set<ServerHttp2Session>();
@@ -253,6 +327,9 @@ async function exerciseRunEmbeddings(): Promise<void> {
       parts.push(Buffer.from(part));
     }
     const raw = Buffer.concat(parts).toString();
+    if (holdRequest(res)) {
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(recordedResponse(req.url, raw)));
   });
@@ -339,6 +416,12 @@ async function exerciseRunEmbeddings(): Promise<void> {
           "reject",
           0,
         );
+      });
+      await test(`${provider}: run aborts a single embedding the endpoint never answers`, async () => {
+        await checkHungRunAborts(sdk, { ...common, input: "hang" });
+      });
+      await test(`${provider}: run aborts a batch embedding the endpoint never answers`, async () => {
+        await checkHungRunAborts(sdk, { ...common, texts: ["hang", "too"] });
       });
       if (provider === "cohere" || provider === "voyage") {
         await test(`${provider}: run retains native batch boundaries`, async () => {

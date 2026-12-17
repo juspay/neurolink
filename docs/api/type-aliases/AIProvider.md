@@ -74,7 +74,7 @@ AI Provider type with flexible parameter support
 
 ### embed()
 
-> **embed**(`input`, `modelName?`): `Promise`\<`number`[]\>
+> **embed**(`input`, `modelName?`, `callOptions?`): `Promise`\<`number`[]\>
 
 Generate an embedding vector for text or multi-modal input.
 Accepts either a plain string (text-only) or an EmbedInput object
@@ -90,6 +90,10 @@ for multi-modal embeddings (text + image).
 
 `string`
 
+##### callOptions?
+
+[`EmbedCallOptions`](EmbedCallOptions.md)
+
 #### Returns
 
 `Promise`\<`number`[]\>
@@ -98,7 +102,7 @@ for multi-modal embeddings (text + image).
 
 ### embedMany()
 
-> **embedMany**(`texts`, `modelName?`): `Promise`\<`number`[][]\>
+> **embedMany**(`texts`, `modelName?`, `callOptions?`): `Promise`\<`number`[][]\>
 
 Generate embedding vectors for multiple text inputs in batch.
 
@@ -111,6 +115,10 @@ Generate embedding vectors for multiple text inputs in batch.
 ##### modelName?
 
 `string`
+
+##### callOptions?
+
+[`EmbedCallOptions`](EmbedCallOptions.md)
 
 #### Returns
 
