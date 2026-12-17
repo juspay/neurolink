@@ -635,6 +635,14 @@ export default [
             // not whether the file itself is well-formed; the behaviour checks
             // in the same suite still go through AIProviderFactory.
             "test/continuous-test-suite-provider-rules.ts",
+            // The recorder's record is read through an internal function that
+            // no package entry point exports, and what is asserted is a fixed
+            // table of transformParams inputs and outputs against the exact
+            // record (removed and replaced tools, a set choice, cleared
+            // sampling, an empty stop list, duplicate names) that no model
+            // call can present on demand. Its header states the exception in
+            // full.
+            "test/continuous-test-suite-middleware-replay-recorder.ts",
             // Which of convertZodToJsonSchema's two branches ran is visible
             // only as a logger warning; the schema both branches return is
             // valid, so a live generate() call cannot tell them apart. The

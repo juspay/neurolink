@@ -58,3 +58,15 @@ Whether this middleware is enabled by default
 > `optional` **configSchema?**: `Record`\<`string`, `unknown`\>
 
 Configuration schema for the middleware
+
+---
+
+### schemaResend?
+
+> `optional` **schemaResend?**: `"replay-transform"`
+
+Opt in to having this middleware's `transformParams` edits recorded so a
+later release can replay them when a schema request is sent again.
+Only valid for a middleware that defines no `wrapGenerate` or
+`wrapStream`; registration rejects the combination. Recording alone does
+not change what is sent.

@@ -16,6 +16,7 @@ import {
 } from "../factories/providerDescriptors.js";
 import type { EvaluationData } from "../index.js";
 import { MiddlewareFactory } from "../middleware/factory.js";
+import { assertSchemaResendContract } from "../middleware/registry.js";
 import { modelSupports } from "../models/modelRegistry.js";
 import type { NeuroLink } from "../neurolink.js";
 import { resolveRequestKind, resolveTTSMode } from "./resolveRequestKind.js";
@@ -3447,6 +3448,12 @@ export abstract class BaseProvider implements AIProvider {
 
     if (!middlewareOptions) {
       return baseModel;
+    }
+
+    // Outside the try below: its catch returns the unwrapped model, which would
+    // turn this configuration error into a silently dropped chain.
+    for (const middleware of middlewareOptions.middleware ?? []) {
+      assertSchemaResendContract(middleware);
     }
 
     try {

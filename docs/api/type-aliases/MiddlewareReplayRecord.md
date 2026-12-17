@@ -1,0 +1,77 @@
+[**NeuroLink API Reference**](../README.md)
+
+---
+
+[NeuroLink API Reference](../README.md) / MiddlewareReplayRecord
+
+# Type Alias: MiddlewareReplayRecord
+
+> **MiddlewareReplayRecord** = `object`
+
+What one opted-in layer's `transformParams` changed, compared with that
+layer's own input. Tools are keyed by registry name; a reorder is not a
+change, and equal values are no change.
+
+## Properties
+
+### layerId
+
+> `readonly` **layerId**: `string`
+
+---
+
+### tools
+
+> `readonly` **tools**: `object`
+
+#### added
+
+> `readonly` **added**: readonly [`MiddlewareReplayTool`](MiddlewareReplayTool.md)[]
+
+#### removed
+
+> `readonly` **removed**: readonly `string`[]
+
+#### replaced
+
+> `readonly` **replaced**: readonly [`MiddlewareReplayTool`](MiddlewareReplayTool.md)[]
+
+---
+
+### toolChoice?
+
+> `readonly` `optional` **toolChoice?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<[`LanguageModelV3ToolChoice`](LanguageModelV3ToolChoice.md)\>
+
+---
+
+### sampling
+
+> `readonly` **sampling**: `object`
+
+#### maxOutputTokens?
+
+> `readonly` `optional` **maxOutputTokens?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### temperature?
+
+> `readonly` `optional` **temperature?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### topP?
+
+> `readonly` `optional` **topP?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### seed?
+
+> `readonly` `optional` **seed?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### presencePenalty?
+
+> `readonly` `optional` **presencePenalty?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### frequencyPenalty?
+
+> `readonly` `optional` **frequencyPenalty?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<`number`\>
+
+#### stopSequences?
+
+> `readonly` `optional` **stopSequences?**: [`MiddlewareReplayChange`](MiddlewareReplayChange.md)\<readonly `string`[]\>

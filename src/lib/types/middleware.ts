@@ -13,7 +13,11 @@ import type {
 // `LanguageModelMiddleware` is both re-exported (for consumers) and used as a
 // constraint in `NeuroLinkMiddleware` below — aliasing the local binding keeps
 // the two roles textually distinct.
-import type { LanguageModelMiddleware as BaseLanguageModelMiddleware } from "./aiCompat.js";
+import type {
+  LanguageModelMiddleware as BaseLanguageModelMiddleware,
+  LanguageModelV3CallOptions as ReplayCallOptions,
+  LanguageModelV3ToolChoice as ReplayToolChoice,
+} from "./aiCompat.js";
 export type { LanguageModelMiddleware } from "./aiCompat.js";
 export type {
   LanguageModelV3,
@@ -48,6 +52,14 @@ export type NeuroLinkMiddlewareMetadata = {
   defaultEnabled?: boolean;
   /** Configuration schema for the middleware */
   configSchema?: Record<string, unknown>;
+  /**
+   * Opt in to having this middleware's `transformParams` edits recorded so a
+   * later release can replay them when a schema request is sent again.
+   * Only valid for a middleware that defines no `wrapGenerate` or
+   * `wrapStream`; registration rejects the combination. Recording alone does
+   * not change what is sent.
+   */
+  schemaResend?: "replay-transform";
 };
 
 /**
@@ -57,6 +69,50 @@ export type NeuroLinkMiddlewareMetadata = {
 export type NeuroLinkMiddleware = BaseLanguageModelMiddleware & {
   /** Middleware metadata */
   readonly metadata: NeuroLinkMiddlewareMetadata;
+};
+
+/** One tool declaration as it appears in V3 call options. */
+export type MiddlewareReplayTool = NonNullable<
+  ReplayCallOptions["tools"]
+>[number];
+
+/** The sampling fields a replay record tracks. */
+export type MiddlewareReplaySamplingField =
+  | "maxOutputTokens"
+  | "temperature"
+  | "topP"
+  | "seed"
+  | "presencePenalty"
+  | "frequencyPenalty"
+  | "stopSequences";
+
+/** A recorded change to one optional call option: set to a value, or cleared. */
+export type MiddlewareReplayChange<T> =
+  | { readonly kind: "set"; readonly value: T }
+  | { readonly kind: "cleared" };
+
+/**
+ * What one opted-in layer's `transformParams` changed, compared with that
+ * layer's own input. Tools are keyed by registry name; a reorder is not a
+ * change, and equal values are no change.
+ */
+export type MiddlewareReplayRecord = {
+  readonly layerId: string;
+  readonly tools: {
+    readonly added: readonly MiddlewareReplayTool[];
+    readonly removed: readonly string[];
+    readonly replaced: readonly MiddlewareReplayTool[];
+  };
+  readonly toolChoice?: MiddlewareReplayChange<ReplayToolChoice>;
+  readonly sampling: {
+    readonly maxOutputTokens?: MiddlewareReplayChange<number>;
+    readonly temperature?: MiddlewareReplayChange<number>;
+    readonly topP?: MiddlewareReplayChange<number>;
+    readonly seed?: MiddlewareReplayChange<number>;
+    readonly presencePenalty?: MiddlewareReplayChange<number>;
+    readonly frequencyPenalty?: MiddlewareReplayChange<number>;
+    readonly stopSequences?: MiddlewareReplayChange<readonly string[]>;
+  };
 };
 
 /**

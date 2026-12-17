@@ -6,7 +6,35 @@ import type {
   MiddlewareExecutionResult,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { ErrorFactory } from "../utils/errorHandling.js";
 import type { LanguageModelMiddleware } from "../types/index.js";
+
+/**
+ * Throws an invalid-configuration error when a middleware opts in to
+ * `schemaResend: "replay-transform"` and also defines `wrapGenerate` or
+ * `wrapStream`. Called on registration, and by the provider before it builds a
+ * chain from call options: the provider falls back to the unwrapped model when
+ * building the chain fails, so a refusal raised only inside that fallback
+ * would silently drop every middleware.
+ */
+export const assertSchemaResendContract = (
+  middleware: NeuroLinkMiddleware,
+): void => {
+  if (middleware.metadata.schemaResend !== "replay-transform") {
+    return;
+  }
+  const wrapHooks = [
+    middleware.wrapGenerate ? "wrapGenerate" : undefined,
+    middleware.wrapStream ? "wrapStream" : undefined,
+  ].filter((hook): hook is string => hook !== undefined);
+  if (wrapHooks.length > 0) {
+    throw ErrorFactory.invalidConfiguration(
+      `middleware '${middleware.metadata.id}'`,
+      `metadata.schemaResend "replay-transform" records transformParams edits only and cannot be combined with ${wrapHooks.join(" or ")}. Remove the wrap hook or drop schemaResend.`,
+      { middlewareId: middleware.metadata.id, wrapHooks },
+    );
+  }
+};
 
 /**
  * Manages the registration, configuration, and execution of middleware for a single factory instance.
@@ -25,6 +53,8 @@ export class MiddlewareRegistry {
   ): void {
     const { replace = false, defaultEnabled = false, globalConfig } = options;
     logger.debug(`Registering middleware: ${middleware.metadata.id}`);
+
+    assertSchemaResendContract(middleware);
 
     // Check if middleware already exists
     if (this.middleware.has(middleware.metadata.id) && !replace) {
