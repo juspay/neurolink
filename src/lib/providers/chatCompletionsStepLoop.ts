@@ -67,9 +67,6 @@ import type { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.
  */
 export const STEP_FAILED_OUTSIDE_PROVIDER = new WeakSet<object>();
 
-/** What a failed step's auxiliary requests (inspections through `doGenerate`) spent, by the step's error. */
-export const STEP_AUXILIARY_USAGE = new WeakMap<object, OpenAICompatUsage>();
-
 /**
  * Each tool message the loop appends, mapped to the tool's own return value,
  * which generate()'s middleware saw on the native path. Keyed by the message
@@ -723,6 +720,15 @@ export async function runChatCompletionsStepLoop(
                 run: sendStep,
                 responseFormat: activeResponseFormat,
                 toolFree: !dispatchTools || toolFreeContinuation,
+                // A failed step's inspections were billed: kept with this
+                // step, not its error, so any error (a string abort reason
+                // too) still bills them.
+                onFailedUsage: (usage) => {
+                  failedUsage = mergeUsage(
+                    failedUsage,
+                    withBoundedCacheRead(usage),
+                  );
+                },
                 ...(openAIToolChoice !== undefined && !toolFreeContinuation
                   ? { toolChoice: openAIToolChoice }
                   : {}),
@@ -783,33 +789,24 @@ export async function runChatCompletionsStepLoop(
           : runStep;
       let stepResult: OpenAICompatSSEResult;
       // A request that failed after the provider answered was still billed,
-      // and so was an inspection its middleware completed (read once: an
-      // error object shared with a later turn is not billed twice).
+      // and so was an inspection its middleware completed (each read once).
       const billFailedUsage = (): void => {
         if (failedUsage) {
           stepUsage = mergeUsage(stepUsage, failedUsage);
         }
         failedUsage = undefined;
       };
-      const billFailedRequest = (error: unknown): void => {
+      const billFailedRequest = (): void => {
         billFailedUsage();
         if (completedUsage) {
           stepUsage = mergeUsage(stepUsage, completedUsage);
         }
         completedUsage = undefined;
-        const spent =
-          typeof error === "object" && error !== null
-            ? STEP_AUXILIARY_USAGE.get(error)
-            : undefined;
-        if (spent) {
-          stepUsage = mergeUsage(stepUsage, spent);
-          STEP_AUXILIARY_USAGE.delete(error as object);
-        }
       };
       try {
         stepResult = await requestStep();
       } catch (stepError) {
-        billFailedRequest(stepError);
+        billFailedRequest();
         // A failed re-ask hands back the turn that already succeeded (as
         // generate()). A caller's abort ends the turn, and so does a failure
         // after the re-ask streamed text the caller already holds.
@@ -895,7 +892,7 @@ export async function runChatCompletionsStepLoop(
         try {
           stepResult = await requestStep();
         } catch (resendError) {
-          billFailedRequest(resendError);
+          billFailedRequest();
           throw resendError;
         }
       }

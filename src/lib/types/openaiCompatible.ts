@@ -448,6 +448,11 @@ export type OpenAICompatMiddlewareStep = (step: {
   toolChoice?: OpenAICompatToolChoiceWire;
   /** True when this request declares no tools, whatever a middleware adds. */
   toolFree?: boolean;
+  /**
+   * Usage the step spent before it failed (inspections a middleware completed),
+   * billed by the loop when the step settles. Called at most once per step.
+   */
+  onFailedUsage?: (usage: OpenAICompatUsage) => void;
 }) => Promise<OpenAICompatSSEResult>;
 
 export type StreamLoopArgs = {
@@ -618,6 +623,13 @@ export type OpenAICompatStreamLifecycleListeners = {
 /** One inner stream a `wrapStream` started, and what its request was sent with. */
 export type OpenAICompatStreamRun = {
   ran: Promise<OpenAICompatSSEResult>;
+  /**
+   * Cancels this request alone (never the turn): aborted once the middleware
+   * has passed another stream on, so a stream it discarded stops.
+   */
+  cancel: AbortController;
+  /** `ran` has settled, fulfilled or rejected. */
+  settled?: boolean;
   /** The step's prompt rewrite as this request left it (later steps). */
   rewrite: OpenAICompatStepRewrite;
   /** The conversation this request was sent on a first step, which sends the loop's own. */

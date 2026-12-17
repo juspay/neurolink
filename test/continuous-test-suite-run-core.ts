@@ -14325,7 +14325,7 @@ await test("stream(): a stream passed on after its own retry runs its tool call 
   }
 });
 
-await test("stream(): a dropped stream that retries after its step ended is not sent the tool output the step produced", async () => {
+await test("stream(): a dropped stream that would retry after its step ended is cancelled, not sent the tool output the step produced", async () => {
   // Head-only: the native loop being recorded has no such step adapter.
   headOnly();
   const counted = countingAdd();
@@ -14340,15 +14340,11 @@ await test("stream(): a dropped stream that retries after its step ended is not 
     }) => {
       wraps++;
       if (wraps !== 1) {
-        // The step after the tool is held open until the middle stream of
-        // the first step has retried: the tool output is in the turn by then.
-        const next = await doStream();
-        await untilServerSaw(() => server.requestCount(), 5, 20000);
-        return next;
+        return doStream();
       }
       const first = await doStream();
       await untilServerSaw(() => server.requestCount(), 1);
-      // The middle one is throttled: it retries long after this step.
+      // The middle one is throttled: it would retry after this step.
       await doStream();
       await untilServerSaw(() => server.requestCount(), 2);
       const last = await doStream();
@@ -14364,13 +14360,15 @@ await test("stream(): a dropped stream that retries after its step ended is not 
   };
   const server = await startScriptedChatServer([
     addCall("kept-first"),
+    // A one-second hint: a stream left running retries well inside the
+    // wait below (without one, the retry waits ten seconds).
     {
       status: 429,
       body: { error: { message: "synthetic throttle fixture" } },
+      headers: { "Retry-After": "1" },
     },
     chatCompletion({ content: "dropped answer" }),
     chatCompletion({ content: "the sum is 5" }),
-    chatCompletion({ content: "late answer nobody reads" }),
   ]);
   try {
     const result = await new NeuroLink({
@@ -14390,23 +14388,26 @@ await test("stream(): a dropped stream that retries after its step ended is not 
       },
     } as unknown as Parameters<NeuroLink["stream"]>[0]);
     await streamText(result);
+    // Give a retry that was not cancelled time to reach the server.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     const bodies = server.getAllRequestBodies();
-    const hasToolOutput = (index: number): boolean =>
-      (bodies[index] ?? "").includes('"role":"tool"');
-    assert(
-      bodies.length === 5 &&
-        counted.runs() === 1 &&
-        !hasToolOutput(1) &&
-        hasToolOutput(3),
-      `precondition: the step after the tool did not carry the tool output (${bodies.length} requests, ${counted.runs()} tool run(s))`,
+    const withToolOutput = bodies.filter((body) =>
+      body.includes('"role":"tool"'),
     );
     assert(
-      !hasToolOutput(4),
-      "the late retry of a dropped stream was sent the tool output",
+      counted.runs() === 1 && bodies.length >= 4 && withToolOutput.length > 0,
+      `precondition: no step after the tool carried the tool output (${bodies.length} requests, ${counted.runs()} tool run(s))`,
+    );
+    // Requests 0-2 are the middleware's three streams; a retry resends the
+    // throttled request's own text, so any later copy of it is the retry.
+    const retries = bodies.slice(3).filter((body) => body === bodies[1]).length;
+    assert(
+      retries === 0,
+      `the dropped stream was retried (${retries} retry request(s), ${bodies.length} requests in all)`,
     );
     assert(
-      bodies[4] === bodies[1],
-      "the late retry of a dropped stream was not the request it first sent",
+      bodies.length === 4 && withToolOutput.length === 1,
+      `a request other than the step after the tool went out (${bodies.length} requests, ${withToolOutput.length} with the tool output)`,
     );
   } finally {
     await server.close();
@@ -14414,11 +14415,14 @@ await test("stream(): a dropped stream that retries after its step ended is not 
 });
 
 /**
- * A front server for the two tests below: the FIRST request it receives is
- * held open with keepalive comments and never answered; every later request
+ * A front server for the tests below: the FIRST request it receives (or the
+ * `heldRequest`-th) is held open with keepalive comments and never answered; every later request
  * is passed to `upstream` and its reply returned as is.
  */
-async function startFirstRequestHeldServer(upstreamBaseURL: string): Promise<{
+async function startFirstRequestHeldServer(
+  upstreamBaseURL: string,
+  heldRequest = 1,
+): Promise<{
   baseURL: string;
   requestCount: () => number;
   heldSocketClosed: () => boolean;
@@ -14433,7 +14437,7 @@ async function startFirstRequestHeldServer(upstreamBaseURL: string): Promise<{
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       count++;
-      if (count === 1) {
+      if (count === heldRequest) {
         const heldSocket = req.socket;
         heldSocketClosed = () => heldSocket.destroyed;
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -14549,6 +14553,1197 @@ await test("stream(): a hedging wrapStream that returns its second stream finish
     await front.close();
     await upstream.close();
   }
+});
+
+/** Reads a stream to its end, keeping every part. */
+async function readAllParts(
+  stream: ReadableStream<unknown>,
+): Promise<unknown[]> {
+  const parts: unknown[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return parts;
+    }
+    parts.push(value);
+  }
+}
+
+const isFinishPart = (part: unknown): boolean =>
+  (part as { type?: unknown } | undefined)?.type === "finish";
+
+/**
+ * A wrapStream starts A (the plain answer), then B (started last, it asks for
+ * a tool), and answers with A. How it rebuilds what it passes on decides
+ * which rule must find A:
+ * - "explicit finish": A's own deltas, and a finish part built field by field
+ *   (it carries no tag), so only the sole-source rule names A.
+ * - "copied finish": B's deltas, then A's, and A's finish copied with
+ *   `{ ...part }`; both streams reached the step, so only the finish part's
+ *   tag names A.
+ */
+async function rebuiltFinishTurn(mode: "explicit finish" | "copied finish") {
+  const counted = countingAdd();
+  const rebuilds = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "rebuilds", name: "Rebuilds the parts it passes on" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const first = await doStream();
+      await untilServerSaw(() => server.requestCount(), 1);
+      const second = await doStream();
+      const fromB = await readAllParts(second.stream);
+      const fromA = await readAllParts(first.stream);
+      const passed =
+        mode === "explicit finish"
+          ? fromA.map((part) => {
+              if (!isFinishPart(part)) {
+                return part;
+              }
+              const { finishReason, usage } = part as {
+                finishReason: unknown;
+                usage: unknown;
+              };
+              return { type: "finish", finishReason, usage };
+            })
+          : [
+              ...fromB.filter((part) => !isFinishPart(part)),
+              ...fromA.map((part) =>
+                isFinishPart(part) ? { ...(part as object) } : part,
+              ),
+            ];
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of passed) {
+              controller.enqueue(part);
+            }
+            controller.close();
+          },
+        }),
+      };
+    },
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "the plain answer" }),
+    // B has text too, so its parts can reach the step in "copied finish".
+    chatCompletion({
+      content: "B wants a tool. ",
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "drained-call",
+          type: "function",
+          function: { name: "add", arguments: '{"a":2,"b":3}' },
+        },
+      ],
+    }),
+    chatCompletion({ content: "answer after a tool nobody asked for" }),
+  ]);
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-rebuilt-finish",
+      disableInternalFallback: true,
+      input: { text: "add 2 and 3" },
+      tools: { add: counted.add },
+      middleware: {
+        middleware: [rebuilds],
+        enabledMiddleware: ["rebuilds"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const text = await streamText(result);
+    assert(
+      text.includes("the plain answer"),
+      "the answer of the stream that was passed on was lost",
+    );
+    if (mode === "copied finish") {
+      assert(
+        text.includes("B wants a tool."),
+        "precondition: B's parts did not reach the step",
+      );
+    }
+    assert(
+      counted.runs() === 0,
+      `a tool ran for the stream the middleware did not answer with (${counted.runs()} run(s))`,
+    );
+    assert(
+      server.requestCount() === 2,
+      `the turn went on after the passed-on answer (${server.requestCount()} request(s))`,
+    );
+  } finally {
+    await server.close();
+  }
+}
+
+await test("stream(): a wrapStream that passes one stream's parts with a finish built from its fields is answered by that stream, not the one started last", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  await rebuiltFinishTurn("explicit finish");
+});
+
+await test("stream(): a wrapStream that passes both streams' parts and copies one finish part is answered by the stream that finish came from", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  await rebuiltFinishTurn("copied finish");
+});
+
+await test("stream(): a part of one turn's stream read by another turn does not change which stream answers the first turn", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  // Turn X starts A, C and then B (started last, it asks for a tool). It
+  // hands one of A's deltas to turn Y and answers with C's deltas and a
+  // finish built from C's fields (no tag). Y passes that A delta on with its
+  // own stream. Only X's own step may count what reached X.
+  let handOff: (part: unknown) => void = () => undefined;
+  const handedOff = new Promise<unknown>((resolve) => {
+    handOff = resolve;
+  });
+  let yReadIt: () => void = () => undefined;
+  const yRead = new Promise<void>((resolve) => {
+    yReadIt = resolve;
+  });
+  const xServer = await startScriptedChatServer([
+    chatCompletion({ content: "A text" }),
+    chatCompletion({ content: "C answer" }),
+    addCall("b-call"),
+    chatCompletion({ content: "answer after B's tool" }),
+  ]);
+  const yServer = await startScriptedChatServer([
+    chatCompletion({ content: "Y answer" }),
+  ]);
+  const xAdd = countingAdd();
+  const xMiddleware = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "x-hands-off", name: "Hands an A delta to Y, answers C" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const a = await doStream();
+      await untilServerSaw(() => xServer.requestCount(), 1);
+      const c = await doStream();
+      await untilServerSaw(() => xServer.requestCount(), 2);
+      const b = await doStream();
+      await untilServerSaw(() => xServer.requestCount(), 3);
+      const aReader = a.stream.getReader();
+      for (;;) {
+        const { done, value } = await aReader.read();
+        if (done) {
+          break;
+        }
+        if ((value as { type?: unknown }).type === "text-delta") {
+          handOff(value);
+          break;
+        }
+      }
+      // No timer: X selects only after Y has read A's delta. A handoff that
+      // never completes leaves the turn to the test's outer bound.
+      await yRead;
+      await readAllParts(b.stream);
+      const fromC = await readAllParts(c.stream);
+      const passed = fromC.map((part) => {
+        if (!isFinishPart(part)) {
+          return part;
+        }
+        const { finishReason, usage } = part as {
+          finishReason: unknown;
+          usage: unknown;
+        };
+        return { type: "finish", finishReason, usage };
+      });
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of passed) {
+              controller.enqueue(part);
+            }
+            controller.close();
+          },
+        }),
+      };
+    },
+  };
+  let yPassedIt = false;
+  const yMiddleware = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "y-reads-x", name: "Passes on a part of X's stream" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const own = await doStream();
+      const borrowed = await handedOff;
+      const reader = own.stream.getReader();
+      let sent = false;
+      // highWaterMark 0: the next pull comes only once the step has read the
+      // part before it, so the borrowed part was read when Y signals.
+      return {
+        stream: new ReadableStream(
+          {
+            async pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(borrowed);
+                return;
+              }
+              yPassedIt = true;
+              yReadIt();
+              const { done, value } = await reader.read();
+              if (done) {
+                controller.close();
+              } else {
+                controller.enqueue(value);
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      };
+    },
+  };
+  const runTurn = async (
+    baseURL: string,
+    model: string,
+    middleware: object,
+    id: string,
+    tools: Record<string, unknown>,
+  ) => {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: { openaiCompatible: { apiKey: "mock", baseURL } },
+    }).stream({
+      provider: "openai-compatible",
+      model,
+      disableInternalFallback: true,
+      input: { text: "add 2 and 3" },
+      tools,
+      middleware: { middleware: [middleware], enabledMiddleware: [id] },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    return streamText(result);
+  };
+  try {
+    const [xText, yText] = await Promise.race([
+      Promise.all([
+        runTurn(
+          xServer.baseURL,
+          "scripted-model-turn-x",
+          xMiddleware,
+          "x-hands-off",
+          { add: xAdd.add },
+        ),
+        runTurn(
+          yServer.baseURL,
+          "scripted-model-turn-y",
+          yMiddleware,
+          "y-reads-x",
+          {},
+        ),
+      ]),
+      new Promise<string[]>((resolve) =>
+        setTimeout(() => resolve(["<<hung>>", "<<hung>>"]), 8000),
+      ),
+    ]);
+    assert(
+      xText !== "<<hung>>" && yText !== "<<hung>>",
+      "the turns did not finish: the handoff from X to Y never completed",
+    );
+    assert(
+      yPassedIt && yText.includes("Y answer"),
+      "precondition: turn Y did not read the part handed over from turn X",
+    );
+    assert(
+      xText.includes("C answer"),
+      "turn X's answer is not the stream it passed on",
+    );
+    assert(
+      xAdd.runs() === 0,
+      `turn X ran the tool of the stream it started last (${xAdd.runs()} run(s))`,
+    );
+  } finally {
+    await xServer.close();
+    await yServer.close();
+  }
+});
+
+await test("stream(): a wrapStream that deep-freezes the parts it buffers and replays still finishes the turn", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  // Freezes everything reachable from a value, symbol-keyed properties too.
+  const deepFreeze = (value: unknown, seen = new Set<object>()): void => {
+    if (
+      (typeof value !== "object" && typeof value !== "function") ||
+      value === null ||
+      seen.has(value)
+    ) {
+      return;
+    }
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      if (descriptor && "value" in descriptor) {
+        deepFreeze(descriptor.value, seen);
+      }
+    }
+    Object.freeze(value);
+  };
+  let frozenParts = 0;
+  const freezes = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "deep-freezes", name: "Buffers, deep-freezes, replays" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const { stream } = await doStream();
+      const parts: unknown[] = [];
+      const reader = stream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        deepFreeze(value);
+        frozenParts++;
+        parts.push(value);
+      }
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of parts) {
+              controller.enqueue(part);
+            }
+            controller.close();
+          },
+        }),
+      };
+    },
+  };
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "frozen but delivered" }),
+  ]);
+  try {
+    let thrown: unknown;
+    let text = "";
+    try {
+      const result = await new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+        },
+      }).stream({
+        provider: "openai-compatible",
+        model: "scripted-model-deep-frozen-parts",
+        disableInternalFallback: true,
+        disableTools: true,
+        input: { text: "go" },
+        middleware: {
+          middleware: [freezes],
+          enabledMiddleware: ["deep-freezes"],
+        },
+      } as unknown as Parameters<NeuroLink["stream"]>[0]);
+      text = await streamText(result);
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      frozenParts > 0,
+      "precondition: the middleware froze no part of the stream",
+    );
+    assert(
+      thrown === undefined,
+      `the turn failed after the middleware froze the parts it passed on: ${thrown instanceof Error ? thrown.name : typeof thrown}`,
+    );
+    assert(
+      text.includes("frozen but delivered"),
+      "the answer of the frozen, replayed stream was lost",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+// A child process with --expose-gc, as the decide timeout suite does: only a
+// forced collection can show what a kept part still holds. The child's
+// middleware keeps a shallow copy of one delta of the stream it discards; the
+// reason the step aborted that stream with lives on the stream's run, so the
+// run is released once that reason is collected. A control keeps nothing.
+const RETENTION_CHILD = `
+import { createServer } from "node:http";
+const distUrl = process.argv.at(-2);
+const keepCopy = process.argv.at(-1) === "keep";
+const { NeuroLink } = await import(distUrl);
+let count = 0;
+const held = new Set();
+const base = { id: "r", object: "chat.completion.chunk", created: 1, model: "m" };
+const chunk = (content, finish) => "data: " + JSON.stringify({ ...base, choices: [{ index: 0, delta: finish ? {} : { role: "assistant", content }, finish_reason: finish ?? null }], ...(finish ? { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } } : {}) }) + "\\n\\n";
+const server = createServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    count++;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    if (count % 2 === 0) {
+      // The stream the middleware discards: one delta, then held open.
+      response.write(chunk("held delta"));
+      held.add(response);
+      response.on("close", () => held.delete(response));
+      return;
+    }
+    response.write(chunk("passed-on answer"));
+    response.write(chunk("", "stop"));
+    response.end("data: [DONE]\\n\\n");
+  });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const baseURL = "http://127.0.0.1:" + server.address().port + "/v1";
+let finalized = 0;
+let registered = 0;
+const registry = new FinalizationRegistry(() => { finalized++; });
+const originalFetch = globalThis.fetch;
+let requests = 0;
+globalThis.fetch = (input, init) => {
+  requests++;
+  if (requests % 2 === 0 && init?.signal) {
+    init.signal.addEventListener("abort", function () {
+      if (this.reason && typeof this.reason === "object") { registry.register(this.reason, "discarded"); registered++; }
+    }, { once: true });
+  }
+  return originalFetch(input, init);
+};
+const kept = [];
+const middleware = {
+  specificationVersion: "v3",
+  metadata: { id: "keeps-a-delta", name: "Keeps a copy of a discarded stream's delta" },
+  wrapStream: async ({ doStream }) => {
+    const passed = await doStream();
+    const discarded = await doStream();
+    const reader = discarded.stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.type === "text-delta" && value.delta) { if (keepCopy) kept.push({ ...value }); break; }
+    }
+    reader.releaseLock();
+    return passed;
+  },
+};
+const turn = async () => {
+  const nl = new NeuroLink({ conversationMemory: { enabled: false }, credentials: { openaiCompatible: { apiKey: "mock", baseURL } } });
+  let out = "";
+  const result = await nl.stream({ provider: "openai-compatible", model: "scripted-model-retention", disableInternalFallback: true, disableTools: true, input: { text: "go" }, middleware: { middleware: [middleware], enabledMiddleware: ["keeps-a-delta"] } });
+  for await (const c of result.stream) out += c?.content ?? "";
+  return out;
+};
+const text = await turn();
+// Keep-alive sockets opened inside the step keep its async context alive:
+// close them, so only what the test kept can hold the step.
+for (const r of held) r.destroy();
+server.closeAllConnections();
+await new Promise((r) => setTimeout(r, 300));
+for (let k = 0; k < 40 && finalized < registered; k++) { globalThis.gc(); await new Promise((r) => setTimeout(r, 25)); }
+process.stdout.write("RETAIN " + JSON.stringify({ text, registered, finalized, kept: kept.length, syms: kept[0] ? Object.getOwnPropertySymbols(kept[0]).length : 0 }) + "\\n");
+for (const r of held) r.destroy();
+server.close();
+process.exit(0);
+`;
+
+await test("stream(): a copy of a delta a wrapStream keeps after its step does not keep that step's inner stream alive", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const distUrl = new URL("../dist/index.js", import.meta.url).href;
+  const { execFile } = await import("node:child_process");
+  const runChild = (mode: "keep" | "control") =>
+    new Promise<{
+      text: string;
+      registered: number;
+      finalized: number;
+      kept: number;
+      syms: number;
+    }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          "--expose-gc",
+          "--input-type=module",
+          "-e",
+          RETENTION_CHILD,
+          "--",
+          distUrl,
+          mode,
+        ],
+        {
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            DOTENV_CONFIG_PATH: "/dev/null",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        },
+        (error, out) => {
+          const line = String(out)
+            .split("\n")
+            .find((l) => l.startsWith("RETAIN "));
+          if (error || !line) {
+            reject(new Error(`the ${mode} child process reported nothing`));
+            return;
+          }
+          resolve(JSON.parse(line.slice("RETAIN ".length)));
+        },
+      );
+    });
+  const control = await runChild("control");
+  assert(
+    control.text === "passed-on answer" &&
+      control.registered === 1 &&
+      control.finalized === 1,
+    `precondition: with nothing kept, the discarded stream's run was not released (${JSON.stringify(control)})`,
+  );
+  const kept = await runChild("keep");
+  assert(
+    kept.text === "passed-on answer" && kept.kept === 1 && kept.syms === 1,
+    `precondition: the middleware did not keep a tagged copy of a delta (${JSON.stringify(kept)})`,
+  );
+  assert(
+    kept.finalized === kept.registered && kept.registered === 1,
+    `a kept copy of one delta held the discarded stream's run after the turn (${kept.finalized} of ${kept.registered} released)`,
+  );
+});
+
+await test("stream(): an inner stream a wrapStream discards is cancelled, so the step does not wait for it", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const upstream = await startScriptedChatServer([
+    chatCompletion({ content: "first stream answer" }),
+  ]);
+  // The SECOND request is held open and never answered.
+  const front = await startFirstRequestHeldServer(upstream.baseURL, 2);
+  const discards = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "discards", name: "Starts a second stream and drops it" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const first = await doStream();
+      await untilServerSaw(() => front.requestCount(), 1);
+      // Started last, never read, never passed on.
+      await doStream();
+      await untilServerSaw(() => front.requestCount(), 2);
+      return first;
+    },
+  };
+  try {
+    const text = await Promise.race([
+      (async () => {
+        const result = await new NeuroLink({
+          conversationMemory: { enabled: false },
+          credentials: {
+            openaiCompatible: { apiKey: "mock", baseURL: front.baseURL },
+          },
+        }).stream({
+          provider: "openai-compatible",
+          model: "scripted-model-discarded",
+          disableInternalFallback: true,
+          disableTools: true,
+          input: { text: "go" },
+          middleware: {
+            middleware: [discards],
+            enabledMiddleware: ["discards"],
+          },
+        } as unknown as Parameters<NeuroLink["stream"]>[0]);
+        return streamText(result);
+      })(),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 6000),
+      ),
+    ]);
+    assert(
+      front.requestCount() === 2,
+      `precondition: the middleware did not start two inner streams (${front.requestCount()} request(s))`,
+    );
+    assert(
+      text !== "<<hung>>",
+      "the step is waiting for a stream the middleware discarded",
+    );
+    assert(
+      text.includes("first stream answer"),
+      "the answer of the stream that was passed on was lost",
+    );
+    const deadline = Date.now() + 3000;
+    while (!front.heldSocketClosed() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert(
+      front.heldSocketClosed(),
+      "the discarded stream's connection was left open after the turn ended",
+    );
+  } finally {
+    await front.close();
+    await upstream.close();
+  }
+});
+
+await test("stream(): a caller's abort while the step cancels a discarded stream ends the turn as a cancel", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const upstream = await startScriptedChatServer([
+    chatCompletion({ content: "first stream answer" }),
+  ]);
+  // The SECOND request (the stream the middleware discards) is held open.
+  const front = await startFirstRequestHeldServer(upstream.baseURL, 2);
+  const controller = new AbortController();
+  const reason = new Error("caller gave up during the discard");
+  // The caller cancels at the moment the step cancels the discarded request:
+  // its request signal is the one the step aborts, so a listener on it fires
+  // while the step waits for that stream to wind down, after the passed-on
+  // stream has already finished.
+  let abortedDuringDiscard = false;
+  let requests = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (
+      String(input instanceof Request ? input.url : input).includes(
+        front.baseURL,
+      )
+    ) {
+      requests++;
+      if (requests === 2) {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            if (!controller.signal.aborted) {
+              abortedDuringDiscard = true;
+              controller.abort(reason);
+            }
+          },
+          { once: true },
+        );
+      }
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  const discards = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "discards-then-cancelled", name: "Drops a second stream" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      const first = await doStream();
+      await untilServerSaw(() => front.requestCount(), 1);
+      // Started last, never read, never passed on.
+      await doStream();
+      await untilServerSaw(() => front.requestCount(), 2);
+      return first;
+    },
+  };
+  try {
+    const outcome = await Promise.race([
+      (async () => {
+        try {
+          const result = await new NeuroLink({
+            conversationMemory: { enabled: false },
+            credentials: {
+              openaiCompatible: { apiKey: "mock", baseURL: front.baseURL },
+            },
+          }).stream({
+            provider: "openai-compatible",
+            model: "scripted-model-discarded-then-cancelled",
+            disableInternalFallback: true,
+            disableTools: true,
+            input: { text: "go" },
+            abortSignal: controller.signal,
+            middleware: {
+              middleware: [discards],
+              enabledMiddleware: ["discards-then-cancelled"],
+            },
+          } as unknown as Parameters<NeuroLink["stream"]>[0]);
+          await streamText(result);
+          return "finished normally";
+        } catch (error) {
+          return endedWith(error, reason)
+            ? "aborted"
+            : "failed with another error";
+        }
+      })(),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 6000),
+      ),
+    ]);
+    assert(
+      front.requestCount() === 2,
+      `precondition: the middleware did not start two inner streams (${front.requestCount()} request(s))`,
+    );
+    assert(
+      abortedDuringDiscard,
+      "precondition: the caller did not cancel while the discarded stream was being cancelled",
+    );
+    assert(
+      outcome === "aborted",
+      `the caller's abort did not end the turn: ${outcome}`,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    await front.close();
+    await upstream.close();
+  }
+});
+
+/**
+ * A wrapStream inspects through doGenerate (11 in / 4 out), passes one stream
+ * on and discards another; the caller cancels with `reason` while the step
+ * cancels the discarded one. The turn must end as that cancel and report the
+ * inspection's tokens.
+ */
+async function inspectionUsageOnCancel(
+  reason: unknown,
+  inspectionUsage: Record<string, number> = {
+    prompt_tokens: 11,
+    completion_tokens: 4,
+    total_tokens: 15,
+  },
+): Promise<{ input?: number; output?: number } | undefined> {
+  const upstream = await startScriptedChatServer([
+    // Request 1, the inspection: 11 in / 4 out unless the case says otherwise.
+    {
+      ...chatCompletion({ content: "inspected" }),
+      usage: inspectionUsage,
+    },
+    // Request 2, the stream passed on.
+    chatCompletion({ content: "passed-on answer" }),
+  ]);
+  // The THIRD request (the stream the middleware discards) is held open.
+  const front = await startFirstRequestHeldServer(upstream.baseURL, 3);
+  const controller = new AbortController();
+  // As in the test above: the caller cancels when the step cancels the
+  // discarded request, after the passed-on stream has finished.
+  let abortedDuringDiscard = false;
+  let requests = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (
+      String(input instanceof Request ? input.url : input).includes(
+        front.baseURL,
+      )
+    ) {
+      requests++;
+      if (requests === 3) {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            if (!controller.signal.aborted) {
+              abortedDuringDiscard = true;
+              controller.abort(reason);
+            }
+          },
+          { once: true },
+        );
+      }
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  let inspected = false;
+  const inspectsThenDiscards = {
+    specificationVersion: "v3" as const,
+    metadata: {
+      id: "inspects-then-discards",
+      name: "Inspects, then drops a second stream",
+    },
+    wrapStream: async ({
+      doGenerate,
+      doStream,
+    }: {
+      doGenerate: () => Promise<unknown>;
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      await doGenerate();
+      inspected = true;
+      const passedOn = await doStream();
+      await untilServerSaw(() => front.requestCount(), 2);
+      // Started last, never read, never passed on.
+      await doStream();
+      await untilServerSaw(() => front.requestCount(), 3);
+      return passedOn;
+    },
+  };
+  try {
+    let result: Awaited<ReturnType<NeuroLink["stream"]>> | undefined;
+    const outcome = await Promise.race([
+      (async () => {
+        try {
+          result = await new NeuroLink({
+            conversationMemory: { enabled: false },
+            credentials: {
+              openaiCompatible: { apiKey: "mock", baseURL: front.baseURL },
+            },
+          }).stream({
+            provider: "openai-compatible",
+            model: "scripted-model-inspected-then-cancelled",
+            disableInternalFallback: true,
+            disableTools: true,
+            input: { text: "go" },
+            abortSignal: controller.signal,
+            middleware: {
+              middleware: [inspectsThenDiscards],
+              enabledMiddleware: ["inspects-then-discards"],
+            },
+          } as unknown as Parameters<NeuroLink["stream"]>[0]);
+          await streamText(result);
+          return "finished normally";
+        } catch (error) {
+          const ended =
+            reason instanceof Error
+              ? endedWith(error, reason)
+              : error === reason ||
+                (error as Error | undefined)?.cause === reason ||
+                String((error as Error | undefined)?.message).includes(
+                  String(reason),
+                );
+          return ended ? "aborted" : "failed with another error";
+        }
+      })(),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 6000),
+      ),
+    ]);
+    assert(inspected, "precondition: the middleware's inspection never ended");
+    assert(
+      front.requestCount() === 3,
+      `precondition: the middleware did not make three requests (${front.requestCount()} request(s))`,
+    );
+    assert(
+      abortedDuringDiscard,
+      "precondition: the caller did not cancel while the discarded stream was being cancelled",
+    );
+    assert(
+      outcome === "aborted",
+      `the caller's abort did not end the turn: ${outcome}`,
+    );
+    const usage = result
+      ? (await Promise.resolve(result.analytics))?.tokenUsage
+      : undefined;
+    return usage;
+  } finally {
+    globalThis.fetch = originalFetch;
+    await front.close();
+    await upstream.close();
+  }
+}
+
+await test("stream(): an inspection's usage is reported when the caller cancels while the step cancels a discarded stream", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const usage = await inspectionUsageOnCancel(
+    new Error("caller gave up after an inspection"),
+  );
+  assert(
+    (usage?.input ?? 0) >= 11 && (usage?.output ?? 0) >= 4,
+    `the inspection's 11 in / 4 out were not reported (${String(usage?.input)} in / ${String(usage?.output)} out)`,
+  );
+});
+
+await test("stream(): an inspection's usage is reported when the caller cancels with a string reason while the step cancels a discarded stream", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const usage = await inspectionUsageOnCancel("cancelled");
+  assert(
+    (usage?.input ?? 0) >= 11 && (usage?.output ?? 0) >= 4,
+    `the inspection's 11 in / 4 out were not reported (${String(usage?.input)} in / ${String(usage?.output)} out)`,
+  );
+});
+
+await test("stream(): an inspection reporting an unknown (-1) prompt count does not reduce the input of a turn the caller cancels", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  // The passed-on stream reports 1 in / 1 out; the inspection -1 in / 4 out.
+  const usage = await inspectionUsageOnCancel(
+    new Error("caller gave up after an inspection"),
+    { prompt_tokens: -1, completion_tokens: 4, total_tokens: 3 },
+  );
+  assert(
+    usage?.input === 1 && usage?.output === 5,
+    `the inspection's unknown prompt count changed the turn's usage (${String(usage?.input)} in / ${String(usage?.output)} out, expected 1 in / 5 out)`,
+  );
+});
+
+await test("stream(): an inspection reporting an unknown (-1) prompt count does not reduce the input of a turn that succeeds", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const server = await startScriptedChatServer([
+    // The inspection: an unknown prompt count, 4 out.
+    {
+      ...chatCompletion({ content: "inspected" }),
+      usage: { prompt_tokens: -1, completion_tokens: 4, total_tokens: 3 },
+    },
+    // The stream passed on: 1 in / 1 out.
+    chatCompletion({ content: "passed-on answer" }),
+  ]);
+  const inspects = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "inspects-unknown", name: "Inspects, then streams" },
+    wrapStream: async ({
+      doGenerate,
+      doStream,
+    }: {
+      doGenerate: () => Promise<unknown>;
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      await doGenerate();
+      return doStream();
+    },
+  };
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: "scripted-model-unknown-inspection",
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "go" },
+      middleware: {
+        middleware: [inspects],
+        enabledMiddleware: ["inspects-unknown"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    const text = await streamText(result);
+    assert(
+      text.includes("passed-on answer") && server.requestCount() === 2,
+      `precondition: the turn did not answer with the passed-on stream after one inspection (${server.requestCount()} request(s))`,
+    );
+    const usage = (await Promise.resolve(result.analytics))?.tokenUsage;
+    assert(
+      usage?.input === 1 && usage?.output === 5,
+      `the inspection's unknown prompt count changed the turn's usage (${String(usage?.input)} in / ${String(usage?.output)} out, expected 1 in / 5 out)`,
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("stream(): a wrapStream that throws cannot start a request while its discarded stream is being cancelled", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const upstream = await startScriptedChatServer([
+    chatCompletion({ content: "late answer" }),
+  ]);
+  // The first request (the stream the middleware discards) is held open.
+  const front = await startFirstRequestHeldServer(upstream.baseURL, 1);
+  let wraps = 0;
+  // Assigned inside the middleware's cleanup callback, so the declared union
+  // is kept rather than narrowed to the initial value.
+  let lateCall = "not made" as "not made" | "sent" | "refused";
+  const throwsAfterDiscarding = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "throws-after-discarding", name: "Discards, then throws" },
+    wrapStream: async ({
+      doStream,
+    }: {
+      doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+    }) => {
+      wraps++;
+      const saved = doStream;
+      const discarded = await doStream();
+      await untilServerSaw(() => front.requestCount(), 1);
+      // The discarded stream ends when the step cancels it, which is while
+      // the step is cleaning up after this middleware's failure: the saved
+      // call is made then.
+      void (async () => {
+        const reader = discarded.stream.getReader();
+        try {
+          for (;;) {
+            const { done } = await reader.read();
+            if (done) {
+              break;
+            }
+          }
+        } catch {
+          // Cancelled, as it should be.
+        }
+        try {
+          await saved();
+          lateCall = "sent";
+        } catch {
+          lateCall = "refused";
+        }
+      })();
+      throw new Error("the middleware failed on purpose");
+    },
+  };
+  try {
+    let thrown: unknown;
+    const outcome = await Promise.race([
+      (async () => {
+        try {
+          const result = await new NeuroLink({
+            conversationMemory: { enabled: false },
+            credentials: {
+              openaiCompatible: { apiKey: "mock", baseURL: front.baseURL },
+            },
+          }).stream({
+            provider: "openai-compatible",
+            model: "scripted-model-throws-after-discarding",
+            disableInternalFallback: true,
+            disableTools: true,
+            input: { text: "go" },
+            middleware: {
+              middleware: [throwsAfterDiscarding],
+              enabledMiddleware: ["throws-after-discarding"],
+            },
+          } as unknown as Parameters<NeuroLink["stream"]>[0]);
+          await streamText(result);
+        } catch (error) {
+          thrown = error;
+        }
+        return "ended";
+      })(),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("<<hung>>"), 6000),
+      ),
+    ]);
+    // Give a late request time to reach the server.
+    const deadline = Date.now() + 1000;
+    while (lateCall === "not made" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert(
+      outcome !== "<<hung>>",
+      "the turn is waiting for the stream the middleware discarded",
+    );
+    assert(
+      wraps === 1,
+      `precondition: the step's middleware ran ${wraps} time(s), not once`,
+    );
+    assert(
+      lateCall !== "not made",
+      "precondition: the middleware's saved call was never made",
+    );
+    assert(
+      front.requestCount() === 1,
+      `the saved call made during the step's cleanup reached the server (${front.requestCount()} requests, the call was ${lateCall})`,
+    );
+    assert(
+      lateCall === "refused",
+      `the saved call made during the step's cleanup was ${lateCall}, not refused`,
+    );
+    assert(
+      thrown instanceof Error &&
+        thrown.message.includes("the middleware failed on purpose"),
+      "the turn did not end with the middleware's error",
+    );
+  } finally {
+    await front.close();
+    await upstream.close();
+  }
+});
+
+async function usageOfInspectingWrapStream(reuseInspectedUsage: boolean) {
+  // The inspection (request 1) and the middleware's own call (request 2)
+  // both report 11 in / 4 out.
+  const reply = {
+    ...chatCompletion({ content: "inspected" }),
+    usage: { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 },
+  };
+  const server = await startScriptedChatServer([reply]);
+  const inspector = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "inspect-twice", name: "Inspects, then calls itself" },
+    wrapStream: async ({
+      doGenerate,
+    }: {
+      doGenerate: () => Promise<{ usage: unknown }>;
+    }) => {
+      const inspected = await doGenerate();
+      await fetch(`${server.baseURL}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: MODEL, messages: [] }),
+      }).then((response) => response.arrayBuffer());
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "text-start", id: "r" });
+            controller.enqueue({ type: "text-delta", id: "r", delta: "OK" });
+            controller.enqueue({ type: "text-end", id: "r" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: { unified: "stop" },
+              usage: reuseInspectedUsage
+                ? inspected.usage
+                : { inputTokens: { total: 11 }, outputTokens: { total: 4 } },
+            });
+            controller.close();
+          },
+        }),
+      };
+    },
+  };
+  try {
+    const result = await new NeuroLink({
+      conversationMemory: { enabled: false },
+      credentials: {
+        openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+      },
+    }).stream({
+      provider: "openai-compatible",
+      model: MODEL,
+      disableInternalFallback: true,
+      disableTools: true,
+      input: { text: "go" },
+      middleware: {
+        middleware: [inspector],
+        enabledMiddleware: ["inspect-twice"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    await streamText(result);
+    return {
+      requests: server.requestCount(),
+      usage: (await Promise.resolve(result.analytics))?.tokenUsage,
+    };
+  } finally {
+    await server.close();
+  }
+}
+
+await test("stream(): a second request's usage that equals the inspection's is counted as its own", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const { requests, usage } = await usageOfInspectingWrapStream(false);
+  assert(requests === 2, `precondition: ${requests} request(s), not 2`);
+  assert(
+    usage?.input === 22 && usage?.output === 8,
+    "the middleware's own request, with the same counts as the inspection, was counted once",
+  );
+});
+
+await test("stream(): the inspection's own usage object, handed back as the answer's, is not counted twice", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const { requests, usage } = await usageOfInspectingWrapStream(true);
+  assert(requests === 2, `precondition: ${requests} request(s), not 2`);
+  assert(
+    usage?.input === 11 && usage?.output === 4,
+    "the inspection's tokens were counted again as the answer's",
+  );
 });
 
 await test("stream(): a rejection of the stream a wrapStream started last surfaces at once, though an earlier stream is still open", async () => {
@@ -17191,8 +18386,10 @@ for (const shape of ["a plain object", "a class instance"] as const) {
   });
 }
 
-// The answer may forward the auxiliary usage object, copy it, or zero its totals.
-for (const spelling of ["forwarded", "copied", "zeroed"] as const) {
+// The answer may forward the auxiliary usage object, spread it (its token-count
+// objects stay the same objects), or zero its totals. A deep copy is not on the
+// list: it cannot be told from another request that reports the same counts.
+for (const spelling of ["forwarded", "spread", "zeroed"] as const) {
   await test(`stream(): a wrapStream that answers with its own doGenerate's usage (${spelling}) is billed for that request once`, async () => {
     // Head-only: the native loop being recorded passes no wrapper this request.
     headOnly();
@@ -17241,8 +18438,8 @@ for (const spelling of ["forwarded", "copied", "zeroed"] as const) {
                         usage:
                           spelling === "forwarded"
                             ? aux.usage
-                            : spelling === "copied"
-                              ? JSON.parse(JSON.stringify(aux.usage))
+                            : spelling === "spread"
+                              ? { ...(aux.usage as object) }
                               : {
                                   inputTokens: { total: 0 },
                                   outputTokens: { total: 0 },
