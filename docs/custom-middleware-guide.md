@@ -108,6 +108,34 @@ type NeuroLinkMiddleware = {
 2. Provider execution
 3. `wrapGenerate` or `wrapStream` - Runs after provider call
 
+### Opting in to schema-resend replay (`schemaResend`)
+
+When a provider rejects structured output (`response_format`), NeuroLink sends the request again with the schema written into the system prompt, and the middleware chain runs again for that second request. A middleware whose `transformParams` edits tools, tool choice or sampling only once (for example because it keeps state) loses that edit on the second request.
+
+A middleware can declare that its `transformParams` edits are safe to replay:
+
+```typescript
+const middleware: NeuroLinkMiddleware = {
+  specificationVersion: "v3",
+  metadata: {
+    id: "one-time-edit",
+    name: "One-time edit",
+    schemaResend: "replay-transform",
+  },
+  transformParams: async ({ params }) => ({ ...params, temperature: 0 }),
+};
+```
+
+What this release does: when the opt-in is set, each call records what `transformParams` changed compared with its own input (tools by name: added, removed, replaced; tool choice set or cleared; and `maxOutputTokens`, `temperature`, `topP`, `seed`, `presencePenalty`, `frequencyPenalty` and `stopSequences`, set or cleared). Nothing reads the record yet, so requests, hook arguments and hook call counts are unchanged. Replaying the record on the resend takes effect in a later release.
+
+Rules:
+
+- A middleware that sets `schemaResend: "replay-transform"` must not define `wrapGenerate` or `wrapStream`. Registration throws an invalid-configuration error naming the conflict, and a `generate()` or `stream()` call that passes such a middleware in its options rejects with the same error instead of running without its middleware.
+- An edit made in place (`params.temperature = 0; return params`) is recorded like one that returns a new object.
+- Equal values are not changes, and a reorder of the tool list is not recorded.
+- If a layer returns two tools with the same name, no record is kept for it and a warning is logged.
+- The prompt, `responseFormat`, signals and `providerOptions` are not recorded.
+
 ## Complete Examples
 
 ### Example 1: Request Logging Middleware
