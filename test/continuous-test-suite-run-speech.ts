@@ -291,6 +291,42 @@ await test("abort interrupts a pending synthesis pull", async () => {
   );
 });
 
+await test("abort interrupts a pending non-streaming synthesis", async () => {
+  const controller = new AbortController();
+  const reason = new Error("speech deadline");
+  let calls = 0;
+  await withSpeech(
+    "Model answer",
+    {
+      isConfigured: () => true,
+      synthesize: async () => {
+        calls++;
+        return new Promise<never>(() => {});
+      },
+    },
+    async (sdk) => {
+      const started = Date.now();
+      setTimeout(() => controller.abort(reason), 50);
+      const events = await collect(sdk, {
+        kind: "speech",
+        stream: false,
+        options: { ...options, abortSignal: controller.signal },
+      });
+      assert.equal(calls, 1);
+      assert.deepEqual(
+        events.map((event) => event.type),
+        ["start", "error"],
+      );
+      const terminal = events[1];
+      assert.ok(
+        terminal?.type === "error" && terminal.error === reason,
+        "the abort reason was replaced by a generic error",
+      );
+      assert.ok(Date.now() - started < 2000, "the abort waited for synthesis");
+    },
+  );
+});
+
 await test("an abort during cleanup ends the run without waiting out the release grace", async () => {
   // The chat source fails while a speech pull is still pending, so cleanup
   // waits (up to five seconds) for that pull to release. An abort arriving

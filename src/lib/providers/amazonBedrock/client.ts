@@ -44,6 +44,7 @@ import type {
   AgenticLoopResult,
   AgenticLoopUsage,
   NativeLoopTurn,
+  EmbedCallOptions,
   EmbedInput,
   JsonValue,
   LanguageModelV3,
@@ -2077,16 +2078,24 @@ export class AmazonBedrockProvider extends BaseProvider {
   async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
-    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbedding(
     input: string | EmbedInput,
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
-    const embedding = await this.requestEmbedding(input, embeddingModelName);
+    const embedding = await this.requestEmbedding(
+      input,
+      embeddingModelName,
+      abortSignal,
+    );
     if (!embedding || embedding.length === 0) {
       throw new ProviderError(
         "No embedding returned from Bedrock",
@@ -2113,6 +2122,7 @@ export class AmazonBedrockProvider extends BaseProvider {
   private async requestEmbedding(
     input: string | EmbedInput,
     embeddingModelName: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[] | undefined> {
     // Normalize input to EmbedInput shape
     const embedInput = typeof input === "string" ? { text: input } : input;
@@ -2229,7 +2239,10 @@ export class AmazonBedrockProvider extends BaseProvider {
       });
 
       const response = await withTimeout(
-        this.bedrockClient.send(command),
+        this.bedrockClient.send(
+          command,
+          abortSignal ? { abortSignal } : undefined,
+        ),
         60_000,
         new Error("Bedrock embedding API call timed out"),
       );
@@ -2263,13 +2276,20 @@ export class AmazonBedrockProvider extends BaseProvider {
    * @param modelName - The embedding model to use (default: amazon.titan-embed-text-v2:0)
    * @returns Promise resolving to an array of embedding vectors
    */
-  async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
-    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+  async embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbeddings(
     texts: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
 
@@ -2282,7 +2302,9 @@ export class AmazonBedrockProvider extends BaseProvider {
     let rows: Array<number[] | undefined>;
     try {
       rows = await Promise.all(
-        texts.map((text) => this.requestEmbedding(text, embeddingModelName)),
+        texts.map((text) =>
+          this.requestEmbedding(text, embeddingModelName, abortSignal),
+        ),
       );
     } catch (error) {
       logger.error("Batch embedding generation failed", {

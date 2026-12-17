@@ -2322,6 +2322,7 @@ console.log(result.content);
 - [SupportedModelName](type-aliases/SupportedModelName.md)
 - [ProviderName](type-aliases/ProviderName.md)
 - [EmbedInput](type-aliases/EmbedInput.md)
+- [EmbedCallOptions](type-aliases/EmbedCallOptions.md)
 - [ProviderStatus](type-aliases/ProviderStatus.md)
 - [ProviderErrorLike](type-aliases/ProviderErrorLike.md)
 - [AWSCredentialConfig](type-aliases/AWSCredentialConfig.md)

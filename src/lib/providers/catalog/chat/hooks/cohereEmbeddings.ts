@@ -1,11 +1,15 @@
 import { createProxyFetch } from "../../../../proxy/proxyFetch.js";
 import type {
   CatalogChatProfile,
+  EmbedCallOptions,
   EmbedInput,
   OpenAICompatConfig,
 } from "../../../../types/index.js";
 import { ProviderError } from "../../../../types/index.js";
-import { createTimeoutController } from "../../../../utils/timeout.js";
+import {
+  composeAbortSignals,
+  createTimeoutController,
+} from "../../../../utils/timeout.js";
 import { isFiniteEmbeddingVector } from "../../../embeddingResponseParsing.js";
 import { stripTrailingSlash } from "../../../openaiChatCompletionsClient.js";
 import { authHeaders } from "../../../rules/topicRules.js";
@@ -25,6 +29,7 @@ export function cohereEmbeddings(
   async function embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -33,7 +38,7 @@ export function cohereEmbeddings(
       );
     }
     const text = typeof input === "string" ? input : (input.text ?? "");
-    const vectors = await embedMany([text], modelName);
+    const vectors = await embedMany([text], modelName, callOptions);
     if (!vectors[0]) {
       throw new ProviderError(
         "Cohere /v2/embed returned no embeddings.",
@@ -46,6 +51,7 @@ export function cohereEmbeddings(
   async function embedMany(
     texts: string[],
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[][]> {
     if (texts.length === 0) {
       return [];
@@ -59,12 +65,18 @@ export function cohereEmbeddings(
     const BATCH_SIZE = 96;
     const results: number[][] = [];
     const fetchImpl = createProxyFetch();
+    const abortSignal = callOptions?.abortSignal;
     for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+      abortSignal?.throwIfAborted();
       const batch = texts.slice(i, i + BATCH_SIZE);
       const timeoutController = createTimeoutController(
         30_000,
         "cohere",
         "generate",
+      );
+      const requestSignal = composeAbortSignals(
+        abortSignal,
+        timeoutController?.controller.signal,
       );
       try {
         const response = await fetchImpl(url, {
@@ -79,9 +91,7 @@ export function cohereEmbeddings(
             input_type: "search_document",
             embedding_types: ["float"],
           }),
-          ...(timeoutController?.controller.signal
-            ? { signal: timeoutController.controller.signal }
-            : {}),
+          ...(requestSignal ? { signal: requestSignal } : {}),
         });
         if (!response.ok) {
           const body = await response.text().catch(() => "");

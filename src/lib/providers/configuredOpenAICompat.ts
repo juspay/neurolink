@@ -3,6 +3,7 @@ import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import type {
   CatalogChatId,
   CatalogChatProfile,
+  EmbedCallOptions,
   EmbedInput,
   EnhancedGenerateResult,
   NeurolinkCredentials,
@@ -260,24 +261,26 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
   override async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
     const embeddings = this.profileEmbeddings();
     return collectEmbedding(() =>
       embeddings
-        ? embeddings.embed(input, modelName)
-        : super.embed(input, modelName),
+        ? embeddings.embed(input, modelName, callOptions)
+        : super.embed(input, modelName, callOptions),
     );
   }
 
   override async embedMany(
     texts: string[],
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[][]> {
     const embeddings = this.profileEmbeddings();
     return collectEmbeddings(() =>
       embeddings
-        ? embeddings.embedMany(texts, modelName)
-        : super.embedMany(texts, modelName),
+        ? embeddings.embedMany(texts, modelName, callOptions)
+        : super.embedMany(texts, modelName, callOptions),
     );
   }
 

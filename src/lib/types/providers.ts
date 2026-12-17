@@ -130,6 +130,15 @@ export type EmbedInput = {
 };
 
 /**
+ * Per-call options for `embed` / `embedMany`. Optional trailing argument, so
+ * providers that ignore it stay compatible.
+ */
+export type EmbedCallOptions = {
+  /** Cancels the in-flight request(s); the call rejects when it aborts. */
+  abortSignal?: AbortSignal;
+};
+
+/**
  * Provider status information
  */
 export type ProviderStatus = {
@@ -1142,12 +1151,20 @@ export type AIProvider = {
    * Accepts either a plain string (text-only) or an EmbedInput object
    * for multi-modal embeddings (text + image).
    */
-  embed(input: string | EmbedInput, modelName?: string): Promise<number[]>;
+  embed(
+    input: string | EmbedInput,
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[]>;
 
   /**
    * Generate embedding vectors for multiple text inputs in batch.
    */
-  embedMany(texts: string[], modelName?: string): Promise<number[][]>;
+  embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]>;
 
   /**
    * Evaluate a state against a batch of typed questions — the `decide`

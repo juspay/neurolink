@@ -390,7 +390,10 @@ export class OpenAITTS implements TTSHandler {
     try {
       const response = await this.createSpeechResponse(
         request,
-        controller.signal,
+        // The caller's own signal cancels the request alongside the timeout.
+        options.signal
+          ? AbortSignal.any([options.signal, controller.signal])
+          : controller.signal,
         clearRequestTimeout,
       );
       // Measured BEFORE the body download, exactly as it was before this
@@ -469,7 +472,9 @@ export class OpenAITTS implements TTSHandler {
       try {
         const response = await handler.createSpeechResponse(
           request,
-          controller.signal,
+          options.signal
+            ? AbortSignal.any([options.signal, controller.signal])
+            : controller.signal,
         );
         if (!response.body) {
           throw new TTSError({

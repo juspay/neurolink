@@ -1,3 +1,4 @@
+import { raceWithAbort } from "../utils/async/withTimeout.js";
 import type {
   RunAdapter,
   RunExecution,
@@ -37,7 +38,14 @@ export async function* runTranscribe(
 ): RunAdapter<"transcribe"> {
   request.signal?.throwIfAborted();
   if (!request.stream) {
-    const result = await transcribeLegacy(request.options, execute.transcribe);
+    const signal = request.signal;
+    const result = await raceWithAbort(
+      transcribeLegacy(request.options, execute.transcribe),
+      signal,
+    ).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      throw error;
+    });
     request.signal?.throwIfAborted();
     yield { type: "transcript", stream: false, result };
     return;

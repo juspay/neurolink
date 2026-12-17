@@ -8,6 +8,7 @@ import type {
   StreamResult,
   TextGenerationOptions,
 } from "../types/index.js";
+import { raceWithAbort } from "../utils/async/withTimeout.js";
 import { withSpeechRunSignal } from "../utils/ttsStream.js";
 
 export function speechLegacy(
@@ -84,8 +85,15 @@ export async function* runSpeech(
     return result;
   }
 
-  const result = await execute.generate(request.options);
-  request.options.abortSignal?.throwIfAborted();
+  const signal = request.options.abortSignal;
+  const result = await raceWithAbort(
+    execute.generate(request.options),
+    signal,
+  ).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    throw error;
+  });
+  signal?.throwIfAborted();
   if (!result.audio) {
     throw new Error(
       result.ttsMetadata?.error?.message ??

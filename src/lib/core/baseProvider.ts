@@ -40,6 +40,7 @@ import type {
   TextGenerationResult,
   ValidationSchema,
   ZodUnknownSchema,
+  EmbedCallOptions,
   EmbedInput,
   DecisionRequest,
   DecisionResult,
@@ -3013,6 +3014,7 @@ export abstract class BaseProvider implements AIProvider {
   async embed(
     input: string | EmbedInput,
     _modelName?: string,
+    _callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
     const textLength =
       typeof input === "string" ? input.length : (input.text?.length ?? 0);
@@ -3043,7 +3045,11 @@ export abstract class BaseProvider implements AIProvider {
    * @returns Promise resolving to an array of embedding vectors
    * @throws Error if the provider does not support embeddings
    */
-  async embedMany(texts: string[], _modelName?: string): Promise<number[][]> {
+  async embedMany(
+    texts: string[],
+    _modelName?: string,
+    _callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
     logger.warn(
       `embedMany() called on ${this.providerName} which does not have a native implementation`,
       {

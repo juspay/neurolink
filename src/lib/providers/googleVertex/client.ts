@@ -44,6 +44,7 @@ import type {
   GeminiTurnContent,
   NativeClaudeEncoder,
   NativeToolDeclarationsResult,
+  EmbedCallOptions,
   EmbedInput,
   UnknownRecord,
   ZodUnknownSchema,
@@ -7613,13 +7614,17 @@ export class GoogleVertexProvider extends BaseProvider {
   async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
-    return collectEmbedding(() => this.executeEmbedding(input, modelName));
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbedding(
     input: string | EmbedInput,
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -7648,6 +7653,7 @@ export class GoogleVertexProvider extends BaseProvider {
       const result = await client.models.embedContent({
         model: embeddingModelName,
         contents: [text],
+        ...(abortSignal ? { config: { abortSignal } } : {}),
       });
 
       const embedding = result.embeddings?.[0]?.values;
@@ -7680,13 +7686,20 @@ export class GoogleVertexProvider extends BaseProvider {
    * Batch-embed an array of strings via Vertex @google/genai.
    * Mirrors {@link embed} but returns one vector per input string.
    */
-  async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
-    return collectEmbeddings(() => this.executeEmbeddings(texts, modelName));
+  async embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
   }
 
   private async executeEmbeddings(
     texts: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     const embeddingModelName =
       modelName || this.getDefaultEmbeddingModel() || "text-embedding-004";
@@ -7708,6 +7721,7 @@ export class GoogleVertexProvider extends BaseProvider {
       const result = await client.models.embedContent({
         model: embeddingModelName,
         contents: texts,
+        ...(abortSignal ? { config: { abortSignal } } : {}),
       });
 
       rows = (result.embeddings || []).map(

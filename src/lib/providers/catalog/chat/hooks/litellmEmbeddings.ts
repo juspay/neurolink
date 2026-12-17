@@ -2,10 +2,14 @@ import { createProxyFetch } from "../../../../proxy/proxyFetch.js";
 import {
   ProviderError,
   type CatalogChatProfile,
+  type EmbedCallOptions,
   type EmbedInput,
 } from "../../../../types/index.js";
 import { logger } from "../../../../utils/logger.js";
-import { createTimeoutController } from "../../../../utils/timeout.js";
+import {
+  composeAbortSignals,
+  createTimeoutController,
+} from "../../../../utils/timeout.js";
 import { stripTrailingSlash } from "../../../openaiChatCompletionsClient.js";
 import { authHeaders } from "../../../rules/topicRules.js";
 
@@ -74,13 +78,19 @@ export function createLiteLLMEmbeddings(
     modelName: string,
     input: string[],
     operation: "embed" | "embedMany",
+    abortSignal?: AbortSignal,
   ): Promise<Array<number[] | undefined>> {
+    abortSignal?.throwIfAborted();
     const url = `${stripTrailingSlash(baseURL)}/embeddings`;
     const fetchImpl = createProxyFetch();
     const timeoutController = createTimeoutController(
       30_000,
       "litellm",
       "generate",
+    );
+    const requestSignal = composeAbortSignals(
+      abortSignal,
+      timeoutController?.controller.signal,
     );
     try {
       const res = await fetchImpl(url, {
@@ -93,9 +103,7 @@ export function createLiteLLMEmbeddings(
           model: modelName,
           input: input.length === 1 ? input[0] : input,
         }),
-        ...(timeoutController?.controller.signal
-          ? { signal: timeoutController.controller.signal }
-          : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
       });
       if (!res.ok) {
         const parsed = (await res.json().catch(() => undefined)) as
@@ -130,6 +138,7 @@ export function createLiteLLMEmbeddings(
     async embed(
       input: string | EmbedInput,
       modelName?: string,
+      callOptions?: EmbedCallOptions,
     ): Promise<number[]> {
       if (typeof input !== "string" && input.image) {
         throw new ProviderError(
@@ -139,13 +148,27 @@ export function createLiteLLMEmbeddings(
       }
       const text = typeof input === "string" ? input : (input.text ?? "");
       const model = resolveEmbeddingModel(modelName);
-      const rows = await callEmbeddings(model, [text], "embed");
+      const rows = await callEmbeddings(
+        model,
+        [text],
+        "embed",
+        callOptions?.abortSignal,
+      );
       const [embedding] = requireEmbeddings(rows, 1, model);
       return embedding;
     },
-    async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
+    async embedMany(
+      texts: string[],
+      modelName?: string,
+      callOptions?: EmbedCallOptions,
+    ): Promise<number[][]> {
       const model = resolveEmbeddingModel(modelName);
-      const rows = await callEmbeddings(model, texts, "embedMany");
+      const rows = await callEmbeddings(
+        model,
+        texts,
+        "embedMany",
+        callOptions?.abortSignal,
+      );
       return requireEmbeddings(rows, texts.length, model);
     },
   };
