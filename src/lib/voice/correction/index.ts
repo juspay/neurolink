@@ -19,6 +19,15 @@ import {
 } from "./dictionary.js";
 import { DEFAULT_DECIDE_TIMEOUT_MS, decideCandidates } from "./guard.js";
 import {
+  composeDictation,
+  composeDocument,
+  formatDictationText,
+  formatTranscript,
+  formatTranscriptSafely,
+  joinFormatted,
+  mergePassReports,
+} from "./format.js";
+import {
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
   reconcilePairs,
@@ -36,6 +45,13 @@ import type {
 } from "../../types/index.js";
 
 export {
+  composeDictation,
+  composeDocument,
+  formatDictationText,
+  formatTranscript,
+  formatTranscriptSafely,
+  joinFormatted,
+  mergePassReports,
   applyDictionary,
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
@@ -63,6 +79,17 @@ export function isCorrectionEnabled(
     Boolean(dictionary?.length) ||
     (options !== undefined && options.rewrite !== false)
   );
+}
+
+/**
+ * Dictation formatting runs when `format` is given and correction is not
+ * switched off. It is its own pass: with `rewrite: false` and no dictionary
+ * it runs alone, and the transcript's `text` goes through nothing else.
+ */
+export function isFormatEnabled(
+  options: STTCorrectionOptions | undefined,
+): boolean {
+  return Boolean(options?.format) && options?.enabled !== false;
 }
 
 /** Run the guard (or skip it) and apply the dictionary to `text`. */

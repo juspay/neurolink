@@ -1019,6 +1019,7 @@ jobs:
           pnpm run test:image-exif
           pnpm run test:middleware-resend-contract
           pnpm run test:middleware-replay-recorder
+          pnpm run test:transcribe:dictation
 
   # There is deliberately no action smoke-test job here. The one that used to
   # sit in this file (commented out) ran the action against a live provider key

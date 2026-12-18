@@ -41,8 +41,13 @@ import { normalizeLanguageCode } from "./languages.js";
 import { outputLanguagesOf, renderOutputs } from "./output/render.js";
 import {
   correctTranscript,
+  composeDocument,
   correctTranscriptSentences,
+  formatDictationText,
+  formatTranscriptSafely,
   isCorrectionEnabled,
+  isFormatEnabled,
+  joinFormatted,
 } from "./correction/index.js";
 import {
   StreamEventQueue,
@@ -63,6 +68,10 @@ import type {
   STTChunkedRun,
   STTCorrectionDeps,
   STTDictionaryEntry,
+  STTDocumentOptions,
+  STTFormatStreamState,
+  STTFormattedText,
+  STTPassReport,
   STTHandler,
   STTOptions,
   STTResult,
@@ -90,6 +99,7 @@ const NON_STT_KEYS = new Set([
   "output",
   "streaming",
   "credentials",
+  "document",
 ]);
 // `timeoutMs` is deliberately NOT in the set: it is an engine option as well
 // (handlers that honour one apply it per request), so it rides through.
@@ -249,7 +259,19 @@ function buildEngineOptions(
     ...(promptParts.length ? { prompt: promptParts.join(" ") } : {}),
     format: audio.format,
     sampleRate: audio.sampleRate,
+    priority: options.priority ?? streamPriority(options),
   };
+}
+
+/**
+ * Someone is waiting on a live pass; a recording replayed through the
+ * pipeline (no interim passes) is batch work. An engine with a concurrency
+ * limit serves live passes first.
+ */
+function streamPriority(options: TranscribeStreamOptions): "live" | "batch" {
+  return options.streaming?.intervalMs === Number.POSITIVE_INFINITY
+    ? "batch"
+    : "live";
 }
 
 /**
@@ -783,6 +805,11 @@ export async function* runTranscribeStream(
   // reach a retry or a route after it, and those would be billed for nothing.
   const release = new AbortController();
   const cancelledError = (): Error => new Error("transcription cancelled");
+  // What every engine request is cancelled by: the run's release, and the
+  // caller's own `abortSignal` when one was given.
+  const engineSignal = options.abortSignal
+    ? AbortSignal.any([release.signal, options.abortSignal])
+    : release.signal;
 
   const callEngine = (
     wav: Buffer,
@@ -793,16 +820,16 @@ export async function* runTranscribeStream(
     release.signal.aborted
       ? Promise.reject(cancelledError())
       : engine === "fallback" && fallbackProvider
-        ? deps.transcribe(
-            wav,
-            fallbackProvider,
-            hint ? { ...fallbackOpts, language: hint } : fallbackOpts,
-          )
-        : deps.transcribe(
-            wav,
-            provider,
-            prior ? { ...primaryOpts, languagePrior: prior } : primaryOpts,
-          );
+        ? deps.transcribe(wav, fallbackProvider, {
+            ...fallbackOpts,
+            ...(hint ? { language: hint } : {}),
+            abortSignal: engineSignal,
+          })
+        : deps.transcribe(wav, provider, {
+            ...primaryOpts,
+            ...(prior ? { languagePrior: prior } : {}),
+            abortSignal: engineSignal,
+          });
 
   /** The utterance as two halves, joined: what an engine that choked on the whole gets instead. */
   const runHalves = async (
@@ -857,6 +884,7 @@ export async function* runTranscribeStream(
         await deps.transcribe(encodeWav16k(pcm), target, {
           ...optionsFor(target),
           languagePrior: lang,
+          abortSignal: engineSignal,
         }),
         promptTerms,
         (note) => noteGuard(pass.utterance, note),
@@ -1042,7 +1070,7 @@ export async function* runTranscribeStream(
                 deps,
                 levelled(pcm),
                 secondProvider,
-                secondOpts,
+                { ...secondOpts, abortSignal: engineSignal },
                 utterance,
               ),
             );
@@ -1061,7 +1089,9 @@ export async function* runTranscribeStream(
   const render = deps.render;
   const correctionDeps: STTCorrectionDeps = {
     decide: whileLive(deps.decide),
-    rewrite: whileLive(deps.rewrite),
+    // A rewrite in flight (the ordinary one, formatting, the document) is
+    // cancelled when the stream is torn down, not only one not yet started.
+    rewrite: whileLive((o) => deps.rewrite({ ...o, signal: release.signal })),
     ...(render ? { render: whileLive(render) } : {}),
   };
 
@@ -1162,12 +1192,151 @@ export async function* runTranscribeStream(
     }
   };
 
-  /** Correction of one final; pushes `correcting` partials and one `corrected`. */
+  // Dictation formatting: how each utterance joins the text before it is
+  // settled in the order the finals arrived, whatever order their
+  // corrections finish in.
+  const format = isFormatEnabled(options.correction)
+    ? options.correction?.format
+    : undefined;
+  const formatState: STTFormatStreamState = { atStart: true };
+  let formatChain: Promise<void> = Promise.resolve();
+  const documentOptions: STTDocumentOptions | undefined =
+    options.document === true
+      ? {}
+      : options.document === false
+        ? undefined
+        : options.document;
+  // Kept only for the document pass, which reads them once at the end: a
+  // long stream without one holds no transcript history.
+  const formattedBy = new Map<number, STTFormattedText>();
+  const settledBy = new Map<number, string>();
+  const settle = (utterance: number, text: string): void => {
+    if (documentOptions) {
+      settledBy.set(utterance, text);
+    }
+  };
+
+  /** The formatting pass on one settled utterance; never rejects. */
+  const formatUtterance = async (
+    utterance: number,
+    text: string,
+    turn: Promise<void>,
+  ): Promise<
+    | { formatted: STTFormattedText; steps: string[]; report: STTPassReport }
+    | undefined
+  > => {
+    if (!format) {
+      return undefined;
+    }
+    const done = await formatTranscriptSafely(
+      {
+        text,
+        format,
+        ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+        ...(options.correction ? { options: options.correction } : {}),
+        state: formatState,
+        turn,
+      },
+      correctionDeps,
+    );
+    if (documentOptions) {
+      formattedBy.set(utterance, done.formatted);
+    }
+    return done;
+  };
+
+  /** The whole dictation read again as one text, once every utterance has settled. */
+  const emitDocument = async (): Promise<void> => {
+    if (!documentOptions || aborted) {
+      return;
+    }
+    const ids = [...settledBy.keys()].sort((a, b) => a - b);
+    // The formatted text when formatting ran on every utterance; otherwise
+    // the settled text, so a pass that never ran cannot empty the document.
+    const useFormatted =
+      !!format && ids.length > 0 && ids.every((id) => formattedBy.has(id));
+    const typed = useFormatted
+      ? joinFormatted(
+          format.target,
+          ids.map((id) => formattedBy.get(id)),
+        ).text
+      : ids
+          .map((id) => settledBy.get(id)?.trim() ?? "")
+          .filter(Boolean)
+          .join(" ");
+    const covered = ids.filter((id) =>
+      useFormatted ? formattedBy.get(id)?.text : settledBy.get(id)?.trim(),
+    );
+    // Any text is re-read: whether it already reads right is the document
+    // gate's call, made with the document pass's own settings.
+    const done = await composeDocument(
+      covered.length === 0 ? "" : typed,
+      {
+        ...(format ? { format } : {}),
+        document: documentOptions,
+        ...(options.correction ? { options: options.correction } : {}),
+        ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+      },
+      correctionDeps,
+    );
+    if (aborted) {
+      return;
+    }
+    out.push({
+      type: "document",
+      text: done.changed ? done.text : typed,
+      typed,
+      status: done.report.status,
+      changed: done.changed,
+      utterances: covered,
+      ...(format ? { target: format.target } : {}),
+      ...(done.report.reason ? { reason: done.report.reason } : {}),
+      steps: done.steps,
+      ms: done.report.ms,
+      report: done.report,
+    });
+  };
+
+  /**
+   * A place in the formatting order, taken synchronously when the final
+   * arrives, so utterances join in the order they were spoken whatever order
+   * their second opinions and corrections finish in. `turn` resolves when
+   * every earlier place is done; `done` must be called exactly once.
+   */
+  const reserveTurn = (): { turn: Promise<void>; done: () => void } => {
+    const turn = formatChain;
+    let done: () => void = () => undefined;
+    const own = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    // Released only when this place AND every earlier one are done, so a
+    // place given up early never lets a later one past an earlier one.
+    formatChain = Promise.all([turn, own]).then(() => undefined);
+    return { turn, done };
+  };
+
+  /** Correction of one final in the place `slot` holds; always releases it. */
   const correct = async (
     final: Extract<TranscribeStreamEvent, { type: "final" }>,
     preSteps: string[],
     alt: { text: string | null; ms: number } | undefined,
+    slot: { turn: Promise<void>; done: () => void },
   ): Promise<void> => {
+    try {
+      await correctOne(final, preSteps, alt, slot);
+    } finally {
+      slot.done();
+    }
+  };
+
+  /** Correction of one final; pushes `correcting` partials and one `corrected`. */
+  const correctOne = async (
+    final: Extract<TranscribeStreamEvent, { type: "final" }>,
+    preSteps: string[],
+    alt: { text: string | null; ms: number } | undefined,
+    slot: { turn: Promise<void>; done: () => void },
+  ): Promise<void> => {
+    const { turn } = slot;
     const utterance = final.utterance;
     const started = endedAt.get(utterance) ?? Date.now();
     const transcribeMs = finalPassMs.get(utterance) ?? 0;
@@ -1201,49 +1370,69 @@ export async function* runTranscribeStream(
     if (aborted) {
       return;
     }
+    // Set once this utterance's `corrected` event is out: a later failure
+    // (an output rendering) must not send a second one or undo its text.
+    let emitted = false;
+    let written: Awaited<ReturnType<typeof formatUtterance>> | undefined;
     try {
       const correctFn =
         options.correction?.perSentence === false
           ? correctTranscript
           : correctTranscriptSentences;
-      const res = await correctFn(
-        {
-          text: final.text,
-          ...(secondOpinion ? { secondOpinion } : {}),
-          ...(options.dictionary ? { dictionary: options.dictionary } : {}),
-          ...(options.correction ? { options: options.correction } : {}),
-          ...(final.languageDetected !== undefined
-            ? { languageDetected: final.languageDetected }
-            : {}),
-          ...(confidentLanguage(final)
-            ? { language: confidentLanguage(final) }
-            : {}),
-          ...(previousFor(utterance)?.length
-            ? { previous: previousFor(utterance) }
-            : {}),
-          onPartial: (text) => {
-            if (text) {
-              out.push({ type: "correcting", utterance, text });
-            }
-          },
-        },
-        correctionDeps,
-      );
+      // Formatting alone leaves the text as the engine wrote it.
+      const res = !correcting
+        ? { text: final.text, decisions: [], steps: [], timings: {} }
+        : await correctFn(
+            {
+              text: final.text,
+              ...(secondOpinion ? { secondOpinion } : {}),
+              ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+              ...(options.correction ? { options: options.correction } : {}),
+              ...(final.languageDetected !== undefined
+                ? { languageDetected: final.languageDetected }
+                : {}),
+              ...(confidentLanguage(final)
+                ? { language: confidentLanguage(final) }
+                : {}),
+              ...(previousFor(utterance)?.length
+                ? { previous: previousFor(utterance) }
+                : {}),
+              onPartial: (text) => {
+                if (text) {
+                  out.push({ type: "correcting", utterance, text });
+                }
+              },
+            },
+            correctionDeps,
+          );
+      const settled = res.text || final.text;
+      settle(utterance, settled);
+      written = await formatUtterance(utterance, settled, turn);
+      if (aborted) {
+        return;
+      }
       out.push({
         type: "corrected",
         utterance,
         raw: final.text,
-        text: res.text || final.text,
+        text: settled,
         decisions: res.decisions,
-        steps: [...steps, ...res.steps],
+        steps: [...steps, ...res.steps, ...(written?.steps ?? [])],
         timings: {
           transcribeMs,
           ...(alt ? { secondOpinionMs: alt.ms } : {}),
           ...res.timings,
+          ...(written ? { formatMs: written.report.ms } : {}),
           totalMs: Date.now() - started,
         },
+        ...(written
+          ? { formatted: written.formatted, passes: [written.report] }
+          : {}),
       });
-      const settled = res.text || final.text;
+      emitted = true;
+      // Its join is settled: the next utterance need not wait for this
+      // one's output renderings.
+      slot.done();
       recentCorrected.push({ utterance, text: settled });
       if (recentCorrected.length > 20) {
         recentCorrected.shift();
@@ -1259,18 +1448,39 @@ export async function* runTranscribeStream(
       // correctTranscript keeps its own timeouts and fails open; this is the
       // last guard so a bug there costs the correction, never the transcript.
       const message = err instanceof Error ? err.message : String(err);
+      if (emitted) {
+        logger.warn(
+          `[transcribeStream] output rendering failed for utterance ${utterance}: ${message}`,
+        );
+        return;
+      }
       logger.warn(
         `[transcribeStream] correction failed for utterance ${utterance}: ${message}`,
       );
+      settle(utterance, final.text);
+      // Formatted already (the failure came after it): not formatted twice.
+      written ??= await formatUtterance(utterance, final.text, turn);
       out.push({
         type: "corrected",
         utterance,
         raw: final.text,
         text: final.text,
         decisions: [],
-        steps: [...steps, `correction failed: ${message} · raw text kept`],
-        timings: { transcribeMs, totalMs: Date.now() - started },
+        steps: [
+          ...steps,
+          `correction failed: ${message} · raw text kept`,
+          ...(written?.steps ?? []),
+        ],
+        timings: {
+          transcribeMs,
+          ...(written ? { formatMs: written.report.ms } : {}),
+          totalMs: Date.now() - started,
+        },
+        ...(written
+          ? { formatted: written.formatted, passes: [written.report] }
+          : {}),
       });
+      slot.done();
       await emitOutputs(
         utterance,
         final.text,
@@ -1281,6 +1491,22 @@ export async function* runTranscribeStream(
     }
   };
 
+  /**
+   * A final with its formatting preview by rule, joined as things stand now;
+   * the `corrected` event carries the settled formatting.
+   */
+  const withPreview = (
+    final: Extract<TranscribeStreamEvent, { type: "final" }>,
+  ): Extract<TranscribeStreamEvent, { type: "final" }> =>
+    format
+      ? {
+          ...final,
+          formatted: formatDictationText(final.text, format, {
+            ...formatState,
+          }),
+        }
+      : final;
+
   const pending = new Set<Promise<void>>();
   const track = (p: Promise<void>): void => {
     pending.add(p);
@@ -1290,6 +1516,7 @@ export async function* runTranscribeStream(
   let aborted = false;
   let utterances = 0;
   let failure: unknown;
+  let sourceFailed = false;
 
   // An explicit iterator so the consumer's exit can close the source (the
   // native handler stream or the chunked adapter) instead of leaving it
@@ -1330,7 +1557,7 @@ export async function* runTranscribeStream(
         if (ev.type === "final") {
           utterances++;
           routedUtterances.delete(ev.utterance);
-          out.push(ev);
+          out.push(withPreview(ev));
           const preSteps = [
             ...(ev.fallbackUsed
               ? [`${provider} unsure → ${ev.engine} took over`]
@@ -1338,14 +1565,18 @@ export async function* runTranscribeStream(
             ...(guardNotes.get(ev.utterance) ?? []),
           ];
           guardNotes.delete(ev.utterance);
-          if (correcting && !aborted) {
+          if ((correcting || format) && !aborted) {
+            const slot = reserveTurn();
             track(
-              takeSecondOpinion(ev.utterance).then((alt) =>
-                aborted ? undefined : correct(ev, preSteps, alt),
+              takeSecondOpinion(ev.utterance).then(
+                (alt) =>
+                  aborted ? slot.done() : correct(ev, preSteps, alt, slot),
+                () => slot.done(),
               ),
             );
           } else {
             secondOpinions.delete(ev.utterance);
+            settle(ev.utterance, ev.text);
             if (!aborted) {
               track(
                 emitOutputs(
@@ -1361,9 +1592,11 @@ export async function* runTranscribeStream(
         } else if (ev.type === "silence" && secondOpinions.has(ev.utterance)) {
           // The primary heard nothing; the second engine may have. Its text
           // becomes the final rather than letting the utterance go silent.
+          const slot = reserveTurn();
           track(
             takeSecondOpinion(ev.utterance).then(async (alt) => {
               if (!alt?.text || !secondProvider) {
+                slot.done();
                 out.push(ev);
                 return;
               }
@@ -1380,15 +1613,21 @@ export async function* runTranscribeStream(
                 engine: secondProvider,
                 seconds: ev.seconds,
               };
-              out.push(final);
+              out.push(withPreview(final));
               await correct(
                 final,
                 [`${secondProvider} text used (${provider} returned nothing)`],
                 undefined,
+                slot,
               );
             }),
           );
         } else {
+          // A fatal error the source reported (rather than threw) ends the
+          // recording just the same: no document for what was cut short.
+          if (ev.type === "error" && !ev.recoverable) {
+            sourceFailed = true;
+          }
           out.push(ev);
         }
       }
@@ -1407,6 +1646,16 @@ export async function* runTranscribeStream(
     } finally {
       while (pending.size > 0) {
         await Promise.allSettled([...pending]);
+      }
+      if (failure === undefined && !sourceFailed && !aborted) {
+        try {
+          await emitDocument();
+        } catch (err) {
+          // Only the message: the pass holds the dictation's text.
+          logger.warn(
+            `[transcribeStream] document pass failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       out.close();
     }

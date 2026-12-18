@@ -67,3 +67,15 @@ The correction passes that did not run because the instance is strict
 The transcript is still returned (correction fails open); this is how a
 host tells "correction skipped for missing credentials" from "nothing
 to correct". Absent when every pass that was wanted could run.
+
+### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+With `correction.format`: the text as it should be typed. `text` is unchanged by it.
+
+### passes?
+
+> `optional` **passes?**: [`STTPassReport`](STTPassReport.md)[]
+
+With `correction.format`: what the formatting pass did and what it cost.

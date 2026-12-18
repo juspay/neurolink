@@ -969,7 +969,14 @@ class ChunkedStreamSession {
     const hindiScore = s.primary?.scores?.find(
       (x) => langCode(x.language) === "hi",
     )?.score;
+    // Only over the engine's own top choice: a language the caller's
+    // `languagePreferences` chose (the result's language is then not the
+    // top-scored one) stands.
+    const ownChoice =
+      langCode(s.primary?.language) ===
+      langCode(s.primary?.scores?.[0]?.language);
     const primaryLang =
+      ownChoice &&
       topScore !== undefined &&
       hindiScore !== undefined &&
       topScore - hindiScore <= 0.05

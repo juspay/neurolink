@@ -78,6 +78,24 @@ when the caller wants it.
 
 (`text`) => `void`
 
+###### pass?
+
+[`STTModelPass`](STTModelPass.md)
+
+Which pass is calling; a missing credential is reported under it. Default `"rewrite"`.
+
+###### onUsage?
+
+(`call`) => `void`
+
+Called once when the call answered, with what it used.
+
+###### signal?
+
+`AbortSignal`
+
+Cancels the call in flight (a stream torn down), as well as its timeout.
+
 #### Returns
 
 `Promise`\<`string`\>

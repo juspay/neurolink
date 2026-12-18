@@ -6,8 +6,13 @@
  * @module voice/providers/OpenAISTT
  */
 
+import { engineGateFor } from "../engineGate.js";
 import { logger } from "../../utils/logger.js";
 import { STTError } from "../errors.js";
+import {
+  languagePreferencesField,
+  topLanguagePreference,
+} from "../languagePreferences.js";
 import type {
   TTSAudioFormat,
   STTCredentials,
@@ -85,6 +90,10 @@ export class OpenAISTT implements STTHandler {
   private readonly defaultModel: string;
   /** `language` template (`{lang}`) that carries a prior to this server; `null` sends none. */
   private readonly priorLanguageForm: string | null;
+  /** Whether this server takes a `preferences` field (see `STTEndpointConfig.languagePreferences`). */
+  private readonly languagePreferences: boolean;
+  /** This endpoint's own concurrency limit for its server, when it sets one. */
+  private readonly maxConcurrent: number | undefined;
   /** Model name that answers with a language verdict only; `null` when the server has none. */
   private readonly lidModel: string | null;
   /** Whether dictionary terms are sent as a prompt; off for servers that do not bias on it. */
@@ -162,6 +171,17 @@ export class OpenAISTT implements STTHandler {
       ""
     ).trim();
     this.lidModel = lid && !this.isOfficialEndpoint ? lid : null;
+    this.languagePreferences =
+      slice.languagePreferences === true && !this.isOfficialEndpoint;
+    this.maxConcurrent =
+      typeof slice.maxConcurrent === "number" &&
+      Number.isFinite(slice.maxConcurrent) &&
+      slice.maxConcurrent >= 1
+        ? Math.floor(slice.maxConcurrent)
+        : undefined;
+    // Set up now, so a handler for the same server built without a limit
+    // finds it.
+    engineGateFor(this.baseUrl, this.maxConcurrent);
     const vocabEnv =
       process.env.OPENAI_STT_VOCABULARY_PROMPT?.trim().toLowerCase();
     this.vocabularyPrompt =
@@ -324,7 +344,20 @@ export class OpenAISTT implements STTHandler {
       // Add optional parameters. No language (or "auto") leaves detection to
       // the server; sending a guess would pin every request to it.
       const language = options.language?.trim();
-      const prior = options.languagePrior?.trim();
+      const pinned = !!language && language.toLowerCase() !== "auto";
+      // Nothing heard yet: the heaviest of the speaker's likely languages
+      // stands in as the prior.
+      const prior =
+        options.languagePrior?.trim() ||
+        topLanguagePreference(options.languagePreferences);
+      if (!pinned && this.languagePreferences) {
+        const preferences = languagePreferencesField(
+          options.languagePreferences,
+        );
+        if (preferences) {
+          formData.append("preferences", preferences);
+        }
+      }
       if (language && language.toLowerCase() !== "auto") {
         formData.append("language", language);
       } else if (
@@ -386,27 +419,66 @@ export class OpenAISTT implements STTHandler {
       );
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      // The caller's own signal cancels the same way the timeout does.
+      const outer = options.abortSignal;
+      const onOuterAbort = (): void => controller.abort(outer?.reason);
+      if (outer?.aborted) {
+        onOuterAbort();
+      } else {
+        outer?.addEventListener("abort", onOuterAbort, { once: true });
+      }
       let response: Response;
       try {
-        response = await fetch(endpoint, {
-          method: "POST",
-          headers: this.apiKey
-            ? { Authorization: `Bearer ${this.apiKey}` }
-            : undefined,
-          body: formData,
-          signal: controller.signal,
-        });
+        // The body is read inside the gate's slot: a server that sends its
+        // headers early is still working until the body has arrived.
+        const send = async (): Promise<Response> => {
+          const sent = await fetch(endpoint, {
+            method: "POST",
+            headers: this.apiKey
+              ? { Authorization: `Bearer ${this.apiKey}` }
+              : undefined,
+            body: formData,
+            signal: controller.signal,
+          });
+          const body = await sent.arrayBuffer();
+          return new Response(body, {
+            status: sent.status,
+            statusText: sent.statusText,
+            headers: sent.headers,
+          });
+        };
+        // Looked up per request: another endpoint on the same server may own
+        // the limit. The timeout's signal covers the wait for a slot too.
+        const gate = engineGateFor(this.baseUrl, this.maxConcurrent);
+        response = gate
+          ? await gate.run(
+              whisperOptions.priority ?? "batch",
+              send,
+              controller.signal,
+            )
+          : await send();
       } catch (fetchErr: unknown) {
-        if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
+        if (outer?.aborted) {
+          throw STTError.transcriptionFailed(
+            "OpenAI STT request cancelled",
+            "whisper",
+            fetchErr instanceof Error ? fetchErr : undefined,
+          );
+        }
+        if (
+          controller.signal.aborted ||
+          (fetchErr instanceof Error && fetchErr.name === "AbortError")
+        ) {
           throw STTError.transcriptionFailed(
             `OpenAI STT request timed out after ${Math.round(timeoutMs / 1000)} seconds`,
             "whisper",
-            fetchErr,
+            fetchErr instanceof Error ? fetchErr : undefined,
           );
         }
         throw fetchErr;
       } finally {
         clearTimeout(timeoutId);
+        outer?.removeEventListener("abort", onOuterAbort);
       }
 
       if (!response.ok) {

@@ -19,6 +19,13 @@ import type { TTSAudioFormat } from "./tts.js";
 export type STTOptions = {
   /** Enable STT processing */
   enabled?: boolean;
+  /**
+   * `"live"`: a pass someone is waiting on (a caption, a dictation); an
+   * engine with a concurrency limit (`STTEndpointConfig.maxConcurrent`)
+   * serves it before `"batch"` work (whole files), the default.
+   * `transcribeStream()` sets it; a caller rarely needs to.
+   */
+  priority?: "live" | "batch";
   /** Override STT provider */
   provider?: string;
   /** Language code for transcription (e.g., "en-US") */
@@ -58,6 +65,24 @@ export type STTOptions = {
    * every other engine ignores it. Only sent when no `language` is pinned.
    */
   languagePrior?: string;
+  /**
+   * The speaker's likely languages, code → weight in (0, 1] (`{ en: 1, hi: 1,
+   * kn: 0.8 }`). They raise a language's odds and never forbid one, and are
+   * ignored when `language` is pinned. Three things use them: the language
+   * an engine's scores point to is chosen with the weights applied (which
+   * also decides `routing.engines`); an engine that takes a prior
+   * (`priorLanguageForm`) is given the heaviest language until the speech
+   * itself has shown one; and an endpoint that declares
+   * `languagePreferences` receives the whole map.
+   */
+  languagePreferences?: Readonly<Record<string, number>>;
+  /**
+   * Cancels the request, for handlers that honour one: a request still
+   * waiting for a slot on a server with a concurrency limit leaves the queue,
+   * and one already sent is dropped. A live stream passes its own, so a
+   * cancelled stream stops paying for passes nobody will read.
+   */
+  abortSignal?: AbortSignal;
   /** Per-request timeout in milliseconds, for handlers that honour one. */
   timeoutMs?: number;
   /** Minimum confidence threshold */

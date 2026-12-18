@@ -22496,7 +22496,7 @@ Current user's request: ${currentInput}`;
         const passes = [...deps.missingCredentials];
         yield {
           type: "error",
-          message: `Correction skipped: no credentials were given for the ${passes.join(" and ")} model, and this instance does not read the host's (strictCredentials).`,
+          message: `${passes.some((p) => p === "rewrite" || p === "output") ? "Correction" : "A pass"} skipped: no credentials were given for the ${passes.join(" and ")} model, and this instance does not read the host's (strictCredentials).`,
           recoverable: true,
           code: "MISSING_CREDENTIAL",
           missingCredentials: passes,
@@ -22601,12 +22601,17 @@ Current user's request: ${currentInput}`;
   ): Promise<TranscribeDeps> {
     const callCredentials = callerCredentials?.stt;
     await ProviderRegistry.registerAllProviders();
-    const [{ STTProcessor }, { createSTTHandler }, { STTError }] =
-      await Promise.all([
-        import("./utils/sttProcessor.js"),
-        import("./voice/index.js"),
-        import("./voice/errors.js"),
-      ]);
+    const [
+      { STTProcessor },
+      { createSTTHandler },
+      { STTError },
+      { applyLanguagePreferences },
+    ] = await Promise.all([
+      import("./utils/sttProcessor.js"),
+      import("./voice/index.js"),
+      import("./voice/errors.js"),
+      import("./voice/languagePreferences.js"),
+    ]);
     const credentials = this.resolveSTTCredentials(callCredentials);
 
     const resolveProvider = (name?: string): string => {
@@ -22677,8 +22682,14 @@ Current user's request: ${currentInput}`;
     return {
       ...this.buildSTTCorrectionDeps(callerCredentials, missingCredentials),
       missingCredentials,
-      transcribe: (audio, provider, options) =>
-        STTProcessor.transcribe(audio, provider, options, credentials),
+      // With `languagePreferences`, the language an engine's scores point
+      // to is chosen with the speaker's weights applied; without them the
+      // result passes through untouched.
+      transcribe: async (audio, provider, options) =>
+        applyLanguagePreferences(
+          await STTProcessor.transcribe(audio, provider, options, credentials),
+          options,
+        ),
       resolveProvider,
       getHandler,
       attachmentPolicy: this.attachmentPolicy,
@@ -22742,6 +22753,12 @@ Current user's request: ${currentInput}`;
       rewrite: async (o) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), o.timeoutMs);
+        // The caller's cancellation (a stream torn down) stops the call too.
+        const cancel = () => controller.abort(o.signal?.reason);
+        if (o.signal?.aborted) {
+          cancel();
+        }
+        o.signal?.addEventListener("abort", cancel, { once: true });
         // A server runs many transcriptions with one rewrite model, so the
         // model is configurable once: on the instance (`stt.rewrite`), else
         // in the environment; a request's own
@@ -22767,16 +22784,30 @@ Current user's request: ${currentInput}`;
           // and delivers it in one burst anyway, so a "streamed" rewrite only
           // risked the 12 s timeout. `onPartial` still fires once with the
           // full text so a live caller replaces the sentence the same way.
-          const generated = await noting("rewrite", () =>
+          const generated = await noting(o.pass ?? "rewrite", () =>
             this.generate(request),
           );
           const text = generated.content ?? "";
+          o.onUsage?.({
+            ...(generated.provider ? { provider: generated.provider } : {}),
+            ...(generated.model ? { model: generated.model } : {}),
+            ...(generated.usage
+              ? {
+                  usage: {
+                    input: generated.usage.input,
+                    output: generated.usage.output,
+                    total: generated.usage.total,
+                  },
+                }
+              : {}),
+          });
           if (o.onPartial && text) {
             o.onPartial(text);
           }
           return text;
         } finally {
           clearTimeout(timer);
+          o.signal?.removeEventListener("abort", cancel);
         }
       },
       render: async (o) => {

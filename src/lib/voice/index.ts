@@ -19,6 +19,7 @@
  * @module voice
  */
 
+import { engineGateFor } from "./engineGate.js";
 import type {
   MediaCredentialFactory,
   RealtimeHandler,
@@ -314,8 +315,16 @@ export function createSTTHandler(
 ): STTHandler {
   // A named endpoint in the caller's credentials wins over everything and
   // never touches the shared registry.
-  const endpoint =
-    resolveCallSTTEndpoints(credentials)[provider.trim().toLowerCase()];
+  const endpoints = resolveCallSTTEndpoints(credentials);
+  // Every endpoint's limit counts, whichever handler is chosen: two names for
+  // one server, or `whisper` pointed at a named endpoint's server, hold to
+  // the lowest limit given for it.
+  for (const sibling of Object.values(endpoints)) {
+    if (sibling.maxConcurrent !== undefined) {
+      engineGateFor(sibling.baseURL, sibling.maxConcurrent);
+    }
+  }
+  const endpoint = endpoints[provider.trim().toLowerCase()];
   if (endpoint) {
     return endpointHandler(endpoint);
   }
@@ -534,6 +543,10 @@ function endpointHandler(endpoint: STTEndpointConfig): OpenAISTT {
     priorLanguageForm: endpoint.priorLanguageForm,
     lidModel: endpoint.lidModel,
     vocabularyPrompt: endpoint.vocabularyPrompt,
+    languagePreferences: endpoint.languagePreferences,
+    ...(endpoint.maxConcurrent !== undefined
+      ? { maxConcurrent: endpoint.maxConcurrent }
+      : {}),
   });
 }
 

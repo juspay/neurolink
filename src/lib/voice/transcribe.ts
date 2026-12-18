@@ -59,7 +59,11 @@ import {
   correctTranscript,
   correctTranscriptLines,
   correctTranscriptSentences,
+  formatTranscriptSafely,
   isCorrectionEnabled,
+  isFormatEnabled,
+  joinFormatted,
+  mergePassReports,
 } from "./correction/index.js";
 import { STTError } from "./errors.js";
 
@@ -683,6 +687,18 @@ async function transcribeUtterances(
   ];
   const decideMs = sumTimings(corrections, "decideMs");
   const rewriteMs = sumTimings(corrections, "rewriteMs");
+  const formatMs = sumTimings(corrections, "formatMs");
+  // Dictation formatting: each utterance typed with its own join.
+  // Only when the pass ran on some utterance: correction switched off leaves
+  // no formatting, and an empty join would read as an empty transcript.
+  const formattedParts = ids.map((id) => corrections.get(id)?.formatted);
+  const formatted =
+    options.correction?.format && formattedParts.some(Boolean)
+      ? joinFormatted(options.correction.format.target, formattedParts)
+      : undefined;
+  const formatReport = mergePassReports(
+    ids.flatMap((id) => corrections.get(id)?.passes ?? []),
+  );
   const outputs = collectUtteranceOutputs(
     outputLanguagesOf(options.output),
     ids,
@@ -709,6 +725,7 @@ async function transcribeUtterances(
       transcribeMs: lastFinalAt - startedAt,
       ...(decideMs !== undefined ? { decideMs } : {}),
       ...(rewriteMs !== undefined ? { rewriteMs } : {}),
+      ...(formatMs !== undefined ? { formatMs } : {}),
       ...(corrections.size
         ? { correctionMs: Math.max(0, lastCorrectedAt - lastFinalAt) }
         : {}),
@@ -719,6 +736,8 @@ async function transcribeUtterances(
     },
     steps,
     ...(outputs ? { outputs } : {}),
+    ...(formatted ? { formatted } : {}),
+    ...(formatReport ? { passes: [formatReport] } : {}),
   };
   return result;
 }
@@ -776,7 +795,7 @@ function describeOutputs(outputs: Record<string, STTOutputRendering>): string {
 
 function sumTimings(
   corrections: Map<number, TranscribeStreamCorrectedEvent>,
-  key: "decideMs" | "rewriteMs",
+  key: "decideMs" | "rewriteMs" | "formatMs",
 ): number | undefined {
   const values = [...corrections.values()]
     .map((c) => c.timings[key])
@@ -1176,6 +1195,26 @@ async function transcribeLayers(
     steps.push("second opinion leads (primary language unsure)");
   }
 
+  // Dictation formatting, on the settled text; `finalText` is left as it is.
+  let formatted: TranscribeResult["formatted"];
+  let passes: TranscribeResult["passes"];
+  let formatMs: number | undefined;
+  if (options.correction?.format && isFormatEnabled(options.correction)) {
+    const done = await formatTranscriptSafely(
+      {
+        text: finalText,
+        format: options.correction.format,
+        ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+        options: options.correction,
+      },
+      deps,
+    );
+    formatted = done.formatted;
+    passes = [done.report];
+    formatMs = done.report.ms;
+    steps.push(...done.steps);
+  }
+
   // 7. Output languages, from the settled text: per segment when the
   // transcript has several (so renderings keep the timings), else whole.
   let outputs: Record<string, STTOutputRendering> | undefined;
@@ -1245,10 +1284,13 @@ async function transcribeLayers(
       ...(secondOpinionMs !== undefined ? { secondOpinionMs } : {}),
       ...correctionTimings,
       ...(outputMs !== undefined ? { outputMs } : {}),
+      ...(formatMs !== undefined ? { formatMs } : {}),
       totalMs: Date.now() - startedAt,
     },
     steps,
     ...(outputs ? { outputs } : {}),
+    ...(formatted ? { formatted } : {}),
+    ...(passes ? { passes } : {}),
   };
 
   if (logger.shouldLog("debug")) {
