@@ -53,11 +53,20 @@ export type NeuroLinkMiddlewareMetadata = {
   /** Configuration schema for the middleware */
   configSchema?: Record<string, unknown>;
   /**
-   * Opt in to having this middleware's `transformParams` edits recorded so a
-   * later release can replay them when a schema request is sent again.
+   * Opt in to having this middleware's `transformParams` edits recorded and
+   * replayed when a schema request is sent again: on generate()'s resend
+   * after a provider rejects `response_format`, the recorded edits are applied
+   * to this layer's input instead of calling `transformParams` a second time.
+   * Edits to `providerOptions`, `headers`, `abortSignal` or `responseFormat`
+   * are not replayed (a warning names them). A layer with
+   * duplicate tool names in its input or output keeps no record and runs
+   * again on the resend, as does one whose input on the resend has duplicate
+   * names. Node only; in the browser build the layer runs again on the
+   * resend, as before. A wrapper must call `doGenerate` in the same async
+   * context it was called in; work queued from another context may lose or
+   * mix replay records.
    * Only valid for a middleware that defines no `wrapGenerate` or
-   * `wrapStream`; registration rejects the combination. Recording alone does
-   * not change what is sent.
+   * `wrapStream`; registration rejects the combination.
    */
   schemaResend?: "replay-transform";
 };
@@ -102,6 +111,11 @@ export type MiddlewareReplayRecord = {
     readonly added: readonly MiddlewareReplayTool[];
     readonly removed: readonly string[];
     readonly replaced: readonly MiddlewareReplayTool[];
+    /**
+     * Set when the layer returned no tool list at all where its input had
+     * one, so a replay hands inner layers no list rather than an empty one.
+     */
+    readonly cleared?: true;
   };
   readonly toolChoice?: MiddlewareReplayChange<ReplayToolChoice>;
   readonly sampling: {

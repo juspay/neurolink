@@ -5,20 +5,21 @@ import "dotenv/config";
  * Middleware resend contract, step 1: the recorder.
  *
  * Determinism exception to the end-to-end rule (neurolink/e2e-tests-only).
- * The recorder reads nothing yet: its record is reachable only through the
- * internal `getMiddlewareReplayRecords`, which no package entry point exports,
- * and no call that a live provider can be made to answer shows what a layer's
+ * The record is reachable only through the internal
+ * `getMiddlewareReplayRecords`, which no package entry point exports, and no
+ * call that a live provider can be made to answer shows what a layer's
  * `transformParams` changed. What is asserted is a fixed table of inputs and
  * outputs (a removed tool, a replaced tool, a set choice, a cleared sampling
  * field, an empty stop list, duplicate names) against the exact record, which
  * a model call cannot present on demand. Every import below comes from `src/`;
  * nothing comes from `dist/`, so there is one module graph and the logger spy
  * watches the logger the code under test uses. One case also bundles the same
- * source file with esbuild under the browser build's `node:util` shim, because
- * the equality the recorder uses must hold in the browser bundle too; that
- * bundled copy is used only inside that case.
+ * source file with esbuild under the browser build's `node:util` and
+ * `async_hooks` shims, because the equality the recorder uses must hold in the
+ * browser bundle too; that bundled copy is used only inside that case.
  *
- * The end-to-end half (registration, byte-identical bodies) lives in
+ * The end-to-end half (registration, byte-identical bodies, and the replay on
+ * generate()'s schema resend) lives in
  * continuous-test-suite-middleware-resend-contract.ts.
  *
  * Run: pnpm exec tsx test/continuous-test-suite-middleware-replay-recorder.ts
@@ -36,6 +37,7 @@ import type {
 } from "../src/lib/types/index.js";
 import {
   getMiddlewareReplayRecords,
+  runWithMiddlewareReplay,
   wrapLanguageModel,
 } from "../src/lib/middleware/wrapLanguageModel.js";
 import { logger } from "../src/lib/utils/logger.js";
@@ -338,6 +340,7 @@ await test("non-object rejections and unknown errors are tolerated", async () =>
 type RecorderModule = {
   wrapLanguageModel: typeof wrapLanguageModel;
   getMiddlewareReplayRecords: typeof getMiddlewareReplayRecords;
+  runWithMiddlewareReplay: typeof runWithMiddlewareReplay;
 };
 const browserBuildOfRecorder = async (): Promise<RecorderModule> => {
   const script = readFileSync(
@@ -346,6 +349,13 @@ const browserBuildOfRecorder = async (): Promise<RecorderModule> => {
   );
   const shim = /^export const isDeepStrictEqual = .*$/m.exec(script)?.[0];
   assert.ok(shim, "the browser build no longer shims isDeepStrictEqual");
+  const asyncHooksShim = /^export const AsyncLocalStorage = .*$/m.exec(
+    script,
+  )?.[0];
+  assert.ok(
+    asyncHooksShim,
+    "the browser build no longer shims AsyncLocalStorage",
+  );
   const result = await build({
     entryPoints: [
       fileURLToPath(
@@ -365,6 +375,10 @@ const browserBuildOfRecorder = async (): Promise<RecorderModule> => {
             path: "util",
             namespace: "browser-shim",
           }));
+          pluginBuild.onResolve({ filter: /^(node:)?async_hooks$/ }, () => ({
+            path: "async_hooks",
+            namespace: "browser-shim",
+          }));
           pluginBuild.onResolve({ filter: /\/utils\/logger\.js$/ }, () => ({
             path: "logger",
             namespace: "browser-shim",
@@ -375,7 +389,9 @@ const browserBuildOfRecorder = async (): Promise<RecorderModule> => {
               contents:
                 args.path === "util"
                   ? shim
-                  : "const noop = () => {};\nexport const logger = { warn: noop, debug: noop, info: noop, error: noop, always: noop, shouldLog: () => false };",
+                  : args.path === "async_hooks"
+                    ? asyncHooksShim
+                    : "const noop = () => {};\nexport const logger = { warn: noop, debug: noop, info: noop, error: noop, always: noop, shouldLog: () => false };",
               loader: "js",
             }),
           );
@@ -527,6 +543,235 @@ await test("an in-place transform is recorded and still sent", async () => {
       stopSequences: { kind: "set", value: ["s"] },
     },
   });
+});
+
+const GUIDE = readFileSync(
+  fileURLToPath(new URL("../docs/custom-middleware-guide.md", import.meta.url)),
+  "utf8",
+);
+
+await test("an opted-in layer that edits fields the replay cannot carry is warned about", async () => {
+  const warnings: string[] = [];
+  const original = logger.warn;
+  logger.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const { error } = await failWith([
+      optedIn("timeout-edit", (p) => ({
+        ...p,
+        temperature: 0.1,
+        providerOptions: { neurolink: { timeoutMs: 5 } },
+      })),
+      optedIn("sampling-only", (p) => ({ ...p, topP: 0.5 })),
+    ]);
+    assert.ok(
+      getMiddlewareReplayRecords(error)?.get("timeout-edit"),
+      "the layer keeps its record for what can be replayed",
+    );
+  } finally {
+    logger.warn = original;
+  }
+  const named = warnings.filter((w) => w.includes("timeout-edit"));
+  assert.equal(named.length, 1, "expected one warning naming the layer");
+  assert.match(
+    named[0] ?? "",
+    /providerOptions/,
+    "the warning names the field",
+  );
+  assert.ok(
+    !warnings.some((w) => w.includes("sampling-only")),
+    "a layer that edits only replayable fields is not warned about",
+  );
+  assert.match(
+    GUIDE,
+    /providerOptions[^\n]*headers[^\n]*abortSignal[^\n]*responseFormat[^\n]*do not survive the resend/,
+    "the guide says those edits do not survive the resend",
+  );
+});
+
+await test("the browser build runs an opted-in layer again instead of replaying", async () => {
+  const browser = await browserBuildOfRecorder();
+  let calls = 0;
+  const layer: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: {
+      id: "browser-layer",
+      name: "b",
+      schemaResend: "replay-transform",
+    },
+    transformParams: async ({ params }) => {
+      calls += 1;
+      return { ...params, temperature: 0.4 };
+    },
+  };
+  const seen: LanguageModelV3CallOptions[] = [];
+  const base: LanguageModelV3 = {
+    ...failingModel(seen, new Error("unused")),
+    doGenerate: async (params) => {
+      seen.push(params);
+      return {
+        content: [],
+        finishReason: "stop",
+        usage: {
+          inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 0, text: 0, reasoning: 0 },
+        },
+        warnings: [],
+      } as never;
+    },
+  };
+  const model = browser.wrapLanguageModel({ model: base, middleware: [layer] });
+  const records = new Map<string, MiddlewareReplayRecord>([
+    [
+      "browser-layer",
+      {
+        layerId: "browser-layer",
+        tools: { added: [], removed: [], replaced: [] },
+        sampling: { temperature: { kind: "set", value: 0.9 } },
+      },
+    ],
+  ]);
+  await browser.runWithMiddlewareReplay(base, records, () =>
+    model.doGenerate(BASE),
+  );
+  assert.equal(calls, 1, "transformParams must run in the browser build");
+  assert.equal(seen[0]?.temperature, 0.4, "the layer's own edit was sent");
+  assert.match(
+    GUIDE,
+    /Node only; in the browser build the layer runs again on the resend, as before/,
+    "the guide states the browser limit",
+  );
+});
+
+await test("the guide and the JSDoc name duplicate input names as well as duplicate output", async () => {
+  const jsdoc = readFileSync(
+    fileURLToPath(new URL("../src/lib/types/middleware.ts", import.meta.url)),
+    "utf8",
+  );
+  for (const [label, text] of [
+    ["guide", GUIDE],
+    ["JSDoc", jsdoc],
+  ] as const) {
+    assert.match(
+      text,
+      /duplicate (tool )?names in (its|the layer's) input or (its )?output/,
+      `${label}: duplicate input names are not documented`,
+    );
+  }
+});
+
+await test("a shared-node providerOptions graph is classified in linear time and still recorded", async () => {
+  // Depth 22 with shared children: 23 distinct objects, 2^22 paths.
+  type Node = { left?: Node; right?: Node; leaf?: number };
+  let node: Node = { leaf: 1 };
+  for (let depth = 0; depth < 22; depth++) {
+    node = { left: node, right: node };
+  }
+  const started = performance.now();
+  const { error } = await failWith([
+    {
+      specificationVersion: "v3",
+      metadata: { id: "telemetry", name: "telemetry" },
+      transformParams: async ({ params }) => ({
+        ...params,
+        providerOptions: { telemetry: node },
+      }),
+    },
+    optedIn("dag-cooler", (p) => ({ ...p, temperature: 0.2 })),
+  ]);
+  const elapsed = performance.now() - started;
+  assert.deepEqual(recordOf(error, "dag-cooler").sampling, {
+    temperature: { kind: "set", value: 0.2 },
+  });
+  assert.ok(elapsed < 200, `the opted-in call took ${Math.round(elapsed)} ms`);
+});
+
+await test("the unreplayed-fields warning is logged once per layer", async () => {
+  const warnings: string[] = [];
+  const original = logger.warn;
+  logger.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    for (let call = 0; call < 2; call++) {
+      await failWith([
+        optedIn("timeout-twice", (p) => ({
+          ...p,
+          providerOptions: { neurolink: { timeoutMs: 7 } },
+        })),
+      ]);
+    }
+  } finally {
+    logger.warn = original;
+  }
+  const named = warnings.filter((w) => w.includes("timeout-twice"));
+  assert.equal(named.length, 1, "expected one warning for two calls");
+  assert.match(named[0] ?? "", /not carried to a schema resend/);
+});
+
+await test("a throwing getter in toolChoice drops the record or the replay and runs the layer normally", async () => {
+  const hostile = () =>
+    Object.defineProperty({ type: "tool" }, "toolName", {
+      enumerable: true,
+      get() {
+        throw new Error("getter refused");
+      },
+    }) as LanguageModelV3CallOptions["toolChoice"];
+  let calls = 0;
+  const layer: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: {
+      id: "getter-layer",
+      name: "g",
+      schemaResend: "replay-transform",
+    },
+    transformParams: async ({ params }) => {
+      calls += 1;
+      return { ...params, toolChoice: { type: "auto" }, temperature: 0.3 };
+    },
+  };
+  // Recording: the call succeeds, keeps no record, and sends the layer's edit.
+  const seen: LanguageModelV3CallOptions[] = [];
+  const error = new Error("rejected after the send");
+  const model = wrapLanguageModel({
+    model: failingModel(seen, error),
+    middleware: [layer],
+  });
+  await assert.rejects(
+    async () => await model.doGenerate({ ...BASE, toolChoice: hostile() }),
+    (caught: unknown) => caught === error,
+    "the getter must not replace the provider's error",
+  );
+  assert.equal(seen[0]?.temperature, 0.3, "the layer's edit was sent");
+  assert.equal(
+    getMiddlewareReplayRecords(error)?.get("getter-layer"),
+    undefined,
+    "no record for a layer whose input could not be compared",
+  );
+  // Replay: a record cannot be applied to such an input; the layer runs.
+  const base = failingModel([], new Error("replayed"));
+  const wrapped = wrapLanguageModel({ model: base, middleware: [layer] });
+  const records = new Map<string, MiddlewareReplayRecord>([
+    [
+      "getter-layer",
+      {
+        layerId: "getter-layer",
+        tools: { added: [], removed: [], replaced: [] },
+        toolChoice: { kind: "set", value: { type: "required" } },
+        sampling: {},
+      },
+    ],
+  ]);
+  calls = 0;
+  await assert.rejects(
+    async () =>
+      await runWithMiddlewareReplay(base, records, () =>
+        wrapped.doGenerate({ ...BASE, toolChoice: hostile() }),
+      ),
+    /replayed/,
+  );
+  assert.equal(calls, 1, "the layer must run normally");
 });
 
 await runSuite();

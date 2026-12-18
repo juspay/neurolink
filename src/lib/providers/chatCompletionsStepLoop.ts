@@ -312,6 +312,7 @@ export async function runChatCompletionsStepLoop(
     dispatchTools = true,
     onReaskRolledBack,
     onResponseFormatDropped,
+    schemaResendReplay = false,
   } = args;
   // Dropped when the vendor rejects `response_format` (see the step catch).
   let activeResponseFormat = responseFormat;
@@ -556,6 +557,11 @@ export async function runChatCompletionsStepLoop(
       // only when the error reaching the catch is this very value (a middleware
       // that throws another error owns it). One record per request.
       const providerFailures: OpenAICompatStepFailure[] = [];
+      // generate()'s schema resend only: the records of the request whose
+      // rejection escaped, replayed by the opted-in layers of this step's
+      // chain. Set for the resend and its transport retries; never outlives
+      // this step.
+      let stepReplay: OpenAICompatStepFailure["replayRecords"];
       // Set when a middleware rewrote this step's prompt: the guard's
       // estimate describes the loop's conversation, not what was sent.
       let sentRewrittenPrompt = false;
@@ -695,6 +701,11 @@ export async function runChatCompletionsStepLoop(
                 // Before the retrieve_context notice was dropped: the
                 // resend decides that again from the tools it declares.
                 prompt: carriedPrompt,
+                // What the invocation that sent this request recorded: a
+                // later invocation may rethrow the same error object.
+                ...(overrides.replayRecords
+                  ? { replayRecords: overrides.replayRecords }
+                  : {}),
               });
               throw error;
             },
@@ -732,6 +743,7 @@ export async function runChatCompletionsStepLoop(
                 ...(openAIToolChoice !== undefined && !toolFreeContinuation
                   ? { toolChoice: openAIToolChoice }
                   : {}),
+                ...(stepReplay ? { replay: stepReplay } : {}),
               })
             : sendStep({
                 pushChunk: bufferedGenerate
@@ -889,11 +901,20 @@ export async function runChatCompletionsStepLoop(
         }
         // The instruction made the request longer than the one checked above.
         fitToContext();
+        // What the opted-in layers changed on the request that was rejected,
+        // as that request carried it: the resend replays it. generate()'s own
+        // loop only; the structured-output recovery's reruns run every layer.
+        stepReplay =
+          schemaResendReplay && options.stepWire === "generate"
+            ? providerFailure.replayRecords
+            : undefined;
         try {
           stepResult = await requestStep();
         } catch (resendError) {
           billFailedRequest();
           throw resendError;
+        } finally {
+          stepReplay = undefined;
         }
       }
       const wasReask = reaskPending;

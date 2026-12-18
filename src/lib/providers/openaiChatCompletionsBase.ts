@@ -1603,6 +1603,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // The discarded step's middleware state (its raw finish included)
       // goes with it: the turn reports the earlier step.
       onReaskRolledBack: turn.rollBackStep,
+      // generate()'s schema resend replays opted-in middleware edits;
+      // stream() does not.
+      schemaResendReplay: options.stepWire === "generate",
     };
     const loopPromise: Promise<
       Awaited<ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>>
@@ -1645,6 +1648,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           conversation: conv as OpenAICompatChatMessage[],
           openAITools: withTools ? openAITools : undefined,
           dispatchTools: withTools,
+          // A structured-output re-ask is not replayed (yet): its resend
+          // runs every layer again.
+          schemaResendReplay: false,
           onResponseFormatDropped: () => {
             formatDropped = true;
             turn.rejectSchemaFormat();

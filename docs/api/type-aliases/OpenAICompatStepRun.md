@@ -60,6 +60,13 @@ generate() only: the per-request budget a middleware set through
 `providerOptions.neurolink.timeoutMs`, replacing the step's own; `null`
 when it removed the field, which means the provider's default budget.
 
+#### replayRecords?
+
+`ReadonlyMap`\<`string`, [`MiddlewareReplayRecord`](MiddlewareReplayRecord.md)\>
+
+The replay records of the middleware invocation sending this request,
+kept with the request so a rejection carries its own.
+
 #### pushChunk
 
 (`chunk`) => `void`
