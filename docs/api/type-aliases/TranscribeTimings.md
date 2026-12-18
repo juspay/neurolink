@@ -48,6 +48,14 @@ Rendering into the output languages.
 
 ---
 
+### formatMs?
+
+> `optional` **formatMs?**: `number`
+
+Dictation formatting (`correction.format`), its decisions and model call included.
+
+---
+
 ### totalMs
 
 > **totalMs**: `number`

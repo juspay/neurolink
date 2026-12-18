@@ -351,6 +351,14 @@ function validateSTTEndpoints(
       ...(typeof c.vocabularyPrompt === "boolean"
         ? { vocabularyPrompt: c.vocabularyPrompt }
         : {}),
+      ...(typeof c.languagePreferences === "boolean"
+        ? { languagePreferences: c.languagePreferences }
+        : {}),
+      ...(typeof c.maxConcurrent === "number" &&
+      Number.isInteger(c.maxConcurrent) &&
+      c.maxConcurrent >= 1
+        ? { maxConcurrent: c.maxConcurrent }
+        : {}),
     };
   }
   return out;

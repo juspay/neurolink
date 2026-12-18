@@ -165,6 +165,10 @@ export class TranscriptionSession {
       for await (const event of this.neurolink.transcribeStream({
         ...options,
         output: { ...this.options.output, ...own, languages },
+        ...(options.document === undefined &&
+        this.options.document !== undefined
+          ? { document: this.options.document }
+          : {}),
       })) {
         if (this.closed) {
           break;

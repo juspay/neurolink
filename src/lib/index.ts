@@ -288,7 +288,13 @@ export {
 export { buildSpeakerTurns, listSpeakers } from "./utils/speakerTurns.js";
 export {
   correctTranscript,
+  // Dictation formatting (`correction.format`) on a text of the caller's
+  // own: the rule-based passes alone, the full pass with injected model
+  // calls, and one text from per-utterance results.
+  formatDictationText,
+  formatTranscript,
   isCorrectionEnabled,
+  joinFormatted,
 } from "./voice/correction/index.js";
 export { rewriteTranscript } from "./voice/correction/rewrite.js";
 // File transcription through the streaming path, and the engine's own upload
