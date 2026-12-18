@@ -298,6 +298,12 @@ Supported AI Provider Names
 
 ---
 
+### HOPSCOTCH
+
+> **HOPSCOTCH**: `"hopscotch"`
+
+---
+
 ### HUGGINGFACE
 
 > **HUGGINGFACE**: `"huggingface"`
