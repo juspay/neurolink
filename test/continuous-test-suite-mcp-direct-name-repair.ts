@@ -56,7 +56,12 @@ const FIXTURE = join(
 
 // The fixture's tool set (test/fixtures/mcp-direct-name-repair-server.mjs).
 // Kept here too so a test can assert on ranking without importing the fixture.
-const FIXTURE_TOOLS = ["get_pull_request", "list_pull_requests", "search_code"];
+const FIXTURE_TOOLS = [
+  "get_pull_request",
+  "list_pull_requests",
+  "search_code",
+  "set_flag",
+];
 
 // PR #1753 review follow-up (CodeRabbit stringDistance.ts:36, CodeQL
 // js/loop-bound-injection).
@@ -333,6 +338,24 @@ await test("a name that exceeds the comparison limit only once lowercased fails 
       (threw as { name?: string }).name,
       "ExternalMcpToolNotFoundError",
       "the name-repair path threw something other than the typed not-found error",
+    );
+  }));
+
+await test("a whitespace padded boolean argument is coerced instead of rejected", () =>
+  withServer(async (sdk, serverId) => {
+    // Models pad values often enough that the number, integer and array
+    // branches of `coerceType` trim before parsing. The boolean branch did
+    // not, so " true " stayed a string and this call died in argument
+    // validation with "Parameter 'enabled' must be a boolean, got string" —
+    // a sloppy but unambiguous value failing back to the model.
+    const result = await sdk.executeExternalMCPTool(serverId, "set_flag", {
+      enabled: " true ",
+    });
+
+    assertEqual(
+      textOf(result),
+      "ran:set_flag:enabled=true",
+      "a padded boolean argument was not repaired to true",
     );
   }));
 
