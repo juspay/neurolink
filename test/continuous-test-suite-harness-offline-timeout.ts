@@ -79,6 +79,28 @@ async function captureLog(
   };
 }
 
+/**
+ * How far short of its own budget a timer may resolve and still count as
+ * having waited out the full budget. Node's `setTimeout(100)` can resolve
+ * after about 99.1ms of monotonic time (libuv rounds the wait down) and
+ * `Date.now()` truncates both reads, so an exact `elapsed >= budget`
+ * precondition fails intermittently on its own: 6 of 300 measured 100ms
+ * timers resolved under 100ms. The slack covers that early fire only, and
+ * is far smaller than the gap between a fired timeout and a case that
+ * returns without one.
+ */
+const TIMER_EARLY_FIRE_SLACK_MS = 5;
+
+/**
+ * Whether a case waited out `budgetMs`, allowing for the early fire described
+ * above. Every wall-clock precondition in this file goes through this helper so
+ * none of them can fail on a timer that resolved a fraction of a millisecond
+ * short of its own delay.
+ */
+function waitedFullBudget(elapsedMs: number, budgetMs: number): boolean {
+  return elapsedMs >= budgetMs - TIMER_EARLY_FIRE_SLACK_MS;
+}
+
 /** A case body that never settles — the only way a per-test timeout can fire. */
 const wedged = (): Promise<void> => new Promise<void>(() => {});
 
@@ -169,7 +191,7 @@ await test("an offline suite's timeout names both a hang and runner contention, 
   // other way, since `wedged` never settles), before trusting anything
   // this test asserts is absent from the captured output.
   assert(
-    elapsedMs >= budgetMs,
+    waitedFullBudget(elapsedMs, budgetMs),
     "the wedged case must have run for at least its full budget before the timeout could fire",
   );
   assert(
@@ -215,7 +237,7 @@ await test("a live (non-offline) suite's timeout is unaffected and stays a skip"
   );
 
   assert(
-    elapsedMs >= budgetMs,
+    waitedFullBudget(elapsedMs, budgetMs),
     "the wedged case must have run for at least its full budget before the timeout could fire",
   );
   assert(
@@ -256,7 +278,7 @@ await test("with the scale env var unset, the enforced budget is exactly the sui
       overTest("comfortably over budget", () => delay(1000)),
     );
     assert(
-      over.elapsedMs >= budgetMs,
+      waitedFullBudget(over.elapsedMs, budgetMs),
       "the over-budget case must have run for at least the unscaled budget before timing out",
     );
     assert(
@@ -284,7 +306,7 @@ await test("NEUROLINK_TEST_TIMEOUT_SCALE widens the enforced budget for a case t
     // have blown the unscaled budget, proving the scale — not luck —
     // is why it passed.
     assert(
-      elapsedMs >= caseDelayMs,
+      waitedFullBudget(elapsedMs, caseDelayMs),
       "the case must have run its full delay before this assertion means anything",
     );
     assert(
@@ -332,7 +354,7 @@ await test("NEUROLINK_TEST_TIMEOUT_SCALE widens a withCaseTimeout bound", async 
       boundMs,
     );
     assert(
-      Date.now() - startedAt >= caseDelayMs,
+      waitedFullBudget(Date.now() - startedAt, caseDelayMs),
       "the case must have run its full delay before this assertion means anything",
     );
   });
@@ -358,7 +380,7 @@ await test("a scale that pushes a bound past Node's timer limit is capped, not w
       600,
     );
     assert(
-      Date.now() - startedAt >= caseDelayMs,
+      waitedFullBudget(Date.now() - startedAt, caseDelayMs),
       "the case must have run its full delay before this assertion means anything",
     );
 
@@ -370,7 +392,7 @@ await test("a scale that pushes a bound past Node's timer limit is capped, not w
       cappedTest("outlives a wrapped timer", () => delay(caseDelayMs)),
     );
     assert(
-      elapsedMs >= caseDelayMs,
+      waitedFullBudget(elapsedMs, caseDelayMs),
       "the case must have run its full delay before this assertion means anything",
     );
     assert(
@@ -401,7 +423,7 @@ await test("a withCaseTimeout hang reports and waits out the scaled bound", asyn
       "a wedged case must be ended by its case bound",
     );
     assert(
-      elapsedMs >= boundMs * scale,
+      waitedFullBudget(elapsedMs, boundMs * scale),
       "the case must have been given the scaled bound, not the unscaled one",
     );
     assert(
