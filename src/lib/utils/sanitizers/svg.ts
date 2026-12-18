@@ -259,6 +259,49 @@ export function sanitizeSvgContent(svgContent: string): string {
  * @returns Detailed sanitization result with removed items
  * @throws Error if SVG content is invalid or contains XXE declarations
  */
+/**
+ * Remove every complete `<?xml-stylesheet ... ?>` instruction from `svgContent`
+ * in one linear pass, counting what it removed. An instruction left unterminated
+ * by the end of the input is not a complete instruction and is left alone, which
+ * also keeps the walk linear: a file made of nothing but unterminated prefixes
+ * costs one scan, not one scan per prefix.
+ *
+ * The marker is found by a case-insensitive pattern run against the original
+ * text, never against a lowercased copy: lowercasing can change a string's
+ * length ("İ" becomes two code units), and an index taken from that copy then
+ * points somewhere else in the original, which made the closing "?>" search
+ * start past the real one and left the instruction in the output.
+ */
+function stripXmlStylesheetInstructions(svgContent: string): {
+  content: string;
+  removed: number;
+} {
+  const markerPattern = /<\?xml-stylesheet/gi;
+  const ranges: Array<[number, number]> = [];
+  let match: RegExpExecArray | null;
+  while ((match = markerPattern.exec(svgContent)) !== null) {
+    const end = svgContent.indexOf("?>", match.index + match[0].length);
+    if (end === -1) {
+      break;
+    }
+    ranges.push([match.index, end + 2]);
+    // Resume after the instruction that was just consumed, so a marker inside
+    // its body is not treated as the start of another one.
+    markerPattern.lastIndex = end + 2;
+  }
+  if (ranges.length === 0) {
+    return { content: svgContent, removed: 0 };
+  }
+  let content = "";
+  let cursor = 0;
+  for (const [rangeStart, rangeEnd] of ranges) {
+    content += svgContent.slice(cursor, rangeStart);
+    cursor = rangeEnd;
+  }
+  content += svgContent.slice(cursor);
+  return { content, removed: ranges.length };
+}
+
 export function sanitizeSvgContentDetailed(
   svgContent: string,
 ): SvgSanitizationResult {
@@ -283,11 +326,17 @@ export function sanitizeSvgContentDetailed(
     );
   }
 
-  // 2. Remove XML stylesheet processing instructions
-  const stylesheetRegex = /<\?xml-stylesheet[^?]*\?>/gi;
-  if (stylesheetRegex.test(content)) {
+  // 2. Remove XML stylesheet processing instructions, whose body runs to the
+  // closing "?>" and may hold question marks of its own (a query string on
+  // the href, "x.xsl?v=2", which a pattern of "anything but a question mark"
+  // stopped at, leaving the instruction in the output). Walked with indexOf
+  // rather than a lazy regular expression: that expression rescans to the end
+  // of the input at every "<?xml-stylesheet" it finds, so a large file full of
+  // unterminated prefixes took seconds of blocking time.
+  const stylesheet = stripXmlStylesheetInstructions(content);
+  if (stylesheet.removed > 0) {
     removedItems.push("XML stylesheet processing instruction");
-    content = content.replace(stylesheetRegex, "");
+    content = stylesheet.content;
   }
 
   // 3. Remove CDATA sections that might contain malicious content
@@ -534,6 +583,14 @@ export function isSvgContentSafe(svgContent: string): boolean {
     lowerContent.includes("<!entity") ||
     /<!\s*(?:doctype|entity)/i.test(svgContent)
   ) {
+    return false;
+  }
+
+  // Check for an XML stylesheet instruction. It can pull in an external
+  // stylesheet when the file is opened as a document, which is why
+  // sanitizeSvgContentDetailed removes it; a check that called it safe would
+  // report such a file as clean.
+  if (/<\?xml-stylesheet/i.test(svgContent)) {
     return false;
   }
 
