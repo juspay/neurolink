@@ -1,5 +1,5 @@
 import type { DeferredUsage } from "./common.js";
-import type { JSONSchema7 } from "./middleware.js";
+import type { JSONSchema7, MiddlewareReplayRecord } from "./middleware.js";
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -376,6 +376,12 @@ export type OpenAICompatStepFailure = {
   error: unknown;
   format: OpenAICompatResponseFormat | undefined;
   prompt: OpenAICompatChatMessage[];
+  /**
+   * The replay records of the middleware invocation that sent this request,
+   * by layer id: what generate()'s schema resend replays when this request's
+   * rejection is the one that escaped.
+   */
+  replayRecords?: ReadonlyMap<string, MiddlewareReplayRecord>;
 };
 
 /**
@@ -412,6 +418,11 @@ export type OpenAICompatStepRun = (overrides: {
    * when it removed the field, which means the provider's default budget.
    */
   stepTimeoutMs?: number | null;
+  /**
+   * The replay records of the middleware invocation sending this request,
+   * kept with the request so a rejection carries its own.
+   */
+  replayRecords?: ReadonlyMap<string, MiddlewareReplayRecord>;
   pushChunk: (chunk: OpenAICompatStreamChunk) => void;
 }) => Promise<OpenAICompatSSEResult>;
 
@@ -453,6 +464,12 @@ export type OpenAICompatMiddlewareStep = (step: {
    * billed by the loop when the step settles. Called at most once per step.
    */
   onFailedUsage?: (usage: OpenAICompatUsage) => void;
+  /**
+   * generate()'s schema resend only: the records, by layer id, of the request
+   * whose rejection escaped the previous attempt of this step. An opted-in
+   * layer with a record applies it instead of running `transformParams`.
+   */
+  replay?: ReadonlyMap<string, MiddlewareReplayRecord>;
 }) => Promise<OpenAICompatSSEResult>;
 
 export type StreamLoopArgs = {
@@ -535,6 +552,12 @@ export type StreamLoopArgs = {
    * step before it, so state kept per step outside the loop can go back too.
    */
   onReaskRolledBack?: () => void;
+  /**
+   * Whether a schema resend in this loop replays opted-in middleware edits.
+   * True only for generate()'s own loop; the structured-output recovery's
+   * reruns leave it unset, so their resends run every layer again.
+   */
+  schemaResendReplay?: boolean;
   /**
    * Called when the vendor rejected `response_format` and the loop resent
    * the step with the schema in the system prompt, so a caller that also

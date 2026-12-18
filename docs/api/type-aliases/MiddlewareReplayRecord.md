@@ -36,6 +36,13 @@ change, and equal values are no change.
 
 > `readonly` **replaced**: readonly [`MiddlewareReplayTool`](MiddlewareReplayTool.md)[]
 
+#### cleared?
+
+> `readonly` `optional` **cleared?**: `true`
+
+Set when the layer returned no tool list at all where its input had
+one, so a replay hands inner layers no list rather than an empty one.
+
 ---
 
 ### toolChoice?
