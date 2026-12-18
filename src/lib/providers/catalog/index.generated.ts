@@ -34,6 +34,7 @@ import gmicloudJson from "./gmicloud.json" with { type: "json" };
 import gradientaiJson from "./gradientai.json" with { type: "json" };
 import groqJson from "./groq.json" with { type: "json" };
 import hetznerInferenceJson from "./hetzner-inference.json" with { type: "json" };
+import hopscotchJson from "./hopscotch.json" with { type: "json" };
 import huggingfaceJson from "./huggingface.json" with { type: "json" };
 import inceptionLabsJson from "./inception-labs.json" with { type: "json" };
 import inceptronJson from "./inceptron.json" with { type: "json" };
@@ -144,6 +145,7 @@ export const CATALOG_JSON_ENTRIES: ProviderCatalogJson[] = [
   gradientaiJson as ProviderCatalogJson,
   groqJson as ProviderCatalogJson,
   hetznerInferenceJson as ProviderCatalogJson,
+  hopscotchJson as ProviderCatalogJson,
   huggingfaceJson as ProviderCatalogJson,
   inceptionLabsJson as ProviderCatalogJson,
   inceptronJson as ProviderCatalogJson,
@@ -235,6 +237,7 @@ export const CATALOG_PROVIDER_IDS = [
   "gradientai",
   "groq",
   "hetzner-inference",
+  "hopscotch",
   "huggingface",
   "inception-labs",
   "inceptron",

@@ -319,6 +319,7 @@ export type NeurolinkCredentials = {
   gradientai?: { apiKey?: string; baseURL?: string };
   groq?: { apiKey?: string; baseURL?: string };
   hetznerInference?: { apiKey?: string; baseURL?: string };
+  hopscotch?: { apiKey?: string; baseURL?: string };
   huggingFace?: { apiKey?: string; baseURL?: string };
   inceptionLabs?: { apiKey?: string; baseURL?: string };
   inceptron?: { apiKey?: string; baseURL?: string };
