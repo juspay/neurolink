@@ -27,6 +27,10 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import {
+  getSentMiddlewareReplayRecords,
+  runWithMiddlewareReplay,
+} from "../middleware/wrapLanguageModel.js";
+import {
   buildWireToolNameMaps,
   MAX_COPY_VISITS,
   mergeUsage,
@@ -973,6 +977,9 @@ export function createChatCompletionsStepMiddleware(ctx: {
         }
         return auxiliary;
       }
+      // The records of the invocation sending this request, read before
+      // anything is awaited, so its rejection carries its own.
+      const replayRecords = getSentMiddlewareReplayRecords(stepBaseModel);
       const {
         step,
         conversation,
@@ -998,6 +1005,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
           ? { toolChoice: toolChoiceOverride }
           : {}),
         ...(stepTimeoutMs !== undefined ? { stepTimeoutMs } : {}),
+        ...(replayRecords ? { replayRecords } : {}),
         abortSignal: runSignal,
         // The reply reaches the caller through the middleware's result.
         pushChunk: () => undefined,
@@ -1092,6 +1100,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
       return reply;
     },
     doStream: async (params) => {
+      // As in doGenerate: the request carries its invocation's records.
+      const replayRecords = getSentMiddlewareReplayRecords(stepBaseModel);
       const { step, conversation, sampled } = prepareStepCall(params);
       const stepChannel = createStreamChannel<OpenAICompatStreamChunk>();
       // This request alone can be cancelled (a stream the middleware drops),
@@ -1100,6 +1110,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       const ran = step.run({
         ...(conversation ? { conversation } : {}),
         ...(sampled ? { options: sampled } : {}),
+        ...(replayRecords ? { replayRecords } : {}),
         abortSignal: params?.abortSignal
           ? AbortSignal.any([params.abortSignal, cancel.signal])
           : cancel.signal,
@@ -1188,6 +1199,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       toolChoice: stepToolChoiceWire,
       toolFree,
       onFailedUsage,
+      replay,
     }) => {
       const fromWire = toolNameFromWire ?? wireNameMaps?.fromWire;
       const prompt = openAIToMessageBuilder(
@@ -1391,13 +1403,17 @@ export function createChatCompletionsStepMiddleware(ctx: {
           // generate()'s chain: wrapGenerate, as on the native generate
           // path, so a middleware written for generate() runs here too.
           // Its result is the step's reply, whole.
+          // On the schema resend, the chain over this turn's base model
+          // replays what its opted-in layers changed on the rejected request.
           generated = await untilAborted(
             stepScope.run(step, () =>
-              wrappedStepModel.doGenerate({
-                ...sampling,
-                prompt,
-                ...(abortSignal ? { abortSignal } : {}),
-              }),
+              runWithMiddlewareReplay(stepBaseModel, replay, () =>
+                wrappedStepModel.doGenerate({
+                  ...sampling,
+                  prompt,
+                  ...(abortSignal ? { abortSignal } : {}),
+                }),
+              ),
             ),
             abortSignal,
           );

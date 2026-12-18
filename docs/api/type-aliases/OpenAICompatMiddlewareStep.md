@@ -66,6 +66,14 @@ True when this request declares no tools, whatever a middleware adds.
 Usage the step spent before it failed (inspections a middleware completed),
 billed by the loop when the step settles. Called at most once per step.
 
+#### replay?
+
+`ReadonlyMap`\<`string`, [`MiddlewareReplayRecord`](MiddlewareReplayRecord.md)\>
+
+generate()'s schema resend only: the records, by layer id, of the request
+whose rejection escaped the previous attempt of this step. An opted-in
+layer with a record applies it instead of running `transformParams`.
+
 ## Returns
 
 `Promise`\<[`OpenAICompatSSEResult`](OpenAICompatSSEResult.md)\>

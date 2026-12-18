@@ -18,7 +18,13 @@ import "dotenv/config";
  *    middleware without the opt-in sends;
  *  - a middleware with no opt-in sees no new keys in its params or arguments.
  *
- * The recorder itself has no public surface yet and is covered by
+ *
+ * Step 2: generate()'s schema resend after a rejected `response_format`
+ * replays what an opted-in layer changed on the rejected request instead of
+ * calling it again; every other layer runs as before, and a chain without the
+ * opt-in sends the same bodies with the same hook counts as release.
+ *
+ * The recorder itself has no public surface and is covered by
  * continuous-test-suite-middleware-replay-recorder.ts.
  *
  * Run: pnpm run build && pnpm exec tsx test/continuous-test-suite-middleware-resend-contract.ts
@@ -31,14 +37,19 @@ import type {
   StreamOptions,
   StreamResult,
 } from "../src/lib/types/index.js";
+import { z } from "zod";
 import { defineSuite } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 import {
+  chatCompletion,
   mockOpenAICredentials,
   startMockChatServer,
+  startPacedChatServer,
+  startScriptedChatServer,
   type MockChatServer,
+  type ScriptedReply,
 } from "./helpers/mockChatServer.js";
-import { MiddlewareFactory, NeuroLink } from "../dist/index.js";
+import { MiddlewareFactory, NeuroLink, logger, tool } from "../dist/index.js";
 
 assertDistFresh();
 
@@ -321,5 +332,1113 @@ for (const mode of MODES) {
     assert.equal(JSON.parse(a).temperature, 0.25);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Step 2: generate()'s schema resend replays an opted-in layer's record.
+// The provider rejects `response_format`; the loop resends the same step with
+// the schema in the system prompt. An opted-in layer is not called again on
+// that resend: what it changed on the rejected request is applied to its
+// current input instead. Every other layer runs as before.
+// ---------------------------------------------------------------------------
+
+const CITY = z.object({ city: z.string() });
+
+const rejectsResponseFormat: ScriptedReply = {
+  status: 400,
+  body: {
+    error: {
+      message: "This model does not support the response_format parameter",
+      type: "invalid_request_error",
+    },
+  },
+};
+
+const answer = chatCompletion({ content: '{"city":"Paris"}' });
+
+type SentBody = {
+  messages: Array<{ role: string; content: unknown }>;
+  tools?: Array<{ function: { name: string; description?: string } }>;
+  tool_choice?: unknown;
+  response_format?: unknown;
+  temperature?: number;
+  top_p?: number;
+  seed?: number;
+  stop?: unknown;
+  max_tokens?: number;
+};
+
+type V3Tool = { type: "function"; name: string; [key: string]: unknown };
+type V3Params = Record<string, unknown> & { tools?: V3Tool[] };
+
+const v3Tool = (name: string, description = `The ${name} tool.`): V3Tool => ({
+  type: "function",
+  name,
+  description,
+  inputSchema: {
+    type: "object",
+    properties: { word: { type: "string" } },
+    required: ["word"],
+  },
+});
+
+const addTool = () =>
+  tool({
+    description: "Add two integers.",
+    inputSchema: z.object({ a: z.number(), b: z.number() }),
+    execute: async ({ a, b }: { a: number; b: number }) => ({ sum: a + b }),
+  });
+
+/**
+ * A transformParams-only middleware. `edit` gets the call number (1-based) and
+ * the params, and returns the params to send. `optIn` adds the opt-in.
+ */
+const transformLayer = (
+  id: string,
+  edit: (call: number, params: V3Params) => V3Params,
+  optIn = true,
+): NeuroLinkMiddleware & { calls: () => number } => {
+  let calls = 0;
+  return {
+    specificationVersion: "v3",
+    metadata: {
+      id,
+      name: id,
+      ...(optIn ? { schemaResend: "replay-transform" as const } : {}),
+    },
+    transformParams: async ({ params }) => {
+      calls += 1;
+      return edit(calls, params as V3Params) as never;
+    },
+    calls: () => calls,
+  };
+};
+
+const names = (body: SentBody | undefined): string[] =>
+  (body?.tools ?? []).map((t) => t.function.name);
+
+/**
+ * One generate({ schema }) turn through `chain` against a scripted server whose
+ * first reply rejects response_format. Returns every body the server saw.
+ */
+async function schemaResendBodies(
+  chain: NeuroLinkMiddleware[],
+  extra: Partial<GenerateOptions> = {},
+  script: ScriptedReply[] = [rejectsResponseFormat, answer],
+): Promise<SentBody[]> {
+  const server = await startScriptedChatServer(script);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "name the capital of France" },
+        provider: "openai",
+        model: "gpt-4o-mini",
+        disableInternalFallback: true,
+        credentials: mockOpenAICredentials(server),
+        schema: CITY,
+        tools: { add: addTool() },
+        // The built-in tools stay out, so the bodies hold only what is tested.
+        toolFilter: ["add"],
+        middleware: {
+          middleware: chain,
+          enabledMiddleware: chain.map((m) => m.metadata.id),
+        },
+        ...extra,
+      } as unknown as GenerateOptions),
+    );
+    return server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as SentBody);
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+}
+
+/** The fixture reached a resend: format sent first, schema in the prompt next. */
+const assertResent = (bodies: SentBody[], count = 2): void => {
+  assert.equal(bodies.length, count, "request count");
+  assert.ok(
+    bodies[0]?.response_format !== undefined,
+    "precondition: the first request carried response_format",
+  );
+  const resend = bodies[bodies.length - 1];
+  assert.equal(
+    resend?.response_format,
+    undefined,
+    "precondition: the resend dropped response_format",
+  );
+  assert.ok(
+    resend?.messages.some(
+      (m) => m.role === "system" && JSON.stringify(m.content).includes("city"),
+    ),
+    "precondition: the resend carries the schema in the system prompt",
+  );
+};
+
+await test("generate() resend: a one-time removal of every tool is replayed", async () => {
+  const removesOnce = transformLayer("removes-once", (call, params) =>
+    call === 1
+      ? { ...params, tools: undefined, toolChoice: undefined }
+      : params,
+  );
+  const bodies = await schemaResendBodies([removesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(names(body), [], `request ${index} declared tools`);
+    assert.equal(body.tool_choice, undefined, `request ${index} tool_choice`);
+  }
+  assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: replacing tool A with B declares B once and no A", async () => {
+  const swapsOnce = transformLayer("swaps-once", (call, params) =>
+    call === 1
+      ? {
+          ...params,
+          tools: [
+            ...(params.tools ?? []).filter((t) => t.name !== "add"),
+            v3Tool("lookup"),
+          ],
+        }
+      : params,
+  );
+  const bodies = await schemaResendBodies([swapsOnce]);
+  assertResent(bodies);
+  assert.ok(names(bodies[0]).includes("lookup"), "precondition: B declared");
+  const resend = names(bodies[1]);
+  assert.equal(resend.filter((n) => n === "lookup").length, 1, "B once");
+  assert.ok(!resend.includes("add"), "A must not come back");
+  assert.deepEqual(resend.sort(), names(bodies[0]).sort());
+  assert.equal(swapsOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: a same-name replacement keeps the new declaration", async () => {
+  const redescribesOnce = transformLayer("redescribes-once", (call, params) =>
+    call === 1
+      ? {
+          ...params,
+          tools: (params.tools ?? []).map((t) =>
+            t.name === "add" ? { ...t, description: "Sum, replaced." } : t,
+          ),
+        }
+      : params,
+  );
+  const bodies = await schemaResendBodies([redescribesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    const add = body.tools?.filter((t) => t.function.name === "add") ?? [];
+    assert.equal(add.length, 1, `request ${index} declares add once`);
+    assert.equal(
+      add[0]?.function.description,
+      "Sum, replaced.",
+      `request ${index} description`,
+    );
+  }
+  assert.equal(redescribesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: an unconditional addition appears once and the hook runs once", async () => {
+  const addsAlways = transformLayer("adds-always", (_call, params) => ({
+    ...params,
+    tools: [...(params.tools ?? []), v3Tool("lookup")],
+  }));
+  const bodies = await schemaResendBodies([addsAlways]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.equal(
+      names(body).filter((n) => n === "lookup").length,
+      1,
+      `request ${index} declares the addition once`,
+    );
+    assert.ok(names(body).includes("add"), `request ${index} keeps add`);
+  }
+  assert.equal(addsAlways.calls(), 1, "transformParams must run once");
+});
+
+for (const order of ["opted-in first", "opted-in last"] as const) {
+  await test(`generate() resend: a mixed chain (${order}) runs the plain layer twice and replays the opted-in one`, async () => {
+    const removesOnce = transformLayer("mixed-removes-once", (call, params) =>
+      call === 1 ? { ...params, tools: undefined } : params,
+    );
+    const plain = transformLayer(
+      "mixed-plain",
+      (_call, params) => ({ ...params, temperature: 0.3 }),
+      false,
+    );
+    const chain =
+      order === "opted-in first" ? [removesOnce, plain] : [plain, removesOnce];
+    const bodies = await schemaResendBodies(chain);
+    assertResent(bodies);
+    for (const [index, body] of bodies.entries()) {
+      assert.deepEqual(names(body), [], `request ${index} declared tools`);
+      assert.equal(body.temperature, 0.3, `request ${index} temperature`);
+    }
+    assert.equal(plain.calls(), 2, "the plain layer runs on both requests");
+    assert.equal(removesOnce.calls(), 1, "the opted-in layer runs once");
+  });
+}
+
+await test("generate() resend: a forced toolChoice set once is replayed", async () => {
+  const forcesOnce = transformLayer("forces-once", (call, params) =>
+    call === 1
+      ? { ...params, toolChoice: { type: "tool", toolName: "add" } }
+      : params,
+  );
+  const bodies = await schemaResendBodies([forcesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(
+      body.tool_choice,
+      { type: "function", function: { name: "add" } },
+      `request ${index} tool_choice`,
+    );
+  }
+  assert.equal(forcesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: a toolChoice cleared once stays cleared", async () => {
+  const clearsOnce = transformLayer("clears-choice-once", (call, params) => {
+    if (call !== 1) {
+      return params;
+    }
+    const { toolChoice: _dropped, ...rest } = params;
+    return rest;
+  });
+  const bodies = await schemaResendBodies([clearsOnce], {
+    toolChoice: "required",
+  } as Partial<GenerateOptions>);
+  assertResent(bodies);
+  assert.ok(names(bodies[0]).includes("add"), "precondition: tools declared");
+  for (const [index, body] of bodies.entries()) {
+    assert.notEqual(body.tool_choice, "required", `request ${index} choice`);
+    assert.deepEqual(body.tool_choice, bodies[0].tool_choice);
+  }
+  assert.equal(clearsOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: sampling with a clear and an empty stop list is replayed", async () => {
+  const samplesOnce = transformLayer("samples-once", (call, params) =>
+    call === 1
+      ? {
+          ...params,
+          temperature: undefined,
+          topP: 0.5,
+          seed: 7,
+          stopSequences: [],
+        }
+      : params,
+  );
+  const bodies = await schemaResendBodies([samplesOnce], {
+    temperature: 0.7,
+    stopSequences: ["END"],
+  } as Partial<GenerateOptions>);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.equal(body.temperature, undefined, `request ${index} temperature`);
+    assert.equal(body.top_p, 0.5, `request ${index} top_p`);
+    assert.equal(body.seed, 7, `request ${index} seed`);
+    assert.notDeepEqual(body.stop, ["END"], `request ${index} stop`);
+    assert.deepEqual(body.stop, bodies[0].stop, `request ${index} stop`);
+  }
+  assert.equal(samplesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: a layer that returned duplicate tool names runs normally", async () => {
+  const duplicates = transformLayer("dup-names", (call, params) =>
+    call === 1
+      ? {
+          ...params,
+          tools: [...(params.tools ?? []), v3Tool("lookup"), v3Tool("lookup")],
+        }
+      : params,
+  );
+  const coolsOnce = transformLayer("cools-once", (call, params) =>
+    call === 1 ? { ...params, temperature: 0.1 } : params,
+  );
+  // Outermost, so its own input has no duplicates and its record is kept.
+  const bodies = await schemaResendBodies([coolsOnce, duplicates]);
+  assertResent(bodies);
+  assert.ok(!names(bodies[1]).includes("lookup"), "nothing replayed for it");
+  assert.equal(bodies[1].temperature, 0.1, "its record still applies");
+  assert.equal(duplicates.calls(), 2, "the duplicate-name layer runs again");
+  assert.equal(coolsOnce.calls(), 1, "the other opted-in layer is replayed");
+});
+
+await test("generate() resend: a 429 on the resend keeps the replay for the retried request", async () => {
+  const removesOnce = transformLayer("retry-removes-once", (call, params) =>
+    call === 1 ? { ...params, tools: undefined, temperature: 0.2 } : params,
+  );
+  const bodies = await schemaResendBodies([removesOnce], {}, [
+    rejectsResponseFormat,
+    {
+      status: 429,
+      body: { error: { message: "synthetic throttle fixture" } },
+      headers: { "Retry-After": "1" },
+    },
+    answer,
+  ]);
+  assertResent(bodies, 3);
+  assert.equal(bodies[1].response_format, undefined, "the throttled resend");
+  assert.deepEqual(bodies[2], bodies[1], "the retry repeats the resend");
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(names(body), [], `request ${index} declared tools`);
+    assert.equal(body.temperature, 0.2, `request ${index} temperature`);
+  }
+  assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("generate() resend: the tools-off resend stays tool-free when the record adds a tool", async () => {
+  // Step 1 calls `add`; step 2 is rejected; its resend is tool-free because a
+  // tool already ran. The layer added a tool on step 2's request only.
+  const addsOnStepTwo = transformLayer("adds-on-step-two", (call, params) =>
+    call === 2
+      ? {
+          ...params,
+          tools: [...(params.tools ?? []), v3Tool("lookup")],
+          toolChoice: { type: "required" },
+        }
+      : params,
+  );
+  const bodies = await schemaResendBodies([addsOnStepTwo], {}, [
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "add", arguments: '{"a":2,"b":3}' },
+        },
+      ],
+    }),
+    rejectsResponseFormat,
+    answer,
+  ]);
+  assertResent(bodies, 3);
+  assert.ok(names(bodies[1]).includes("lookup"), "precondition: step 2 added");
+  assert.deepEqual(names(bodies[2]), [], "the resend declared tools");
+  assert.equal(bodies[2].tool_choice, undefined, "the resend tool_choice");
+  assert.equal(addsOnStepTwo.calls(), 2, "the resend replays, not reruns");
+});
+
+for (const propagated of ["first", "second"] as const) {
+  await test(`generate() resend: of two rejected inner calls, the ${propagated} one's record is replayed`, async () => {
+    const perCall = transformLayer("per-call", (call, params) =>
+      call <= 2 ? { ...params, temperature: call === 1 ? 0.1 : 0.2 } : params,
+    );
+    const twice: NeuroLinkMiddleware = {
+      specificationVersion: "v3",
+      metadata: { id: "calls-twice", name: "calls twice" },
+      wrapGenerate: async ({ doGenerate }) => {
+        try {
+          return await doGenerate();
+        } catch (first) {
+          try {
+            return await doGenerate();
+          } catch (second) {
+            throw propagated === "first" ? first : second;
+          }
+        }
+      },
+    };
+    const bodies = await schemaResendBodies([twice, perCall], {}, [
+      rejectsResponseFormat,
+      rejectsResponseFormat,
+      answer,
+    ]);
+    assertResent(bodies, 3);
+    assert.equal(
+      bodies[2].temperature,
+      propagated === "first" ? 0.1 : 0.2,
+      "the resend carries the escaped rejection's edit",
+    );
+    assert.equal(perCall.calls(), 2, "the opted-in layer ran on both calls");
+  });
+}
+
+await test("generate() resend: records do not reach a nested turn or the next turn", async () => {
+  // A wrapper starts a whole generate() of its own while the resend runs, with
+  // a layer under the same id. That turn is not the resend: its layer runs.
+  const nestedServer = await startScriptedChatServer([
+    chatCompletion({ content: "nested" }),
+  ]);
+  const nestedSdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const nestedLayer = transformLayer("shared-id", (_call, params) => params);
+  const outerLayer = transformLayer("shared-id", (call, params) =>
+    call === 1 ? { ...params, temperature: 0.1 } : params,
+  );
+  let wrapCalls = 0;
+  const startsNestedTurn: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "starts-nested-turn", name: "starts a nested turn" },
+    wrapGenerate: async ({ doGenerate }) => {
+      wrapCalls += 1;
+      if (wrapCalls === 2) {
+        await nestedSdk.generate({
+          input: { text: "nested" },
+          provider: "openai",
+          model: "gpt-4o-mini",
+          disableTools: true,
+          disableInternalFallback: true,
+          credentials: mockOpenAICredentials(nestedServer),
+          middleware: {
+            middleware: [nestedLayer],
+            enabledMiddleware: ["shared-id"],
+          },
+        } as unknown as GenerateOptions);
+      }
+      return await doGenerate();
+    },
+  };
+  try {
+    const bodies = await schemaResendBodies([startsNestedTurn, outerLayer]);
+    assertResent(bodies);
+    assert.equal(bodies[1].temperature, 0.1, "the outer resend replayed");
+    assert.equal(outerLayer.calls(), 1, "the outer layer ran once");
+    assert.equal(nestedLayer.calls(), 1, "the nested turn's layer ran");
+    // The next turn through the same layer object runs it again.
+    const next = await schemaResendBodies([outerLayer], {}, [answer]);
+    assert.equal(next.length, 1, "the next turn sent one request");
+    assert.equal(outerLayer.calls(), 2, "the next turn ran the layer");
+    assert.equal(next[0].temperature, undefined, "no replay in the next turn");
+  } finally {
+    await nestedSdk.shutdown();
+    await nestedServer.close();
+  }
+});
+
+/** Not plain data: a tool holding one is recorded by reference, not cloned. */
+class ToolTag {
+  readonly label = "tag";
+}
+
+await test("generate() resend: an inner layer's in-place edit of a replayed tool does not change what a retry replays", async () => {
+  const addsTaggedOnce = transformLayer("adds-tagged-once", (call, params) =>
+    call === 1
+      ? {
+          ...params,
+          tools: [
+            ...(params.tools ?? []),
+            { ...v3Tool("lookup"), providerOptions: { tag: new ToolTag() } },
+          ],
+        }
+      : params,
+  );
+  // Inside the opted-in layer: edits the replayed tool in place on the first
+  // resend attempt only.
+  const mutatesOnResend = transformLayer(
+    "mutates-on-resend",
+    (call, params) => {
+      if (call === 2) {
+        const lookup = params.tools?.find((t) => t.name === "lookup");
+        if (lookup) {
+          lookup.description = "mutated in place";
+        }
+      }
+      return params;
+    },
+    false,
+  );
+  const bodies = await schemaResendBodies(
+    [addsTaggedOnce, mutatesOnResend],
+    {},
+    [
+      rejectsResponseFormat,
+      {
+        status: 429,
+        body: { error: { message: "synthetic throttle fixture" } },
+        headers: { "Retry-After": "1" },
+      },
+      answer,
+    ],
+  );
+  assertResent(bodies, 3);
+  const description = (body: SentBody): string | undefined =>
+    body.tools?.find((t) => t.function.name === "lookup")?.function.description;
+  assert.equal(
+    description(bodies[1]),
+    "mutated in place",
+    "precondition: the inner layer's edit reached the first resend",
+  );
+  assert.equal(
+    description(bodies[2]),
+    "The lookup tool.",
+    "the retry replayed a record an inner layer had mutated",
+  );
+  assert.equal(addsTaggedOnce.calls(), 1, "transformParams must run once");
+});
+
+// Guards: each passes on a88ae948f as well; they pin where replay must not go.
+
+await test("generate() resend (guard): a concurrent turn on the same instance is unaffected", async () => {
+  const rejected = await startScriptedChatServer([
+    rejectsResponseFormat,
+    answer,
+  ]);
+  const clean = await startScriptedChatServer([answer]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  let openGate: () => void = () => undefined;
+  let openedBySignal = false;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+    setTimeout(resolve, 5_000);
+  });
+  const rejectedLayer = transformLayer("shared-concurrent", (call, params) =>
+    call === 1 ? { ...params, temperature: 0.1 } : params,
+  );
+  // Opens the gate when the rejected turn's resend is under way.
+  const resendSignal: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "resend-signal", name: "resend signal" },
+    transformParams: async ({ params }) => {
+      if ((params.prompt as Array<{ role: string }>)[0]?.role === "system") {
+        openedBySignal = true;
+        openGate();
+      }
+      return params;
+    },
+  };
+  let cleanCalls = 0;
+  const cleanLayer: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: {
+      id: "shared-concurrent",
+      name: "clean",
+      schemaResend: "replay-transform",
+    },
+    transformParams: async ({ params }) => {
+      cleanCalls += 1;
+      await gate;
+      return { ...params, temperature: 0.9 };
+    },
+  };
+  const call = (
+    server: Awaited<ReturnType<typeof startScriptedChatServer>>,
+    chain: NeuroLinkMiddleware[],
+  ) =>
+    sdk.generate({
+      input: { text: "name the capital of France" },
+      provider: "openai",
+      model: "gpt-4o-mini",
+      disableInternalFallback: true,
+      credentials: mockOpenAICredentials(server),
+      schema: CITY,
+      tools: { add: addTool() },
+      toolFilter: ["add"],
+      middleware: {
+        middleware: chain,
+        enabledMiddleware: chain.map((m) => m.metadata.id),
+      },
+    } as unknown as GenerateOptions);
+  try {
+    await bounded(
+      Promise.all([
+        call(rejected, [rejectedLayer, resendSignal]),
+        call(clean, [cleanLayer]),
+      ]),
+    );
+    const a = rejected
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    const b = clean.getAllRequestBodies().map((b) => JSON.parse(b) as SentBody);
+    assertResent(a);
+    assert.equal(a[1].temperature, 0.1, "the rejected turn replayed");
+    assert.equal(b.length, 1, "the clean turn sent one request");
+    assert.equal(b[0].temperature, 0.9, "the clean turn's own edit was sent");
+    assert.notEqual(
+      b[0].response_format,
+      undefined,
+      "the clean turn kept its format",
+    );
+    assert.equal(cleanCalls, 1, "the clean turn's layer ran");
+    assert.ok(
+      openedBySignal,
+      "precondition: the clean turn ran while the resend was under way",
+    );
+  } finally {
+    await sdk.shutdown();
+    await rejected.close();
+    await clean.close();
+  }
+});
+
+await test("generate() resend (guard): a later step of the same turn runs the layer normally", async () => {
+  const marks = transformLayer("later-step", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : 0.5,
+  }));
+  const bodies = await schemaResendBodies([marks], {}, [
+    rejectsResponseFormat,
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "add", arguments: '{"a":2,"b":3}' },
+        },
+      ],
+    }),
+    answer,
+  ]);
+  assert.equal(bodies.length, 3, "request count");
+  assert.equal(bodies[1].temperature, 0.1, "the resend replayed");
+  assert.equal(bodies[2].temperature, 0.5, "step 2 ran the layer");
+  assert.equal(marks.calls(), 2, "the layer ran on step 1 and step 2");
+});
+
+await test("generate() (guard): the toolChoice none re-ask does not replay", async () => {
+  const marks = transformLayer("reask", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : 0.5,
+  }));
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [],
+    }),
+    chatCompletion({ content: "answer" }),
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "answer me" },
+        provider: "openai",
+        model: "gpt-4o-mini",
+        disableInternalFallback: true,
+        credentials: mockOpenAICredentials(server),
+        tools: { add: addTool() },
+        toolFilter: ["add"],
+        middleware: { middleware: [marks], enabledMiddleware: ["reask"] },
+      } as unknown as GenerateOptions),
+    );
+    const bodies = server
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    assert.equal(bodies.length, 2, "precondition: one re-ask");
+    assert.equal(bodies[1].tool_choice, "none", "precondition: a none re-ask");
+    assert.equal(bodies[1].temperature, 0.5, "the re-ask ran the layer");
+    assert.equal(marks.calls(), 2, "the layer ran on both requests");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+await test("stream() (guard): the schema resend runs an opted-in layer again", async () => {
+  const marks = transformLayer("stream-resend", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : 0.5,
+  }));
+  const server = await startScriptedChatServer([rejectsResponseFormat, answer]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    await bounded(
+      readText(
+        await sdk.stream({
+          input: { text: "name the capital of France" },
+          provider: "openai",
+          model: "gpt-4o-mini",
+          disableInternalFallback: true,
+          disableTools: true,
+          credentials: mockOpenAICredentials(server),
+          schema: CITY,
+          middleware: {
+            middleware: [marks],
+            enabledMiddleware: ["stream-resend"],
+          },
+        } as unknown as StreamOptions),
+      ),
+    );
+    const bodies = server
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    assertResent(bodies);
+    assert.equal(bodies[1].temperature, 0.5, "stream()'s resend ran the layer");
+    assert.equal(marks.calls(), 2, "the layer ran on both requests");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+await test("generate() resend (guard): records do not reach the fallback provider", async () => {
+  const primary = await startScriptedChatServer([
+    rejectsResponseFormat,
+    {
+      status: 404,
+      body: {
+        error: {
+          message: "The model `gpt-4o-mini` does not exist",
+          type: "invalid_request_error",
+          code: "model_not_found",
+        },
+      },
+    },
+  ]);
+  const fallback = await startScriptedChatServer([answer]);
+  const marks = transformLayer("fallback-layer", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : 0.5,
+  }));
+  const sdk = new NeuroLink({
+    conversationMemory: { enabled: false },
+    credentials: {
+      openai: { apiKey: "mock", baseURL: primary.baseURL },
+      openaiCompatible: { apiKey: "mock", baseURL: fallback.baseURL },
+    },
+    providerFallback: async () => ({
+      provider: "openai-compatible",
+      model: "fallback-model",
+    }),
+  } as unknown as ConstructorParameters<typeof NeuroLink>[0]);
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "name the capital of France" },
+        provider: "openai",
+        model: "gpt-4o-mini",
+        disableInternalFallback: true,
+        schema: CITY,
+        tools: { add: addTool() },
+        toolFilter: ["add"],
+        middleware: {
+          middleware: [marks],
+          enabledMiddleware: ["fallback-layer"],
+        },
+      } as unknown as GenerateOptions),
+    );
+    const first = primary
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    const second = fallback
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    assert.equal(first.length, 2, "precondition: a rejection and a resend");
+    assert.equal(
+      first[1].temperature,
+      0.1,
+      "precondition: the resend replayed",
+    );
+    assert.ok(
+      second.length >= 1,
+      "precondition: the fallback provider was asked",
+    );
+    assert.equal(second[0].temperature, 0.5, "the fallback ran the layer");
+    assert.equal(marks.calls(), 2, "the layer ran again on the fallback");
+  } finally {
+    await sdk.shutdown();
+    await primary.close();
+    await fallback.close();
+  }
+});
+
+// CodeRabbit review on 48c775ed4.
+
+await test("generate(): a Proxy around providerOptions.neurolink does not reject the call, and its timeoutMs is honoured", async () => {
+  const proxied = (timeoutMs: number): NeuroLinkMiddleware => ({
+    specificationVersion: "v3",
+    metadata: { id: "proxied-options", name: "proxied options" },
+    transformParams: async ({ params }) => ({
+      ...params,
+      providerOptions: {
+        ...params.providerOptions,
+        neurolink: new Proxy({ timeoutMs }, {}),
+      },
+    }),
+  });
+  const optedIn = transformLayer("after-proxy", (_call, params) => ({
+    ...params,
+    temperature: 0.3,
+  }));
+  const run = async (timeoutMs: number) => {
+    const server = await startPacedChatServer();
+    const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+    try {
+      const outcome = await bounded(
+        sdk
+          .generate({
+            input: { text: "DELAY:1500 TAG:proxy" },
+            provider: "openai",
+            model: "gpt-4o-mini",
+            disableTools: true,
+            disableInternalFallback: true,
+            credentials: mockOpenAICredentials(server),
+            middleware: {
+              middleware: [proxied(timeoutMs), optedIn],
+              enabledMiddleware: ["proxied-options", "after-proxy"],
+            },
+          } as unknown as GenerateOptions)
+          .then(
+            (result) => ({ ok: true as const, result }),
+            (error: unknown) => ({ ok: false as const, error }),
+          ),
+      );
+      return { outcome, bodies: server.getAllRequestBodies() };
+    } finally {
+      await sdk.shutdown();
+      await server.close();
+    }
+  };
+  const generous = await run(10_000);
+  assert.ok(
+    generous.outcome.ok,
+    `the call with a proxied option failed: ${generous.outcome.ok ? "" : String(generous.outcome.error)}`,
+  );
+  assert.equal(generous.bodies.length, 1, "the request was sent");
+  assert.equal(JSON.parse(generous.bodies[0]).temperature, 0.3);
+  const tight = await run(200);
+  assert.ok(
+    !tight.outcome.ok,
+    "a 200 ms budget against a 1.5 s reply must fail",
+  );
+  assert.ok(tight.bodies.length >= 1, "the tight request was sent");
+  assert.doesNotMatch(
+    tight.outcome.ok ? "" : String(tight.outcome.error),
+    /DataCloneError|could not be cloned/,
+    "the snapshot rejected the call",
+  );
+});
+
+await test("generate() resend: duplicate names reaching a sampling-only record make the layer run again", async () => {
+  const coolsOnce = transformLayer("cools-once-dup", (call, params) =>
+    call === 1 ? { ...params, temperature: 0.1 } : params,
+  );
+  // Outside the opted-in layer: duplicates its input on the resend only.
+  const duplicatesOnResend = transformLayer(
+    "dups-on-resend",
+    (call, params) =>
+      call === 2
+        ? {
+            ...params,
+            tools: [...(params.tools ?? []), v3Tool("x"), v3Tool("x")],
+          }
+        : params,
+    false,
+  );
+  const bodies = await schemaResendBodies([duplicatesOnResend, coolsOnce]);
+  assertResent(bodies);
+  assert.equal(coolsOnce.calls(), 2, "the opted-in layer must run again");
+  assert.equal(bodies[1].temperature, undefined, "its record was replayed");
+});
+
+await test("generate({ schema }): a structured-output re-ask whose format is rejected runs the opted-in layer again", async () => {
+  const marks = transformLayer("recovery-layer", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : call === 2 ? 0.2 : 0.5,
+  }));
+  const server = await startScriptedChatServer([
+    chatCompletion({ content: "Paris is the capital." }),
+    rejectsResponseFormat,
+    answer,
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "name the capital of France" },
+        provider: "openai-compatible",
+        model: "scripted-recovery-model",
+        disableInternalFallback: true,
+        credentials: {
+          openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+        },
+        schema: CITY,
+        tools: { add: addTool() },
+        toolFilter: ["add"],
+        middleware: {
+          middleware: [marks],
+          enabledMiddleware: ["recovery-layer"],
+        },
+      } as unknown as GenerateOptions),
+    );
+    const bodies = server
+      .getAllRequestBodies()
+      .map((b) => JSON.parse(b) as SentBody);
+    assert.equal(bodies.length, 3, "request count");
+    assert.equal(
+      bodies[0].response_format,
+      undefined,
+      "precondition: tools suppressed the format",
+    );
+    assert.notEqual(
+      bodies[1].response_format,
+      undefined,
+      "precondition: the re-ask sent the format",
+    );
+    assertResent(bodies.slice(1));
+    assert.equal(
+      bodies[2].temperature,
+      0.5,
+      "the re-ask's resend must run the layer again, not replay it",
+    );
+    assert.equal(marks.calls(), 3, "the layer runs on the re-ask's resend");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+await test("generate() resend: a rejection an inner wrapper rethrows from its cache does not replace the record of the request that was sent", async () => {
+  const perCall = transformLayer("cached-per-call", (call, params) =>
+    call <= 2 ? { ...params, temperature: call === 1 ? 0.1 : 0.2 } : params,
+  );
+  let outerCalls = 0;
+  const callsTwice: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "outer-twice", name: "outer twice" },
+    wrapGenerate: async ({ doGenerate }) => {
+      outerCalls += 1;
+      try {
+        return await doGenerate();
+      } catch {
+        return await doGenerate();
+      }
+    },
+  };
+  let innerCalls = 0;
+  let cached: unknown;
+  // Rethrows its first rejection on its second call without sending.
+  const cachesRejection: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "inner-cache", name: "inner cache" },
+    wrapGenerate: async ({ doGenerate }) => {
+      innerCalls += 1;
+      if (innerCalls === 2 && cached !== undefined) {
+        throw cached;
+      }
+      try {
+        return await doGenerate();
+      } catch (error) {
+        cached = error;
+        throw error;
+      }
+    },
+  };
+  const bodies = await schemaResendBodies([
+    callsTwice,
+    perCall,
+    cachesRejection,
+  ]);
+  assertResent(bodies);
+  assert.equal(
+    innerCalls,
+    3,
+    "precondition: the cache answered the second call",
+  );
+  assert.equal(
+    bodies[1].temperature,
+    0.1,
+    "the resend replayed an edit from a call that sent nothing",
+  );
+  assert.equal(perCall.calls(), 2, "the opted-in layer ran on both calls");
+  assert.ok(outerCalls >= 1);
+});
+
+// Second review of the 2308 fixes.
+
+await test("generate() resend: an empty record with duplicate names on the resend input runs the layer again", async () => {
+  const changesNothing = transformLayer(
+    "changes-nothing",
+    (_call, params) => params,
+  );
+  const duplicatesOnResend = transformLayer(
+    "dups-on-resend-empty",
+    (call, params) =>
+      call === 2
+        ? {
+            ...params,
+            tools: [...(params.tools ?? []), v3Tool("x"), v3Tool("x")],
+          }
+        : params,
+    false,
+  );
+  const warnings: string[] = [];
+  const original = logger.warn;
+  logger.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const bodies = await schemaResendBodies([
+      duplicatesOnResend,
+      changesNothing,
+    ]);
+    assertResent(bodies);
+  } finally {
+    logger.warn = original;
+  }
+  assert.equal(changesNothing.calls(), 2, "the layer must run again");
+  assert.ok(
+    warnings.some(
+      (w) => w.includes("changes-nothing") && w.includes("duplicate"),
+    ),
+    "expected the duplicate-name warning naming the layer",
+  );
+});
+
+await test("generate() resend: replaying a cleared tool list hands inner layers no tool list, as the first request did", async () => {
+  const clearsOnce = transformLayer("clears-tools-once", (call, params) =>
+    call === 1 ? { ...params, tools: undefined } : params,
+  );
+  const seen: boolean[] = [];
+  const watches = transformLayer(
+    "watches-tools",
+    (_call, params) => {
+      seen.push(params.tools === undefined);
+      return params;
+    },
+    false,
+  );
+  const bodies = await schemaResendBodies([clearsOnce, watches]);
+  assertResent(bodies);
+  assert.deepEqual(
+    seen,
+    [true, true],
+    "the inner layer saw a tool list on the resend",
+  );
+  assert.equal(clearsOnce.calls(), 1, "transformParams must run once");
+});
+
+// Recorded on release 0b31ec2b8, before the replay existed.
+const RESEND_GOLDEN = [
+  '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"name the capital of France"}],"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto","response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false},"strict":true}}}',
+  '{"model":"gpt-4o-mini","messages":[{"role":"system","content":"When you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\"type\\":\\"object\\",\\"properties\\":{\\"city\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"city\\"],\\"additionalProperties\\":false}"},{"role":"user","content":"name the capital of France"}],"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto"}',
+];
+
+await test("generate() resend: a chain with no opt-in sends byte-identical bodies with unchanged hook counts", async () => {
+  const log = newLog();
+  const server = await startScriptedChatServer([rejectsResponseFormat, answer]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "name the capital of France" },
+        provider: "openai",
+        model: "gpt-4o-mini",
+        disableInternalFallback: true,
+        credentials: mockOpenAICredentials(server),
+        schema: CITY,
+        tools: { add: addTool() },
+        // The built-in tools stay out, so the bodies hold only what is tested.
+        toolFilter: ["add"],
+        middleware: {
+          middleware: [probeMiddleware("resend-probe", log)],
+          enabledMiddleware: ["resend-probe"],
+        },
+      } as unknown as GenerateOptions),
+    );
+    const bodies = server.getAllRequestBodies();
+    assert.equal(log.transformCalls, 2, "transformParams call count");
+    assert.equal(log.wrapCalls, 2, "wrapGenerate call count");
+    assert.deepEqual(bodies, RESEND_GOLDEN, "request bodies changed");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
 
 await runSuite();

@@ -11,6 +11,7 @@
  * option or a model-shaped handle alone does not apply the chain.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -26,8 +27,10 @@ import { logger } from "../utils/logger.js";
 
 /**
  * Records for the call whose error escaped, by layer id, each with when it was
- * attached on the replay clock. Nothing reads these yet; a later step replays
- * them when a schema request is sent again.
+ * attached on the replay clock. A diagnostic view only: generate()'s schema
+ * resend does not read it, because an error object can be rethrown by an
+ * invocation that sent nothing. The resend replays the records the request
+ * itself carried (getSentMiddlewareReplayRecords) instead.
  */
 const replayRecords = new WeakMap<
   object,
@@ -55,6 +58,55 @@ export const getMiddlewareReplayRecords = (
   const entries = replayRecords.get(error);
   return entries
     ? new Map([...entries].map(([id, entry]) => [id, entry.record]))
+    : undefined;
+};
+
+/**
+ * The replay in effect for one invocation of one chain: the base model that
+ * chain wraps, and the records to apply, by layer id. Keyed by the base model
+ * so a call that runs inside the scope through another chain (a nested turn a
+ * wrapper starts, another provider) never sees records that are not its own.
+ */
+const replayScope = new AsyncLocalStorage<{
+  readonly base: LanguageModelV3;
+  readonly records: ReadonlyMap<string, MiddlewareReplayRecord>;
+}>();
+
+/**
+ * Run `run` with `records` replayed by the chain that wraps `base`: an
+ * opted-in layer with a record applies it to its current input instead of
+ * calling `transformParams`. Without records, `run` runs as it is.
+ */
+export const runWithMiddlewareReplay = <T>(
+  base: LanguageModelV3,
+  records: ReadonlyMap<string, MiddlewareReplayRecord> | undefined,
+  run: () => T,
+): T =>
+  records && records.size > 0 ? replayScope.run({ base, records }, run) : run();
+
+/**
+ * The records of the opted-in layers an invocation has passed through, by
+ * layer id, for the chain that wraps `base`: each opted-in layer adds its own
+ * before it calls inward. The step adapter reads it when it hands a request
+ * to the loop, so a provider failure carries the records of the request that
+ * actually went out, not whatever a later invocation attached to the same
+ * error object.
+ */
+const recordScope = new AsyncLocalStorage<{
+  readonly base: LanguageModelV3;
+  readonly records: ReadonlyMap<string, MiddlewareReplayRecord>;
+}>();
+
+/**
+ * The records of the invocation now calling `base`, or undefined when no
+ * opted-in layer of that chain recorded anything.
+ */
+export const getSentMiddlewareReplayRecords = (
+  base: LanguageModelV3,
+): ReadonlyMap<string, MiddlewareReplayRecord> | undefined => {
+  const store = recordScope.getStore();
+  return store?.base === base && store.records.size > 0
+    ? store.records
     : undefined;
 };
 
@@ -145,27 +197,145 @@ const plainEqual = (
   );
 };
 
-/** Whether structuredClone copies the value faithfully: plain data only. */
-const isPlainData = (value: unknown, path = new Set<object>()): boolean => {
+/**
+ * Whether structuredClone copies the value faithfully: plain data only. Each
+ * container is classified once (`known`), so a graph whose nodes share
+ * children costs one visit per distinct node rather than one per path; `path`
+ * separately treats a cycle as not plain.
+ */
+const isPlainData = (
+  value: unknown,
+  known = new Map<object, boolean>(),
+  path = new Set<object>(),
+): boolean => {
   if (value === null || typeof value !== "object") {
     return typeof value !== "function" && typeof value !== "symbol";
+  }
+  const settled = known.get(value);
+  if (settled !== undefined) {
+    return settled;
   }
   if ((!Array.isArray(value) && !isPlainObject(value)) || path.has(value)) {
     return false;
   }
   path.add(value);
-  const plain = Object.values(value).every((item) => isPlainData(item, path));
+  const plain = Object.values(value).every((item) =>
+    isPlainData(item, known, path),
+  );
   path.delete(value);
+  known.set(value, plain);
   return plain;
 };
 
 /**
- * A detached copy of plain data, so a later in-place edit by this layer or an
- * inner one cannot change what was recorded. Anything else (a class instance,
- * a function inside) keeps its identity rather than being copied unfaithfully.
+ * Arrays and plain objects copied all the way down; anything else (a class
+ * instance, a function) kept by identity, since it cannot be copied
+ * faithfully. Shared references and cycles are kept as they are.
  */
-const snapshot = <T>(value: T): T =>
-  isPlainData(value) ? structuredClone(value) : value;
+const copyContainers = (
+  value: unknown,
+  copies = new Map<object, unknown>(),
+): unknown => {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    (!Array.isArray(value) && !isPlainObject(value))
+  ) {
+    return value;
+  }
+  const done = copies.get(value);
+  if (done !== undefined) {
+    return done;
+  }
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    copies.set(value, copy);
+    for (const item of value) {
+      copy.push(copyContainers(item, copies));
+    }
+    return copy;
+  }
+  const copy: Record<string, unknown> = {};
+  copies.set(value, copy);
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = copyContainers(item, copies);
+  }
+  return copy;
+};
+
+/**
+ * A detached copy, so a later in-place edit by this layer or an inner one
+ * cannot change what was recorded or what a retry replays. Plain data is
+ * cloned whole; a value holding a class instance or a function has its arrays
+ * and plain objects copied and keeps those by identity.
+ */
+const snapshot = <T>(value: T): T => {
+  try {
+    return isPlainData(value)
+      ? structuredClone(value)
+      : (copyContainers(value) as T);
+  } catch {
+    // Something structuredClone refuses though it looks plain (a transparent
+    // Proxy): copy its containers instead, and failing that keep it as it is.
+    // A copy is only for comparing later; it must never fail the call.
+    try {
+      return copyContainers(value) as T;
+    } catch {
+      return value;
+    }
+  }
+};
+
+/** Call options an opted-in layer may edit that a replay does not carry. */
+const UNREPLAYED_FIELDS = [
+  "providerOptions",
+  "headers",
+  "abortSignal",
+  "responseFormat",
+] as const satisfies readonly (keyof LanguageModelV3CallOptions)[];
+
+/**
+ * A copy of the fields a replay does not carry, taken before
+ * `transformParams` runs, so an in-place edit to one is still seen.
+ */
+const snapshotUnreplayed = (
+  params: LanguageModelV3CallOptions,
+): Pick<LanguageModelV3CallOptions, (typeof UNREPLAYED_FIELDS)[number]> => ({
+  providerOptions: snapshot(params.providerOptions),
+  headers: snapshot(params.headers),
+  abortSignal: params.abortSignal,
+  responseFormat: snapshot(params.responseFormat),
+});
+
+/** Layers already warned about by warnUnreplayedEdits, by id, per process. */
+const warnedUnreplayed = new Set<string>();
+
+/**
+ * One warning per layer, per process, when an opted-in layer edited a field
+ * its replay cannot carry: on a schema resend the layer is not called again,
+ * so that edit would be lost. Once only, because the edit is usually made on
+ * every call and on paths that never resend.
+ */
+const warnUnreplayedEdits = (
+  layerId: string,
+  before: Pick<LanguageModelV3CallOptions, (typeof UNREPLAYED_FIELDS)[number]>,
+  after: LanguageModelV3CallOptions,
+): void => {
+  const edited = UNREPLAYED_FIELDS.filter((field) => {
+    try {
+      return !plainEqual(before[field], after[field]);
+    } catch {
+      // A diagnostic only: a value that cannot be read is not reported.
+      return false;
+    }
+  });
+  if (edited.length > 0 && !warnedUnreplayed.has(layerId)) {
+    warnedUnreplayed.add(layerId);
+    logger.warn(
+      `Middleware '${layerId}' opted in to schemaResend replay and edited ${edited.join(", ")}; these fields are not carried to a schema resend`,
+    );
+  }
+};
 
 /** A copy of what a record compares, taken before `transformParams` runs. */
 const snapshotTracked = (
@@ -262,7 +432,16 @@ const buildReplayRecord = (
   const toolChoice = changeOf(before.toolChoice, after.toolChoice);
   return {
     layerId,
-    tools: { added, removed, replaced },
+    tools: {
+      added,
+      removed,
+      replaced,
+      // Returned no tool list at all where its input had one: a replay hands
+      // inner layers no list either, not an empty one.
+      ...(after.tools === undefined && before.tools !== undefined
+        ? { cleared: true }
+        : {}),
+    },
     ...(toolChoice ? { toolChoice } : {}),
     sampling,
   };
@@ -299,16 +478,160 @@ const attachReplayRecord = (
   }
 };
 
+/**
+ * `record` applied to `params`, the layer's current input: later layers keep
+ * the final say because they run after this, as they always do. Recorded tools
+ * are matched by name; one removed or replaced that the input no longer has is
+ * skipped, and one added that it already has replaces it. A field whose value
+ * already matches is left as it is. Returns `params` itself when nothing
+ * changes, and undefined when the input has duplicate tool names, so the layer
+ * runs normally instead.
+ */
+const applyReplayRecord = (
+  params: LanguageModelV3CallOptions,
+  record: MiddlewareReplayRecord,
+): LanguageModelV3CallOptions | undefined => {
+  const { added, removed, replaced, cleared } = record.tools;
+  const editsTools =
+    added.length > 0 ||
+    removed.length > 0 ||
+    replaced.length > 0 ||
+    cleared === true;
+  // Checked first, for every record: on an input it cannot tell apart by name
+  // the layer runs normally, as it would not have been recorded either.
+  const current = byName(params.tools);
+  if (!current) {
+    logger.warn(
+      `Middleware '${record.layerId}' received tools with duplicate names on the schema resend; it runs again instead of replaying its edits`,
+    );
+    return undefined;
+  }
+  // A layer that changed nothing is still not called again.
+  if (
+    !editsTools &&
+    !record.toolChoice &&
+    Object.keys(record.sampling).length === 0
+  ) {
+    return params;
+  }
+  const next: LanguageModelV3CallOptions = { ...params };
+  let changed = false;
+  if (editsTools) {
+    const gone = new Set(removed);
+    // An addition of a name the input already has is a replacement.
+    const updates = new Map(
+      [...replaced, ...added].map((tool) => [tool.name, tool]),
+    );
+    const tools = (params.tools ?? []).flatMap((tool) => {
+      if (gone.has(tool.name)) {
+        return [];
+      }
+      const update = updates.get(tool.name);
+      // A copy: an inner layer that edits it in place must not change the
+      // record a retry of this request replays again.
+      return [update ? snapshot(update) : tool];
+    });
+    for (const tool of added) {
+      if (!current.has(tool.name)) {
+        tools.push(snapshot(tool));
+      }
+    }
+    const result =
+      tools.length === 0 && (params.tools === undefined || cleared === true)
+        ? undefined
+        : tools;
+    if (!plainEqual(params.tools, result)) {
+      next.tools = result;
+      changed = true;
+    }
+  }
+  if (record.toolChoice) {
+    const value =
+      record.toolChoice.kind === "set"
+        ? snapshot(record.toolChoice.value)
+        : undefined;
+    if (!plainEqual(params.toolChoice, value)) {
+      changed = true;
+      if (value === undefined) {
+        delete next.toolChoice;
+      } else {
+        next.toolChoice = value;
+      }
+    }
+  }
+  for (const field of SAMPLING_NUMBER_FIELDS) {
+    const change = record.sampling[field];
+    const value = change?.kind === "set" ? change.value : undefined;
+    if (change && params[field] !== value) {
+      changed = true;
+      if (value === undefined) {
+        delete next[field];
+      } else {
+        next[field] = value;
+      }
+    }
+  }
+  const stops = record.sampling.stopSequences;
+  if (stops) {
+    const value = stops.kind === "set" ? [...stops.value] : undefined;
+    if (!plainEqual(params.stopSequences, value)) {
+      changed = true;
+      if (value === undefined) {
+        delete next.stopSequences;
+      } else {
+        next.stopSequences = value;
+      }
+    }
+  }
+  return changed ? next : params;
+};
+
+/**
+ * buildReplayRecord, or no record when the values cannot be read (a revoked
+ * Proxy, a throwing getter): the call goes on, and the layer runs again on a
+ * resend instead of replaying.
+ */
+const recordOrUndefined = (
+  ...args: Parameters<typeof buildReplayRecord>
+): MiddlewareReplayRecord | undefined => {
+  try {
+    return buildReplayRecord(...args);
+  } catch {
+    logger.warn(
+      `Middleware '${args[0]}' returned values that could not be compared; its edits are not recorded for replay`,
+    );
+    return undefined;
+  }
+};
+
+/** applyReplayRecord, or undefined (run the layer normally) when it throws. */
+const replayOrUndefined = (
+  params: LanguageModelV3CallOptions,
+  record: MiddlewareReplayRecord,
+): LanguageModelV3CallOptions | undefined => {
+  try {
+    return applyReplayRecord(params, record);
+  } catch {
+    logger.warn(
+      `Middleware '${record.layerId}' received values on the schema resend that could not be compared; it runs again instead of replaying its edits`,
+    );
+    return undefined;
+  }
+};
+
 const doWrap = (
   model: LanguageModelV3,
   middleware: LanguageModelV3Middleware,
+  base: LanguageModelV3,
 ): LanguageModelV3 => {
   const layerId = replayLayerId(middleware);
 
   /**
    * Runs `transformParams` and, for an opted-in layer, builds the record of
    * what it changed. The record lives in the caller's invocation, never on the
-   * layer, so two calls through one layer cannot see each other's.
+   * layer, so two calls through one layer cannot see each other's. Inside a
+   * replay scope for this chain, an opted-in layer with a record applies it
+   * instead, and that record goes with any error the request raises.
    */
   const transform = async (
     params: LanguageModelV3CallOptions,
@@ -317,17 +640,31 @@ const doWrap = (
     transformed: LanguageModelV3CallOptions;
     record: MiddlewareReplayRecord | undefined;
   }> => {
+    const replay = layerId === undefined ? undefined : replayScope.getStore();
+    const recorded =
+      layerId !== undefined && replay?.base === base
+        ? replay.records.get(layerId)
+        : undefined;
+    const replayed = recorded && replayOrUndefined(params, recorded);
+    if (recorded && replayed) {
+      return { transformed: replayed, record: recorded };
+    }
     // Copied first: a transform may edit `params` in place and return it.
     const before = layerId === undefined ? undefined : snapshotTracked(params);
+    const untracked =
+      layerId === undefined ? undefined : snapshotUnreplayed(params);
     const transformed = middleware.transformParams
       ? await middleware.transformParams({ type, params, model })
       : params;
+    if (layerId !== undefined && untracked !== undefined) {
+      warnUnreplayedEdits(layerId, untracked, transformed);
+    }
     return {
       transformed,
       record:
         layerId === undefined || before === undefined
           ? undefined
-          : buildReplayRecord(layerId, before, transformed),
+          : recordOrUndefined(layerId, before, transformed),
     };
   };
 
@@ -341,7 +678,19 @@ const doWrap = (
     call: () => Promise<T>,
   ): Promise<T> => {
     try {
-      return await call();
+      if (layerId === undefined) {
+        return await call();
+      }
+      // Inner layers and the request this invocation sends see this layer's
+      // record beside the outer ones of the same chain.
+      const outer = recordScope.getStore();
+      const records = new Map(outer?.base === base ? outer.records : []);
+      if (record) {
+        records.set(layerId, record);
+      } else {
+        records.delete(layerId);
+      }
+      return await recordScope.run({ base, records }, call);
     } catch (error) {
       attachReplayRecord(error, startedAt, record);
       throw error;
@@ -402,4 +751,4 @@ export const wrapLanguageModel = ({
 }): LanguageModelV3 =>
   (Array.isArray(middleware) ? [...middleware] : [middleware])
     .reverse()
-    .reduce<LanguageModelV3>((wrapped, m) => doWrap(wrapped, m), model);
+    .reduce<LanguageModelV3>((wrapped, m) => doWrap(wrapped, m, model), model);
