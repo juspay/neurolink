@@ -254,6 +254,7 @@
     "test:transcribe": "pnpm exec tsx test/continuous-test-suite-transcribe.ts",
     "test:transcribe:stream": "pnpm exec tsx test/continuous-test-suite-transcribe-stream.ts",
     "test:transcribe:config": "pnpm exec tsx test/continuous-test-suite-transcribe-config.ts",
+    "test:transcribe:dictation": "pnpm exec tsx test/continuous-test-suite-transcribe-dictation.ts",
     "test:realtime:unit": "pnpm exec tsx test/continuous-test-suite-realtime-unit.ts",
     "test:video:unit": "pnpm exec tsx test/continuous-test-suite-video-generation-unit.ts",
     "test:voice": "pnpm exec tsx test/continuous-test-suite-voice.ts",

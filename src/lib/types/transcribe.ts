@@ -147,6 +147,168 @@ export type STTCorrectionOptions = {
    * guard rejects, so it is opt-in until measured.
    */
   contextUtterances?: number;
+  /**
+   * Dictation formatting: the text written the way it should be typed into
+   * the place it is going. Spoken commands ("new line", "bullet point",
+   * "dot slash") become formatting, and one model call (`format.smart`)
+   * writes numbers, addresses and terms in written form and lays the text
+   * out by its meaning. The result carries `formatted` (see
+   * `STTFormattedText`); `text` is never changed by this pass. Off unless
+   * given.
+   */
+  format?: STTFormatOptions;
+};
+
+/**
+ * Where dictated text goes. `terminal` never gets a line break and keeps
+ * spoken symbols exact; `code` keeps symbols and allows line breaks; `chat`
+ * is casual with no closing full stop; `email`, `notes` and `prose` are
+ * full sentences laid out by meaning (lists, steps, paragraphs).
+ */
+export type STTFormatTarget =
+  | "prose"
+  | "notes"
+  | "email"
+  | "chat"
+  | "code"
+  | "terminal";
+
+/**
+ * What a dictation is, read from its own words rather than from where it is
+ * typed: `message` is written for someone to read (sentences, a question),
+ * `command` is typed exactly (a shell line, code, a path). The target
+ * supplies only the default when the words do not say.
+ */
+export type STTFormatContent = "message" | "command";
+
+/** How a composed text is written: its target's style, or for text the target does not usually hold (a sentence in a terminal), its content's. */
+export type STTFormatComposeStyle =
+  | STTFormatTarget
+  | "terminal-message"
+  | "code-message";
+
+/** Dictation formatting settings (`correction.format`). */
+export type STTFormatOptions = {
+  target: STTFormatTarget;
+  /** Name of the application the text is typed into; told to the model so it matches that application's conventions. */
+  app?: string;
+  /** Spoken commands become formatting. Default true. */
+  commands?: boolean;
+  /**
+   * What the dictation is. `"auto"` (default) reads it from the words: a
+   * question keeps its punctuation in a terminal, a command keeps its exact
+   * symbols in a chat. Unclear text is asked of the decision model; without
+   * an answer, `terminal` and `code` mean `command` and every other target
+   * `message`.
+   */
+  content?: "auto" | STTFormatContent;
+  /**
+   * Write the text by its meaning with one model call per text: numbers,
+   * money, dates, versions, web and email addresses, file names and
+   * technical terms in written form, and the target's layout (lists for
+   * named items, numbered steps, paragraphs by topic). Kept only when every
+   * word said survives. Default true; `false` leaves the rule-based passes,
+   * which call no text model.
+   */
+  smart?: boolean;
+  /** Text provider of the meaning pass; the instance default when omitted. */
+  provider?: string;
+  model?: string;
+  /** On expiry the rule-formatted text is kept and the pass is reported as an error. Default 12000. */
+  timeoutMs?: number;
+  /**
+   * Replaces the built-in system prompt of the meaning pass. The dictionary
+   * block is still appended, and the answer still has to pass the same
+   * guards (every word said survives, spoken symbols survive).
+   */
+  prompt?: string;
+};
+
+/** One spoken command the formatter applied, or kept as words. */
+export type STTFormatCommand = {
+  /** The words as heard ("next point"). */
+  heard: string;
+  /** What they became ("\n- ", "./"), or the words themselves when kept literal. */
+  wrote: string;
+  applied: boolean;
+  /** Why an ambiguous command was applied or kept ("at start", "decision 0.91", "mid-sentence"). */
+  reason?: string;
+};
+
+/** Dictated text ready to type: the result's `formatted`. */
+export type STTFormattedText = {
+  target: STTFormatTarget;
+  /** This text, formatted; it may hold line breaks and list items (never a break in `terminal`). */
+  text: string;
+  /**
+   * How it attaches to the text before it: `"none"` at the start of a
+   * stream, `"space"` within a paragraph or list item, `"line"` and
+   * `"paragraph"` after a spoken break, `"item"` when it starts a list item.
+   */
+  join: "none" | "space" | "line" | "paragraph" | "item";
+  /** `join` written out, then `text`: exactly what to type at the cursor. */
+  insert: string;
+  /** Whether the text ends inside a list item, so following plain speech continues that item. */
+  endsInList: boolean;
+  commands: STTFormatCommand[];
+  /** What the text was read as, which decided its punctuation, case and symbols. */
+  content?: STTFormatContent;
+};
+
+/**
+ * The whole-document pass of a stream (`document`): once the audio has
+ * ended, the dictation is read again as one text, so a list or a paragraph
+ * spread over several utterances is laid out as one. One model call, kept
+ * only when every word said survives.
+ */
+export type STTDocumentOptions = {
+  /** Text provider of the pass; the instance default when omitted. */
+  provider?: string;
+  model?: string;
+  /** On expiry the utterances stand as they were and the pass is reported as an error. Default 20000. */
+  timeoutMs?: number;
+  /** Replaces the built-in system prompt of the pass (see `STTFormatOptions.prompt`). */
+  prompt?: string;
+  /**
+   * Ask the decision model first whether the dictation needs re-reading at
+   * all, and skip the model call when it is sure it does not. Default true;
+   * without a decision provider the pass always runs.
+   */
+  gate?: boolean;
+};
+
+/** A pass of a transcription that calls a text model. */
+export type STTModelPass = "rewrite" | "output" | "format" | "document";
+
+/** `ok`: the pass ran. `skipped`: it had nothing to do, or was not allowed to run. `error`: it ran and its answer was not used. */
+export type STTPassStatus = "ok" | "skipped" | "error";
+
+/** Tokens one text-model call of a pass used, as its provider reported them. */
+export type STTModelCallUsage = {
+  provider?: string;
+  model?: string;
+  usage?: { input: number; output: number; total: number };
+};
+
+/**
+ * What one formatting or document pass did: whether it ran, why not, and
+ * what it cost. `text` on the result is whole whatever the status.
+ */
+export type STTPassReport = {
+  pass: Extract<STTModelPass, "format" | "document">;
+  status: STTPassStatus;
+  /** Why it was skipped or failed ("no credentials", "timeout", "lost words" …). */
+  reason?: string;
+  /** Text-model calls made. */
+  calls: number;
+  /** Decision-model requests made. */
+  decisions: number;
+  /** The provider and model that answered, when the call reported them. */
+  provider?: string;
+  model?: string;
+  /** Tokens of the text-model calls, summed, when the provider reported them. */
+  usage?: { input: number; output: number; total: number };
+  ms: number;
 };
 
 /**
@@ -188,6 +350,13 @@ export type STTRoutingOptions = {
    */
   engines?: Record<string, string>;
 };
+
+/**
+ * The speaker's likely languages, language code → weight in (0, 1]
+ * (`{ en: 1, hi: 1, kn: 0.8 }`). They raise a language's odds and never
+ * forbid one (see `STTOptions.languagePreferences`).
+ */
+export type STTLanguagePreferences = Readonly<Record<string, number>>;
 
 /** Client-side streaming for engines without a native stream (and tuning for the adapter). */
 export type STTStreamingOptions = {
@@ -487,6 +656,8 @@ export type TranscriptionSessionOptions = {
   maxLanguages?: number;
   /** Rendering settings shared by every speaker; the languages come from the listeners. */
   output?: Omit<STTOutputOptions, "languages">;
+  /** The whole-document pass for every speaker's stream that does not set its own (see `TranscribeStreamOptions.document`). */
+  document?: boolean | STTDocumentOptions;
 };
 
 /** A stream event from one speaker of a session. */
@@ -516,6 +687,12 @@ export type TranscriptionSubscription = {
 /** `transcribeStream()` takes frames instead of a whole buffer. */
 export type TranscribeStreamOptions = Omit<TranscribeOptions, "audio"> & {
   audio: AsyncIterable<Buffer | Uint8Array>;
+  /**
+   * Read the whole dictation again once the audio has ended and report it
+   * as one `document` event (see `STTDocumentOptions`). `true` uses the
+   * defaults. Off unless given.
+   */
+  document?: boolean | STTDocumentOptions;
 };
 
 /**
@@ -618,6 +795,8 @@ export type TranscribeTimings = {
   correctionMs?: number;
   /** Rendering into the output languages. */
   outputMs?: number;
+  /** Dictation formatting (`correction.format`), its decisions and model call included. */
+  formatMs?: number;
   totalMs: number;
 };
 
@@ -645,10 +824,14 @@ export type TranscribeResult = STTResult & {
    * to correct". Absent when every pass that was wanted could run.
    */
   missingCredentials?: STTCredentialSkippedPass[];
+  /** With `correction.format`: the text as it should be typed. `text` is unchanged by it. */
+  formatted?: STTFormattedText;
+  /** With `correction.format`: what the formatting pass did and what it cost. */
+  passes?: STTPassReport[];
 };
 
-/** A correction pass a strict instance skipped for want of credentials. */
-export type STTCredentialSkippedPass = "rewrite" | "output";
+/** A model pass a strict instance skipped for want of credentials. */
+export type STTCredentialSkippedPass = STTModelPass;
 
 // ============================================================================
 // STREAM EVENTS
@@ -696,6 +879,12 @@ export type TranscribeStreamEvent =
        * is reconciled from both readings (`secondOpinion: "auto"`).
        */
       alternative?: { engine: string; text: string };
+      /**
+       * With `correction.format`: the rule-based formatting of this text (no
+       * model), as a preview. The `corrected` event that follows carries
+       * the settled one, and its `join` is the one to type by.
+       */
+      formatted?: STTFormattedText;
     }
   | {
       /** Partial text of the streamed rewrite, in order. */
@@ -711,6 +900,41 @@ export type TranscribeStreamEvent =
       decisions: STTDecisionRecord[];
       steps: string[];
       timings: TranscribeTimings;
+      /** With `correction.format`: what to type at the cursor (`insert`) and how it joins the text before it. */
+      formatted?: STTFormattedText;
+      /** With `correction.format`: what the formatting pass did for this utterance. */
+      passes?: STTPassReport[];
+    }
+  | {
+      /**
+       * With `document`: the whole dictation read again as one text, sent
+       * once after the last utterance has settled. `text` is the re-read
+       * text when `changed`, else `typed`. `status` is `"ok"` when the model
+       * answered and its text passed the guards (changed or not),
+       * `"skipped"` when there was nothing to re-read, the decision model
+       * said it reads right, or no credentials were given, and `"error"`
+       * when the call failed, timed out or its answer was refused; the
+       * utterances then stand as they were.
+       *
+       * A client that typed the utterances replaces them with `text` only
+       * when `changed` is true and its own buffer still equals `typed`.
+       */
+      type: "document";
+      /** Never set: the event belongs to no one utterance. */
+      utterance?: undefined;
+      text: string;
+      /** The utterances as they were sent, joined: what `text` replaces. */
+      typed: string;
+      status: STTPassStatus;
+      changed: boolean;
+      /** The utterances it covers, in order. */
+      utterances: number[];
+      /** The target the text was laid out for, with `correction.format`. */
+      target?: STTFormatTarget;
+      reason?: string;
+      steps: string[];
+      ms: number;
+      report: STTPassReport;
     }
   | {
       /**
@@ -796,6 +1020,26 @@ export type STTEndpointConfig = {
    * for a server that echoes it.
    */
   vocabularyPrompt?: boolean;
+  /**
+   * Whether this server weighs language identification by the speaker's
+   * likely languages, sent as a `preferences` form field
+   * (`en:1,hi:1,kn:0.8`). Unset, the field is never sent: a server that
+   * does not know it might refuse the request.
+   */
+  languagePreferences?: boolean;
+  /**
+   * At most this many requests in flight to this server at once, across
+   * whole-file and live transcription, with live passes let through before
+   * file work. Set it to how many requests the engine really serves at once.
+   * Above `1`, file work never takes the last slot, so a live pass does not
+   * wait behind whole files. The limit belongs to the server, not to the
+   * caller: it is kept per base URL for the whole process, shared by every
+   * endpoint name and every `NeuroLink` instance that points there, and when
+   * several values are given for one base URL the lowest holds. Unset: no
+   * limit of its own (a limit another endpoint set for the same base URL
+   * still applies).
+   */
+  maxConcurrent?: number;
 };
 
 /** Credential slices for STT handlers; `credentials.stt.<key>` beats the env var. */
@@ -813,6 +1057,10 @@ export type STTCredentials = {
     lidModel?: string;
     /** See `STTEndpointConfig.vocabularyPrompt`. Env: `OPENAI_STT_VOCABULARY_PROMPT`. */
     vocabularyPrompt?: boolean;
+    /** See `STTEndpointConfig.languagePreferences`. */
+    languagePreferences?: boolean;
+    /** See `STTEndpointConfig.maxConcurrent`. */
+    maxConcurrent?: number;
   };
   /**
    * Extra OpenAI-compatible endpoints, each registered as a provider under
@@ -882,6 +1130,12 @@ export type STTCorrectionDeps = {
     maxTokens: number;
     timeoutMs: number;
     onPartial?: (text: string) => void;
+    /** Which pass is calling; a missing credential is reported under it. Default `"rewrite"`. */
+    pass?: STTModelPass;
+    /** Called once when the call answered, with what it used. */
+    onUsage?: (call: STTModelCallUsage) => void;
+    /** Cancels the call in flight (a stream torn down), as well as its timeout. */
+    signal?: AbortSignal;
   }) => Promise<string>;
   /**
    * A structured text call for output rendering: the parsed object the
@@ -948,6 +1202,54 @@ export type STTCorrectionOutput = {
   decisions: STTDecisionRecord[];
   steps: string[];
   timings: Pick<TranscribeTimings, "decideMs" | "rewriteMs" | "correctionMs">;
+};
+
+/** Where a stream's formatted text stands between utterances (for `join`). */
+export type STTFormatStreamState = {
+  /** Nothing has been typed yet in this stream. */
+  atStart: boolean;
+  /** The last text ended inside a list item. */
+  endsInList?: boolean;
+  /** A break spoken at the end of the last utterance ("… new line"), owed to the next text. */
+  pending?: "line" | "paragraph" | "item";
+  /** With `pending: "item"`: a paragraph break came before it ("… new paragraph bullet point"), so the item opens after a blank line. */
+  pendingGap?: boolean;
+};
+
+/** Input to the formatting pass: a corrected text and where it is going. */
+export type STTFormatInput = {
+  /** The transcript after the ordinary correction. */
+  text: string;
+  format: STTFormatOptions;
+  dictionary?: STTDictionaryEntry[];
+  /** The call's correction settings: `context`, `guard`, `decideTimeoutMs` and `cleanup` apply here too. */
+  options?: STTCorrectionOptions;
+  /** Streaming: whether anything was typed before this utterance. Omitted: this is the first text. */
+  state?: STTFormatStreamState;
+  /** Streaming: resolves once every earlier utterance has been formatted, so `state` is read in order. */
+  turn?: Promise<void>;
+};
+
+/** What the formatting pass produced; `formatted` is always usable. */
+export type STTFormatOutput = {
+  formatted: STTFormattedText;
+  steps: string[];
+  report: STTPassReport;
+};
+
+/** What the meaning pass or the document pass did with one text; `text` is the input unless `status` is `"ok"`. */
+export type STTComposeOutcome = {
+  status:
+    | "ok"
+    | "unchanged"
+    | "rejected"
+    | "timeout"
+    | "error"
+    | "no-credentials";
+  text: string;
+  ms: number;
+  reason?: string;
+  call?: STTModelCallUsage;
 };
 
 /**
@@ -1111,4 +1413,52 @@ export type STTChunkedStreamOptions = STTStreamingOptions & {
     utterance: number,
     engine: STTStreamEngineRole,
   ) => void;
+};
+
+// ============================================================================
+// DICTATION FORMATTING (internal shapes of voice/correction/format.ts)
+// ============================================================================
+
+/** A spoken break: the block it opens. */
+export type STTFormatLead = "none" | "line" | "paragraph" | "item";
+/** How a written symbol binds its neighbours (`dot`: "." "/" "\\" bind by position). */
+export type STTFormatAttach = "none" | "left" | "right" | "both" | "dot";
+/** One spoken command the formatter knows. */
+export type STTFormatCommandSpec = {
+  words: readonly string[];
+  kind: "break" | "punct" | "symbol";
+  /** For `break`: the break; for the others: the characters written. */
+  write: string;
+  attach?: STTFormatAttach;
+  /** Also an ordinary phrase: needs the decision model, or a position that makes it a command. */
+  ambiguous?: boolean;
+};
+export type STTFormatToken = { raw: string; norm: string };
+/** A command found in the token stream. */
+export type STTFormatMatch = {
+  start: number;
+  end: number;
+  spec: STTFormatCommandSpec;
+  heard: string;
+};
+export type STTFormatPiece = {
+  text: string;
+  attach: STTFormatAttach;
+  /** Written for a spoken command ("comma"), not by the engine: a closing mark it writes is kept. */
+  spoken?: boolean;
+};
+export type STTFormatBlock = {
+  lead: STTFormatLead;
+  blankBefore: boolean;
+  pieces: STTFormatPiece[];
+};
+export type STTFormatFinishedBlock = STTFormatBlock & { text: string };
+/** What the decision model judged about one text: each ambiguous command, and whether the text is ready as typed. */
+export type STTFormatDecisions = {
+  verdicts: Map<STTFormatMatch, { command: boolean; reason: string }>;
+  /** `true` when the gate said "ready" with enough confidence; absent when it was not asked or did not answer. */
+  ready?: boolean;
+  readyReason?: string;
+  /** Whether a decision request was made. */
+  asked?: boolean;
 };

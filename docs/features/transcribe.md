@@ -441,6 +441,52 @@ await neurolink.transcribe({
   nothing clips and digital silence stays silent). `streaming.normalize:
 false` sends the audio as captured.
 
+### Language preferences
+
+`languagePreferences` gives the speaker's likely languages as language code →
+weight in (0, 1]: `{ en: 1, hi: 1, kn: 0.8 }`. They raise a language's odds and
+never forbid one, and a pinned `language` ignores them.
+
+- **Detection and routing.** When an engine reports language scores on a 0–1
+  scale, each is multiplied by its language's weight (an unlisted language
+  gets half the lightest weight) and the highest wins. That choice is the
+  result's `language` and decides `routing.engines`. Scores on another scale
+  (log-likelihoods) are left alone.
+- **Prior.** An endpoint with `priorLanguageForm` is sent the heaviest
+  language as its prior until the speech itself has shown one.
+- **The whole map.** An endpoint that declares `languagePreferences: true`
+  receives it as a `preferences` form field (`en:1,hi:1,kn:0.8`). No other
+  engine is ever sent it.
+
+No model is called for preferences.
+
+### Per-endpoint concurrency
+
+`maxConcurrent` on an endpoint (`credentials.stt.endpoints.<name>` or
+`NEUROLINK_STT_ENDPOINTS`) caps the requests in flight to that server, across
+`transcribe()` and `transcribeStream()`:
+
+```typescript
+const credentials = {
+  stt: {
+    endpoints: {
+      indic: { baseURL: "http://gpu-box:8010/v1", maxConcurrent: 2 },
+    },
+  },
+};
+```
+
+- The limit belongs to the server. It is kept per base URL for the whole
+  process, shared by every endpoint name and every `NeuroLink` instance that
+  points there (a host that builds an instance per call still gets one
+  queue), and the lowest value given for a base URL holds.
+- Live passes (`transcribeStream()`, or `priority: "live"`) are let through
+  before batch work (`transcribe()`, the default `priority: "batch"`). Above
+  `1`, batch work never takes the last slot.
+- A queued request counts its wait against its `timeoutMs`, and leaves the
+  queue at once when its `abortSignal` aborts or the stream is cancelled; it
+  never reaches the engine.
+
 ## Output languages
 
 Every utterance can also be written in other languages and scripts:
@@ -518,6 +564,62 @@ event of the speakers it follows, tagged with `speaker`, and only the
 A listener who joins late gets the backlog — the last `backlog` (default 50)
 utterances with every rendering already made for them; a language added
 later applies from the next utterance on.
+
+## Dictation formatting and the document pass
+
+Two opt-in passes write a dictation the way it should be typed. Both are off
+unless asked for; without them the results and events are exactly as before.
+Neither ever changes `text`.
+
+### `correction.format`
+
+```typescript
+const result = await neurolink.transcribe({
+  audio,
+  correction: {
+    format: { target: "notes", provider: "openai", model: "gpt-4.1-mini" },
+  },
+  credentials: { openai: { apiKey } },
+});
+result.formatted?.text; // "Buy milk\nCall mom"
+result.passes; // [{ pass: "format", status: "ok", calls: 1, usage: {…}, … }]
+```
+
+`target` is `prose`, `notes`, `email`, `chat`, `code` or `terminal`. Spoken
+commands ("new line", "bullet point", "dot slash") become formatting by rule,
+ambiguous ones are asked of the decision model, and the target's style
+applies (no line break in a terminal, no closing full stop in chat).
+`smart` (default true) adds one text-model call that writes numbers,
+addresses and technical terms in written form and lays the text out by
+meaning; its answer is kept only when every word said survives. `smart:
+false` makes no text-model call. `prompt` replaces the built-in system prompt
+of that call. `formatted.insert` is exactly what to type at the cursor;
+streaming, each `corrected` event carries its own `formatted` with the
+`join` to the text before it, and each `final` carries a rule-based preview.
+`formatDictationText`, `formatTranscript` and `joinFormatted` are exported for
+text of the caller's own.
+
+### `document` (streams)
+
+`transcribeStream({ document: true | { provider, model, timeoutMs, prompt,
+gate } })` (also on `TranscriptionSessionOptions`) sends one `document` event
+after the last utterance: the whole dictation re-read as one text, so a list
+spread over several utterances is laid out as one. `typed` is what was sent,
+`text` the re-read text, `changed` whether to replace it. `gate` (default
+true) asks the decision model first and skips the call when it says the text
+reads right.
+
+### Status, credentials and usage
+
+Each pass reports an `STTPassReport`: `status` is `ok`, `skipped` (nothing to
+do, the decision model said it is ready, or no credentials) or `error` (the
+call failed, timed out, or its answer lost words). It carries the calls and
+decision requests made, and the provider, model and tokens the text model
+reported. On a strict instance with no credentials for a pass, the pass is
+skipped, named in `missingCredentials` (`"format"`, `"document"`), and a
+stream ends with the usual `MISSING_CREDENTIAL` error event. Every model call
+goes through the same injected `rewrite` and `decide` as the rest of the
+correction layer, with the call's credentials.
 
 ## Streaming
 

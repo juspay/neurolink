@@ -6,6 +6,6 @@
 
 # Type Alias: STTCredentialSkippedPass
 
-> **STTCredentialSkippedPass** = `"rewrite"` \| `"output"`
+> **STTCredentialSkippedPass** = [`STTModelPass`](STTModelPass.md)
 
-A correction pass a strict instance skipped for want of credentials.
+A model pass a strict instance skipped for want of credentials.
