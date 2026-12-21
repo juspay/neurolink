@@ -556,6 +556,28 @@ export class KoaServerAdapter extends BaseServerAdapter {
       const result = await route.handler(serverCtx);
 
       // Check if result is an async iterable
+      // A route that refuses (validation, the unauthenticated-execution
+      // check) returns an ErrorResponse rather than throwing. Send it as an
+      // error event in the shape Hono sends and the SDK client dispatches on
+      // (`type: "error"`), not as a `complete` result.
+      if (result && isErrorResponse(result)) {
+        stream.write(`event: error\n`);
+        stream.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: {
+              code: result.error.code,
+              message: result.error.message,
+              status: result.httpStatus ?? 500,
+            },
+            requestId: serverCtx.requestId,
+            timestamp: Date.now(),
+          })}\n\n`,
+        );
+        stream.end();
+        return;
+      }
+
       if (
         result &&
         typeof result === "object" &&

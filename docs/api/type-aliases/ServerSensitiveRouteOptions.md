@@ -9,7 +9,8 @@
 > **ServerSensitiveRouteOptions** = `object`
 
 Options of the route groups that act on the host (tool execution, MCP
-server execution and removal). `createAllRoutes` derives them from
+server execution and removal, and the agent turns of `/agent/execute` and
+`/agent/stream`, which can call tools). `createAllRoutes` derives them from
 `CreateRoutesOptions.allowUnauthenticated` / `hasAuthentication`.
 
 ## Properties

@@ -6,7 +6,7 @@
 
 # Function: createAgentRoutes()
 
-> **createAgentRoutes**(`basePath?`, `options?`): [`RouteGroup`](../type-aliases/RouteGroup.md)
+> **createAgentRoutes**(`basePath?`, `options?`, `sensitive?`): [`RouteGroup`](../type-aliases/RouteGroup.md)
 
 Create agent routes
 
@@ -67,6 +67,16 @@ refused), `maxInputBytes` per attachment (default 50 MiB),
 `maxInputAttachments` per request (default 20, images and files together)
 and `maxInputTotalBytes` per request (default 100 MiB, one budget shared by
 images and files); and `perUserAuth` (described above).
+
+### sensitive?
+
+[`ServerSensitiveRouteOptions`](../type-aliases/ServerSensitiveRouteOptions.md)
+
+`hasAuthentication` / `allowUnauthenticated`: whether
+`/agent/execute` and `/agent/stream` answer an unauthenticated caller. An
+agent turn can call tools, so these refuse with 403 on a server that
+authenticates nobody, the same as the tool execution routes (see
+`ServerSensitiveRouteOptions`). Omitted, they cannot tell and stay open.
 
 ## Returns
 

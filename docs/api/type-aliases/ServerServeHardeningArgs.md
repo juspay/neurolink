@@ -17,7 +17,7 @@
 > `optional` **allowUnauthenticated?**: `boolean`
 
 `--allow-unauthenticated`: listen on a non-loopback host without
-`NEUROLINK_SERVER_API_KEY`, and serve the tool and MCP execution routes
+`NEUROLINK_SERVER_API_KEY`, and serve the tool, MCP and agent execution routes
 to anyone who can reach the port.
 
 ---

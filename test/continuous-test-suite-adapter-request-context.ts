@@ -1091,6 +1091,9 @@ async function agentApp(
     adapter.registerMiddleware({
       name: "optional-authentication",
       order: 10,
+      // It identifies callers, so it tells the execution routes the server
+      // authenticates; an anonymous caller still passes, which is the subject.
+      authenticates: true,
       handler: async (ctx, next) => {
         const token = /^Bearer\s+(\S.*)$/i.exec(
           ctx.headers["authorization"] ?? "",
@@ -1137,7 +1140,15 @@ async function agentApp(
   if (direct) {
     adapter.registerRouteGroup(createAgentRoutes("/api", options));
   } else {
-    registerAllRoutes(adapter, "/api", options);
+    // A server with no authentication at all refuses agent turns (GHSA-3x5m);
+    // these cases are about whose identity the routes trust, so they opt out.
+    registerAllRoutes(
+      adapter,
+      "/api",
+      identity === "none"
+        ? { ...options, allowUnauthenticated: true }
+        : options,
+    );
   }
   await skipWhenNotInstalled(framework, adapter.initialize());
   if (framework !== "hono") {

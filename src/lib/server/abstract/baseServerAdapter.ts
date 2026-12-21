@@ -227,7 +227,7 @@ export abstract class BaseServerAdapter extends EventEmitter {
       : `${this.config.host}, reachable from the network`;
     logger.alwaysStderr(
       `[ServerAdapter] WARNING: no authentication middleware is registered and the server listens on ${where}. ` +
-        "The tool and MCP execution routes answer 403 until authentication middleware (marked authenticates: true) is registered, " +
+        "The tool, MCP and agent execution routes answer 403 until authentication middleware (marked authenticates: true) is registered, " +
         "or allowUnauthenticated: true / NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED=1 opts out of that gate.",
     );
   }

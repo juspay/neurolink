@@ -16,11 +16,13 @@ import type {
   ServerAgentResolvedInput,
   ServerAgentRouteOptions,
   ServerContext,
+  ServerSensitiveRouteOptions,
 } from "../../types/index.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
 import { logger } from "../../utils/logger.js";
 import { isContextCarried } from "../utils/carriedContextMark.js";
+import { refuseUnauthenticatedExecution } from "./toolRoutes.js";
 
 /**
  * Resolve `request.tools` (an array of tool NAMES shared by the execute and
@@ -204,10 +206,16 @@ async function resolveRequestInput(
  *   `maxInputAttachments` per request (default 20, images and files together)
  *   and `maxInputTotalBytes` per request (default 100 MiB, one budget shared by
  *   images and files); and `perUserAuth` (described above).
+ * @param sensitive - `hasAuthentication` / `allowUnauthenticated`: whether
+ *   `/agent/execute` and `/agent/stream` answer an unauthenticated caller. An
+ *   agent turn can call tools, so these refuse with 403 on a server that
+ *   authenticates nobody, the same as the tool execution routes (see
+ *   `ServerSensitiveRouteOptions`). Omitted, they cannot tell and stay open.
  */
 export function createAgentRoutes(
   basePath: string = "/api",
   options?: ServerAgentRouteOptions,
+  sensitive?: ServerSensitiveRouteOptions,
 ): RouteGroup {
   // Truthiness, not `=== true`: a JavaScript caller passing "true" or 1 must get
   // the strict mode, not silently the permissive one.
@@ -322,6 +330,11 @@ export function createAgentRoutes(
         ): Promise<
           AgentExecuteResponse | ReturnType<typeof createErrorResponse>
         > => {
+          const refused = refuseUnauthenticatedExecution(ctx, sensitive);
+          if (refused) {
+            return refused;
+          }
+
           // Validate request body
           const validation = validateRequest(
             AgentExecuteRequestSchema,
@@ -405,6 +418,11 @@ export function createAgentRoutes(
         path: `${basePath}/agent/stream`,
         streaming: { enabled: true, contentType: "text/event-stream" },
         handler: async (ctx: ServerContext) => {
+          const refused = refuseUnauthenticatedExecution(ctx, sensitive);
+          if (refused) {
+            return refused;
+          }
+
           // Validate request body
           const validation = validateRequest(
             AgentExecuteRequestSchema,

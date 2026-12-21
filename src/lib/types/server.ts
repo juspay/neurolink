@@ -1810,7 +1810,7 @@ export type CreateRoutesOptions = {
    */
   tools?: boolean;
   /**
-   * Serve the tool and MCP execution routes to callers the server has not
+   * Serve the tool, MCP and agent execution routes to callers the server has not
    * authenticated. By default those routes answer 403 whenever the server has
    * no authentication middleware (see `hasAuthentication`), because they run
    * tools and remove MCP servers on behalf of anyone who can reach the port.
@@ -1820,7 +1820,7 @@ export type CreateRoutesOptions = {
    */
   allowUnauthenticated?: boolean;
   /**
-   * Tells the tool and MCP execution routes whether the server authenticates
+   * Tells the tool, MCP and agent execution routes whether the server authenticates
    * its callers; read on every request. `registerAllRoutes()` supplies one
    * that asks the adapter for middleware marked `authenticates: true`. With
    * neither this nor `allowUnauthenticated`, `createAllRoutes()` cannot tell
@@ -1940,7 +1940,8 @@ export type ServerMemoryActor = {
 
 /**
  * Options of the route groups that act on the host (tool execution, MCP
- * server execution and removal). `createAllRoutes` derives them from
+ * server execution and removal, and the agent turns of `/agent/execute` and
+ * `/agent/stream`, which can call tools). `createAllRoutes` derives them from
  * `CreateRoutesOptions.allowUnauthenticated` / `hasAuthentication`.
  */
 export type ServerSensitiveRouteOptions = {
@@ -1958,7 +1959,7 @@ export type ServerSensitiveRouteOptions = {
 export type ServerServeHardeningArgs = {
   /**
    * `--allow-unauthenticated`: listen on a non-loopback host without
-   * `NEUROLINK_SERVER_API_KEY`, and serve the tool and MCP execution routes
+   * `NEUROLINK_SERVER_API_KEY`, and serve the tool, MCP and agent execution routes
    * to anyone who can reach the port.
    */
   allowUnauthenticated?: boolean;
