@@ -488,6 +488,28 @@ export class ExpressServerAdapter extends BaseServerAdapter {
     try {
       const result = await route.handler(ctx);
 
+      // A route that refuses (validation, the unauthenticated-execution
+      // check) returns an ErrorResponse rather than throwing. Send it as an
+      // error event in the shape Hono sends and the SDK client dispatches on
+      // (`type: "error"`), not as a `complete` result.
+      if (result && isErrorResponse(result)) {
+        res.write(`event: error\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: {
+              code: result.error.code,
+              message: result.error.message,
+              status: result.httpStatus ?? 500,
+            },
+            requestId: ctx.requestId,
+            timestamp: Date.now(),
+          })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+
       if (
         result &&
         typeof result === "object" &&

@@ -28,7 +28,7 @@ export const SERVER_API_KEY_ENV = "NEUROLINK_SERVER_API_KEY";
 
 /**
  * `=1` lets `neurolink serve` listen on a non-loopback host with no API key,
- * and serves the tool and MCP execution routes to anyone who can reach it.
+ * and serves the tool, MCP and agent execution routes to anyone who can reach it.
  */
 export const SERVER_ALLOW_UNAUTHENTICATED_ENV =
   "NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED";

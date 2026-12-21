@@ -134,7 +134,7 @@ text has no reason to mount them. Default: mounted.
 
 > `optional` **allowUnauthenticated?**: `boolean`
 
-Serve the tool and MCP execution routes to callers the server has not
+Serve the tool, MCP and agent execution routes to callers the server has not
 authenticated. By default those routes answer 403 whenever the server has
 no authentication middleware (see `hasAuthentication`), because they run
 tools and remove MCP servers on behalf of anyone who can reach the port.
@@ -148,7 +148,7 @@ other way (a reverse proxy, a private network). The environment variable
 
 > `optional` **hasAuthentication?**: () => `boolean`
 
-Tells the tool and MCP execution routes whether the server authenticates
+Tells the tool, MCP and agent execution routes whether the server authenticates
 its callers; read on every request. `registerAllRoutes()` supplies one
 that asks the adapter for middleware marked `authenticates: true`. With
 neither this nor `allowUnauthenticated`, `createAllRoutes()` cannot tell

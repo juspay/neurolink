@@ -553,6 +553,28 @@ export class FastifyServerAdapter extends BaseServerAdapter {
       const result = await route.handler(ctx);
 
       // Check if result is an async iterable
+      // A route that refuses (validation, the unauthenticated-execution
+      // check) returns an ErrorResponse rather than throwing. Send it as an
+      // error event in the shape Hono sends and the SDK client dispatches on
+      // (`type: "error"`), not as a `complete` result.
+      if (result && isErrorResponse(result)) {
+        reply.raw.write(`event: error\n`);
+        reply.raw.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: {
+              code: result.error.code,
+              message: result.error.message,
+              status: result.httpStatus ?? 500,
+            },
+            requestId: ctx.requestId,
+            timestamp: Date.now(),
+          })}\n\n`,
+        );
+        reply.raw.end();
+        return;
+      }
+
       if (
         result &&
         typeof result === "object" &&
