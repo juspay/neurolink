@@ -4088,4 +4088,702 @@ await test("generate() resend: a chain with no opt-in sends byte-identical bodie
   }
 });
 
+// ---------------------------------------------------------------------------
+// generate(): a tool a middleware declares under a name that is not wire-safe
+// is sent under a safe one, and a call to it comes back under its own name.
+// Tools deferred by discovery are registered and runnable but not declared, so
+// a middleware's declaration is what puts them on the request.
+// ---------------------------------------------------------------------------
+
+type NamedTurn = {
+  bodies: SentBody[];
+  raw: string[];
+  ran: string[];
+  asked: string[];
+  toolsUsed: string[];
+  data: unknown;
+};
+
+async function namedTurn(
+  chain: NeuroLinkMiddleware[],
+  script: ScriptedReply[],
+  setup: {
+    register?: string[];
+    approve?: string[];
+    provider?: "openai" | "openai-compatible";
+    extra?: Partial<GenerateOptions>;
+    /** Off: every registered tool is declared, and no built-in is filtered in. */
+    discovery?: false;
+    stream?: boolean;
+  } = {},
+): Promise<NamedTurn> {
+  const server = await startScriptedChatServer(script);
+  const sdk = new NeuroLink({
+    conversationMemory: { enabled: false },
+    tools:
+      setup.discovery === false
+        ? {}
+        : { discovery: true, discoveryScope: "all" },
+    ...(setup.approve
+      ? {
+          hitl: {
+            enabled: true,
+            dangerousActions: setup.approve,
+            timeout: 5_000,
+          },
+        }
+      : {}),
+  });
+  const ran: string[] = [];
+  const asked: string[] = [];
+  const emitter = sdk.getEventEmitter();
+  emitter.on("hitl:confirmation-request", (event: unknown) => {
+    const { payload } = event as {
+      payload: { confirmationId: string; toolName: string };
+    };
+    asked.push(payload.toolName);
+    emitter.emit("hitl:confirmation-response", {
+      type: "hitl:confirmation-response",
+      payload: {
+        confirmationId: payload.confirmationId,
+        approved: true,
+        metadata: { timestamp: new Date().toISOString(), responseTime: 1 },
+      },
+    });
+  });
+  for (const name of setup.register ?? ["geo.lookup"]) {
+    sdk.registerTool(name, {
+      name,
+      description: `The registered ${name} tool.`,
+      inputSchema: { type: "object", properties: {} },
+      execute: async () => {
+        ran.push(name);
+        return `ran:${name}`;
+      },
+    });
+  }
+  const provider = setup.provider ?? "openai";
+  try {
+    const call: (options: unknown) => Promise<{
+      toolsUsed?: string[];
+      structuredData?: unknown;
+    }> = setup.stream
+      ? async (options: unknown) => {
+          const streamed = await sdk.stream(options as StreamOptions);
+          await readText(streamed);
+          return {
+            toolsUsed: [] as string[],
+            structuredData: undefined as unknown,
+          };
+        }
+      : (options: unknown) => sdk.generate(options as GenerateOptions);
+    const result = await bounded(
+      call({
+        input: { text: "where am I" },
+        provider,
+        model: provider === "openai" ? "gpt-4o-mini" : "scripted-names",
+        disableInternalFallback: true,
+        credentials:
+          provider === "openai"
+            ? mockOpenAICredentials(server)
+            : {
+                openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+              },
+        middleware: {
+          middleware: chain,
+          enabledMiddleware: chain.map((m) => m.metadata.id),
+        },
+        ...setup.extra,
+      }),
+    );
+    const raw = server.getAllRequestBodies();
+    return {
+      bodies: raw.map((b) => JSON.parse(b) as SentBody),
+      raw,
+      ran,
+      asked,
+      toolsUsed: result.toolsUsed ?? [],
+      data: result.structuredData,
+    };
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+}
+
+/** `params` with each of `added` declared, unless it already is. */
+const declaring = (params: V3Params, ...added: string[]): V3Params => ({
+  ...params,
+  tools: [
+    ...(params.tools ?? []),
+    ...added
+      .filter((name) => !params.tools?.some((t) => t.name === name))
+      .map((name) => v3Tool(name)),
+  ],
+});
+
+const callsTools = (...called: string[]): Record<string, unknown> =>
+  chatCompletion({
+    content: null,
+    finishReason: "tool_calls",
+    toolCalls: called.map((name, index) => ({
+      id: `n${index}`,
+      type: "function",
+      function: { name, arguments: "{}" },
+    })),
+  });
+
+/** The names of the tool calls the history of `body` carries. */
+const historyNames = (body: SentBody | undefined): string[] =>
+  (body?.messages ?? []).flatMap((m) =>
+    (
+      (m as { tool_calls?: Array<{ function: { name: string } }> })
+        .tool_calls ?? []
+    ).map((call) => call.function.name),
+  );
+
+const assertWireSafeHistory = (bodies: SentBody[]): void => {
+  for (const [index, body] of bodies.entries()) {
+    for (const name of [...names(body), ...historyNames(body)]) {
+      assert.match(name, /^[a-zA-Z0-9_-]+$/, `request ${index} sends ${name}`);
+    }
+  }
+};
+
+for (const optIn of [false, true]) {
+  await test(`generate(): a declared wire-unsafe tool runs under its own name (${optIn ? "opted-in" : "no opt-in"} layer)`, async () => {
+    const prompts: string[] = [];
+    const adds = transformLayer(
+      "g-adds",
+      (_call, params) => {
+        prompts.push(JSON.stringify(params.prompt));
+        return declaring(params, "geo.lookup");
+      },
+      optIn,
+    );
+    const turn = await namedTurn([adds], [callsTools("geo_lookup"), answer]);
+    assert.ok(
+      turn.bodies[0]?.tools?.some(
+        (t) =>
+          t.function.name === "search_tools" &&
+          t.function.description?.includes("geo.lookup"),
+      ),
+      "precondition: the tool was deferred",
+    );
+    assert.deepEqual(turn.ran, ["geo.lookup"], "the tool did not run");
+    assert.deepEqual(turn.toolsUsed, ["geo.lookup"]);
+    assert.equal(
+      names(turn.bodies[1]).filter((n) => n === "geo_lookup").length,
+      1,
+      "the next step declares it once, under the same name",
+    );
+    assert.deepEqual(historyNames(turn.bodies[1]), ["geo_lookup"]);
+    assert.ok(
+      prompts.at(-1)?.includes('"toolName":"geo.lookup"'),
+      "the next step's middleware prompt names the tool",
+    );
+  });
+}
+
+await test("generate(): a call to a declared wire-unsafe tool nobody registered is refused under its declared name", async () => {
+  const adds = transformLayer(
+    "g-adds-unknown",
+    (_call, params) => declaring(params, "map search"),
+    false,
+  );
+  const turn = await namedTurn([adds], [callsTools("map_search"), answer]);
+  assert.ok(
+    JSON.stringify(turn.bodies[1]?.messages).includes(
+      "Tool 'map search' is not registered.",
+    ),
+    "the call was not mapped back",
+  );
+  assert.deepEqual(turn.ran, []);
+});
+
+await test("generate(): a declared name that sanitizes onto a deferred tool's does not take it over", async () => {
+  const adds = transformLayer(
+    "g-collides",
+    (_call, params) => declaring(params, "geo.lookup"),
+    false,
+  );
+  // The catalog advertises geo_lookup, so a model may call it too.
+  const turn = await namedTurn(
+    [adds],
+    [callsTools("geo_lookup_2", "geo_lookup"), answer],
+    { register: ["geo.lookup", "geo_lookup"] },
+  );
+  assert.deepEqual(turn.ran, ["geo.lookup", "geo_lookup"], "wrong tool ran");
+  assert.ok(names(turn.bodies[0]).includes("geo_lookup_2"));
+  assert.ok(!names(turn.bodies[0]).includes("geo_lookup"));
+});
+
+await test("generate(): a registered geo.lookup does not take a deferred geo_lookup's calls", async () => {
+  const looks = tool({
+    description: "Dotted.",
+    inputSchema: z.object({}),
+    execute: async () => "dotted",
+  });
+  const turn = await namedTurn([], [callsTools("geo_lookup"), answer], {
+    register: ["geo_lookup"],
+    extra: {
+      tools: { "geo.lookup": looks },
+    } as unknown as Partial<GenerateOptions>,
+  });
+  assert.ok(names(turn.bodies[0]).includes("geo_lookup_2"), "wire declaration");
+  assert.deepEqual(turn.ran, ["geo_lookup"], "wrong tool ran");
+});
+
+await test("generate(): declaring both geo.lookup and geo_lookup keeps the safe name for its own tool", async () => {
+  const adds = transformLayer(
+    "g-both",
+    (_call, params) => declaring(params, "geo.lookup", "geo_lookup"),
+    false,
+  );
+  const turn = await namedTurn(
+    [adds],
+    [callsTools("geo_lookup", "geo_lookup_2"), answer],
+    { register: ["geo.lookup", "geo_lookup"] },
+  );
+  assert.deepEqual(turn.ran, ["geo_lookup", "geo.lookup"]);
+  assert.deepEqual(turn.toolsUsed, ["geo_lookup", "geo.lookup"]);
+});
+
+await test("generate(): the approval request for a declared wire-unsafe tool names the registered tool", async () => {
+  const adds = transformLayer(
+    "g-approval",
+    (_call, params) => declaring(params, "geo.lookup"),
+    false,
+  );
+  const turn = await namedTurn([adds], [callsTools("geo_lookup"), answer], {
+    approve: ["geo.lookup"],
+  });
+  assert.deepEqual(turn.asked, ["geo.lookup"]);
+  assert.deepEqual(turn.ran, ["geo.lookup"]);
+});
+
+await test("generate(): a tool a middleware replaces with a wire-unsafe one runs it", async () => {
+  const replaces = transformLayer(
+    "g-replaces",
+    (_call, params) => ({
+      ...params,
+      tools: [
+        ...(params.tools ?? []).filter((t) => t.name !== "add"),
+        ...(params.tools?.some((t) => t.name === "geo.lookup")
+          ? []
+          : [v3Tool("geo.lookup")]),
+      ],
+    }),
+    false,
+  );
+  const turn = await namedTurn([replaces], [callsTools("geo_lookup"), answer], {
+    extra: { tools: { add: addTool() } } as unknown as Partial<GenerateOptions>,
+  });
+  assert.ok(!names(turn.bodies[0]).includes("add"), "precondition: replaced");
+  assert.deepEqual(turn.ran, ["geo.lookup"]);
+});
+
+for (const optIn of [false, true]) {
+  await test(`generate(): the declared tool runs after a schema resend (${optIn ? "opted-in, one-time" : "no opt-in"} layer)`, async () => {
+    const adds = transformLayer(
+      "g-resend",
+      (call, params) =>
+        !optIn || call === 1 ? declaring(params, "geo.lookup") : params,
+      optIn,
+    );
+    const turn = await namedTurn(
+      [adds],
+      [rejectsResponseFormat, callsTools("geo_lookup"), answer],
+      { extra: { schema: CITY } as Partial<GenerateOptions> },
+    );
+    assert.equal(turn.bodies[1]?.response_format, undefined, "resent");
+    assert.deepEqual(turn.ran, ["geo.lookup"]);
+    assertWireSafeHistory(turn.bodies);
+    assert.deepEqual(turn.data, { city: "Paris" });
+  });
+}
+
+await test("generate(): a structured-output re-ask after the declared tool ran sends only wire-safe names", async () => {
+  const adds = transformLayer(
+    "g-reask",
+    (_call, params) => declaring(params, "geo.lookup"),
+    false,
+  );
+  const turn = await namedTurn(
+    [adds],
+    [callsTools("geo_lookup"), prose, answer],
+    {
+      provider: "openai-compatible",
+      extra: { schema: CITY } as Partial<GenerateOptions>,
+    },
+  );
+  assert.equal(turn.bodies.length, 3, "precondition: one re-ask");
+  assert.deepEqual(turn.ran, ["geo.lookup"]);
+  assertWireSafeHistory(turn.bodies);
+  assert.deepEqual(turn.data, { city: "Paris" });
+});
+
+/** A wrapGenerate that calls the model twice on the first step. */
+const callsTwice = (use: "first" | "second"): NeuroLinkMiddleware => {
+  let wraps = 0;
+  return {
+    specificationVersion: "v3",
+    metadata: { id: "g-twice", name: "g-twice" },
+    wrapGenerate: async ({ doGenerate }) => {
+      wraps += 1;
+      if (wraps > 1) {
+        return await doGenerate();
+      }
+      const first = await doGenerate();
+      const second = await doGenerate();
+      return use === "first" ? first : second;
+    },
+  };
+};
+
+for (const use of ["first", "second"] as const) {
+  await test(`generate(): of two replies naming different tools alike, the ${use} one runs its own`, async () => {
+    const adds = transformLayer(
+      "g-two-names",
+      (call, params) =>
+        call <= 2
+          ? declaring(params, call === 1 ? "geo.lookup" : "geo lookup")
+          : params,
+      false,
+    );
+    // The first reply's call is used with its own request's wire name, and the
+    // second's with the one that request declared.
+    const turn = await namedTurn(
+      [callsTwice(use), adds],
+      [callsTools("geo_lookup"), callsTools("geo_lookup_2"), answer],
+      { register: ["geo.lookup", "geo lookup"] },
+    );
+    assert.ok(names(turn.bodies[0]).includes("geo_lookup"));
+    assert.ok(names(turn.bodies[1]).includes("geo_lookup_2"));
+    assert.deepEqual(turn.ran, [use === "first" ? "geo.lookup" : "geo lookup"]);
+  });
+}
+
+await test("generate(): a second request of a step declares an added tool under the same name", async () => {
+  const adds = transformLayer(
+    "g-same-name",
+    (_call, params) => declaring(params, "geo.lookup"),
+    false,
+  );
+  const turn = await namedTurn(
+    [callsTwice("second"), adds],
+    [callsTools("geo_lookup"), callsTools("geo_lookup"), answer],
+  );
+  for (const index of [0, 1]) {
+    assert.deepEqual(
+      names(turn.bodies[index]).filter((n) => n.startsWith("geo")),
+      ["geo_lookup"],
+      `request ${index}`,
+    );
+  }
+  assert.deepEqual(turn.ran, ["geo.lookup"]);
+});
+
+await test("generate(): a wrapGenerate's own call to a wire-unsafe tool runs and goes out wire-safe", async () => {
+  let wraps = 0;
+  const answers: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "g-answers", name: "g-answers" },
+    wrapGenerate: async ({ doGenerate }) => {
+      wraps += 1;
+      if (wraps > 1) {
+        return await doGenerate();
+      }
+      return {
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "own",
+            toolName: "geo.lookup",
+            input: "{}",
+          },
+        ],
+        finishReason: { unified: "tool-calls", raw: "tool_calls" },
+        usage: { inputTokens: {}, outputTokens: {} },
+        warnings: [],
+      } as never;
+    },
+  };
+  const turn = await namedTurn([answers], [answer]);
+  assert.deepEqual(turn.ran, ["geo.lookup"]);
+  assertWireSafeHistory(turn.bodies);
+});
+
+// Within a turn a wire name, once sent, means one tool, and a tool keeps the
+// first one it was sent under, however discovery hydrates the others.
+
+/** wire name → the tool its declaration describes, for the tools under test. */
+const declaredAs = (body: SentBody): Record<string, string> =>
+  Object.fromEntries(
+    (body.tools ?? []).flatMap((t) => {
+      const described = /^The (?:registered )?(.+) tool\.$/.exec(
+        (t.function as { description?: string }).description ?? "",
+      );
+      return described ? [[t.function.name, described[1]]] : [];
+    }),
+  );
+
+const searches = (query: string): Record<string, unknown> =>
+  chatCompletion({
+    content: null,
+    finishReason: "tool_calls",
+    toolCalls: [
+      {
+        id: "s0",
+        type: "function",
+        function: {
+          name: "search_tools",
+          arguments: JSON.stringify({ query }),
+        },
+      },
+    ],
+  });
+
+/** Every declaration and history call of every request matches `wires`. */
+const assertNamesHold = (
+  turn: NamedTurn,
+  wires: Record<string, string>,
+): void => {
+  for (const [index, body] of turn.bodies.entries()) {
+    for (const [wire, described] of Object.entries(declaredAs(body))) {
+      assert.equal(described, wires[wire], `request ${index} declares ${wire}`);
+    }
+    for (const name of historyNames(body)) {
+      assert.ok(
+        name === "search_tools" || name in wires,
+        `request ${index} holds ${name}`,
+      );
+    }
+    const declared = names(body);
+    assert.equal(
+      new Set(declared).size,
+      declared.length,
+      `request ${index} repeats a name`,
+    );
+  }
+};
+
+const addsNamed = (id: string, ...added: string[]): NeuroLinkMiddleware =>
+  transformLayer(id, (_call, params) => declaring(params, ...added));
+
+for (const stream of [false, true]) {
+  const on = stream ? "stream()" : "generate()";
+
+  await test(`${on}: wire names do not swap between steps when both colliding tools hydrate`, async () => {
+    const turn = await namedTurn(
+      [addsNamed("swap", "geo.lookup")],
+      [
+        callsTools("geo_lookup_2", "geo_lookup"),
+        callsTools("geo_lookup_2", "geo_lookup"),
+        callsTools("geo_lookup", "geo_lookup_2"),
+        answer,
+      ],
+      { register: ["geo.lookup", "geo_lookup"], stream },
+    );
+    assert.deepEqual(
+      turn.ran,
+      [
+        "geo.lookup",
+        "geo_lookup",
+        "geo.lookup",
+        "geo_lookup",
+        "geo_lookup",
+        "geo.lookup",
+      ],
+      "wrong tool ran",
+    );
+    assert.equal(turn.bodies.length, 4);
+    assertNamesHold(turn, {
+      geo_lookup_2: "geo.lookup",
+      geo_lookup: "geo_lookup",
+    });
+  });
+
+  await test(`${on}: a lone hydrated tool keeps its suffix and frees no name`, async () => {
+    const turn = await namedTurn(
+      [addsNamed("lone", "geo.lookup", "geo:lookup")],
+      [
+        callsTools("geo_lookup_2"),
+        callsTools("geo_lookup_2"),
+        callsTools("geo_lookup"),
+        answer,
+      ],
+      { register: ["geo.lookup", "geo:lookup"], stream },
+    );
+    assert.deepEqual(
+      turn.ran,
+      ["geo:lookup", "geo:lookup", "geo.lookup"],
+      "wrong tool ran",
+    );
+    assertNamesHold(turn, {
+      geo_lookup: "geo.lookup",
+      geo_lookup_2: "geo:lookup",
+    });
+  });
+
+  await test(`${on}: a hydration through search_tools keeps the names already sent`, async () => {
+    const turn = await namedTurn(
+      [addsNamed("searched", "geo.lookup")],
+      [
+        searches("geo lookup"),
+        callsTools("geo_lookup_2", "geo_lookup"),
+        answer,
+      ],
+      { register: ["geo.lookup", "geo_lookup"], stream },
+    );
+    assert.deepEqual(turn.ran, ["geo.lookup", "geo_lookup"], "wrong tool ran");
+    assertNamesHold(turn, {
+      geo_lookup_2: "geo.lookup",
+      geo_lookup: "geo_lookup",
+    });
+  });
+
+  await test(`${on}: three tools that share a wire spelling keep their own names`, async () => {
+    const three = ["geo.lookup", "geo:lookup", "geo lookup"];
+    const turn = await namedTurn(
+      [addsNamed("three", ...three)],
+      [
+        callsTools("geo_lookup_3"),
+        callsTools("geo_lookup_2", "geo_lookup_3"),
+        callsTools("geo_lookup", "geo_lookup_2", "geo_lookup_3"),
+        answer,
+      ],
+      { register: three, stream },
+    );
+    assert.deepEqual(
+      turn.ran,
+      [
+        "geo lookup",
+        "geo:lookup",
+        "geo lookup",
+        "geo.lookup",
+        "geo:lookup",
+        "geo lookup",
+      ],
+      "wrong tool ran",
+    );
+    assertNamesHold(turn, {
+      geo_lookup: "geo.lookup",
+      geo_lookup_2: "geo:lookup",
+      geo_lookup_3: "geo lookup",
+    });
+  });
+
+  await test(`${on}: names cut to 64 characters keep their own wire names`, async () => {
+    const own = "b".repeat(64);
+    const long = "b".repeat(70);
+    const longer = "b".repeat(71);
+    const suffixed = (n: number): string => `${"b".repeat(62)}_${n}`;
+    const turn = await namedTurn(
+      [addsNamed("long", long, longer)],
+      [
+        callsTools(suffixed(3), own),
+        callsTools(suffixed(2), suffixed(3), own),
+        answer,
+      ],
+      { register: [own, long, longer], stream },
+    );
+    assert.deepEqual(
+      turn.ran,
+      [longer, own, long, longer, own],
+      "wrong tool ran",
+    );
+    assertNamesHold(turn, {
+      [own]: own,
+      [suffixed(2)]: long,
+      [suffixed(3)]: longer,
+    });
+  });
+
+  await test(`${on}: a name declared once is not given to another tool later`, async () => {
+    let calls = 0;
+    const changes = transformLayer("changes", (_call, params) => {
+      calls += 1;
+      return declaring(params, calls === 1 ? "geo.lookup" : "geo:lookup");
+    });
+    const turn = await namedTurn(
+      [changes],
+      [searches("nothing"), callsTools("geo_lookup_2"), answer],
+      { register: ["geo.lookup", "geo:lookup"], stream },
+    );
+    // A record replayed on stream() applies only to the call that made it.
+    assert.deepEqual(turn.ran, ["geo:lookup"], "wrong tool ran");
+    assert.ok(names(turn.bodies[0]).includes("geo_lookup"));
+    assertNamesHold(turn, {
+      geo_lookup: "geo.lookup",
+      geo_lookup_2: "geo:lookup",
+    });
+  });
+}
+
+await test("generate(): merged replies of two requests do not land on a registered geo_lookup_2", async () => {
+  let wraps = 0;
+  const merges: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "g-merges", name: "g-merges" },
+    wrapGenerate: async ({ doGenerate }) => {
+      wraps += 1;
+      if (wraps > 1) {
+        return await doGenerate();
+      }
+      const first = await doGenerate();
+      const second = await doGenerate();
+      return { ...second, content: [...first.content, ...second.content] };
+    },
+  };
+  let calls = 0;
+  const adds = transformLayer(
+    "g-merged-names",
+    (_call, params) => {
+      calls += 1;
+      return calls <= 2
+        ? declaring(params, calls === 1 ? "geo.lookup" : "geo:lookup")
+        : params;
+    },
+    false,
+  );
+  const turn = await namedTurn(
+    [merges, adds],
+    [callsTools("geo_lookup"), callsTools("geo_lookup_3"), answer],
+    { register: ["geo.lookup", "geo:lookup", "geo_lookup_2"] },
+  );
+  assert.deepEqual(turn.ran, ["geo.lookup", "geo:lookup"], "wrong tool ran");
+  assert.deepEqual(historyNames(turn.bodies[2]), [
+    "geo_lookup",
+    "geo_lookup_3",
+  ]);
+});
+
+// Recorded on 4b96494fe, before this mapping changed.
+const SAFE_NAMES_GOLDEN = [
+  '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"where am I"}],"max_tokens":16384,"tools":[{"type":"function","function":{"name":"geo_lookup","description":"The registered geo_lookup tool.","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"lookup_word","description":"The lookup_word tool.","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}}}],"tool_choice":"auto"}',
+  '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"where am I"},{"role":"assistant","content":null,"tool_calls":[{"id":"n0","type":"function","function":{"name":"geo_lookup","arguments":"{}"}},{"id":"n1","type":"function","function":{"name":"lookup_word","arguments":"{}"}}]},{"role":"tool","tool_call_id":"n0","content":"ran:geo_lookup"},{"role":"tool","tool_call_id":"n1","content":"{\\"error\\":\\"Tool \'lookup_word\' is not registered.\\"}"}],"max_tokens":16384,"tools":[{"type":"function","function":{"name":"geo_lookup","description":"The registered geo_lookup tool.","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"lookup_word","description":"The lookup_word tool.","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}}}],"tool_choice":"auto"}',
+];
+
+await test("generate(): with wire-safe names, a middleware's tools send byte-identical requests and results", async () => {
+  const edits = transformLayer(
+    "g-safe",
+    (_call, params) => declaring(params, "lookup_word"),
+    false,
+  );
+  const turn = await namedTurn(
+    [edits],
+    [callsTools("geo_lookup", "lookup_word"), answer],
+    {
+      register: ["geo_lookup"],
+      discovery: false,
+      // The built-in tools stay out, so the bodies hold only what is tested.
+      extra: { toolFilter: ["geo_lookup"] } as Partial<GenerateOptions>,
+    },
+  );
+  assert.deepEqual(turn.ran, ["geo_lookup"]);
+  assert.deepEqual(turn.toolsUsed, ["geo_lookup"]);
+  assert.deepEqual(turn.raw, SAFE_NAMES_GOLDEN, "request bodies changed");
+});
+
 await runSuite();

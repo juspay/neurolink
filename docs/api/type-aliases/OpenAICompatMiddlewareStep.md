@@ -29,9 +29,10 @@ The tools this step's request declares, including any hydrated mid-turn.
 
 #### toolNameFromWire
 
-`Map`\<`string`, `string`\> \| `undefined`
+`Map`\<`string`, `string`\>
 
-Wire tool name → registry name, including tools hydrated mid-turn.
+Wire tool name → registry name for every name the turn has sent. The
+step adds the names it sends.
 
 #### pushChunk
 

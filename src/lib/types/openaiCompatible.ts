@@ -333,11 +333,6 @@ export type OpenAICompatSSEResult = {
    * place of the loop's own, for the next step's context guard.
    */
   sentOverrides?: OpenAICompatSentOverrides;
-  /**
-   * stream() only: wire → registry names of the tools an opted-in middleware
-   * layer added to the request, to dispatch a call the model makes to one.
-   */
-  addedFromWire?: Map<string, string>;
 };
 
 // Reasoning deltas ride alongside an always-present (empty) `content` string
@@ -459,8 +454,11 @@ export type OpenAICompatMiddlewareStep = (step: {
   conversation: OpenAICompatChatMessage[];
   /** The tools this step's request declares, including any hydrated mid-turn. */
   tools: OpenAICompatChatTool[] | undefined;
-  /** Wire tool name → registry name, including tools hydrated mid-turn. */
-  toolNameFromWire: Map<string, string> | undefined;
+  /**
+   * Wire tool name → registry name for every name the turn has sent. The
+   * step adds the names it sends.
+   */
+  toolNameFromWire: Map<string, string>;
   pushChunk: (chunk: OpenAICompatStreamChunk) => void;
   run: OpenAICompatStepRun;
   /** The response format this step sends, before any middleware. */
@@ -690,6 +688,4 @@ export type OpenAICompatStreamRun = {
   rewrite: OpenAICompatStepRewrite;
   /** The conversation this request was sent on a first step, which sends the loop's own. */
   loopConversation?: Array<Record<string, unknown>>;
-  /** Wire → registry names of the tools a middleware added to this request. */
-  addedFromWire?: Map<string, string>;
 };
