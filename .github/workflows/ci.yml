@@ -1871,6 +1871,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # update-major-tag.yml moves the floating major tag (v13) after a release.
+      # If that lands between this checkout and semantic-release's own
+      # `git fetch --tags`, the fetch stops with "would clobber existing tag".
+      # semantic-release needs only the version tags.
+      - name: Drop floating major tags
+        run: git tag --list 'v[0-9]*' | { grep -E '^v[0-9]+$' || true; } | xargs -r git tag --delete
+
       - name: Validate semantic-release configuration
         run: |
           pnpm exec semantic-release --dry-run \
