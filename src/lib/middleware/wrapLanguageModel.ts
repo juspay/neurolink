@@ -140,17 +140,162 @@ const SAMPLING_NUMBER_FIELDS = [
   "frequencyPenalty",
 ] as const satisfies readonly MiddlewareReplaySamplingField[];
 
+/** Sets an own key, also one named `__proto__`, which assignment would not. */
+const setOwn = (
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void => {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+};
+
 const isPlainObject = (value: object): boolean => {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 };
 
 /**
+ * The built-in values a file or image part holds. Only these exact types: a
+ * subclass may carry state that copying would lose.
+ */
+const isBuiltinLeaf = (value: object): boolean => {
+  const proto = Object.getPrototypeOf(value);
+  return (
+    proto === Uint8Array.prototype ||
+    proto === ArrayBuffer.prototype ||
+    proto === URL.prototype ||
+    proto === Date.prototype ||
+    (typeof Buffer === "function" && proto === Buffer.prototype)
+  );
+};
+
+const copyBuiltinLeaf = (value: object): unknown => {
+  if (value instanceof URL) {
+    return new URL(value.href);
+  }
+  if (value instanceof Date) {
+    return new Date(value.getTime());
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.slice(0);
+  }
+  const bytes = value as Uint8Array;
+  return Object.getPrototypeOf(bytes) === Uint8Array.prototype
+    ? new Uint8Array(bytes)
+    : Buffer.from(bytes);
+};
+
+/** The bytes of a binary leaf, viewed in place and not copied. */
+const bytesOf = (value: Uint8Array | ArrayBuffer): Uint8Array =>
+  value instanceof ArrayBuffer ? new Uint8Array(value) : value;
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) {
+    return false;
+  }
+  // Native where there is a Buffer: a prompt can hold tens of megabytes, and
+  // this runs on every call.
+  if (typeof Buffer === "function" && typeof Buffer.compare === "function") {
+    return Buffer.compare(a, b) === 0;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** Whether two built-in leaves of one type hold the same content. */
+const sameBuiltinLeaf = (a: object, b: object): boolean => {
+  if (
+    Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) ||
+    !isBuiltinLeaf(a)
+  ) {
+    return false;
+  }
+  if (a instanceof URL) {
+    return a.href === (b as URL).href;
+  }
+  if (a instanceof Date) {
+    return Object.is(a.getTime(), (b as Date).getTime());
+  }
+  return sameBytes(
+    bytesOf(a as Uint8Array | ArrayBuffer),
+    bytesOf(b as Uint8Array | ArrayBuffer),
+  );
+};
+
+/**
+ * A copy of a prompt that later edits cannot reach, and whether all of it
+ * could be detached. A class instance or a function is kept by identity, and a
+ * getter is carried over without being read: either makes the copy partial.
+ * Undefined when the prompt cannot be walked at all.
+ */
+export const detachPrompt = <T>(
+  prompt: T,
+): { copy: T; whole: boolean } | undefined => {
+  const copies = new Map<object, unknown>();
+  let whole = true;
+  const detach = (value: unknown): unknown => {
+    if (value === null || typeof value !== "object") {
+      whole &&= typeof value !== "function";
+      return value;
+    }
+    const done = copies.get(value);
+    if (done !== undefined) {
+      return done;
+    }
+    if (Array.isArray(value)) {
+      const copy: unknown[] = [];
+      copies.set(value, copy);
+      for (const item of value) {
+        copy.push(detach(item));
+      }
+      return copy;
+    }
+    if (isPlainObject(value)) {
+      const copy: Record<string, unknown> = {};
+      copies.set(value, copy);
+      for (const key of Object.keys(value)) {
+        const property = Object.getOwnPropertyDescriptor(value, key);
+        if (property?.get || property?.set) {
+          whole = false;
+          Object.defineProperty(copy, key, property);
+        } else {
+          setOwn(copy, key, detach(property?.value));
+        }
+      }
+      return copy;
+    }
+    if (isBuiltinLeaf(value)) {
+      const copy = copyBuiltinLeaf(value);
+      copies.set(value, copy);
+      return copy;
+    }
+    whole = false;
+    return value;
+  };
+  try {
+    const copy = detach(prompt) as T;
+    return { copy, whole };
+  } catch {
+    return undefined;
+  }
+};
+
+/**
  * Deep equality for the plain data in call options. Key order does not
  * matter; an absent key differs from one set to `undefined`; anything that is
- * neither an array nor a plain object equals only itself. Local rather than
- * node:util's `isDeepStrictEqual`, because the browser build swaps that for a
- * JSON.stringify comparison, which reads a key reorder as a change.
+ * neither an array, a plain object nor a built-in leaf equals only itself.
+ * Local rather than node:util's `isDeepStrictEqual`, because the browser build
+ * swaps that for a JSON.stringify comparison, which reads a key reorder as a
+ * change.
  */
 const plainEqual = (
   a: unknown,
@@ -184,7 +329,7 @@ const plainEqual = (
     );
   }
   if (!isPlainObject(a) || !isPlainObject(b)) {
-    return false;
+    return sameBuiltinLeaf(a, b);
   }
   const entries = Object.entries(a);
   const other = new Map(Object.entries(b));
@@ -258,7 +403,7 @@ const copyContainers = (
   const copy: Record<string, unknown> = {};
   copies.set(value, copy);
   for (const [key, item] of Object.entries(value)) {
-    copy[key] = copyContainers(item, copies);
+    setOwn(copy, key, copyContainers(item, copies));
   }
   return copy;
 };
@@ -337,17 +482,31 @@ const warnUnreplayedEdits = (
   }
 };
 
+/**
+ * The prompt a record compares against, or undefined when it could not be read
+ * or wholly detached: there is then nothing to compare.
+ */
+const trackedPrompt = (
+  params: LanguageModelV3CallOptions,
+): LanguageModelV3CallOptions["prompt"] | undefined => {
+  try {
+    const detached = detachPrompt(params.prompt);
+    return detached?.whole ? detached.copy : undefined;
+  } catch {
+    // A prompt that throws when read: the layer may still replace it.
+    return undefined;
+  }
+};
+
 /** A copy of what a record compares, taken before `transformParams` runs. */
 const snapshotTracked = (
   params: LanguageModelV3CallOptions,
 ): Pick<
   LanguageModelV3CallOptions,
   "tools" | "toolChoice" | MiddlewareReplaySamplingField
-> => {
-  const tracked: Pick<
-    LanguageModelV3CallOptions,
-    "tools" | "toolChoice" | MiddlewareReplaySamplingField
-  > = {
+> & { prompt: LanguageModelV3CallOptions["prompt"] | undefined } => {
+  const tracked: ReturnType<typeof snapshotTracked> = {
+    prompt: trackedPrompt(params),
     tools: params.tools?.map(snapshot),
     toolChoice: snapshot(params.toolChoice),
     stopSequences: snapshot(params.stopSequences),
@@ -383,16 +542,28 @@ const byName = (
   return map;
 };
 
+/** Whether the prompt changed. One that could not be compared counts as changed. */
+const promptDiffers = (
+  before: LanguageModelV3CallOptions["prompt"] | undefined,
+  after: LanguageModelV3CallOptions,
+): boolean => {
+  if (before === undefined) {
+    return true;
+  }
+  try {
+    return !plainEqual(before, after.prompt);
+  } catch {
+    return true;
+  }
+};
+
 /**
  * What `after` changed relative to `before`, or undefined when tools cannot be
  * told apart by name (a duplicate name on either side).
  */
 const buildReplayRecord = (
   layerId: string,
-  before: Pick<
-    LanguageModelV3CallOptions,
-    "tools" | "toolChoice" | MiddlewareReplaySamplingField
-  >,
+  before: ReturnType<typeof snapshotTracked>,
   after: LanguageModelV3CallOptions,
 ): MiddlewareReplayRecord | undefined => {
   const previous = byName(before.tools);
@@ -443,6 +614,7 @@ const buildReplayRecord = (
         : {}),
     },
     ...(toolChoice ? { toolChoice } : {}),
+    ...(promptDiffers(before.prompt, after) ? { promptChanged: true } : {}),
     sampling,
   };
 };

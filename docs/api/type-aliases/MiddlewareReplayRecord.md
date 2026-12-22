@@ -51,6 +51,17 @@ one, so a replay hands inner layers no list rather than an empty one.
 
 ---
 
+### promptChanged?
+
+> `readonly` `optional` **promptChanged?**: `true`
+
+Set when the layer changed the prompt, or the prompt could not be copied or
+read to tell: one holding a class instance, a function or a getter cannot
+be. The change itself is not recorded:
+a resend that must keep it starts from the prompt the request carried.
+
+---
+
 ### sampling
 
 > `readonly` **sampling**: `object`

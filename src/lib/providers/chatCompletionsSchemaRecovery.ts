@@ -6,6 +6,9 @@
 
 import type {
   GenerateWireRerun,
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  MiddlewareReplayRecord,
   OpenAICompatResponseFormat,
   ValidationSchema,
   StreamOptions,
@@ -16,6 +19,11 @@ import {
   appendJsonSchemaInstruction,
   hasNativeDoGenerate,
 } from "../core/generateStepHelpers.js";
+import {
+  detachPrompt,
+  getSentMiddlewareReplayRecords,
+  runWithMiddlewareReplay,
+} from "../middleware/wrapLanguageModel.js";
 import { runSingleGenerateRequest } from "../core/singleGenerateRequest.js";
 import {
   coerceJsonToSchema,
@@ -163,6 +171,42 @@ function withReaskTurn(
 }
 
 /**
+ * `records` without their tool additions, for a re-ask's resend: NeuroLink
+ * declares no tools on a re-ask, so a replay adds none. Removals and
+ * replacements stay, so a tool a layer withheld or redacted is not sent.
+ */
+const withoutToolAdditions = (
+  records: ReadonlyMap<string, MiddlewareReplayRecord>,
+): ReadonlyMap<string, MiddlewareReplayRecord> =>
+  new Map(
+    [...records].map(([id, record]) => [
+      id,
+      { ...record, tools: { ...record.tools, added: [] } },
+    ]),
+  );
+
+/**
+ * `params` without a forced tool choice naming a tool they do not declare, as
+ * the step loop drops one: the backend would reject the request.
+ */
+const withDeclaredToolChoice = (
+  params: LanguageModelV3CallOptions,
+  providerName: string,
+): LanguageModelV3CallOptions => {
+  const { toolChoice, ...rest } = params;
+  if (
+    toolChoice?.type !== "tool" ||
+    params.tools?.some((tool) => tool.name === toolChoice.toolName)
+  ) {
+    return params;
+  }
+  logger.warn(
+    `${providerName}: the forced tool '${toolChoice.toolName}' is not declared on the re-ask's resend; tool_choice was dropped.`,
+  );
+  return rest;
+};
+
+/**
  * Resolve the parsed object for a `stream({ schema })` turn, after the stream
  * has drained: streamed text that already parses, or (tools suppressed
  * `response_format`) one tool-free re-ask with generate()'s acceptance rule
@@ -172,8 +216,14 @@ function withReaskTurn(
 export async function resolveStreamStructuredData(
   host: {
     providerName: string;
-    /** The provider's model with the caller's middleware applied. */
-    modelWithMiddleware: (options: StreamOptions) => Promise<unknown>;
+    /**
+     * The provider's model with the caller's middleware applied; `around`
+     * wraps the bare model first, so it sees each request the chain sends.
+     */
+    modelWithMiddleware: (
+      options: StreamOptions,
+      around?: (base: LanguageModelV3) => LanguageModelV3,
+    ) => Promise<unknown>;
   },
   args: {
     schema: ValidationSchema;
@@ -274,8 +324,46 @@ export async function resolveStreamStructuredData(
     cacheCreationTokens?: number;
     reasoningTokens?: number;
   } = { inputTokens: 0, outputTokens: 0 };
+  // Each rejected request an opted-in layer took part in: its records, and the
+  // prompt it carried when one of those layers changed it.
+  const rejected: Array<{
+    error: unknown;
+    records: ReadonlyMap<string, MiddlewareReplayRecord>;
+    prompt: LanguageModelV3CallOptions["prompt"] | undefined;
+  }> = [];
+  let recordingBase: LanguageModelV3 | undefined;
+  let replaying = false;
+  const recordRejections = (base: LanguageModelV3): LanguageModelV3 => {
+    const recording: LanguageModelV3 = {
+      ...base,
+      doGenerate: async (params) => {
+        const records = getSentMiddlewareReplayRecords(recording);
+        // Copied before the request: a wrapper may clear or edit the array
+        // once it is rejected. Only an opted-in prompt edit needs it.
+        const carried = [...(records?.values() ?? [])].some(
+          (record) => record.promptChanged,
+        )
+          ? (detachPrompt(params.prompt)?.copy ?? params.prompt)
+          : undefined;
+        try {
+          return await base.doGenerate(
+            replaying
+              ? withDeclaredToolChoice(params, host.providerName)
+              : params,
+          );
+        } catch (error) {
+          if (records) {
+            rejected.push({ error, records, prompt: carried });
+          }
+          throw error;
+        }
+      },
+    };
+    recordingBase = recording;
+    return recording;
+  };
   try {
-    const model = await host.modelWithMiddleware(options);
+    const model = await host.modelWithMiddleware(options, recordRejections);
     if (!hasNativeDoGenerate(model)) {
       return undefined;
     }
@@ -363,10 +451,29 @@ export async function resolveStreamStructuredData(
               : String(nativeFormatError),
         },
       );
-      reformatted = await runLoop(
-        appendJsonSchemaInstruction(reaskConversation, schemaJson),
-        undefined,
-      );
+      // With no opted-in layer there is no record and every layer runs.
+      const sent = rejected.find((entry) => entry.error === nativeFormatError);
+      // The rejected prompt is kept only for an opted-in layer's prompt edit.
+      // Otherwise the re-ask's own is sent, so text another layer adds on
+      // every call is not added twice.
+      const carried = sent?.prompt as
+        | Array<Record<string, unknown>>
+        | undefined;
+      const resend = () =>
+        runLoop(
+          appendJsonSchemaInstruction(carried ?? reaskConversation, schemaJson),
+          undefined,
+        );
+      if (sent && recordingBase) {
+        replaying = true;
+        reformatted = await runWithMiddlewareReplay(
+          recordingBase,
+          withoutToolAdditions(sent.records),
+          resend,
+        );
+      } else {
+        reformatted = await resend();
+      }
     }
     // A reply that lands after the caller cancelled is not theirs to receive;
     // our own deadline still keeps the streamed answer (the catch below).
