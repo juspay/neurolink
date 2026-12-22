@@ -134,6 +134,65 @@ await test("The caller still receives the provider's own error message", async (
   });
 });
 
+await test("an exported decide span is recorded as cancelled for a caller's cancel, not for a deadline", async () => {
+  // Never answers: the request stays in flight until its signal aborts.
+  let received = 0;
+  const holding = createServer((request) => {
+    received += 1;
+    request.resume();
+  });
+  await new Promise<void>((resolve) => holding.listen(0, "127.0.0.1", resolve));
+  const { port } = holding.address() as AddressInfo;
+  try {
+    for (const deadline of [false, true]) {
+      exporter.reset();
+      const controller = new AbortController();
+      const reason = new Error("cancelled");
+      const before = received;
+      const call = new NeuroLink()
+        .decide({
+          ...request,
+          signal: deadline ? AbortSignal.timeout(500) : controller.signal,
+          credentials: {
+            typesafe: {
+              apiKey: "local-mock-key",
+              baseURL: `http://127.0.0.1:${port}`,
+              // TYPESAFE_TRANSPORT=gateway would ignore the local server.
+              transport: "direct",
+            },
+          },
+        })
+        .catch((error: unknown) => error);
+      for (let i = 0; i < 300 && received === before; i++) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(received > before, "the request is in flight");
+      if (!deadline) {
+        controller.abort(reason);
+      }
+      assert.ok((await call) instanceof Error, "the call rejects");
+      await provider.forceFlush();
+      const span = exporter
+        .getFinishedSpans()
+        .find((finished) => finished.name === "decide");
+      assert.ok(span, "a decide span was exported");
+      const level = span.attributes["langfuse.observation.level"];
+      const message = span.attributes["langfuse.observation.status_message"];
+      if (deadline) {
+        // Its level is the generic reading of a timeout, which this leaves be.
+        assert.equal(message, "ProviderError: timeout");
+      } else {
+        assert.notEqual(span.status.code, 2, "a cancel is not an error");
+        assert.equal(level, "WARNING");
+        assert.equal(message, "cancelled");
+      }
+    }
+  } finally {
+    holding.closeAllConnections();
+    holding.close();
+  }
+});
+
 server.close();
 await provider.shutdown();
 await runSuite();

@@ -3377,6 +3377,7 @@ console.log(result.content);
 - [WordTiming](type-aliases/WordTiming.md)
 - [TranscriptionSegment](type-aliases/TranscriptionSegment.md)
 - [STTStreamContext](type-aliases/STTStreamContext.md)
+- [STTCallContext](type-aliases/STTCallContext.md)
 - [STTHandler](type-aliases/STTHandler.md)
 - [AzureRecognitionMode](type-aliases/AzureRecognitionMode.md)
 - [AzureOutputFormat](type-aliases/AzureOutputFormat.md)

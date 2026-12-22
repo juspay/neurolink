@@ -236,7 +236,7 @@ if (STTProcessor.supports("whisper")) {
 
 ### transcribe()
 
-> `static` **transcribe**(`audio`, `provider`, `options`, `credentials?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
+> `static` **transcribe**(`audio`, `provider`, `options`, `credentials?`, `context?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
 
 Transcribe audio to text using a registered STT provider
 
@@ -277,6 +277,15 @@ carries a slice for this provider — even an empty one — a fresh handler
 is built from that slice (environment as fallback) for this call alone,
 instead of the registry's shared instance: per-call beats instance
 beats environment, exactly as for text providers.
+
+##### context?
+
+[`STTCallContext`](../type-aliases/STTCallContext.md)
+
+Handed to the handler. A `signal` already aborted rejects
+with its reason without calling the handler; if the handler fails after
+it aborts, the rejection is that reason. A handler that ignores it runs
+to the end, and its result is returned.
 
 #### Returns
 

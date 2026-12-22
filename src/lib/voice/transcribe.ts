@@ -19,6 +19,11 @@ import {
   downloadAttachment,
   readAttachmentFile,
 } from "../utils/attachmentPolicy.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
+import {
+  transcriptionSignal,
+  withoutTranscriptionSignal,
+} from "../core/runTranscribe.js";
 import {
   guardEngineResult,
   promptTermsOf,
@@ -471,8 +476,21 @@ export async function runTranscribe(
     "stt.format": options.format,
   });
 
+  // The two ways a caller cancels; whichever aborts first gives the reason.
+  const caller = composeAbortSignalsScoped(
+    transcriptionSignal(options),
+    options.abortSignal,
+  );
   try {
-    const result = await transcribeLayers(options, deps, startedAt);
+    caller.signal?.throwIfAborted();
+    const result = await transcribeLayers(
+      options,
+      deps,
+      startedAt,
+      caller.signal,
+    );
+    // The layers fail open, so a cancelled run can still hand back a result.
+    caller.signal?.throwIfAborted();
     const endedSpan = SpanSerializer.endSpan(
       SpanSerializer.updateAttributes(span, {
         "stt.provider": result.engine.provider,
@@ -484,13 +502,17 @@ export async function runTranscribe(
     getMetricsAggregator().recordSpan(endedSpan);
     return result;
   } catch (error) {
+    const cancelled = caller.signal?.aborted;
     const endedSpan = SpanSerializer.endSpan(
       span,
-      SpanStatus.ERROR,
-      errorMessage(error),
+      cancelled ? SpanStatus.WARNING : SpanStatus.ERROR,
+      cancelled ? "cancelled" : errorMessage(error),
     );
     getMetricsAggregator().recordSpan(endedSpan);
+    caller.signal?.throwIfAborted();
     throw error;
+  } finally {
+    caller.dispose();
   }
 }
 
@@ -803,10 +825,34 @@ function sumTimings(
   return values.length ? values.reduce((a, b) => a + b, 0) : undefined;
 }
 
+/**
+ * The deps of a run that can be cancelled: every provider call is handed the
+ * signal, and none starts once it has aborted.
+ */
+function cancellableDeps(
+  deps: TranscribeDeps,
+  signal: AbortSignal,
+): TranscribeDeps {
+  const whileLive = <R>(call: () => Promise<R>): Promise<R> =>
+    signal.aborted ? Promise.reject(signal.reason) : call();
+  const { render } = deps;
+  return {
+    ...deps,
+    transcribe: (audio, provider, options) =>
+      whileLive(() => deps.transcribe(audio, provider, options, { signal })),
+    decide: (o) => whileLive(() => deps.decide({ ...o, signal })),
+    rewrite: (o) => whileLive(() => deps.rewrite({ ...o, signal })),
+    ...(render
+      ? { render: (o) => whileLive(() => render({ ...o, signal })) }
+      : {}),
+  };
+}
+
 async function transcribeLayers(
   options: TranscribeOptions,
-  deps: TranscribeDeps,
+  given: TranscribeDeps,
   startedAt: number,
+  signal: AbortSignal | undefined,
 ): Promise<TranscribeResult> {
   const steps: string[] = [];
 
@@ -814,7 +860,7 @@ async function transcribeLayers(
   const { buffer, formatHint } = await loadTranscribeAudio(
     options.audio,
     options.timeoutMs,
-    deps.attachmentPolicy,
+    given.attachmentPolicy,
   );
   if (buffer.length === 0) {
     throw STTError.audioEmpty(options.provider);
@@ -822,8 +868,10 @@ async function transcribeLayers(
   const format = options.format ?? formatHint ?? audioFormatFromBytes(buffer);
 
   if (options.chunking === "utterances") {
-    return transcribeUtterances(buffer, format, options, deps, startedAt);
+    return transcribeUtterances(buffer, format, options, given, startedAt);
   }
+  // The utterance pipeline above cancels its own calls; these are cancelled here.
+  const deps = signal ? cancellableDeps(given, signal) : given;
 
   // 2. Engines. A model from the environment only applies to the provider
   // the environment picked; an explicit provider gets only an explicit model.
@@ -833,7 +881,7 @@ async function transcribeLayers(
   const primaryModel =
     options.model ?? (explicitProvider ? undefined : envModel);
   const engineBase: Omit<TranscribeOptions, "audio"> = {
-    ...options,
+    ...withoutTranscriptionSignal(options),
     language: options.language ?? process.env.NEUROLINK_STT_LANGUAGE,
   };
   const optionsFor = (model: string | undefined): STTOptions =>

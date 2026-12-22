@@ -43,9 +43,10 @@ export function markFailure(
   error: unknown,
   expected = false,
   summarize?: (error: unknown) => string | undefined,
+  cancelled = false,
 ): void {
   try {
-    recordFailure(span, error, expected, summarize);
+    recordFailure(span, error, expected, summarize, cancelled);
   } catch {
     // The span keeps whatever was recorded before the value could not be read.
   }
@@ -56,10 +57,11 @@ function recordFailure(
   error: unknown,
   expected: boolean,
   summarize?: (error: unknown) => string | undefined,
+  cancelled?: boolean,
 ): void {
   const summary = summarize?.(error);
-  const message = summary ?? failureText(error);
-  if (readsAsAbort(error)) {
+  const message = cancelled ? "cancelled" : (summary ?? failureText(error));
+  if (cancelled || readsAsAbort(error)) {
     span.setAttributes({
       [LangfuseOtelSpanAttributes.OBSERVATION_LEVEL]: "WARNING",
       [LangfuseOtelSpanAttributes.OBSERVATION_STATUS_MESSAGE]: message,
@@ -157,6 +159,7 @@ export async function withSpan<T>(
         error,
         options.expectedFailure?.(error),
         options.failureSummary,
+        options.cancelled?.(error),
       );
       throw error;
     } finally {

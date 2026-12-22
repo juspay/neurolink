@@ -50,6 +50,7 @@
  */
 
 import type {
+  STTCallContext,
   STTCredentials,
   STTHandler,
   STTLanguage,
@@ -166,6 +167,7 @@ export class WhistleSTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     const started = Date.now();
     const buffer = Buffer.isBuffer(audio) ? audio : Buffer.from(audio);
@@ -192,9 +194,18 @@ export class WhistleSTT implements STTHandler {
     const keywords = keywordsFor(options);
     const engine = await this.getEngine();
 
+    // A decode cannot be stopped once it is with the worker, so none is
+    // handed over after a cancel.
+    context?.signal?.throwIfAborted();
     // Timestamps are always requested: the per-word probabilities are the only confidence signal.
     // Engine failures already arrive as STTErrors.
-    const out = await engine.transcribe(pcm, language, keywords, true);
+    const out = await engine.transcribe(
+      pcm,
+      language,
+      keywords,
+      true,
+      context?.signal,
+    );
 
     const text = out.text.trim();
     const confidence = confidenceOf(text, out.words);

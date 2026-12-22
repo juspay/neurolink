@@ -35,6 +35,7 @@ import {
   getMetricsAggregator,
 } from "../observability/index.js";
 import { transcriptionSignal } from "../core/runTranscribe.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
 import { createWavFile } from "./audio-utils.js";
 import { normalizeSpeechLevel } from "./audioLevel.js";
 import { normalizeLanguageCode } from "./languages.js";
@@ -64,6 +65,7 @@ import {
   updateLocalAgreement,
 } from "./streaming/localAgreement.js";
 import type {
+  STTCallContext,
   STTChunkedPassOptions,
   STTChunkedRun,
   STTCorrectionDeps,
@@ -402,13 +404,19 @@ async function runSecondOpinion(
   provider: string,
   engineOptions: STTOptions,
   utterance: number,
+  context: STTCallContext,
 ): Promise<{ text: string | null; ms: number }> {
   const t0 = Date.now();
   try {
-    const r = await deps.transcribe(encodeWav16k(pcm), provider, engineOptions);
+    const r = await deps.transcribe(
+      encodeWav16k(pcm),
+      provider,
+      engineOptions,
+      context,
+    );
     return { text: r.text?.trim() || null, ms: Date.now() - t0 };
   } catch (err) {
-    if (logger.shouldLog("debug")) {
+    if (!context.signal?.aborted && logger.shouldLog("debug")) {
       logger.debug(
         `[transcribeStream] second opinion failed for utterance ${utterance}: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -683,8 +691,10 @@ export async function* runTranscribeStream(
   options: TranscribeStreamOptions,
   deps: TranscribeDeps,
 ): AsyncIterable<TranscribeStreamEvent> {
-  const signal = transcriptionSignal(options);
-  signal?.throwIfAborted();
+  // The two ways a caller cancels: `run()`'s signal and `options.abortSignal`.
+  const runSignal = transcriptionSignal(options);
+  runSignal?.throwIfAborted();
+  options.abortSignal?.throwIfAborted();
   const provider = deps.resolveProvider(options.provider);
   const handler = deps.getHandler(provider);
   const mode = options.streaming?.mode ?? "auto";
@@ -804,6 +814,12 @@ export async function* runTranscribeStream(
   // request below reads it first: a pass admitted before the abort can still
   // reach a retry or a route after it, and those would be billed for nothing.
   const release = new AbortController();
+  // Aborts only on the caller's cancel, never because the consumer stopped
+  // reading. A handler that takes it drops its request. (OpenAI-compatible
+  // requests and rewrites are dropped on that teardown too, through
+  // `engineSignal` and `release.signal`.)
+  const cancel = new AbortController();
+  const callContext: STTCallContext = { signal: cancel.signal };
   const cancelledError = (): Error => new Error("transcription cancelled");
   // What every engine request is cancelled by: the run's release, and the
   // caller's own `abortSignal` when one was given.
@@ -820,16 +836,26 @@ export async function* runTranscribeStream(
     release.signal.aborted
       ? Promise.reject(cancelledError())
       : engine === "fallback" && fallbackProvider
-        ? deps.transcribe(wav, fallbackProvider, {
-            ...fallbackOpts,
-            ...(hint ? { language: hint } : {}),
-            abortSignal: engineSignal,
-          })
-        : deps.transcribe(wav, provider, {
-            ...primaryOpts,
-            ...(prior ? { languagePrior: prior } : {}),
-            abortSignal: engineSignal,
-          });
+        ? deps.transcribe(
+            wav,
+            fallbackProvider,
+            {
+              ...fallbackOpts,
+              ...(hint ? { language: hint } : {}),
+              abortSignal: engineSignal,
+            },
+            callContext,
+          )
+        : deps.transcribe(
+            wav,
+            provider,
+            {
+              ...primaryOpts,
+              ...(prior ? { languagePrior: prior } : {}),
+              abortSignal: engineSignal,
+            },
+            callContext,
+          );
 
   /** The utterance as two halves, joined: what an engine that choked on the whole gets instead. */
   const runHalves = async (
@@ -881,11 +907,16 @@ export async function* runTranscribeStream(
     }
     try {
       const alt = guardEngineResult(
-        await deps.transcribe(encodeWav16k(pcm), target, {
-          ...optionsFor(target),
-          languagePrior: lang,
-          abortSignal: engineSignal,
-        }),
+        await deps.transcribe(
+          encodeWav16k(pcm),
+          target,
+          {
+            ...optionsFor(target),
+            languagePrior: lang,
+            abortSignal: engineSignal,
+          },
+          callContext,
+        ),
         promptTerms,
         (note) => noteGuard(pass.utterance, note),
       );
@@ -1072,6 +1103,7 @@ export async function* runTranscribeStream(
                 secondProvider,
                 { ...secondOpts, abortSignal: engineSignal },
                 utterance,
+                callContext,
               ),
             );
           },
@@ -1083,9 +1115,11 @@ export async function* runTranscribeStream(
   // cancelled or the consumer has left, a sentence or rendering not yet
   // started is not sent (each fails open, and nobody reads the result).
   const whileLive =
-    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
-    (...args: A): Promise<R> =>
-      release.signal.aborted ? Promise.reject(cancelledError()) : call(...args);
+    <A extends object, R>(call: (request: A & STTCallContext) => Promise<R>) =>
+    (request: A): Promise<R> =>
+      release.signal.aborted
+        ? Promise.reject(cancelledError())
+        : call({ ...request, ...callContext });
   const render = deps.render;
   const correctionDeps: STTCorrectionDeps = {
     decide: whileLive(deps.decide),
@@ -1524,10 +1558,14 @@ export async function* runTranscribeStream(
   const iterator = source[Symbol.asyncIterator]();
   // A live source can wait indefinitely for another frame. Wake the reader
   // so its finally block can close the source and release the SDK handlers.
+  // Whichever of the caller's signals aborts first cancels and gives the reason.
+  const caller = composeAbortSignalsScoped(runSignal, options.abortSignal);
+  const signal = caller.signal;
   const onAbort = () => {
     aborted = true;
     failure = signal?.reason;
     release.abort(signal?.reason);
+    cancel.abort(signal?.reason);
     out.close();
   };
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -1667,6 +1705,7 @@ export async function* runTranscribeStream(
     await producer;
   } finally {
     signal?.removeEventListener("abort", onAbort);
+    caller.dispose();
     aborted = true;
     release.abort();
     // Close the source; a generator parked on an `await` (waiting for the
@@ -1675,14 +1714,22 @@ export async function* runTranscribeStream(
     void Promise.resolve()
       .then(() => iterator.return?.())
       .catch(() => undefined);
+    // A caller's cancel is recorded as one, not as a failed stream.
+    const cancelled = cancel.signal.aborted;
     const ended = SpanSerializer.endSpan(
       span,
-      failure === undefined ? SpanStatus.OK : SpanStatus.ERROR,
-      failure === undefined
-        ? undefined
-        : failure instanceof Error
-          ? failure.message
-          : String(failure),
+      cancelled
+        ? SpanStatus.WARNING
+        : failure === undefined
+          ? SpanStatus.OK
+          : SpanStatus.ERROR,
+      cancelled
+        ? "cancelled"
+        : failure === undefined
+          ? undefined
+          : failure instanceof Error
+            ? failure.message
+            : String(failure),
     );
     ended.attributes = { ...ended.attributes, "stt.utterances": utterances };
     getMetricsAggregator().recordSpan(ended);

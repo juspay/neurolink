@@ -35,6 +35,7 @@ import type {
   STTResult,
   TranscriptionSegment,
   WordTiming,
+  STTCallContext,
 } from "./stt.js";
 import type { AttachmentPolicy } from "./attachments.js";
 import type { NeurolinkCredentials } from "./providers.js";
@@ -1121,6 +1122,7 @@ export type STTCorrectionDeps = {
     state: Record<string, unknown>;
     questions: Record<string, unknown>;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }) => Promise<{ answers: Record<string, unknown> } | null>;
   rewrite: (opts: {
     system: string;
@@ -1149,6 +1151,7 @@ export type STTCorrectionDeps = {
     model?: string;
     maxTokens: number;
     timeoutMs: number;
+    signal?: AbortSignal;
   }) => Promise<unknown>;
 };
 
@@ -1262,6 +1265,7 @@ export type TranscribeDeps = STTCorrectionDeps & {
     audio: Buffer,
     provider: string,
     options: STTOptions,
+    context?: STTCallContext,
   ) => Promise<STTResult>;
   /** Resolves `undefined`, `""` or an alias to a registered provider name, or throws a typed error. */
   resolveProvider: (name?: string) => string;

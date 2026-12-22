@@ -8,6 +8,7 @@
 
 import { engineGateFor } from "../engineGate.js";
 import { logger } from "../../utils/logger.js";
+import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import {
   languagePreferencesField,
@@ -15,6 +16,7 @@ import {
 } from "../languagePreferences.js";
 import type {
   TTSAudioFormat,
+  STTCallContext,
   STTCredentials,
   STTHandler,
   STTLanguage,
@@ -314,6 +316,7 @@ export class OpenAISTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     if (!this.isConfigured()) {
       throw STTError.providerNotConfigured("whisper");
@@ -328,6 +331,7 @@ export class OpenAISTT implements STTHandler {
     const whisperOptions = options as WhisperSTTOptions;
     const startTime = Date.now();
 
+    let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
       // Prepare form data
       const formData = new FormData();
@@ -418,6 +422,7 @@ export class OpenAISTT implements STTHandler {
         this.defaultTimeoutMs,
       );
       const controller = new AbortController();
+      request = composeAbortSignalsScoped(context?.signal, controller.signal);
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       // The caller's own signal cancels the same way the timeout does.
       const outer = options.abortSignal;
@@ -431,14 +436,18 @@ export class OpenAISTT implements STTHandler {
       try {
         // The body is read inside the gate's slot: a server that sends its
         // headers early is still working until the body has arrived.
+        const signal = request.signal;
         const send = async (): Promise<Response> => {
+          // Node's fetch can throw an uncatchable error, ending the process,
+          // when a multipart body meets an already aborted signal.
+          signal?.throwIfAborted();
           const sent = await fetch(endpoint, {
             method: "POST",
             headers: this.apiKey
               ? { Authorization: `Bearer ${this.apiKey}` }
               : undefined,
             body: formData,
-            signal: controller.signal,
+            signal,
           });
           const body = await sent.arrayBuffer();
           return new Response(body, {
@@ -451,11 +460,7 @@ export class OpenAISTT implements STTHandler {
         // the limit. The timeout's signal covers the wait for a slot too.
         const gate = engineGateFor(this.baseUrl, this.maxConcurrent);
         response = gate
-          ? await gate.run(
-              whisperOptions.priority ?? "batch",
-              send,
-              controller.signal,
-            )
+          ? await gate.run(whisperOptions.priority ?? "batch", send, signal)
           : await send();
       } catch (fetchErr: unknown) {
         if (outer?.aborted) {
@@ -504,11 +509,15 @@ export class OpenAISTT implements STTHandler {
               { endpoint, errorMessage },
             );
           }
-          return this.transcribe(audio, {
-            ...options,
-            responseFormat: "json",
-            wordTimestamps: false,
-          } as WhisperSTTOptions);
+          return this.transcribe(
+            audio,
+            {
+              ...options,
+              responseFormat: "json",
+              wordTimestamps: false,
+            } as WhisperSTTOptions,
+            context,
+          );
         }
         throw STTError.transcriptionFailed(errorMessage, "whisper");
       }
@@ -582,6 +591,8 @@ export class OpenAISTT implements STTHandler {
 
       return result;
     } catch (err: unknown) {
+      // A cancel is the caller's, not a failed or timed-out request.
+      context?.signal?.throwIfAborted();
       if (err instanceof STTError) {
         throw err;
       }
@@ -594,6 +605,8 @@ export class OpenAISTT implements STTHandler {
         "whisper",
         err instanceof Error ? err : undefined,
       );
+    } finally {
+      request?.dispose();
     }
   }
 

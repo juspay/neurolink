@@ -108,7 +108,7 @@ Deepgram supports streaming
 
 ### transcribe()
 
-> **transcribe**(`audio`, `options?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
+> **transcribe**(`audio`, `options?`, `context?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
 
 #### Parameters
 
@@ -119,6 +119,10 @@ Deepgram supports streaming
 ##### options?
 
 [`STTOptions`](../type-aliases/STTOptions.md) = `{}`
+
+##### context?
+
+[`STTCallContext`](../type-aliases/STTCallContext.md)
 
 #### Returns
 

@@ -110,7 +110,7 @@ Scribe accepts files up to 1 GB / ~4.5 hours; 2 hours is a conservative cap.
 
 ### transcribe()
 
-> **transcribe**(`audio`, `options?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
+> **transcribe**(`audio`, `options?`, `context?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
 
 #### Parameters
 
@@ -121,6 +121,10 @@ Scribe accepts files up to 1 GB / ~4.5 hours; 2 hours is a conservative cap.
 ##### options?
 
 [`STTOptions`](../type-aliases/STTOptions.md) = `{}`
+
+##### context?
+
+[`STTCallContext`](../type-aliases/STTCallContext.md)
 
 #### Returns
 

@@ -24,7 +24,7 @@
 
 ### transcribe()
 
-> **transcribe**(`audio`, `options`): `Promise`\<[`STTResult`](STTResult.md)\>
+> **transcribe**(`audio`, `options`, `context?`): `Promise`\<[`STTResult`](STTResult.md)\>
 
 #### Parameters
 
@@ -35,6 +35,10 @@
 ##### options
 
 [`STTOptions`](STTOptions.md)
+
+##### context?
+
+[`STTCallContext`](STTCallContext.md)
 
 #### Returns
 

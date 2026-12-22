@@ -41,6 +41,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promiseHooks } from "node:v8";
+import { Worker } from "node:worker_threads";
 import {
   assert,
   assertEqual,
@@ -56,13 +57,17 @@ import {
   STTError,
   STTProcessor,
   STT_ERROR_CODES,
+  SpanStatus,
+  SpanType,
   WhistleSTT,
   createServer,
+  getMetricsAggregator,
   logger,
   registerAllRoutes,
   registerDefaultSTTHandlers,
 } from "../dist/index.js";
 import { attachTranscribeWebSocket } from "../dist/server/index.js";
+import { createSTTHandler } from "../dist/voice/index.js";
 import {
   ENDPOINTER_DEFAULTS,
   Endpointer,
@@ -77,6 +82,7 @@ import type {
   STTHandler,
   STTOptions,
   STTResult,
+  TranscribeOptions,
   TranscribeResult,
   TranscribeStreamEvent,
 } from "../dist/index.js";
@@ -6319,6 +6325,1588 @@ await test("a failing disposal does not stop the others or fail the call, and is
     disposalWarnings.every((w) => !w.includes(SLICE_MARK)),
     "the credentials slice must not reach the log",
   );
+});
+
+// ---------------------------------------------------------------------------
+// Cancelling a live transcription aborts the provider requests already in flight.
+// ---------------------------------------------------------------------------
+
+/** One request the holding server received. `dropped`: the client closed before an answer was written. */
+type HeldRequest = {
+  path: string;
+  body: string;
+  dropped: boolean;
+  answered: boolean;
+  answer: (status: number, json: unknown) => void;
+};
+
+/**
+ * A local HTTP server that holds every response until the case answers it, so
+ * a request stays in flight for as long as the case wants. `reply` answers one
+ * at once; returning undefined holds it.
+ */
+async function withHoldingServer(
+  reply: (
+    request: HeldRequest,
+    index: number,
+  ) => { status?: number; json: unknown } | undefined,
+  run: (url: string, seen: HeldRequest[]) => Promise<void>,
+): Promise<void> {
+  const seen: HeldRequest[] = [];
+  const server: HttpServer = createHttpServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const request: HeldRequest = {
+        path: req.url ?? "",
+        body: Buffer.concat(chunks).toString("latin1"),
+        dropped: false,
+        answered: false,
+        answer: (status, json) => {
+          if (request.dropped || request.answered) {
+            return;
+          }
+          request.answered = true;
+          res.writeHead(status, { "content-type": "application/json" });
+          res.end(JSON.stringify(json));
+        },
+      };
+      res.on("close", () => {
+        request.dropped = !res.writableFinished;
+      });
+      const index = seen.push(request) - 1;
+      const now = reply(request, index);
+      if (now) {
+        request.answer(now.status ?? 200, now.json);
+      }
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await run(`http://127.0.0.1:${port}`, seen);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+}
+
+/** One utterance of `seconds` as a finite list of 100 ms PCM16 frames. */
+function utteranceFrames(seconds: number): Buffer[] {
+  const pcm = burstsWav([seconds]).subarray(44);
+  const frames: Buffer[] = [];
+  for (let from = 0; from < pcm.length; from += 3200) {
+    frames.push(pcm.subarray(from, from + 3200));
+  }
+  return frames;
+}
+
+/** Every error and warning logged while `work` runs. */
+async function loggedDuring(work: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const { error, warn } = logger;
+  logger.error = (...args: unknown[]) =>
+    void lines.push(args.map(String).join(" "));
+  logger.warn = (...args: unknown[]) =>
+    void lines.push(args.map(String).join(" "));
+  try {
+    await work();
+  } finally {
+    logger.error = error;
+    logger.warn = warn;
+  }
+  // Span export is telemetry's own business, on whatever timer it runs, and
+  // generate()'s retry helper warns about any aborted call of its own.
+  return lines.filter(
+    (line) =>
+      !line.startsWith("[langfuse]") && !line.startsWith("[providerRetry]"),
+  );
+}
+
+type LiveRunOptions = Parameters<NeuroLink["transcribeStream"]>[0];
+
+/** A `run()` transcription under `controller`, collecting its events and how it ended. */
+function liveRun(
+  options: Omit<LiveRunOptions, "audio" | "streaming">,
+  controller: AbortController,
+  seconds = 2,
+): {
+  done: Promise<void>;
+  events: TranscribeStreamEvent[];
+  error: () => unknown;
+} {
+  const events: TranscribeStreamEvent[] = [];
+  let failure: unknown;
+  const done = (async () => {
+    try {
+      for await (const out of nl.run({
+        kind: "transcribe",
+        stream: true,
+        signal: controller.signal,
+        options: {
+          audio: (async function* () {
+            yield* utteranceFrames(seconds);
+          })(),
+          // An infinite cadence: no interim passes, so the only engine calls
+          // are each utterance's final.
+          streaming: { intervalMs: Number.POSITIVE_INFINITY, mode: "chunked" },
+          ...options,
+        },
+      })) {
+        if (out.type === "transcript" && out.stream) {
+          events.push(out.event);
+        } else if (out.type === "error") {
+          // `run()` reports a failed run as an event, not a rejection.
+          failure = out.error;
+        }
+      }
+    } catch (error) {
+      failure = error;
+    }
+  })();
+  return { done, events, error: () => failure };
+}
+
+const pathsOf = (seen: HeldRequest[]) => seen.map((r) => r.path).join(", ");
+
+/**
+ * Waits for the request(s) under test to be in flight, cancels, and asserts
+ * what a cancel promises: the client closes those connections, nothing else is
+ * sent, the stream ends with the caller's reason, nothing is logged as a
+ * failure and no listener stays on the caller's signal.
+ */
+async function assertCancelAborts(
+  what: string,
+  seen: HeldRequest[],
+  expected: { total: number; held: number },
+  options: Omit<LiveRunOptions, "audio" | "streaming">,
+  seconds = 2,
+): Promise<void> {
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const run = liveRun(options, controller, seconds);
+  const reason = new Error(`cancelled: ${what}`);
+  try {
+    await waitUntil(() => seen.length >= expected.total, 3000);
+    assertEqual(
+      seen.length,
+      expected.total,
+      `${what}: requests in flight before the cancel (${pathsOf(seen)}; ${String(run.error())})`,
+    );
+    // Time for a call queued behind the held one to reach its queue.
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    const held = seen.filter((r) => !r.answered);
+    assertEqual(held.length, expected.held, `${what}: held requests`);
+    assert(
+      held.every((r) => !r.dropped),
+      `${what}: still open before the cancel`,
+    );
+    const logged = await loggedDuring(async () => {
+      controller.abort(reason);
+      await withinMs(
+        1500,
+        `${what}: the cancelled run`,
+        run.done,
+        () => undefined,
+      );
+      await waitUntil(() => held.every((r) => r.dropped), 1000);
+      // Time for a retry or a fallback that must not happen.
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+    });
+    assertEqual(
+      held.filter((r) => r.dropped).length,
+      expected.held,
+      `${what}: the client must close every request in flight`,
+    );
+    assertEqual(seen.length, expected.total, `${what}: nothing sent after`);
+    assert(run.error() === reason, `${what}: ends with the caller's reason`);
+    assertEqual(
+      logged.length,
+      0,
+      `${what}: no failure logged (${logged.join(" | ")})`,
+    );
+    assertEqual(live(), 0, `${what}: no listener left on the caller's signal`);
+  } finally {
+    controller.abort(reason);
+    seen.forEach((r) => r.answer(200, { text: "released" }));
+    await run.done;
+  }
+}
+
+/** Deepgram's answer shape carrying `transcript`. */
+function deepgramReply(transcript: string): unknown {
+  return {
+    metadata: { duration: 2 },
+    results: {
+      channels: [{ alternatives: [{ transcript, confidence: 1, words: [] }] }],
+    },
+  };
+}
+
+/** A named OpenAI-compatible endpoint per path prefix, all on one server. */
+function endpointsOn(url: string) {
+  return {
+    "local-asr": { baseURL: `${url}/a/v1` },
+    "local-b": { baseURL: `${url}/b/v1` },
+  };
+}
+
+await test("cancel aborts the main engine request in flight", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "main",
+        seen,
+        { total: 1, held: 1 },
+        {
+          provider: "local-asr",
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+      );
+    },
+  );
+});
+
+await test("cancel aborts the fallback request in flight with the primary", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "fallback",
+        seen,
+        { total: 2, held: 2 },
+        {
+          provider: "local-asr",
+          fallback: { provider: "local-b" },
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+      );
+    },
+  );
+});
+
+await test("cancel aborts both halves of a split retry", async () => {
+  await withHoldingServer(
+    (_request, index) =>
+      index === 0
+        ? { status: 500, json: { error: { message: "decoding loop" } } }
+        : undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "split retry",
+        seen,
+        { total: 3, held: 2 },
+        {
+          provider: "local-asr",
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+        4.5,
+      );
+    },
+  );
+});
+
+await test("cancel aborts a routed-language request", async () => {
+  await withHoldingServer(
+    (request) =>
+      request.path.startsWith("/a/")
+        ? { json: { text: "namaste dosto", language: "hi" } }
+        : undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "routing",
+        seen,
+        { total: 2, held: 1 },
+        {
+          provider: "local-asr",
+          routing: { engines: { hi: "local-b" } },
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+      );
+    },
+  );
+});
+
+await test("cancel aborts a second-opinion request", async () => {
+  await withHoldingServer(
+    (request) =>
+      request.path.startsWith("/a/")
+        ? { json: { text: "the main reading" } }
+        : undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "second opinion",
+        seen,
+        { total: 2, held: 1 },
+        {
+          provider: "local-asr",
+          correction: {
+            enabled: true,
+            rewrite: false,
+            secondOpinion: { provider: "local-b" },
+          },
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+      );
+    },
+  );
+});
+
+await test("cancel aborts the correction guard's decision request", async () => {
+  stub(`${NS}-cancel-decide`, fixed("please deploy the neural link today"));
+  getMetricsAggregator().reset();
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "decide",
+        seen,
+        { total: 1, held: 1 },
+        {
+          provider: `${NS}-cancel-decide`,
+          dictionary: [{ term: "NeuroLink", heardAs: ["neural link"] }],
+          correction: { rewrite: false },
+          credentials: { typesafe: { apiKey: "test", baseURL: url } },
+        },
+      );
+    },
+  );
+  assertEqual(
+    getMetricsAggregator()
+      .getSpans()
+      .filter(
+        (s) =>
+          s.type === SpanType.MODEL_DECISION && s.status === SpanStatus.ERROR,
+      ).length,
+    0,
+    "no failed decision span",
+  );
+});
+
+await test("cancel aborts the correction rewrite request", async () => {
+  stub(`${NS}-cancel-rewrite`, fixed("so um the quick brown fox jumps over"));
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "rewrite",
+        seen,
+        { total: 1, held: 1 },
+        {
+          provider: `${NS}-cancel-rewrite`,
+          correction: {
+            cleanup: "clean",
+            rewrite: { provider: "openai-compatible", model: "local-model" },
+          },
+          credentials: {
+            openaiCompatible: { apiKey: "test", baseURL: `${url}/v1` },
+          },
+        },
+      );
+    },
+  );
+});
+
+await test("cancel aborts the output rendering request", async () => {
+  stub(`${NS}-cancel-render`, fixed("the quick brown fox", { language: "en" }));
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        "render",
+        seen,
+        { total: 1, held: 1 },
+        {
+          provider: `${NS}-cancel-render`,
+          output: {
+            languages: ["es"],
+            provider: "openai-compatible",
+            model: "local-model",
+          },
+          credentials: {
+            openaiCompatible: { apiKey: "test", baseURL: `${url}/v1` },
+          },
+        },
+      );
+    },
+  );
+});
+
+/** One server that takes one request at a time, under two endpoint names. */
+function oneAtATimeOn(url: string) {
+  const endpoint = { baseURL: `${url}/v1`, maxConcurrent: 1 };
+  return { "local-asr": endpoint, "local-b": endpoint };
+}
+
+await test("cancel drops a request waiting for an endpoint's concurrency slot: it is never sent", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      // The fallback's call waits behind the primary's for the only slot.
+      await assertCancelAborts(
+        "queued",
+        seen,
+        { total: 1, held: 1 },
+        {
+          provider: "local-asr",
+          fallback: { provider: "local-b" },
+          credentials: { stt: { endpoints: oneAtATimeOn(url) } },
+        },
+      );
+    },
+  );
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      const stt = { endpoints: oneAtATimeOn(url) };
+      // Handled at once: a failing case closes the server under both calls.
+      const first = STTProcessor.transcribe(
+        ONE_SECOND_WAV,
+        "local-asr",
+        {},
+        stt,
+      ).catch((error: unknown) => error);
+      await waitUntil(() => seen.length >= 1, 3000);
+      const controller = new AbortController();
+      const live = countAbortListeners(controller.signal);
+      const reason = new Error("cancelled in the queue");
+      const queued = STTProcessor.transcribe(
+        ONE_SECOND_WAV,
+        "local-b",
+        {},
+        stt,
+        { signal: controller.signal },
+      ).catch((error: unknown) => error);
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      assertEqual(seen.length, 1, "the second request is waiting for the slot");
+      controller.abort(reason);
+      assert(
+        (await withinMs(1500, "the queued call", queued, () => undefined)) ===
+          reason,
+        "the queued call rejects with the reason",
+      );
+      seen[0]?.answer(200, { text: "the first one" });
+      await first;
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      assertEqual(seen.length, 1, "the queued request is never sent");
+      assertEqual(live(), 0, "no listener left on the signal");
+    },
+  );
+});
+
+/** A dictation whose correction makes exactly the model call under test. */
+async function assertDictationCallAborts(
+  what: string,
+  text: string,
+  options: (url: string) => Omit<LiveRunOptions, "audio" | "streaming">,
+): Promise<void> {
+  const name = `${NS}-cancel-${what.replaceAll(" ", "-")}`;
+  stub(name, fixed(text));
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertCancelAborts(
+        what,
+        seen,
+        { total: 1, held: 1 },
+        {
+          ...options(url),
+          provider: name,
+        },
+      );
+    },
+  );
+}
+
+const decisionOn = (url: string) => ({
+  typesafe: { apiKey: "test", baseURL: url },
+});
+const textModelOn = (url: string) => ({
+  openaiCompatible: { apiKey: "test", baseURL: `${url}/v1` },
+});
+const TEXT_MODEL = { provider: "openai-compatible", model: "local-model" };
+
+await test("cancel aborts the formatting pass's decision request", async () => {
+  await assertDictationCallAborts(
+    "format decision",
+    "add the new line here period then stop",
+    (url) => ({
+      correction: {
+        rewrite: false,
+        format: { target: "notes", ...TEXT_MODEL },
+      },
+      credentials: decisionOn(url),
+    }),
+  );
+});
+
+await test("cancel aborts the formatting pass's text request", async () => {
+  await assertDictationCallAborts(
+    "format text",
+    "send the report to the team today",
+    (url) => ({
+      correction: {
+        rewrite: false,
+        guard: "none",
+        format: { target: "notes", ...TEXT_MODEL },
+      },
+      credentials: textModelOn(url),
+    }),
+  );
+});
+
+await test("cancel aborts the document pass's decision request", async () => {
+  await assertDictationCallAborts(
+    "document decision",
+    "send the report to the team today",
+    (url) => ({
+      document: { ...TEXT_MODEL },
+      credentials: decisionOn(url),
+    }),
+  );
+});
+
+await test("cancel aborts the document pass's text request", async () => {
+  await assertDictationCallAborts(
+    "document text",
+    "send the report to the team today",
+    (url) => ({
+      document: { ...TEXT_MODEL, gate: false },
+      credentials: textModelOn(url),
+    }),
+  );
+});
+
+/**
+ * Sends requests for a fixed vendor host to the local server instead, keeping
+ * the request's own init (and so its signal): these handlers have no base URL.
+ */
+async function withRedirectedHost(
+  host: RegExp,
+  url: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  const real = globalThis.fetch;
+  globalThis.fetch = (input, init) =>
+    real(String(input).replace(host, url), init);
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+await test("cancel aborts the HTTP request of every hosted STT handler", async () => {
+  const failures: string[] = [];
+  const cases: Array<[string, (url: string) => Record<string, unknown>]> = [
+    [
+      "whisper",
+      (url) => ({ whisper: { apiKey: "test", baseURL: `${url}/v1` } }),
+    ],
+    [
+      "deepgram",
+      (url) => ({ deepgram: { apiKey: "test", baseURL: `${url}/v1` } }),
+    ],
+    [
+      "elevenlabs-stt",
+      (url) => ({ elevenlabs: { apiKey: "test", baseURL: `${url}/v1` } }),
+    ],
+    ["google-stt", () => ({ google: { apiKey: "test" } })],
+    ["azure-stt", () => ({ azure: { apiKey: "test", region: "eastus" } })],
+  ];
+  for (const [provider, slice] of cases) {
+    await withHoldingServer(
+      () => undefined,
+      async (url, seen) => {
+        await withRedirectedHost(
+          /^https:\/\/[a-z.]*(speech\.googleapis\.com|speech\.microsoft\.com)/,
+          url,
+          async () => {
+            try {
+              await assertCancelAborts(
+                provider,
+                seen,
+                { total: 1, held: 1 },
+                {
+                  provider,
+                  credentials: { stt: slice(url) },
+                },
+              );
+            } catch (error) {
+              failures.push(
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          },
+        );
+      },
+    );
+  }
+  assertEqual(failures.join("\n"), "", "hosted handlers that did not abort");
+});
+
+await test("an uncancelled run with a signal lets the request complete and keeps its words", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      const controller = new AbortController();
+      const live = countAbortListeners(controller.signal);
+      const run = liveRun(
+        {
+          provider: "local-asr",
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+        controller,
+      );
+      await waitUntil(() => seen.length >= 1, 3000);
+      assertEqual(seen.length, 1, "the request is in flight");
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      seen[0]?.answer(200, { text: "nothing may lose words" });
+      await withinMs(3000, "the run", run.done, () => controller.abort());
+      assert(!seen[0]?.dropped, "the request must complete");
+      assertEqual(run.error(), undefined, "the run succeeds");
+      assert(
+        run.events.some(
+          (e) => e.type === "final" && e.text === "nothing may lose words",
+        ),
+        "the final carries the engine's words",
+      );
+      assertEqual(live(), 0, "no listener left on the caller's signal");
+    },
+  );
+});
+
+await test("a consumer that stops reading, with no abort, leaves the request in flight to finish", async () => {
+  for (const withSignal of [false, true]) {
+    await withHoldingServer(
+      (_request, index) =>
+        index === 0 ? { json: deepgramReply("first words") } : undefined,
+      async (url, seen) => {
+        const controller = new AbortController();
+        const live = countAbortListeners(controller.signal);
+        const options = {
+          audio: (async function* () {
+            yield* utteranceFrames(2);
+            yield* utteranceFrames(2);
+          })(),
+          provider: "deepgram",
+          streaming: {
+            intervalMs: Number.POSITIVE_INFINITY,
+            mode: "chunked" as const,
+          },
+          credentials: {
+            stt: { deepgram: { apiKey: "test", baseURL: `${url}/v1` } },
+          },
+        };
+        const stream = withSignal
+          ? nl.run({
+              kind: "transcribe",
+              stream: true,
+              signal: controller.signal,
+              options,
+            })
+          : nl.transcribeStream(options);
+        const iterator = iterate<unknown>(stream);
+        // Read up to the first utterance's text (`run()` starts with an event
+        // of its own), then leave with the second utterance's pass held.
+        await withinMs(
+          3000,
+          "the first final",
+          (async () => {
+            for (;;) {
+              const next = await iterator.next();
+              if (
+                next.done ||
+                JSON.stringify(next.value).includes("first words")
+              ) {
+                return;
+              }
+            }
+          })(),
+          () => seen.forEach((r) => r.answer(200, { text: "released" })),
+        );
+        await waitUntil(() => seen.length >= 2, 3000);
+        assertEqual(seen.length, 2, "the second request is in flight");
+        const left = iterator.return?.();
+        await new Promise<void>((resolve) => setTimeout(resolve, 200));
+        assert(!seen[1]?.dropped, "leaving must not abort the request");
+        seen[1]?.answer(200, deepgramReply("finished unseen"));
+        await withinMs(
+          3000,
+          "the consumer's return",
+          Promise.resolve(left),
+          () => undefined,
+        );
+        assert(!seen[1]?.dropped, "the request completes");
+        assertEqual(live(), 0, "no listener left on the caller's signal");
+      },
+    );
+  }
+});
+
+await test("a custom STT handler is handed the cancel signal, and one that ignores it behaves as before", async () => {
+  const name = `${NS}-cancel-ignores`;
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const called = deferred();
+  const answer = deferred<STTResult>();
+  let context: { signal?: AbortSignal } | undefined;
+  let calls = 0;
+  STTProcessor.registerHandler(name, {
+    isConfigured: () => true,
+    getSupportedFormats: () => ["wav"],
+    transcribe: (_audio, _options, given) => {
+      calls += 1;
+      context = given;
+      called.resolve();
+      return answer.promise;
+    },
+  });
+  const run = liveRun(
+    { provider: name, fallback: { provider: name } },
+    controller,
+  );
+  const reason = new Error("cancelled");
+  await withinMs(3000, "the engine call", called.promise, () =>
+    controller.abort(),
+  );
+  const callsBefore = calls;
+  controller.abort(reason);
+  await withinMs(1500, "the cancelled run", run.done, () => undefined);
+  assert(
+    run.error() === reason,
+    `ends with the caller's reason, got ${String(run.error())}`,
+  );
+  answer.resolve(asResult({ text: "late" }));
+  await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  assertEqual(calls, callsBefore, "no call after the cancel");
+  assertEqual(live(), 0, "no listener left on the caller's signal");
+  assert(
+    context?.signal?.aborted === true,
+    "the handler was handed the signal",
+  );
+});
+
+await test("a handler that cancels the run from inside its own call ends the stream with that reason", async () => {
+  const name = `${NS}-cancel-inside`;
+  const controller = new AbortController();
+  const reason = new Error("cancelled from inside");
+  stub(name, () => {
+    controller.abort(reason);
+    throw new Error("engine gave up");
+  });
+  const run = liveRun({ provider: name }, controller);
+  const logged = await loggedDuring(() =>
+    withinMs(3000, "the run", run.done, () => undefined),
+  );
+  assert(run.error() === reason, "ends with the caller's reason");
+  assertEqual(logged.length, 0, `no failure logged (${logged.join(" | ")})`);
+});
+
+await test("STTProcessor.transcribe with an already aborted signal never calls the handler", async () => {
+  const { calls } = stub(`${NS}-cancel-preaborted`, fixed("never"));
+  const reason = new Error("cancelled before");
+  const outcome = await STTProcessor.transcribe(
+    ONE_SECOND_WAV,
+    `${NS}-cancel-preaborted`,
+    {},
+    undefined,
+    { signal: AbortSignal.abort(reason) },
+  ).catch((error: unknown) => error);
+  assert(outcome === reason, "rejects with the reason");
+  assertEqual(calls.length, 0, "no engine call");
+});
+
+// ---------------------------------------------------------------------------
+// The other ways a caller cancels: `abortSignal`, and a non-streamed `run()`.
+// ---------------------------------------------------------------------------
+
+/** The `stt.*` spans recorded as failures since the aggregator was reset. */
+const failedSttSpans = () =>
+  getMetricsAggregator()
+    .getSpans()
+    .filter((s) => s.name.startsWith("stt.") && s.status === SpanStatus.ERROR)
+    .map((s) => s.name)
+    .join();
+
+/** How a direct `transcribeStream()` call ended, with no `run()` around it. */
+function directRun(
+  options: Omit<LiveRunOptions, "audio" | "streaming">,
+  seconds: number,
+): { done: Promise<void>; error: () => unknown } {
+  let failure: unknown;
+  const done = (async () => {
+    try {
+      for await (const _event of nl.transcribeStream({
+        audio: (async function* () {
+          yield* utteranceFrames(seconds);
+        })(),
+        streaming: {
+          intervalMs: Number.POSITIVE_INFINITY,
+          mode: "chunked",
+        },
+        ...options,
+      })) {
+        // drain until the stream ends
+      }
+    } catch (error) {
+      failure = error;
+    }
+  })();
+  return { done, error: () => failure };
+}
+
+await test("options.abortSignal alone ends the stream with its reason: no retry, no split, no fallback", async () => {
+  for (const provider of ["local-asr", "deepgram"]) {
+    await withHoldingServer(
+      () => undefined,
+      async (url, seen) => {
+        const controller = new AbortController();
+        const live = countAbortListeners(controller.signal);
+        const reason = new Error("cancelled by abortSignal");
+        getMetricsAggregator().reset();
+        const run = directRun(
+          {
+            provider,
+            abortSignal: controller.signal,
+            fallback: { provider: "local-b", when: ["error"] },
+            routing: { probe: false },
+            credentials: {
+              stt: {
+                endpoints: endpointsOn(url),
+                deepgram: { apiKey: "test", baseURL: `${url}/v1` },
+              },
+            },
+          },
+          4.5,
+        );
+        try {
+          await waitUntil(() => seen.length >= 1, 3000);
+          assertEqual(seen.length, 1, `${provider}: the request is in flight`);
+          const logged = await loggedDuring(async () => {
+            controller.abort(reason);
+            await withinMs(1500, "the stream", run.done, () => undefined);
+            await waitUntil(() => seen.every((r) => r.dropped), 1000);
+            await new Promise<void>((resolve) => setTimeout(resolve, 200));
+          });
+          assert(seen[0]?.dropped, `${provider}: the request is closed`);
+          assertEqual(seen.length, 1, `${provider}: nothing sent after`);
+          assert(
+            run.error() === reason,
+            `${provider}: ends with the reason, got ${String(run.error())}`,
+          );
+          assertEqual(logged.length, 0, `no failure (${logged.join(" | ")})`);
+          assertEqual(live(), 0, "no listener left on abortSignal");
+          assertEqual(failedSttSpans(), "", `${provider}: not a failed span`);
+        } finally {
+          seen.forEach((r) => r.answer(200, { text: "released" }));
+          await run.done;
+        }
+      },
+    );
+  }
+});
+
+await test("with both run()'s signal and abortSignal, the first to abort gives the reason", async () => {
+  for (const first of ["abortSignal", "run"] as const) {
+    await withHoldingServer(
+      () => undefined,
+      async (url, seen) => {
+        const signals = {
+          run: new AbortController(),
+          abortSignal: new AbortController(),
+        };
+        const liveRunSignal = countAbortListeners(signals.run.signal);
+        const liveOptions = countAbortListeners(signals.abortSignal.signal);
+        const reason = new Error(`first: ${first}`);
+        const run = liveRun(
+          {
+            provider: "local-asr",
+            abortSignal: signals.abortSignal.signal,
+            credentials: { stt: { endpoints: endpointsOn(url) } },
+          },
+          signals.run,
+        );
+        try {
+          await waitUntil(() => seen.length >= 1, 3000);
+          signals[first].abort(reason);
+          signals[first === "run" ? "abortSignal" : "run"].abort(
+            new Error("second"),
+          );
+          await withinMs(1500, "the run", run.done, () => undefined);
+          await waitUntil(() => seen.every((r) => r.dropped), 1000);
+          assert(seen[0]?.dropped, "the request is closed");
+          assert(
+            run.error() === reason,
+            `${first} first: got ${String(run.error())}`,
+          );
+          assertEqual(liveRunSignal(), 0, "no listener on run()'s signal");
+          assertEqual(liveOptions(), 0, "no listener on abortSignal");
+        } finally {
+          seen.forEach((r) => r.answer(200, { text: "released" }));
+          await run.done;
+        }
+      },
+    );
+  }
+});
+
+await test("an already aborted abortSignal sends nothing and rejects with its reason", async () => {
+  await withHoldingServer(
+    () => ({ json: { text: "never" } }),
+    async (url, seen) => {
+      const reason = new Error("aborted before the call");
+      const run = directRun(
+        {
+          provider: "local-asr",
+          abortSignal: AbortSignal.abort(reason),
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+        2,
+      );
+      await withinMs(3000, "the stream", run.done, () => undefined);
+      assert(run.error() === reason, `got ${String(run.error())}`);
+      assertEqual(seen.length, 0, "no request");
+    },
+  );
+});
+
+await test("an already aborted signal never reaches fetch with a multipart body", async () => {
+  // Node's fetch can throw an uncatchable error when handed a FormData body
+  // and a signal that has already aborted, which ends the process.
+  await withHoldingServer(
+    () => ({ json: { text: "never" } }),
+    async (url, seen) => {
+      const slices = {
+        whisper: { apiKey: "test", baseURL: `${url}/v1` },
+        elevenlabs: { apiKey: "test", baseURL: `${url}/v1` },
+      };
+      for (const provider of ["whisper", "elevenlabs-stt"]) {
+        const reason = new Error(`aborted before ${provider}`);
+        const handler = createSTTHandler(provider, slices);
+        const outcomes = [
+          await handler
+            .transcribe(
+              ONE_SECOND_WAV,
+              {},
+              { signal: AbortSignal.abort(reason) },
+            )
+            .catch((error: unknown) => error),
+        ];
+        if (provider === "whisper") {
+          outcomes.push(
+            await handler
+              .transcribe(ONE_SECOND_WAV, {
+                abortSignal: AbortSignal.abort(reason),
+              })
+              .catch((error: unknown) => error),
+          );
+        }
+        assert(
+          outcomes.every((o) => o instanceof Error),
+          `${provider}: rejects`,
+        );
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      assertEqual(seen.length, 0, "no request");
+    },
+  );
+});
+
+/**
+ * A non-streamed `run()` transcription, cancelled once its first held request
+ * is in flight: that request closes, nothing else is sent and the run ends
+ * with the reason.
+ */
+async function assertBatchCancelAborts(
+  what: string,
+  url: string,
+  seen: HeldRequest[],
+  options: Omit<TranscribeOptions, "audio">,
+  audio: Buffer,
+): Promise<void> {
+  const controller = new AbortController();
+  const live = countAbortListeners(controller.signal);
+  const reason = new Error(`cancelled: ${what}`);
+  getMetricsAggregator().reset();
+  let failure: unknown;
+  const done = (async () => {
+    try {
+      for await (const out of nl.run({
+        kind: "transcribe",
+        stream: false,
+        signal: controller.signal,
+        options: { audio, ...options },
+      })) {
+        if (out.type === "error") {
+          failure = out.error;
+        }
+      }
+    } catch (error) {
+      failure = error;
+    }
+  })();
+  try {
+    await waitUntil(() => seen.some((r) => !r.answered), 3000);
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    const held = seen.filter((r) => !r.answered);
+    assertEqual(held.length, 1, `${what}: one request in flight at ${url}`);
+    const sent = seen.length;
+    const logged = await loggedDuring(async () => {
+      controller.abort(reason);
+      await withinMs(1500, `${what}: the run`, done, () => undefined);
+      await waitUntil(() => held.every((r) => r.dropped), 1000);
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
+    });
+    assert(held[0]?.dropped, `${what}: the request in flight is closed`);
+    assertEqual(seen.length, sent, `${what}: nothing sent after`);
+    assert(failure === reason, `${what}: got ${String(failure)}`);
+    assertEqual(logged.length, 0, `${what}: ${logged.join(" | ")}`);
+    assertEqual(live(), 0, `${what}: no listener left`);
+    assertEqual(failedSttSpans(), "", `${what}: not a failed span`);
+  } finally {
+    controller.abort(reason);
+    seen.forEach((r) => r.answer(200, { text: "released" }));
+    await done;
+  }
+}
+
+await test("cancelling a non-streamed run() over utterances sends nothing more and closes what is in flight", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertBatchCancelAborts(
+        "utterances",
+        url,
+        seen,
+        {
+          provider: "local-asr",
+          chunking: "utterances",
+          streaming: { concurrency: 1 },
+          correction: { cleanup: "clean", rewrite: TEXT_MODEL },
+          credentials: {
+            stt: { endpoints: endpointsOn(url) },
+            ...textModelOn(url),
+          },
+        },
+        burstsWav([2, 2, 2]),
+      );
+    },
+  );
+});
+
+await test("cancelling a non-streamed run() over a whole file closes the engine request and tries no fallback", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertBatchCancelAborts(
+        "whole file",
+        url,
+        seen,
+        {
+          provider: "local-asr",
+          fallback: { provider: "local-b", when: ["error"] },
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        },
+        ONE_SECOND_WAV,
+      );
+    },
+  );
+});
+
+await test("cancelling a non-streamed run() closes the correction request in flight", async () => {
+  const name = `${NS}-batch-cancel-rewrite`;
+  stub(name, fixed("so um the quick brown fox jumps over"));
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      await assertBatchCancelAborts(
+        "batch rewrite",
+        url,
+        seen,
+        {
+          provider: name,
+          correction: { cleanup: "clean", rewrite: TEXT_MODEL },
+          credentials: textModelOn(url),
+        },
+        ONE_SECOND_WAV,
+      );
+    },
+  );
+});
+
+/** A plain `transcribe()` call, with how it ended. */
+function batchCall(options: TranscribeOptions): {
+  done: Promise<void>;
+  text: () => string | undefined;
+  error: () => unknown;
+} {
+  let text: string | undefined;
+  let failure: unknown;
+  const done = nl.transcribe(options).then(
+    (result) => {
+      text = result.text;
+    },
+    (error: unknown) => {
+      failure = error;
+    },
+  );
+  return { done, text: () => text, error: () => failure };
+}
+
+await test("a whole-file transcribe() cancelled by options.abortSignal closes the request and tries no fallback, for every hosted engine", async () => {
+  const failures: string[] = [];
+  for (const provider of [
+    "local-asr",
+    "whisper",
+    "deepgram",
+    "elevenlabs-stt",
+    "google-stt",
+    "azure-stt",
+  ]) {
+    await withHoldingServer(
+      () => undefined,
+      async (url, seen) => {
+        const controller = new AbortController();
+        const live = countAbortListeners(controller.signal);
+        const reason = new Error(`cancelled: ${provider}`);
+        await withRedirectedHost(
+          /^https:\/\/[a-z.]*(speech\.googleapis\.com|speech\.microsoft\.com)/,
+          url,
+          async () => {
+            getMetricsAggregator().reset();
+            const call = batchCall({
+              audio: ONE_SECOND_WAV,
+              provider,
+              abortSignal: controller.signal,
+              fallback: {
+                provider: "local-b",
+                when: ["error", "empty", "unsure"],
+              },
+              credentials: {
+                stt: {
+                  endpoints: endpointsOn(url),
+                  whisper: { apiKey: "test", baseURL: `${url}/v1` },
+                  deepgram: { apiKey: "test", baseURL: `${url}/v1` },
+                  elevenlabs: { apiKey: "test", baseURL: `${url}/v1` },
+                  google: { apiKey: "test" },
+                  azure: { apiKey: "test", region: "eastus" },
+                },
+              },
+            });
+            try {
+              await waitUntil(() => seen.length >= 1, 3000);
+              assertEqual(seen.length, 1, "the request is in flight");
+              const logged = await loggedDuring(async () => {
+                controller.abort(reason);
+                await withinMs(1500, "the call", call.done, () => undefined);
+                await waitUntil(() => seen.every((r) => r.dropped), 1000);
+                await new Promise<void>((resolve) => setTimeout(resolve, 200));
+              });
+              assert(seen[0]?.dropped, "the request is closed");
+              assertEqual(seen.length, 1, "the fallback receives no request");
+              assert(
+                call.error() === reason,
+                `rejects with the reason, got ${String(call.error() ?? call.text())}`,
+              );
+              assertEqual(logged.length, 0, `no failure (${logged.join()})`);
+              assertEqual(failedSttSpans(), "", "no failed span");
+              assertEqual(live(), 0, "no listener left");
+            } catch (error) {
+              failures.push(
+                `${provider}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            } finally {
+              seen.forEach((r) => r.answer(200, { text: "released" }));
+              await call.done;
+            }
+          },
+        );
+      },
+    );
+  }
+  assert(
+    failures.length === 0,
+    `engines that were not cancelled: ${failures.join("; ")}`,
+  );
+});
+
+await test("an uncancelled whole-file transcribe() with an abortSignal completes, and its fallback still covers a failure", async () => {
+  await withHoldingServer(
+    (request) =>
+      request.path.startsWith("/a/")
+        ? { status: 500, json: { error: { message: "engine down" } } }
+        : { json: { text: "from the fallback" } },
+    async (url, seen) => {
+      const controller = new AbortController();
+      const live = countAbortListeners(controller.signal);
+      const call = batchCall({
+        audio: ONE_SECOND_WAV,
+        provider: "local-asr",
+        abortSignal: controller.signal,
+        fallback: { provider: "local-b", when: ["error"] },
+        credentials: { stt: { endpoints: endpointsOn(url) } },
+      });
+      await withinMs(3000, "the call", call.done, () => controller.abort());
+      assertEqual(call.text(), "from the fallback", String(call.error()));
+      assertEqual(seen.length, 2, "primary, then fallback");
+      assertEqual(live(), 0, "no listener left");
+    },
+  );
+});
+
+await test("a whole-file transcribe() takes the first of both signals, and sends nothing once aborted", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      const options = {
+        audio: ONE_SECOND_WAV,
+        provider: "local-asr",
+        fallback: { provider: "local-b", when: ["error" as const] },
+        credentials: { stt: { endpoints: endpointsOn(url) } },
+      };
+      const early = new Error("aborted before the call");
+      const before = batchCall({
+        ...options,
+        abortSignal: AbortSignal.abort(early),
+      });
+      await withinMs(3000, "the call", before.done, () => undefined);
+      assert(before.error() === early, `got ${String(before.error())}`);
+      assertEqual(seen.length, 0, "no request");
+
+      // Under run(), abortSignal aborting first gives the reason.
+      const run = new AbortController();
+      const own = new AbortController();
+      const live = countAbortListeners(own.signal);
+      const reason = new Error("abortSignal first");
+      let failure: unknown;
+      const done = (async () => {
+        for await (const out of nl.run({
+          kind: "transcribe",
+          stream: false,
+          signal: run.signal,
+          options: { ...options, abortSignal: own.signal },
+        })) {
+          if (out.type === "error") {
+            failure = out.error;
+          }
+        }
+      })();
+      await waitUntil(() => seen.length >= 1, 3000);
+      own.abort(reason);
+      await withinMs(1500, "the run", done, () => run.abort());
+      await waitUntil(() => seen.every((r) => r.dropped), 1000);
+      assert(seen[0]?.dropped, "the request is closed");
+      assertEqual(seen.length, 1, "no fallback");
+      assert(failure === reason, `got ${String(failure)}`);
+      assertEqual(live(), 0, "no listener left");
+    },
+  );
+});
+
+await test("a decision cancelled by its caller is not recorded as a failed span; one that runs past its deadline still is", async () => {
+  await withHoldingServer(
+    () => undefined,
+    async (url, seen) => {
+      const decisionSpans = () =>
+        getMetricsAggregator()
+          .getSpans()
+          .filter((s) => s.type === SpanType.MODEL_DECISION);
+      const controller = new AbortController();
+      for (const [signal, cancel] of [
+        [controller.signal, () => controller.abort(new Error("cancelled"))],
+        [AbortSignal.timeout(300), () => undefined],
+      ] as const) {
+        getMetricsAggregator().reset();
+        const sent = seen.length;
+        const call = nl
+          .decide({
+            state: { transcript: "deploy the neural link" },
+            questions: {
+              ready: { type: "boolean", instructions: "Is it ready?" },
+            },
+            signal,
+            credentials: decisionOn(url),
+          })
+          .catch((error: unknown) => error);
+        await waitUntil(() => seen.length > sent, 3000);
+        cancel();
+        await withinMs(3000, "the decision", call, () => undefined);
+        const [span, ...rest] = decisionSpans();
+        assertEqual(rest.length, 0, "one span");
+        if (signal === controller.signal) {
+          assertEqual(span?.status, SpanStatus.WARNING, "cancelled");
+          assertEqual(span?.statusMessage, "cancelled");
+        } else {
+          assertEqual(
+            span?.status,
+            SpanStatus.ERROR,
+            "a deadline is a failure",
+          );
+        }
+      }
+    },
+  );
+});
+
+await test("a consumer that stops reading records the dropped call as release does, not as cancelled", async () => {
+  await withHoldingServer(
+    (_request, index) =>
+      index === 0 ? { json: { text: "first words" } } : undefined,
+    async (url, seen) => {
+      getMetricsAggregator().reset();
+      const iterator = iterate(
+        nl.transcribeStream({
+          audio: (async function* () {
+            yield* utteranceFrames(2);
+            yield* utteranceFrames(2);
+          })(),
+          provider: "local-asr",
+          streaming: {
+            intervalMs: Number.POSITIVE_INFINITY,
+            mode: "chunked",
+          },
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        }),
+      );
+      await withinMs(3000, "the first event", iterator.next(), () =>
+        seen.forEach((r) => r.answer(200, { text: "released" })),
+      );
+      await waitUntil(() => seen.length >= 2, 3000);
+      assertEqual(seen.length, 2, "the second request is in flight");
+      await withinMs(
+        3000,
+        "the consumer's return",
+        Promise.resolve(iterator.return?.()),
+        () => undefined,
+      );
+      const spans = () =>
+        getMetricsAggregator()
+          .getSpans()
+          .filter((s) => s.name === "stt.transcribe");
+      await waitUntil(() => spans().length >= 2, 2000);
+      assertEqual(
+        spans()
+          .map((s) => s.status)
+          .sort()
+          .join(),
+        [SpanStatus.OK, SpanStatus.ERROR].sort().join(),
+        `statuses (${spans()
+          .map((s) => s.statusMessage)
+          .join()})`,
+      );
+    },
+  );
+});
+
+await test("under run(), the signal that aborts first keeps its reason when the other follows", async () => {
+  for (const stream of [false, true]) {
+    await withHoldingServer(
+      (_request, index) =>
+        stream && index < 2 ? { json: { text: "words" } } : undefined,
+      async (url, seen) => {
+        const run = new AbortController();
+        const own = new AbortController();
+        const liveRunSignal = countAbortListeners(run.signal);
+        const liveOwn = countAbortListeners(own.signal);
+        const reason = new Error("abortSignal first");
+        const abortBoth = () => {
+          own.abort(reason);
+          run.abort(new Error("run() second"));
+        };
+        const common = {
+          provider: "local-asr",
+          abortSignal: own.signal,
+          credentials: { stt: { endpoints: endpointsOn(url) } },
+        };
+        const events = iterate(
+          stream
+            ? nl.run({
+                kind: "transcribe",
+                stream: true,
+                signal: run.signal,
+                options: {
+                  ...common,
+                  audio: (async function* () {
+                    yield* utteranceFrames(2);
+                    yield* utteranceFrames(2);
+                    yield* utteranceFrames(2);
+                  })(),
+                  streaming: {
+                    intervalMs: Number.POSITIVE_INFINITY,
+                    mode: "chunked",
+                  },
+                },
+              })
+            : nl.run({
+                kind: "transcribe",
+                stream: false,
+                signal: run.signal,
+                options: { ...common, audio: ONE_SECOND_WAV },
+              }),
+        );
+        let failure: unknown;
+        const read = async (): Promise<string | undefined> => {
+          const next = await events.next();
+          if (next.done) {
+            return undefined;
+          }
+          if (next.value.type === "error") {
+            failure = next.value.error;
+          }
+          return JSON.stringify(next.value);
+        };
+        const readAll = async () => {
+          while ((await read()) !== undefined) {
+            // drain
+          }
+        };
+        const release = () =>
+          seen.forEach((r) => r.answer(200, { text: "released" }));
+        if (stream) {
+          // Stop pulling after the first final, so later events queue up
+          // ahead of the cancel.
+          await withinMs(
+            3000,
+            "the first final",
+            (async () => {
+              for (;;) {
+                const event = await read();
+                if (event === undefined || event.includes('"final"')) {
+                  return;
+                }
+              }
+            })(),
+            release,
+          );
+          await waitUntil(() => seen.length >= 3, 3000);
+          assertEqual(seen.length, 3, "the third request is in flight");
+          abortBoth();
+          await withinMs(3000, "the run", readAll(), release);
+        } else {
+          const done = readAll();
+          await waitUntil(() => seen.length >= 1, 3000);
+          abortBoth();
+          await withinMs(3000, "the run", done, release);
+        }
+        const label = stream ? "stream" : "non-stream";
+        assert(failure === reason, `${label}: got ${String(failure)}`);
+        assertEqual(liveRunSignal(), 0, `${label}: run() listener left`);
+        assertEqual(liveOwn(), 0, `${label}: abortSignal listener left`);
+      },
+    );
+  }
+});
+
+await test("a Whistle call cancelled while its worker starts never hands it the audio", async () => {
+  if (!WHISTLE_FILES_PRESENT) {
+    throw new Skip("Whistle's files are not on this machine");
+  }
+  const controller = new AbortController();
+  const reason = new Error("cancelled while the worker started");
+  const proto = Worker.prototype;
+  const { on, postMessage, unref } = proto;
+  const posted: string[] = [];
+  let unrefs = 0;
+  // start() subscribes to the new worker before it can report ready.
+  proto.on = function (this: Worker, event: string, listener: never) {
+    if (event === "message") {
+      controller.abort(reason);
+    }
+    return on.call(this, event, listener);
+  } as typeof proto.on;
+  proto.postMessage = function (
+    this: Worker,
+    ...args: Parameters<typeof postMessage>
+  ) {
+    posted.push(String((args[0] as { op?: unknown }).op));
+    return postMessage.apply(this, args);
+  };
+  proto.unref = function (this: Worker) {
+    unrefs += 1;
+    return unref.call(this);
+  };
+  const handler = new WhistleSTT({ modelDir: REAL_WHISTLE_DIR });
+  try {
+    const outcome = await handler
+      .transcribe(ONE_SECOND_WAV, {}, { signal: controller.signal })
+      .catch((error: unknown) => error);
+    assert(controller.signal.aborted, "the worker was started");
+    assertEqual(posted.join(), "", "nothing is handed to the worker");
+    assert(outcome === reason, `got ${String(outcome)}`);
+    assert(unrefs > 0, "an idle worker must not keep the process alive");
+    await handler.transcribe(ONE_SECOND_WAV, {});
+    assertEqual(posted.join(), "transcribe", "the engine still serves");
+  } finally {
+    proto.on = on;
+    proto.postMessage = postMessage;
+    proto.unref = unref;
+    await handler.dispose();
+  }
+});
+
+await test("a cancelled STTProcessor call is not recorded as a failed span", async () => {
+  const name = `${NS}-cancel-span`;
+  const failOnAbort = (signal: AbortSignal | undefined) =>
+    new Promise<STTResult>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("dropped")), {
+        once: true,
+      });
+    });
+  STTProcessor.registerHandler(name, {
+    isConfigured: () => true,
+    getSupportedFormats: () => ["wav"],
+    transcribe: (_audio, options, context) =>
+      failOnAbort(context?.signal ?? options.abortSignal),
+  });
+  for (const via of ["context", "abortSignal"]) {
+    getMetricsAggregator().reset();
+    const controller = new AbortController();
+    const call = STTProcessor.transcribe(
+      ONE_SECOND_WAV,
+      name,
+      via === "abortSignal" ? { abortSignal: controller.signal } : {},
+      undefined,
+      via === "context" ? { signal: controller.signal } : undefined,
+    ).catch(() => undefined);
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    controller.abort(new Error("cancelled"));
+    await withinMs(1500, "the call", call, () => undefined);
+    const spans = getMetricsAggregator().getSpans();
+    assertEqual(spans.length, 1, `${via}: one span`);
+    assert(spans[0]?.status !== SpanStatus.ERROR, `${via}: not an error`);
+    assertEqual(spans[0]?.statusMessage, "cancelled", via);
+  }
+});
+
+await test("a Whistle call cancelled while its engine loads never decodes", async () => {
+  const proto = WhistleSTT.prototype as unknown as Record<string, unknown>;
+  const { getEngine, isConfigured } = proto;
+  const controller = new AbortController();
+  const reason = new Error("cancelled while loading");
+  let decodes = 0;
+  proto.isConfigured = () => true;
+  proto.getEngine = async () => {
+    controller.abort(reason);
+    return {
+      transcribe: async () => {
+        decodes += 1;
+        return { text: "", words: [] };
+      },
+      dispose: async () => undefined,
+    };
+  };
+  try {
+    const outcome = await new WhistleSTT()
+      .transcribe(ONE_SECOND_WAV, {}, { signal: controller.signal })
+      .catch((error: unknown) => error);
+    assertEqual(decodes, 0, "no decode after the cancel");
+    assert(outcome === reason, "rejects with the reason");
+  } finally {
+    proto.getEngine = getEngine;
+    proto.isConfigured = isConfigured;
+  }
 });
 
 // ---------------------------------------------------------------------------

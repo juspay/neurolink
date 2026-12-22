@@ -36,6 +36,10 @@ when the caller wants it.
 
 `number`
 
+###### signal?
+
+`AbortSignal`
+
 #### Returns
 
 `Promise`\<\{ `answers`: `Record`\<`string`, `unknown`\>; \} \| `null`\>
@@ -140,6 +144,10 @@ schema describes. Absent, renderings report `"error"`.
 ###### timeoutMs
 
 `number`
+
+###### signal?
+
+`AbortSignal`
 
 #### Returns
 

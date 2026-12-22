@@ -11,6 +11,7 @@ import { spanErrorMessage } from "./logSanitize.js";
 import { logger } from "./logger.js";
 import { buildSpeakerTurns, listSpeakers } from "./speakerTurns.js";
 import type {
+  STTCallContext,
   STTCredentials,
   STTOptions,
   STTResult,
@@ -278,6 +279,10 @@ export class STTProcessor {
    *   is built from that slice (environment as fallback) for this call alone,
    *   instead of the registry's shared instance: per-call beats instance
    *   beats environment, exactly as for text providers.
+   * @param context - Handed to the handler. A `signal` already aborted rejects
+   *   with its reason without calling the handler; if the handler fails after
+   *   it aborts, the rejection is that reason. A handler that ignores it runs
+   *   to the end, and its result is returned.
    * @returns Transcription result with text and metadata
    * @throws STTError if validation fails or provider not supported/configured
    *
@@ -297,6 +302,7 @@ export class STTProcessor {
     provider: string,
     options: STTOptions,
     credentials?: STTCredentials,
+    context?: STTCallContext,
   ): Promise<STTResult> {
     // Create span early so preflight failures are captured
     const span = SpanSerializer.createSpan(SpanType.STT, "stt.transcribe", {
@@ -425,8 +431,10 @@ export class STTProcessor {
           ? { ...options, speakerDiarization: true }
           : options;
 
-      // 5. Call handler.transcribe() - providers handle their own timeouts
-      const result = await handler.transcribe(audio, handlerOptions);
+      // 5. Call handler.transcribe() - providers handle their own timeouts.
+      // A cancel may have landed while the handler was resolved.
+      context?.signal?.throwIfAborted();
+      const result = await handler.transcribe(audio, handlerOptions, context);
 
       // 6. Post-processing: enrich result with provider metadata, and give
       // every diarizing provider the same shape. Providers label speakers in
@@ -473,13 +481,21 @@ export class STTProcessor {
       // 8. Return STTResult with text, confidence, metadata
       return enrichedResult;
     } catch (err: unknown) {
-      // Record error span
+      // A cancelled call is recorded as one, not as a failure of the engine.
+      // A live stream's `abortSignal` also fires on teardown, so its context,
+      // which only the caller's cancel aborts, decides when there is one.
+      const cancelled = context
+        ? context.signal?.aborted
+        : options.abortSignal?.aborted;
       const endedSpan = SpanSerializer.endSpan(
         span,
-        SpanStatus.ERROR,
-        spanErrorMessage(err),
+        cancelled ? SpanStatus.WARNING : SpanStatus.ERROR,
+        cancelled ? "cancelled" : spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(endedSpan);
+
+      // A cancelled call is not the engine's failure: nothing to log or wrap.
+      context?.signal?.throwIfAborted();
 
       // Re-throw STTError as-is, and a strict instance's missing-credential
       // refusal with its own code: no engine was contacted, nothing failed.

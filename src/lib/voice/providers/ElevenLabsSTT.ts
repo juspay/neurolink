@@ -9,6 +9,7 @@
  */
 
 import { logger } from "../../utils/logger.js";
+import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import type {
   TTSAudioFormat,
@@ -17,6 +18,7 @@ import type {
   ElevenLabsSTTResponse,
   ElevenLabsSTTWord,
   STTConfidenceSource,
+  STTCallContext,
   STTCredentials,
   STTHandler,
   STTLanguage,
@@ -180,6 +182,7 @@ export class ElevenLabsSTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     if (!this.apiKey) {
       throw STTError.providerNotConfigured(PROVIDER);
@@ -195,6 +198,7 @@ export class ElevenLabsSTT implements STTHandler {
     const format = options.format ?? "wav";
     const startTime = Date.now();
 
+    let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
       const formData = new FormData();
       formData.append(
@@ -243,6 +247,7 @@ export class ElevenLabsSTT implements STTHandler {
       // generate() it fed — until undici's own ~5-minute body timeout, long
       // after `timeoutMs` had passed.
       const controller = new AbortController();
+      request = composeAbortSignalsScoped(context?.signal, controller.signal);
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       const timedOut = (err: unknown): STTError | undefined =>
         err instanceof Error && err.name === "AbortError"
@@ -255,12 +260,15 @@ export class ElevenLabsSTT implements STTHandler {
       let data: ElevenLabsSTTResponse;
       try {
         let response: Response;
+        // Node's fetch can throw an uncatchable error, ending the process,
+        // when a multipart body meets an already aborted signal.
+        request.signal?.throwIfAborted();
         try {
           response = await fetch(`${baseUrl}/speech-to-text`, {
             method: "POST",
             headers: { "xi-api-key": this.apiKey },
             body: formData,
-            signal: controller.signal,
+            signal: request.signal,
           });
         } catch (fetchErr: unknown) {
           throw timedOut(fetchErr) ?? fetchErr;
@@ -317,6 +325,8 @@ export class ElevenLabsSTT implements STTHandler {
 
       return result;
     } catch (err: unknown) {
+      // A cancel is the caller's, not a failed or timed-out request.
+      context?.signal?.throwIfAborted();
       if (err instanceof STTError) {
         throw err;
       }
@@ -330,6 +340,8 @@ export class ElevenLabsSTT implements STTHandler {
         PROVIDER,
         err instanceof Error ? err : undefined,
       );
+    } finally {
+      request?.dispose();
     }
   }
 
