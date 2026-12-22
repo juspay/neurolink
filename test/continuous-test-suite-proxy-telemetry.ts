@@ -11,6 +11,7 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   writeFile,
@@ -42,6 +43,8 @@ import { ProxyRuntimeConfigStore } from "../src/lib/proxy/runtimeConfig.js";
 import { tokenStore } from "../src/lib/auth/tokenStore.js";
 
 import { __bodyCaptureWorkerTestHooks } from "../src/lib/proxy/bodyCaptureWorker.js";
+
+process.env.NEUROLINK_PROXY_BODY_CAPTURE = "true"; // body capture is opt-in
 await __bodyCaptureWorkerTestHooks.reset(
   new URL("../dist/proxy/bodyCaptureWorkerEntry.js", import.meta.url),
 );
@@ -1954,6 +1957,32 @@ await test("an admission barrier settles independently of later traffic and neve
     const records = await lines(dir, "proxy-lifecycle");
     assertEqual(records.length, 2, "timed-out append was replayed");
   });
+});
+
+await test("request bodies are not captured unless NEUROLINK_PROXY_BODY_CAPTURE=true", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "body-capture-off-"));
+  const previous = process.env.NEUROLINK_PROXY_BODY_CAPTURE;
+  delete process.env.NEUROLINK_PROXY_BODY_CAPTURE;
+  initRequestLogger(true, dir);
+  try {
+    await logBodyCapture({
+      timestamp: new Date().toISOString(),
+      requestId: "default-off",
+      phase: "client_request",
+      model: "fixture",
+      stream: false,
+      body: { text: "must not be written" },
+    });
+    await flushRequestLogs();
+    const files = await readdir(dir);
+    assert(
+      !files.some((name) => name.startsWith("proxy-debug-")),
+      `bodies captured without opt-in: ${files.join(", ")}`,
+    );
+  } finally {
+    process.env.NEUROLINK_PROXY_BODY_CAPTURE = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 await test("bulk captures remain redacted, byte bounded and reconstructable in the shipped worker", async () => {

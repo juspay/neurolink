@@ -822,9 +822,20 @@ function emitOtlpBodyLogRecord(
     });
 }
 
-/** Cheap gate for response observers; avoid copying diagnostics on the serving path. */
+/**
+ * Cheap gate for response observers; avoid copying diagnostics on the serving path.
+ *
+ * Body capture needs an explicit `NEUROLINK_PROXY_BODY_CAPTURE=true`, read per
+ * call, on top of request logging. Agent traffic resends its whole conversation
+ * on every request, so capturing bodies by default wrote about 4.5 GB a day to
+ * the telemetry backend while nobody read it. Request metadata is unaffected.
+ */
 export function isProxyBodyCaptureEnabled(): boolean {
-  return logEnabled && (Boolean(logDir) || isProxyOtelOnly());
+  return (
+    process.env.NEUROLINK_PROXY_BODY_CAPTURE === "true" &&
+    logEnabled &&
+    (Boolean(logDir) || isProxyOtelOnly())
+  );
 }
 
 /** Capture an owned request body with bounded processing and tracked index/export publication. */

@@ -116,6 +116,7 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 assert.ok(address && typeof address === "object");
 process.env.NEUROLINK_PROXY_LOG_SINK = "otel";
+process.env.NEUROLINK_PROXY_BODY_CAPTURE = "true"; // body capture is opt-in
 process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = `http://127.0.0.1:${address.port}/v1/logs`;
 const dir = mkdtempSync(join(tmpdir(), "proxy-parent-fixture-"));
 const workerPath = join(dir, "bodyCaptureWorkerEntry.mjs");

@@ -75,3 +75,11 @@ Staging-only native collector migration; never activates a service.
 ### bodyRetentionDays
 
 > **bodyRetentionDays**: `number`
+
+---
+
+### captureBodies?
+
+> `optional` **captureBodies?**: `boolean`
+
+Stage proxy body capture; off unless asked for.

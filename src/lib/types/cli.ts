@@ -1242,6 +1242,8 @@ export type TelemetryNativePrepareArgs = {
   diskQuotaMib: number;
   metadataRetentionDays: number;
   bodyRetentionDays: number;
+  /** Stage proxy body capture; off unless asked for. */
+  captureBodies?: boolean;
 };
 
 export type TelemetryNativeValidateArgs = {

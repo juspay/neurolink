@@ -106,6 +106,12 @@ holds at most 1,024 references for five minutes and retains no body strings.
 Set `NEUROLINK_PROXY_BODY_DEDUPLICATION=false` to disable this optimization.
 File logging/replay retain their existing independent artifacts.
 
+Body capture is off by default. Set `NEUROLINK_PROXY_BODY_CAPTURE=true` to
+capture request and response bodies, in file logging and in OTel-only mode.
+Without it the proxy still logs request metadata, but records no bodies and no
+body capture indexes. Agent clients resend the whole conversation on every
+request, so body capture can write several gigabytes a day.
+
 `NEUROLINK_PROXY_BODY_BYTES_PER_MINUTE` optionally limits unique redacted body
 bytes submitted to OTel using a token bucket with a one-minute burst capacity.
 Unset means no additional byte-rate policy. A positive safe integer enables
