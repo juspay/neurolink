@@ -639,6 +639,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
         offered?: Pick<LanguageModelV3CallOptions, "tools" | "toolChoice">;
         /** The request declares no tools, whatever a middleware adds. */
         toolFree?: boolean;
+        // Fits an auxiliary request to the window.
+        fit?: Parameters<OpenAICompatMiddlewareStep>[0]["fit"];
         // generate() only: the response format shown to the middleware as
         // `responseFormat`, and the wire format it stands for.
         shownFormat?: {
@@ -964,6 +966,104 @@ export function createChatCompletionsStepMiddleware(ctx: {
       addedFromWire,
     };
   };
+  // A request made around a step, fitted like the step's own. Its prompt is
+  // edited where the reclaim acted and nowhere else: every message that stays
+  // is the caller's own object, files and providerOptions included.
+  const fitAuxiliary = (
+    owner: NonNullable<typeof activeStep>,
+    params: LanguageModelV3CallOptions,
+  ): LanguageModelV3CallOptions => {
+    if (!owner.fit || !Array.isArray(params?.prompt)) {
+      return params;
+    }
+    const sources = params.prompt.map((message) =>
+      messageBuilderToOpenAI(
+        [message] as OpenAICompatMessage[],
+        owner.toWire,
+        replayReasoning,
+      ),
+    );
+    const wire = sources.flat();
+    const tools = v3ToolsToOpenAI(params.tools, owner.toWire);
+    const fitted = owner.fit(
+      wire,
+      tools,
+      // Counted only when it goes out beside these tools.
+      params.responseFormat &&
+        !(tools?.length && suppressResponseFormatWithTools())
+        ? v3ResponseFormatToOpenAI(params.responseFormat)
+        : undefined,
+      params.maxOutputTokens,
+    );
+    if (fitted === wire) {
+      return params;
+    }
+    const kept = new Set(fitted);
+    // Results the reclaim shortened, by the wire message they replace, and
+    // the messages it added, by the wire message they precede.
+    const shortened = new Map<object, string>();
+    const added = new Map<object | undefined, typeof fitted>();
+    let pending: typeof fitted = [];
+    let at = 0;
+    for (const message of fitted) {
+      let source = wire.indexOf(message, at);
+      if (source < 0 && message.role === "tool") {
+        source = wire.findIndex(
+          (w, index) =>
+            index >= at &&
+            w.role === "tool" &&
+            w.tool_call_id === message.tool_call_id,
+        );
+        if (source >= 0) {
+          shortened.set(wire[source] as object, message.content);
+        }
+      }
+      if (source < 0) {
+        pending.push(message);
+        continue;
+      }
+      if (pending.length > 0) {
+        added.set(wire[source], pending);
+        pending = [];
+      }
+      at = source + 1;
+    }
+    added.set(undefined, pending);
+    const inserted = (before: object | undefined) =>
+      openAIToMessageBuilder(
+        added.get(before) ?? [],
+      ) as LanguageModelV3CallOptions["prompt"];
+    const prompt = params.prompt.flatMap((message, index) => {
+      const own = sources[index] ?? [];
+      const before = own.flatMap((w) => inserted(w));
+      if (own.length > 0 && !own.some((w) => kept.has(w) || shortened.has(w))) {
+        return before;
+      }
+      if (message.role !== "tool" || !own.some((w) => shortened.has(w))) {
+        return [...before, message];
+      }
+      let result = 0;
+      return [
+        ...before,
+        {
+          ...message,
+          content: message.content.map((part) => {
+            if (part.type !== "tool-result") {
+              return part;
+            }
+            const preview = shortened.get(own[result++] as object);
+            return preview === undefined
+              ? part
+              : {
+                  ...part,
+                  output: { type: "text" as const, value: preview },
+                };
+          }),
+        },
+      ];
+    });
+    return { ...params, prompt: [...prompt, ...inserted(undefined)] };
+  };
   const stepBaseModel: LanguageModelV3 = {
     specificationVersion: "v3" as const,
     provider: providerNameForLoop,
@@ -1006,17 +1106,19 @@ export function createChatCompletionsStepMiddleware(ctx: {
           inspected = { ...params };
           delete inspected.toolChoice;
         }
+        // A middleware may have grown it past the window.
+        const asked = owner ? fitAuxiliary(owner, inspected) : inspected;
         const auxiliary = await model.doGenerate(
           abortSignal
             ? {
-                ...inspected,
+                ...asked,
                 abortSignal: AbortSignal.any(
                   [abortSignal, params?.abortSignal].filter(
                     (signal) => signal !== undefined,
                   ),
                 ),
               }
-            : inspected,
+            : asked,
         );
         // Its tokens were spent: they join the step they were made in, once.
         if (owner && options.stepWire !== "generate") {
@@ -1280,6 +1382,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       toolFree,
       onFailedUsage,
       replay,
+      fit,
     }) => {
       const fromWire = toolNameFromWire ?? wireNameMaps?.fromWire;
       const prompt = openAIToMessageBuilder(
@@ -1378,6 +1481,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         sampling,
         toolsSnapshot: JSON.stringify(sampling.tools),
         ...(toolFree ? { toolFree } : {}),
+        ...(fit ? { fit } : {}),
         ...(sampling.toolChoice
           ? { toolChoiceSnapshot: JSON.stringify(sampling.toolChoice) }
           : {}),

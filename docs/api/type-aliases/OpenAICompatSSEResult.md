@@ -121,6 +121,15 @@ Whether the request that produced this reply declared any tool.
 
 ---
 
+### sentOverrides?
+
+> `optional` **sentOverrides?**: [`OpenAICompatSentOverrides`](OpenAICompatSentOverrides.md)
+
+With model middleware: what the request that produced this reply sent in
+place of the loop's own, for the next step's context guard.
+
+---
+
 ### addedFromWire?
 
 > `optional` **addedFromWire?**: `Map`\<`string`, `string`\>

@@ -24,6 +24,7 @@ import type {
 } from "../types/index.js";
 import {
   estimateTokens,
+  IMAGE_TOKEN_ESTIMATE,
   TOKENS_PER_MESSAGE,
 } from "../utils/tokenEstimation.js";
 import {
@@ -62,14 +63,26 @@ function contentToText(content: unknown): string {
 function messageTokens(
   message: OpenAICompatChatMessage,
   provider?: string,
+  flatImageParts?: boolean,
 ): number {
-  let text = contentToText(message.content);
+  let content: unknown = message.content;
+  let images = 0;
+  if (flatImageParts && Array.isArray(message.content)) {
+    const rest = message.content.filter((part) => part.type !== "image_url");
+    images = message.content.length - rest.length;
+    content = rest;
+  }
+  let text = contentToText(content);
   if (message.role === "assistant" && message.tool_calls) {
     // Tool-call arguments are a first-class cost here: the model's arguments
     // for a Write/Edit-style tool dwarf the message body.
     text += contentToText(message.tool_calls);
   }
-  return estimateTokens(text, provider) + TOKENS_PER_MESSAGE;
+  return (
+    estimateTokens(text, provider) +
+    TOKENS_PER_MESSAGE +
+    images * IMAGE_TOKEN_ESTIMATE
+  );
 }
 
 /** Preview cost of a `role: "tool"` message, or undefined when it cannot shrink. */
@@ -99,9 +112,10 @@ function toEntries(
   conversation: readonly OpenAICompatChatMessage[],
   provider?: string,
   notice?: ToolOutputPreviewOptions["notice"],
+  flatImageParts?: boolean,
 ): LoopGuardEntry[] {
   return conversation.map((message) => {
-    const tokens = messageTokens(message, provider);
+    const tokens = messageTokens(message, provider, flatImageParts);
     if (message.role === "tool") {
       const previewTokens = previewTokensFor(message, provider, notice);
       return {
@@ -133,6 +147,10 @@ function toEntries(
  * @param notice the omission notice spliced into a previewed tool output. The
  * built-in default names `retrieve_context`, so a caller whose request does not
  * declare that tool must pass a notice that does not name it.
+ * @param thresholdRatio the share of the available input above which the guard
+ * acts; the loop's own default when omitted.
+ * @param flatImageParts count each image part at the flat image estimate
+ * instead of by the length of its data.
  */
 export function guardOpenAICompatConversation(args: {
   conversation: OpenAICompatChatMessage[];
@@ -143,6 +161,8 @@ export function guardOpenAICompatConversation(args: {
   previousSentEstimate?: number;
   onSentEstimate?: (tokens: number) => void;
   notice?: ToolOutputPreviewOptions["notice"];
+  thresholdRatio?: number;
+  flatImageParts?: boolean;
 }): OpenAICompatChatMessage[] | undefined {
   const {
     conversation,
@@ -153,9 +173,11 @@ export function guardOpenAICompatConversation(args: {
     previousSentEstimate,
     onSentEstimate,
     notice,
+    thresholdRatio,
+    flatImageParts,
   } = args;
 
-  const entries = toEntries(conversation, provider, notice);
+  const entries = toEntries(conversation, provider, notice, flatImageParts);
   const rawEstimate =
     fixedOverheadTokens + entries.reduce((sum, e) => sum + e.tokens, 0);
 
@@ -186,6 +208,7 @@ export function guardOpenAICompatConversation(args: {
     availableInputTokens,
     fixedOverheadTokens,
     calibration,
+    thresholdRatio,
     // The note inserted below where history was dropped is sent too.
     elisionNoteTokens: messageTokens(
       { role: "user", content: ELISION_NOTE },

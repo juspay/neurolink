@@ -329,6 +329,11 @@ export type OpenAICompatSSEResult = {
   /** Whether the request that produced this reply declared any tool. */
   requestHadTools?: boolean;
   /**
+   * With model middleware: what the request that produced this reply sent in
+   * place of the loop's own, for the next step's context guard.
+   */
+  sentOverrides?: OpenAICompatSentOverrides;
+  /**
    * stream() only: wire → registry names of the tools an opted-in middleware
    * layer added to the request, to dispatch a call the model makes to one.
    */
@@ -475,7 +480,30 @@ export type OpenAICompatMiddlewareStep = (step: {
    * layer with a record applies it instead of running `transformParams`.
    */
   replay?: ReadonlyMap<string, MiddlewareReplayRecord>;
+  /**
+   * Fits a request made around the step (a wrapStream inspecting the reply)
+   * to the window, by what it sends. Returns the given list itself when it
+   * fits.
+   */
+  fit?: (
+    conversation: OpenAICompatChatMessage[],
+    tools: OpenAICompatChatTool[] | undefined,
+    format: OpenAICompatResponseFormat | undefined,
+    maxTokens: number | undefined,
+  ) => OpenAICompatChatMessage[];
 }) => Promise<OpenAICompatSSEResult>;
+
+/**
+ * What a step's request sent in place of the loop's own, for the next step's
+ * context guard. An absent field was left alone; `null` was cleared.
+ */
+export type OpenAICompatSentOverrides = {
+  /** A tool-free continuation or re-ask: says nothing about other steps. */
+  special: boolean;
+  tools?: OpenAICompatChatTool[] | null;
+  responseFormat?: OpenAICompatResponseFormat | null;
+  maxTokens?: number | null;
+};
 
 export type StreamLoopArgs = {
   maxSteps: number;
