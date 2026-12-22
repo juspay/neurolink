@@ -15,7 +15,7 @@ SDK, bound by `NeuroLink` so the orchestration modules stay testable.
 
 ### transcribe
 
-> **transcribe**: (`audio`, `provider`, `options`) => `Promise`\<[`STTResult`](STTResult.md)\>
+> **transcribe**: (`audio`, `provider`, `options`, `context?`) => `Promise`\<[`STTResult`](STTResult.md)\>
 
 `STTProcessor.transcribe` with the request's credentials already applied.
 
@@ -32,6 +32,10 @@ SDK, bound by `NeuroLink` so the orchestration modules stay testable.
 ##### options
 
 [`STTOptions`](STTOptions.md)
+
+##### context?
+
+[`STTCallContext`](STTCallContext.md)
 
 #### Returns
 

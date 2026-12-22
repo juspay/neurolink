@@ -1,4 +1,5 @@
 import { raceWithAbort } from "../utils/async/withTimeout.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
 import type {
   RunAdapter,
   RunExecution,
@@ -13,9 +14,18 @@ import type {
 const liveSignal = Symbol("transcription signal");
 
 export function transcriptionSignal(
-  options: TranscribeStreamOptions & { [liveSignal]?: AbortSignal },
+  options: object & { [liveSignal]?: AbortSignal },
 ): AbortSignal | undefined {
   return options[liveSignal];
+}
+
+/** The options without the run's signal, for what is handed to an engine. */
+export function withoutTranscriptionSignal<T extends object>(
+  options: T & { [liveSignal]?: AbortSignal },
+): T {
+  const copy = { ...options };
+  delete copy[liveSignal];
+  return copy;
 }
 
 export function transcribeLegacy(
@@ -37,30 +47,45 @@ export async function* runTranscribe(
   execute: Pick<RunExecution, "transcribe" | "transcribeStream">,
 ): RunAdapter<"transcribe"> {
   request.signal?.throwIfAborted();
-  if (!request.stream) {
-    const signal = request.signal;
-    const result = await raceWithAbort(
-      transcribeLegacy(request.options, execute.transcribe),
-      signal,
-    ).catch((error: unknown) => {
+  // `run()`'s signal and `options.abortSignal` are one cancel, joined here so
+  // every check below reports the reason of whichever aborted first.
+  const caller = composeAbortSignalsScoped(
+    request.signal,
+    request.options.abortSignal,
+  );
+  const signal = caller.signal;
+  try {
+    if (!request.stream) {
       signal?.throwIfAborted();
-      throw error;
-    });
-    request.signal?.throwIfAborted();
-    yield { type: "transcript", stream: false, result };
-    return;
-  }
-
-  const options = request.signal
-    ? { ...request.options, [liveSignal]: request.signal }
-    : request.options;
-  const events = transcribeStreamLegacy(options, execute.transcribeStream);
-  for await (const event of events) {
-    request.signal?.throwIfAborted();
-    if (event.type === "error" && !event.recoverable) {
-      throw event;
+      // Racing only frees the caller: the signal goes in so the work stops too.
+      const options = signal
+        ? { ...request.options, [liveSignal]: signal }
+        : request.options;
+      const result = await raceWithAbort(
+        transcribeLegacy(options, execute.transcribe),
+        signal,
+      ).catch((error: unknown) => {
+        signal?.throwIfAborted();
+        throw error;
+      });
+      signal?.throwIfAborted();
+      yield { type: "transcript", stream: false, result };
+      return;
     }
-    yield { type: "transcript", stream: true, event };
-    request.signal?.throwIfAborted();
+
+    const options = signal
+      ? { ...request.options, [liveSignal]: signal }
+      : request.options;
+    const events = transcribeStreamLegacy(options, execute.transcribeStream);
+    for await (const event of events) {
+      signal?.throwIfAborted();
+      if (event.type === "error" && !event.recoverable) {
+        throw event;
+      }
+      yield { type: "transcript", stream: true, event };
+      signal?.throwIfAborted();
+    }
+  } finally {
+    caller.dispose();
   }
 }

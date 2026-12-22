@@ -22194,12 +22194,20 @@ Current user's request: ${currentInput}`;
     // "invisible" is the failure mode that matters here, because every
     // internal consumer is fail-open, so a decision path that has silently
     // stopped working looks exactly like one that was never configured.
+    // A caller's cancel is not a failed decision; a deadline still is.
+    const cancelledByCaller = (): boolean =>
+      options.signal?.aborted === true &&
+      !(
+        options.signal.reason instanceof Error &&
+        options.signal.reason.name === "TimeoutError"
+      );
     return withSpan(
       {
         name: "decide",
         tracer: tracers.decision,
         expectedFailure: () => !providerName,
         failureSummary: decisionFailureSummary,
+        cancelled: cancelledByCaller,
         attributes: {
           "gen_ai.system": providerName,
           "gen_ai.operation.name": "decide",
@@ -22350,11 +22358,14 @@ Current user's request: ${currentInput}`;
           return result;
         } catch (error) {
           span.durationMs = Date.now() - startedAt;
+          const cancelled = cancelledByCaller();
           const ended = SpanSerializer.endSpan(
             span,
-            SpanStatus.ERROR,
-            decisionFailureSummary(error) ??
-              (error instanceof Error ? error.message : String(error)),
+            cancelled ? SpanStatus.WARNING : SpanStatus.ERROR,
+            cancelled
+              ? "cancelled"
+              : (decisionFailureSummary(error) ??
+                  (error instanceof Error ? error.message : String(error))),
           );
           this.metricsAggregator.recordSpan(ended);
           getMetricsAggregator().recordSpan(ended);
@@ -22685,9 +22696,15 @@ Current user's request: ${currentInput}`;
       // With `languagePreferences`, the language an engine's scores point
       // to is chosen with the speaker's weights applied; without them the
       // result passes through untouched.
-      transcribe: async (audio, provider, options) =>
+      transcribe: async (audio, provider, options, context) =>
         applyLanguagePreferences(
-          await STTProcessor.transcribe(audio, provider, options, credentials),
+          await STTProcessor.transcribe(
+            audio,
+            provider,
+            options,
+            credentials,
+            context,
+          ),
           options,
         ),
       resolveProvider,
@@ -22746,6 +22763,7 @@ Current user's request: ${currentInput}`;
           state: o.state as DecisionCallerOptions["state"],
           questions: o.questions as DecisionCallerOptions["questions"],
           ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+          ...(o.signal ? { signal: o.signal } : {}),
           ...credentials,
         });
         return result ? { answers: result.answers } : null;
@@ -22754,7 +22772,9 @@ Current user's request: ${currentInput}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), o.timeoutMs);
         // The caller's cancellation (a stream torn down) stops the call too.
-        const cancel = () => controller.abort(o.signal?.reason);
+        // Without its reason: generate() reads only an AbortError as a
+        // cancel, and reports anything else as every provider failing.
+        const cancel = () => controller.abort();
         if (o.signal?.aborted) {
           cancel();
         }
@@ -22813,6 +22833,12 @@ Current user's request: ${currentInput}`;
       render: async (o) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), o.timeoutMs);
+        // As for the rewrite: a plain abort, not the caller's reason.
+        const cancel = () => controller.abort();
+        if (o.signal?.aborted) {
+          cancel();
+        }
+        o.signal?.addEventListener("abort", cancel, { once: true });
         // Output rendering is translation, often worth a stronger model than
         // the rewrite; it has its own setting and falls back to the rewrite's.
         // Each level's own output setting beats the rewrite's, and the
@@ -22846,6 +22872,7 @@ Current user's request: ${currentInput}`;
           return generated.structuredData ?? generated.content ?? "";
         } finally {
           clearTimeout(timer);
+          o.signal?.removeEventListener("abort", cancel);
         }
       },
     };

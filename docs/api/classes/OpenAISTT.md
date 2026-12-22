@@ -189,7 +189,7 @@ configures the handler and the request goes without an Authorization header.
 
 ### transcribe()
 
-> **transcribe**(`audio`, `options?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
+> **transcribe**(`audio`, `options?`, `context?`): `Promise`\<[`STTResult`](../type-aliases/STTResult.md)\>
 
 #### Parameters
 
@@ -200,6 +200,10 @@ configures the handler and the request goes without an Authorization header.
 ##### options?
 
 [`STTOptions`](../type-aliases/STTOptions.md) = `{}`
+
+##### context?
+
+[`STTCallContext`](../type-aliases/STTCallContext.md)
 
 #### Returns
 

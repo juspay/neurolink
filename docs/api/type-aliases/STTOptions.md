@@ -180,6 +180,11 @@ waiting for a slot on a server with a concurrency limit leaves the queue,
 and one already sent is dropped. A live stream passes its own, so a
 cancelled stream stops paying for passes nobody will read.
 
+On `transcribe()` and `transcribeStream()` it is a cancel on every engine:
+aborting it ends the call with its reason. A timeout signal used as a soft
+deadline therefore no longer lets a stream carry on with partial text.
+A handler called directly reads it only if it is OpenAI-compatible.
+
 ---
 
 ### timeoutMs?

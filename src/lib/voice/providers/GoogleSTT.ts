@@ -8,6 +8,7 @@
 
 import { logger } from "../../utils/logger.js";
 import { redactUrlsInText } from "../../utils/logSanitize.js";
+import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import type {
   TTSAudioFormat,
@@ -16,6 +17,7 @@ import type {
   GoogleRecognizeResponse,
   GoogleSpeechRecognitionResult,
   GoogleSTTOptions,
+  STTCallContext,
   STTCredentials,
   STTHandler,
   STTLanguage,
@@ -197,6 +199,7 @@ export class GoogleSTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     if (!this.isConfigured()) {
       throw STTError.providerNotConfigured("google-stt");
@@ -211,6 +214,7 @@ export class GoogleSTT implements STTHandler {
     const googleOptions = options as GoogleSTTOptions;
     const startTime = Date.now();
 
+    let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
       // Build recognition config
       const detectedFormat = options.format ?? "wav";
@@ -270,6 +274,7 @@ export class GoogleSTT implements STTHandler {
       const url = `${this.baseUrl}/speech:recognize`;
 
       const controller = new AbortController();
+      request = composeAbortSignalsScoped(context?.signal, controller.signal);
       const timeoutId = setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
@@ -283,7 +288,7 @@ export class GoogleSTT implements STTHandler {
               : {}),
           },
           body: JSON.stringify(requestBody),
-          signal: controller.signal,
+          signal: request.signal,
         });
       } catch (fetchErr: unknown) {
         if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
@@ -396,6 +401,8 @@ export class GoogleSTT implements STTHandler {
 
       return result;
     } catch (err: unknown) {
+      // A cancel is the caller's, not a failed or timed-out request.
+      context?.signal?.throwIfAborted();
       if (err instanceof STTError) {
         throw err;
       }
@@ -408,6 +415,8 @@ export class GoogleSTT implements STTHandler {
         "google-stt",
         err instanceof Error ? err : undefined,
       );
+    } finally {
+      request?.dispose();
     }
   }
 

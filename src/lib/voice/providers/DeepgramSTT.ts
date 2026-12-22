@@ -8,11 +8,13 @@
 
 import { logger } from "../../utils/logger.js";
 import { assertWebSocketProxyPolicy } from "../../proxy/proxyFetch.js";
+import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import type {
   TTSAudioFormat,
   DeepgramResponse,
   DeepgramWord,
+  STTCallContext,
   STTCredentials,
   DeepgramSTTOptions,
   STTHandler,
@@ -200,6 +202,7 @@ export class DeepgramSTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     if (!this.apiKey) {
       throw STTError.providerNotConfigured("deepgram");
@@ -214,6 +217,7 @@ export class DeepgramSTT implements STTHandler {
     const deepgramOptions = options as DeepgramSTTOptions;
     const startTime = Date.now();
 
+    let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
       // Build query parameters
       const params = new URLSearchParams();
@@ -301,6 +305,7 @@ export class DeepgramSTT implements STTHandler {
       const url = `${this.baseUrl}/listen?${params.toString()}`;
 
       const controller = new AbortController();
+      request = composeAbortSignalsScoped(context?.signal, controller.signal);
       const timeoutMs =
         typeof options.timeoutMs === "number" && options.timeoutMs > 0
           ? options.timeoutMs
@@ -315,7 +320,7 @@ export class DeepgramSTT implements STTHandler {
             "Content-Type": this.getMimeType(options.format ?? "wav"),
           },
           body: new Uint8Array(audioBuffer),
-          signal: controller.signal,
+          signal: request.signal,
         });
       } catch (fetchErr: unknown) {
         if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
@@ -431,6 +436,8 @@ export class DeepgramSTT implements STTHandler {
 
       return result;
     } catch (err: unknown) {
+      // A cancel is the caller's, not a failed or timed-out request.
+      context?.signal?.throwIfAborted();
       if (err instanceof STTError) {
         throw err;
       }
@@ -445,6 +452,8 @@ export class DeepgramSTT implements STTHandler {
         "deepgram",
         err instanceof Error ? err : undefined,
       );
+    } finally {
+      request?.dispose();
     }
   }
 
