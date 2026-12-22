@@ -656,10 +656,7 @@ const shutdownOnSignal = (signal: NodeJS.Signals): void => {
   });
 };
 
-const registerManagerForProcessCleanup = (
-  manager: ExternalServerManager,
-): void => {
-  liveManagers.add(manager);
+const ensureProcessCleanupInstalled = (): void => {
   if (!processCleanupInstalled) {
     processCleanupInstalled = true;
     // prependListener, not on: the gate above counts listeners at dispatch, and
@@ -670,6 +667,13 @@ const registerManagerForProcessCleanup = (
     process.prependListener("SIGTERM", shutdownOnSignal);
     process.on("beforeExit", shutdownOnBeforeExit);
   }
+};
+
+const registerManagerForProcessCleanup = (
+  manager: ExternalServerManager,
+): void => {
+  ensureProcessCleanupInstalled();
+  liveManagers.add(manager);
 };
 
 export class ExternalServerManager extends EventEmitter {
@@ -747,12 +751,13 @@ export class ExternalServerManager extends EventEmitter {
       });
     });
 
-    // Handle process cleanup through the SHARED handler set: one trio of process
-    // listeners for every manager, however many instances a run constructs.
-    // Per-instance `process.on(...)` here crossed Node's 10-listener default as
-    // soon as an agent delegated to a handful of workers (each worker builds its
-    // own NeuroLink, which builds its own manager) and warned MaxListenersExceeded.
-    registerManagerForProcessCleanup(this);
+    // Install the shared one-shot process listeners without pinning `this` in
+    // `liveManagers`. Retaining `this` in `liveManagers` is deferred until a
+    // server is actually added to `this.servers` (and released when
+    // `this.servers` empties or on `shutdown()`), so managers with no external
+    // servers — and their owning NeuroLink instances — remain GC-eligible
+    // while the process-level listener contract stays intact.
+    ensureProcessCleanupInstalled();
   }
 
   /**
@@ -1196,6 +1201,15 @@ export class ExternalServerManager extends EventEmitter {
     let ownedInstance: RuntimeMCPServerInfo | undefined;
 
     try {
+      if (this.isShuttingDown) {
+        return {
+          success: false,
+          error: "ExternalServerManager is shutting down",
+          serverId,
+          duration: Date.now() - startTime,
+        };
+      }
+
       // Use MCPServerInfo directly (zero-conversion architecture)
       const serverInfo: MCPServerInfo =
         "transport" in configOrServerInfo &&
@@ -1297,6 +1311,7 @@ export class ExternalServerManager extends EventEmitter {
       // Store the captured instance; failure cleanup may only remove this owner.
       ownedInstance = instance;
       this.servers.set(serverId, instance);
+      registerManagerForProcessCleanup(this);
 
       // Start the server
       await this.startServer(serverId);
@@ -1358,6 +1373,9 @@ export class ExternalServerManager extends EventEmitter {
         this.retryDeadlines.delete(serverId);
         this.lastHealth.delete(serverId);
         this.lifecycleStates.delete(serverId);
+        if (this.servers.size === 0) {
+          liveManagers.delete(this);
+        }
       }
 
       // The minTools readiness gate carries structured metadata a generic
@@ -1421,6 +1439,9 @@ export class ExternalServerManager extends EventEmitter {
         this.retryDeadlines.delete(serverId);
         this.lastHealth.delete(serverId);
         this.lifecycleStates.delete(serverId);
+        if (this.servers.size === 0) {
+          liveManagers.delete(this);
+        }
         this.emit("disconnected", {
           serverId,
           serverName,
