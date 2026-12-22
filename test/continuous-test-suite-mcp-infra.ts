@@ -430,6 +430,140 @@ async function testExternalServerManagerSignalListeners(): Promise<void> {
   }
 }
 
+async function testExternalServerManagerIdleGc(): Promise<void> {
+  logSection("ExternalServerManager Idle GC Regression (#2306)");
+
+  try {
+    const { execFile } = await import("node:child_process");
+    const distUrl = new URL("../dist/index.js", import.meta.url).href;
+    const childScript = `
+      const { NeuroLink, ExternalServerManager } = await import(${JSON.stringify(distUrl)});
+      let finalizedManagers = 0;
+      let finalizedInstances = 0;
+      let finalizedPostShutdown = 0;
+      const managerRegistry = new FinalizationRegistry(() => { finalizedManagers++; });
+      const instanceRegistry = new FinalizationRegistry(() => { finalizedInstances++; });
+      const postShutdownRegistry = new FinalizationRegistry(() => { finalizedPostShutdown++; });
+
+      let sigtermListenersAfterIdleConstruct = 0;
+      let postShutdownAddRejected = false;
+
+      const createIdleBatch = async () => {
+        for (let i = 0; i < 5; i++) {
+          const manager = new ExternalServerManager();
+          if (i === 0) {
+            sigtermListenersAfterIdleConstruct = process.listenerCount("SIGTERM");
+          }
+          managerRegistry.register(manager, "idle-esm-" + i);
+          const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+          instanceRegistry.register(nl, "idle-nl-" + i);
+        }
+
+        const shuttingDown = new ExternalServerManager();
+        postShutdownRegistry.register(shuttingDown, "post-shutdown-esm");
+        await shuttingDown.shutdown();
+        const addRes = await shuttingDown.addServer("late-server", {
+          id: "late-server",
+          name: "late-server",
+          description: "regression test",
+          transport: "stdio",
+          command: "node",
+          args: ["-e", ""],
+        });
+        postShutdownAddRejected =
+          addRes.success === false &&
+          typeof addRes.error === "string" &&
+          /shutting down/i.test(addRes.error);
+      };
+      await createIdleBatch();
+
+      for (
+        let i = 0;
+        i < 50 &&
+        (finalizedManagers < 5 ||
+          finalizedInstances < 4 ||
+          finalizedPostShutdown < 1);
+        i++
+      ) {
+        globalThis.gc();
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      process.stdout.write(
+        "GC_RESULT " +
+          JSON.stringify({
+            sigtermListenersAfterIdleConstruct,
+            postShutdownAddRejected,
+            finalizedManagers,
+            finalizedInstances,
+            finalizedPostShutdown,
+          }) +
+          "\\n",
+      );
+      process.exit(0);
+    `;
+
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        ["--expose-gc", "--input-type=module", "-e", childScript],
+        { timeout: 15_000 },
+        (err, out, errOut) => {
+          if (err) {
+            reject(new Error(`${err.message}\n${errOut}`));
+            return;
+          }
+          resolve(out);
+        },
+      );
+    });
+
+    const match = stdout.match(/GC_RESULT (\{.*\})/);
+    const parsed = match
+      ? (JSON.parse(match[1]) as {
+          sigtermListenersAfterIdleConstruct: number;
+          postShutdownAddRejected: boolean;
+          finalizedManagers: number;
+          finalizedInstances: number;
+          finalizedPostShutdown: number;
+        })
+      : null;
+    recordTest(
+      "idle ExternalServerManager still installs the shared SIGTERM listener",
+      parsed?.sigtermListenersAfterIdleConstruct === 1,
+      false,
+      parsed
+        ? `sigtermListeners=${parsed.sigtermListenersAfterIdleConstruct}`
+        : `Unexpected child output: ${stdout}`,
+    );
+    recordTest(
+      "idle ExternalServerManager instances with no servers are GC-eligible without shutdown()",
+      parsed?.finalizedManagers === 5,
+      false,
+      parsed ? undefined : `Unexpected child output: ${stdout}`,
+    );
+    recordTest(
+      "idle NeuroLink instances with no external MCP servers do not accumulate in liveManagers",
+      (parsed?.finalizedInstances ?? 0) >= 4,
+      false,
+      parsed
+        ? `finalizedInstances=${parsed.finalizedInstances}/5`
+        : `Unexpected child output: ${stdout}`,
+    );
+    recordTest(
+      "addServer() after shutdown() is rejected and does not re-pin manager in liveManagers",
+      parsed?.postShutdownAddRejected === true &&
+        parsed?.finalizedPostShutdown === 1,
+      false,
+      parsed
+        ? `rejected=${parsed.postShutdownAddRejected}, finalized=${parsed.finalizedPostShutdown}`
+        : `Unexpected child output: ${stdout}`,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    recordTest("ExternalServerManager idle GC regression", false, false, msg);
+  }
+}
+
 // ============================================================
 // Part 1b — Extended MCP modules
 // ============================================================
@@ -1458,6 +1592,7 @@ await runSuite(async () => {
   await testRequestBatcher();
   await testCoreMCPExports();
   await testExternalServerManagerSignalListeners();
+  await testExternalServerManagerIdleGc();
 
   // Part 1b — Extended MCP modules
   await testCircuitBreakerBlocking();
