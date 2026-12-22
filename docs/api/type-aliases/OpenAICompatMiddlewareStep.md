@@ -70,7 +70,7 @@ billed by the loop when the step settles. Called at most once per step.
 
 `ReadonlyMap`\<`string`, [`MiddlewareReplayRecord`](MiddlewareReplayRecord.md)\>
 
-generate()'s schema resend only: the records, by layer id, of the request
+The schema resend only: the records, by layer id, of the request
 whose rejection escaped the previous attempt of this step. An opted-in
 layer with a record applies it instead of running `transformParams`.
 

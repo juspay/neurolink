@@ -328,6 +328,11 @@ export type OpenAICompatSSEResult = {
   requestFormat?: OpenAICompatResponseFormat;
   /** Whether the request that produced this reply declared any tool. */
   requestHadTools?: boolean;
+  /**
+   * stream() only: wire → registry names of the tools an opted-in middleware
+   * layer added to the request, to dispatch a call the model makes to one.
+   */
+  addedFromWire?: Map<string, string>;
 };
 
 // Reasoning deltas ride alongside an always-present (empty) `content` string
@@ -378,7 +383,7 @@ export type OpenAICompatStepFailure = {
   prompt: OpenAICompatChatMessage[];
   /**
    * The replay records of the middleware invocation that sent this request,
-   * by layer id: what generate()'s schema resend replays when this request's
+   * by layer id: what the schema resend replays when this request's
    * rejection is the one that escaped.
    */
   replayRecords?: ReadonlyMap<string, MiddlewareReplayRecord>;
@@ -465,7 +470,7 @@ export type OpenAICompatMiddlewareStep = (step: {
    */
   onFailedUsage?: (usage: OpenAICompatUsage) => void;
   /**
-   * generate()'s schema resend only: the records, by layer id, of the request
+   * The schema resend only: the records, by layer id, of the request
    * whose rejection escaped the previous attempt of this step. An opted-in
    * layer with a record applies it instead of running `transformParams`.
    */
@@ -554,8 +559,8 @@ export type StreamLoopArgs = {
   onReaskRolledBack?: () => void;
   /**
    * Whether a schema resend in this loop replays opted-in middleware edits.
-   * True for generate()'s loop and its structured-output recovery reruns;
-   * stream()'s loop leaves it off, so its resend runs every layer again.
+   * True for the turn's own loop (generate() and stream()); generate()'s
+   * structured-output recovery reruns inherit it.
    */
   schemaResendReplay?: boolean;
   /**
@@ -657,4 +662,6 @@ export type OpenAICompatStreamRun = {
   rewrite: OpenAICompatStepRewrite;
   /** The conversation this request was sent on a first step, which sends the loop's own. */
   loopConversation?: Array<Record<string, unknown>>;
+  /** Wire → registry names of the tools a middleware added to this request. */
+  addedFromWire?: Map<string, string>;
 };

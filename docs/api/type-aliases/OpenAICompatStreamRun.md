@@ -48,3 +48,11 @@ The step's prompt rewrite as this request left it (later steps).
 > `optional` **loopConversation?**: `Record`\<`string`, `unknown`\>[]
 
 The conversation this request was sent on a first step, which sends the loop's own.
+
+---
+
+### addedFromWire?
+
+> `optional` **addedFromWire?**: `Map`\<`string`, `string`\>
+
+Wire → registry names of the tools a middleware added to this request.

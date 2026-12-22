@@ -557,7 +557,7 @@ export async function runChatCompletionsStepLoop(
       // only when the error reaching the catch is this very value (a middleware
       // that throws another error owns it). One record per request.
       const providerFailures: OpenAICompatStepFailure[] = [];
-      // generate()'s schema resend only: the records of the request whose
+      // The schema resend only: the records of the request whose
       // rejection escaped, replayed by the opted-in layers of this step's
       // chain. Set for the resend and its transport retries; never outlives
       // this step.
@@ -902,12 +902,11 @@ export async function runChatCompletionsStepLoop(
         // The instruction made the request longer than the one checked above.
         fitToContext();
         // What the opted-in layers changed on the request that was rejected,
-        // as that request carried it: the resend replays it. generate()'s own
+        // as that request carried it: the resend replays it. The turn's own
         // loop only; the structured-output recovery's reruns run every layer.
-        stepReplay =
-          schemaResendReplay && options.stepWire === "generate"
-            ? providerFailure.replayRecords
-            : undefined;
+        stepReplay = schemaResendReplay
+          ? providerFailure.replayRecords
+          : undefined;
         try {
           stepResult = await requestStep();
         } catch (resendError) {
@@ -1052,7 +1051,13 @@ export async function runChatCompletionsStepLoop(
           stepResult,
           conversation,
           toolsRecord,
-          toolNameFromWire: effectiveToolNameFromWire,
+          // With the tools an opted-in layer added to this stream() request.
+          toolNameFromWire: stepResult.addedFromWire
+            ? new Map([
+                ...(effectiveToolNameFromWire ?? []),
+                ...stepResult.addedFromWire,
+              ])
+            : effectiveToolNameFromWire,
           toolsUsed,
           toolExecutionSummaries,
           options,

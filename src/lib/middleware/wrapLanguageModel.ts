@@ -791,6 +791,57 @@ const replayOrUndefined = (
   }
 };
 
+/** Base models whose chain holds a layer that opted in to replay. */
+const replayBases = new WeakSet<LanguageModelV3>();
+
+/** Whether the chain wrapped around `base` has an opted-in layer. */
+export const wrapsReplayLayer = (base: LanguageModelV3): boolean =>
+  replayBases.has(base);
+
+/**
+ * `offered` with only the tool and toolChoice changes the records hold, in
+ * chain order: what the opted-in layers changed, without anything another
+ * layer did to the call.
+ */
+export const applyReplayToolEdits = (
+  offered: Pick<LanguageModelV3CallOptions, "tools" | "toolChoice">,
+  records: ReadonlyMap<string, MiddlewareReplayRecord> | undefined,
+): Pick<LanguageModelV3CallOptions, "tools" | "toolChoice"> => {
+  let params: LanguageModelV3CallOptions = { ...offered, prompt: [] };
+  for (const record of records?.values() ?? []) {
+    params = replayOrUndefined(params, { ...record, sampling: {} }) ?? params;
+  }
+  return { tools: params.tools, toolChoice: params.toolChoice };
+};
+
+/**
+ * Which of tools and toolChoice differ between what a chain handed down and
+ * what is sent. Tool order is not compared, as it is not recorded; a value
+ * that cannot be compared counts as different.
+ */
+export const unsentToolEdits = (
+  handedDown: Pick<LanguageModelV3CallOptions, "tools" | "toolChoice">,
+  sent: Pick<LanguageModelV3CallOptions, "tools" | "toolChoice">,
+): Array<"tools" | "toolChoice"> => {
+  const sorted = (tools: LanguageModelV3CallOptions["tools"]) =>
+    [...(tools ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const differs = (read: () => boolean): boolean => {
+    try {
+      return read();
+    } catch {
+      return true;
+    }
+  };
+  return [
+    ...(differs(() => !plainEqual(sorted(handedDown.tools), sorted(sent.tools)))
+      ? ["tools" as const]
+      : []),
+    ...(differs(() => !plainEqual(handedDown.toolChoice, sent.toolChoice))
+      ? ["toolChoice" as const]
+      : []),
+  ];
+};
+
 const doWrap = (
   model: LanguageModelV3,
   middleware: LanguageModelV3Middleware,
@@ -920,7 +971,12 @@ export const wrapLanguageModel = ({
 }: {
   model: LanguageModelV3;
   middleware: LanguageModelV3Middleware | LanguageModelV3Middleware[];
-}): LanguageModelV3 =>
-  (Array.isArray(middleware) ? [...middleware] : [middleware])
+}): LanguageModelV3 => {
+  const layers = Array.isArray(middleware) ? [...middleware] : [middleware];
+  if (layers.some((m) => replayLayerId(m) !== undefined)) {
+    replayBases.add(model);
+  }
+  return layers
     .reverse()
     .reduce<LanguageModelV3>((wrapped, m) => doWrap(wrapped, m, model), model);
+};

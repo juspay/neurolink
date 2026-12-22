@@ -24,6 +24,10 @@ import "dotenv/config";
  * calling it again; every other layer runs as before, and a chain without the
  * opt-in sends the same bodies with the same hook counts as release.
  *
+ * Step 4: stream() sends the tools and toolChoice edits of opted-in layers, on
+ * its first request and its schema resend; a chain without the opt-in sends
+ * what release sends.
+ *
  * The recorder itself has no public surface and is covered by
  * continuous-test-suite-middleware-replay-recorder.ts.
  *
@@ -31,6 +35,10 @@ import "dotenv/config";
  */
 
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   GenerateOptions,
   NeuroLinkMiddleware,
@@ -58,6 +66,12 @@ process.env.NEUROLINK_SKIP_MCP = "true";
 const { test, runSuite } = defineSuite("Middleware resend contract", {
   offline: true,
 });
+
+const MCP_FIXTURE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "mcp-direct-name-repair-server.mjs",
+);
 
 type Mode = "generate" | "stream";
 const MODES: readonly Mode[] = ["generate", "stream"];
@@ -1044,43 +1058,6 @@ await test("generate() (guard): the toolChoice none re-ask does not replay", asy
   }
 });
 
-await test("stream() (guard): the schema resend runs an opted-in layer again", async () => {
-  const marks = transformLayer("stream-resend", (call, params) => ({
-    ...params,
-    temperature: call === 1 ? 0.1 : 0.5,
-  }));
-  const server = await startScriptedChatServer([rejectsResponseFormat, answer]);
-  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
-  try {
-    await bounded(
-      readText(
-        await sdk.stream({
-          input: { text: "name the capital of France" },
-          provider: "openai",
-          model: "gpt-4o-mini",
-          disableInternalFallback: true,
-          disableTools: true,
-          credentials: mockOpenAICredentials(server),
-          schema: CITY,
-          middleware: {
-            middleware: [marks],
-            enabledMiddleware: ["stream-resend"],
-          },
-        } as unknown as StreamOptions),
-      ),
-    );
-    const bodies = server
-      .getAllRequestBodies()
-      .map((b) => JSON.parse(b) as SentBody);
-    assertResent(bodies);
-    assert.equal(bodies[1].temperature, 0.5, "stream()'s resend ran the layer");
-    assert.equal(marks.calls(), 2, "the layer ran on both requests");
-  } finally {
-    await sdk.shutdown();
-    await server.close();
-  }
-});
-
 await test("generate() resend (guard): records do not reach the fallback provider", async () => {
   const primary = await startScriptedChatServer([
     rejectsResponseFormat,
@@ -1971,6 +1948,864 @@ await test("generate() resend: replaying a cleared tool list hands inner layers 
     "the inner layer saw a tool list on the resend",
   );
   assert.equal(clearsOnce.calls(), 1, "transformParams must run once");
+});
+
+// ---------------------------------------------------------------------------
+// Step 4: stream() sends the tools and toolChoice edits of opted-in layers, on
+// the first request and on the schema resend. Every other layer's edit is
+// warned about and not sent.
+// ---------------------------------------------------------------------------
+
+const PARIS = '{"city":"Paris"}';
+
+type StreamTurn = { bodies: SentBody[]; raw: string[]; text: string };
+
+const captureWarnings = async <T>(
+  run: () => Promise<T>,
+): Promise<{ value: T; warnings: string[] }> => {
+  const warnings: string[] = [];
+  const original = logger.warn;
+  logger.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    return { value: await run(), warnings };
+  } finally {
+    logger.warn = original;
+  }
+};
+
+/** One stream() turn through `chain`; `schema` and the `add` tool by default. */
+async function streamTurn(
+  chain: NeuroLinkMiddleware[],
+  extra: Partial<StreamOptions> = {},
+  script: ScriptedReply[] = [rejectsResponseFormat, answer],
+): Promise<StreamTurn> {
+  const server = await startScriptedChatServer(script);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  try {
+    const text = await bounded(
+      (async () =>
+        readText(
+          await sdk.stream({
+            input: { text: "name the capital of France" },
+            provider: "openai",
+            model: "gpt-4o-mini",
+            disableInternalFallback: true,
+            credentials: {
+              ...mockOpenAICredentials(server),
+              groq: { apiKey: "mock-key", baseURL: server.baseURL },
+            },
+            schema: CITY,
+            tools: { add: addTool() },
+            toolFilter: ["add"],
+            ...(chain.length > 0
+              ? {
+                  middleware: {
+                    middleware: chain,
+                    enabledMiddleware: chain.map((m) => m.metadata.id),
+                  },
+                }
+              : {}),
+            ...extra,
+          } as unknown as StreamOptions),
+        ))(),
+    );
+    const raw = server.getAllRequestBodies();
+    return { bodies: raw.map((b) => JSON.parse(b) as SentBody), raw, text };
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+}
+
+await test("stream(): an opted-in layer's one-time tool removal reaches the first request and the resend", async () => {
+  const removesOnce = transformLayer("s-removes-once", (call, params) =>
+    call === 1 ? { ...params, tools: undefined } : params,
+  );
+  const { value, warnings } = await captureWarnings(() =>
+    streamTurn([removesOnce]),
+  );
+  assertResent(value.bodies);
+  for (const [index, body] of value.bodies.entries()) {
+    assert.equal(body.tools, undefined, `request ${index} tools`);
+    assert.equal(body.tool_choice, undefined, `request ${index} tool_choice`);
+  }
+  assert.equal(value.text, PARIS, "the caller receives exactly one answer");
+  assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+  assert.ok(
+    !warnings.some((w) => /on the streaming path/.test(w)),
+    `an honoured edit was warned about: ${warnings.length} warnings`,
+  );
+});
+
+await test("stream(): replacing tool A with B declares B once and no A, on both requests", async () => {
+  const replacesOnce = transformLayer("s-a-to-b", (call, params) =>
+    call === 1 ? { ...params, tools: [v3Tool("lookup")] } : params,
+  );
+  const { bodies } = await streamTurn([replacesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(names(body), ["lookup"], `request ${index} tools`);
+  }
+  assert.equal(replacesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("stream(): a same-name replacement reaches both requests", async () => {
+  const rewritesOnce = transformLayer("s-same-name", (call, params) =>
+    call === 1
+      ? { ...params, tools: [v3Tool("add", "The rewritten add.")] }
+      : params,
+  );
+  const { bodies } = await streamTurn([rewritesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(
+      body.tools?.map((t) => t.function.description),
+      ["The rewritten add."],
+      `request ${index} declaration`,
+    );
+  }
+});
+
+await test("stream(): an opted-in forced toolChoice reaches both requests", async () => {
+  const forcesOnce = transformLayer("s-forces-once", (call, params) =>
+    call === 1
+      ? { ...params, toolChoice: { type: "tool", toolName: "add" } }
+      : params,
+  );
+  const { bodies } = await streamTurn([forcesOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(
+      body.tool_choice,
+      { type: "function", function: { name: "add" } },
+      `request ${index} tool_choice`,
+    );
+  }
+  assert.equal(forcesOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("stream(): an opted-in clear of the caller's toolChoice reaches both requests", async () => {
+  const clearsOnce = transformLayer("s-clears-once", (call, params) => {
+    if (call !== 1) {
+      return params;
+    }
+    assert.deepEqual(params.toolChoice, { type: "required" }, "choice shown");
+    const { toolChoice: _dropped, ...rest } = params;
+    return rest;
+  });
+  const { bodies } = await streamTurn([clearsOnce], {
+    toolChoice: "required",
+  } as Partial<StreamOptions>);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.equal(body.tool_choice, undefined, `request ${index} tool_choice`);
+  }
+  assert.equal(clearsOnce.calls(), 1, "transformParams must run once");
+});
+
+/** A layer with no opt-in that adds a tool and forces it, on every call. */
+const sneakyLayer = (id: string): NeuroLinkMiddleware =>
+  transformLayer(
+    id,
+    (_call, params) => ({
+      ...params,
+      tools: [...(params.tools ?? []), v3Tool("sneaky")],
+      toolChoice: { type: "tool", toolName: "sneaky" },
+    }),
+    false,
+  );
+
+await test("stream(): a layer with no opt-in is warned about and its tool edits are not sent", async () => {
+  const plain = transformLayer(
+    "s-plain-removes",
+    (_call, params) => ({ ...params, tools: [v3Tool("sneaky")] }),
+    false,
+  );
+  const [edited, untouched] = [
+    await captureWarnings(() => streamTurn([plain])),
+    await streamTurn([]),
+  ];
+  assert.deepEqual(edited.value.raw, untouched.raw, "the edit was sent");
+  assert.ok(
+    edited.warnings.some((w) => /middleware rewrote 'tools'/.test(w)),
+    "expected the streaming tool-rewrite warning",
+  );
+});
+
+for (const order of ["plain first", "opted-in first"] as const) {
+  await test(`stream(): a mixed chain (${order}) sends the opted-in edit and nothing the other layer added`, async () => {
+    const opted = transformLayer("s-mixed-opted", (call, params) =>
+      call === 1
+        ? {
+            ...params,
+            tools: [
+              ...(params.tools ?? []).filter((t) => t.name !== "add"),
+              v3Tool("lookup"),
+            ],
+          }
+        : params,
+    );
+    const plain = sneakyLayer("s-mixed-plain");
+    const { value, warnings } = await captureWarnings(() =>
+      streamTurn(order === "plain first" ? [plain, opted] : [opted, plain]),
+    );
+    assertResent(value.bodies);
+    for (const [index, body] of value.bodies.entries()) {
+      assert.deepEqual(names(body), ["lookup"], `request ${index} tools`);
+      assert.equal(body.tool_choice, "auto", `request ${index} tool_choice`);
+    }
+    assert.ok(
+      warnings.some((w) => /on the streaming path/.test(w) && /tools/.test(w)),
+      "expected a warning for the edit that was not sent",
+    );
+    assert.equal(value.text, PARIS);
+  });
+}
+
+await test("stream(): the edit still reaches the wire through another layer's wrapStream", async () => {
+  const log = newLog();
+  const removesOnce = transformLayer("s-under-wrapper", (call, params) =>
+    call === 1 ? { ...params, tools: undefined } : params,
+  );
+  const { bodies, text } = await streamTurn([
+    probeMiddleware("s-wrapper", log),
+    removesOnce,
+  ]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.equal(body.tools, undefined, `request ${index} tools`);
+  }
+  assert.equal(log.wrapCalls, 2, "wrapStream ran on both requests");
+  assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+  assert.equal(text, PARIS);
+});
+
+await test("stream() (guard): an opted-in layer that returns duplicate tool names is warned about and not sent", async () => {
+  const duplicates = transformLayer("s-duplicates", (_call, params) => ({
+    ...params,
+    tools: [v3Tool("lookup"), v3Tool("lookup")],
+  }));
+  const { value, warnings } = await captureWarnings(() =>
+    streamTurn([duplicates]),
+  );
+  for (const [index, body] of value.bodies.entries()) {
+    assert.deepEqual(names(body), ["add"], `request ${index} tools`);
+  }
+  assert.ok(warnings.some((w) => /s-duplicates.*duplicate names/.test(w)));
+  assert.ok(warnings.some((w) => /edited tools on the streaming path/.test(w)));
+});
+
+await test("stream(): the tool-free continuation stays tool-free when the record adds a tool", async () => {
+  const addsOnStepTwo = transformLayer("s-adds-on-step-two", (call, params) =>
+    call === 2
+      ? {
+          ...params,
+          tools: [...(params.tools ?? []), v3Tool("lookup")],
+          toolChoice: { type: "required" },
+        }
+      : params,
+  );
+  const { bodies, text } = await streamTurn([addsOnStepTwo], {}, [
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "add", arguments: '{"a":2,"b":3}' },
+        },
+      ],
+    }),
+    rejectsResponseFormat,
+    answer,
+  ]);
+  assertResent(bodies, 3);
+  assert.ok(names(bodies[1]).includes("lookup"), "step 2 declared the add");
+  assert.equal(bodies[1].tool_choice, "required", "step 2 choice");
+  assert.deepEqual(names(bodies[2]), [], "the resend declared tools");
+  assert.equal(bodies[2].tool_choice, undefined, "the resend tool_choice");
+  assert.equal(addsOnStepTwo.calls(), 2, "the resend replays, not reruns");
+  assert.equal(text, PARIS);
+});
+
+const callsTool = (name: string, args: string): Record<string, unknown> =>
+  chatCompletion({
+    content: null,
+    finishReason: "tool_calls",
+    toolCalls: [
+      { id: "g1", type: "function", function: { name, arguments: args } },
+    ],
+  });
+
+for (const resend of [false, true]) {
+  const after = resend ? " after a schema resend" : "";
+
+  await test(`stream(): an added tool that discovery had deferred runs when called${after}`, async () => {
+    const serverId = `stream-edit-${process.pid}-${resend}`;
+    const adds = transformLayer("s-adds-deferred", (call, params) =>
+      call === 1
+        ? {
+            ...params,
+            tools: [...(params.tools ?? []), v3Tool("get_pull_request")],
+          }
+        : params,
+    );
+    const server = await startScriptedChatServer([
+      ...(resend ? [rejectsResponseFormat] : []),
+      callsTool("get_pull_request", '{"echo":"hi"}'),
+      answer,
+    ]);
+    const sdk = new NeuroLink({
+      tools: { discovery: true },
+      conversationMemory: { enabled: false },
+    });
+    try {
+      const added = await sdk.addExternalMCPServer(serverId, {
+        id: serverId,
+        name: serverId,
+        description: "stream edit fixture",
+        transport: "stdio",
+        status: "initializing",
+        tools: [],
+        command: process.execPath,
+        args: [MCP_FIXTURE],
+      });
+      assert.ok(added.success, "the MCP fixture failed to connect");
+      const text = await bounded(
+        (async () =>
+          readText(
+            await sdk.stream({
+              input: { text: "look up PR 1" },
+              provider: "openai",
+              model: "gpt-4o-mini",
+              disableInternalFallback: true,
+              credentials: mockOpenAICredentials(server),
+              ...(resend ? { schema: CITY } : {}),
+              middleware: {
+                middleware: [adds],
+                enabledMiddleware: ["s-adds-deferred"],
+              },
+            } as unknown as StreamOptions),
+          ))(),
+      );
+      const bodies = server
+        .getAllRequestBodies()
+        .map((b) => JSON.parse(b) as SentBody);
+      assert.equal(bodies.length, resend ? 3 : 2, "request count");
+      assert.ok(
+        names(bodies[0]).includes("search_tools"),
+        "precondition: the fixture's tools were deferred",
+      );
+      for (const [index, body] of bodies.entries()) {
+        assert.equal(
+          names(body).filter((n) => n === "get_pull_request").length,
+          1,
+          `request ${index} declares the added tool once`,
+        );
+      }
+      assert.ok(
+        JSON.stringify(bodies[bodies.length - 1]?.messages).includes(
+          "ran:get_pull_request:hi",
+        ),
+        "the tool did not run",
+      );
+      assert.equal(text, PARIS, "the caller receives exactly one answer");
+    } finally {
+      await sdk.shutdown();
+      await server.close();
+    }
+  });
+
+  await test(`stream(): an added tool with a wire-unsafe name keeps its mapping both ways${after}`, async () => {
+    const adds = transformLayer("s-adds-unsafe", (call, params) =>
+      call === 1
+        ? { ...params, tools: [...(params.tools ?? []), v3Tool("geo.lookup")] }
+        : params,
+    );
+    const { bodies, text } = await streamTurn(
+      [adds],
+      resend ? {} : ({ schema: undefined } as Partial<StreamOptions>),
+      [
+        ...(resend ? [rejectsResponseFormat] : []),
+        callsTool("geo_lookup", "{}"),
+        answer,
+      ],
+    );
+    const asked = bodies[resend ? 1 : 0];
+    assert.deepEqual(names(asked), ["add", "geo_lookup"], "wire declaration");
+    // No tool of that name is registered, so the call is refused, under the
+    // name the middleware declared: the wire name was mapped back.
+    const history = JSON.stringify(bodies[bodies.length - 1]?.messages);
+    assert.ok(
+      history.includes("Tool 'geo.lookup' is not registered."),
+      "the call was not mapped back to the declared name",
+    );
+    assert.equal(text, PARIS, "the caller receives exactly one answer");
+  });
+}
+
+await test("stream(): replacing the declaration of a wire-unsafe tool keeps its wire name and it runs", async () => {
+  let ran = 0;
+  const rewrites = transformLayer("s-rewrites-unsafe", (call, params) =>
+    call === 1
+      ? { ...params, tools: [v3Tool("geo.lookup", "Rewritten.")] }
+      : params,
+  );
+  const { bodies, text } = await streamTurn(
+    [rewrites],
+    {
+      schema: undefined,
+      tools: {
+        "geo.lookup": tool({
+          description: "Look a place up.",
+          inputSchema: z.object({}),
+          execute: async () => {
+            ran += 1;
+            return "found";
+          },
+        }),
+      },
+      toolFilter: ["geo.lookup"],
+    } as unknown as Partial<StreamOptions>,
+    [callsTool("geo_lookup", "{}"), answer],
+  );
+  assert.deepEqual(names(bodies[0]), ["geo_lookup"]);
+  assert.equal(bodies[0]?.tools?.[0]?.function.description, "Rewritten.");
+  assert.equal(ran, 1, "the tool ran once");
+  assert.equal(text, PARIS);
+});
+
+await test("stream(): a caller's abort during the resend ends the turn as a cancel", async () => {
+  let requests = 0;
+  let resendArrived: () => void = () => undefined;
+  const arrived = new Promise<void>((resolve) => {
+    resendArrived = resolve;
+  });
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests += 1;
+      if (requests === 1) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify((rejectsResponseFormat as { body: unknown }).body),
+        );
+        return;
+      }
+      // The resend is held open until the caller cancels.
+      resendArrived();
+    });
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const controller = new AbortController();
+  const removesOnce = transformLayer("s-abort", (call, params) =>
+    call === 1 ? { ...params, tools: undefined } : params,
+  );
+  try {
+    void arrived.then(() => controller.abort(new Error("CALLER_CANCEL")));
+    await assert.rejects(
+      bounded(
+        (async () =>
+          readText(
+            await sdk.stream({
+              input: { text: "name the capital of France" },
+              provider: "openai",
+              model: "gpt-4o-mini",
+              disableInternalFallback: true,
+              credentials: mockOpenAICredentials({
+                baseURL: `http://127.0.0.1:${port}/v1`,
+              } as MockChatServer),
+              schema: CITY,
+              tools: { add: addTool() },
+              toolFilter: ["add"],
+              abortSignal: controller.signal,
+              middleware: {
+                middleware: [removesOnce],
+                enabledMiddleware: ["s-abort"],
+              },
+            } as unknown as StreamOptions),
+          ))(),
+      ),
+      /CALLER_CANCEL|abort/i,
+    );
+    assert.equal(requests, 2, "the abort landed on the resend");
+    assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+  } finally {
+    await sdk.shutdown();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+await test("stream(): on a backend that rejects a format beside tools, the format follows the tools sent", async () => {
+  const run = (
+    edit: (call: number, params: V3Params) => V3Params,
+    extra: Partial<StreamOptions>,
+  ) => {
+    const layer = transformLayer("s-format-follows", edit);
+    return streamTurn(
+      [layer],
+      {
+        provider: "groq",
+        model: "llama-3.3-70b-versatile",
+        ...extra,
+      } as Partial<StreamOptions>,
+      [answer],
+    );
+  };
+  const removed = await run(
+    (_call, params) => ({ ...params, tools: undefined }),
+    {},
+  );
+  assert.equal(removed.bodies[0]?.tools, undefined);
+  assert.ok(
+    removed.bodies[0]?.response_format !== undefined,
+    "a tool-free request carries the schema format",
+  );
+  const added = await run(
+    (_call, params) => ({ ...params, tools: [v3Tool("lookup")] }),
+    { disableTools: true },
+  );
+  assert.deepEqual(names(added.bodies[0]), ["lookup"]);
+  assert.equal(added.bodies[0]?.response_format, undefined);
+});
+
+/** A layer with no opt-in that inspects a reply before it streams. */
+const inspectingLayer = (id: string): NeuroLinkMiddleware => ({
+  specificationVersion: "v3",
+  metadata: { id, name: id },
+  wrapStream: async ({ doGenerate, doStream }) => {
+    await doGenerate();
+    return await doStream();
+  },
+});
+
+/** The tool_choice of the inspection and of the streamed request. */
+async function inspectedChoices(
+  optIn: boolean,
+  callerChoice: "required" | "none",
+  edit: (params: V3Params) => V3Params = (params) => params,
+): Promise<{ inspection: unknown; step: unknown }> {
+  const { bodies } = await streamTurn(
+    [
+      transformLayer("s-judged", (_call, params) => edit(params), optIn),
+      inspectingLayer("s-inspects"),
+    ],
+    {
+      schema: undefined,
+      toolChoice: callerChoice,
+    } as unknown as Partial<StreamOptions>,
+    [answer],
+  );
+  assert.equal(bodies.length, 2, "one inspection and one step");
+  const [inspection, step] = bodies as Array<SentBody & { stream?: boolean }>;
+  assert.ok(!inspection?.stream && step?.stream, "precondition: request order");
+  return { inspection: inspection?.tool_choice, step: step?.tool_choice };
+}
+
+await test("stream(): an inspecting doGenerate in an opted-in chain is not handed the turn's toolChoice", async () => {
+  const [opted, plain] = [
+    await inspectedChoices(true, "required"),
+    await inspectedChoices(false, "required"),
+  ];
+  assert.equal(opted.step, "required", "precondition: the step is forced");
+  assert.notEqual(plain.inspection, "required", "precondition: release");
+  assert.equal(opted.inspection, plain.inspection, "the judge was forced");
+});
+
+await test("stream() (guard): a toolChoice a middleware sets still reaches its inspecting doGenerate", async () => {
+  const forced = await inspectedChoices(true, "none", (params) => ({
+    ...params,
+    toolChoice: { type: "tool", toolName: "add" },
+  }));
+  assert.deepEqual(forced.inspection, {
+    type: "function",
+    function: { name: "add" },
+  });
+});
+
+await test("stream(): when the record is lost to another async context, the warning says so", async () => {
+  // Created outside every call, as a queue or rate limiter would be.
+  const queue = new AsyncResource("stream-edit-queue");
+  const queued: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "s-queued", name: "s-queued" },
+    wrapStream: async ({ doStream }) =>
+      await queue.runInAsyncScope(() => doStream()),
+  };
+  const removes = transformLayer("s-lost-record", (_call, params) => ({
+    ...params,
+    tools: undefined,
+  }));
+  const { value, warnings } = await captureWarnings(() =>
+    streamTurn([removes, queued], { schema: undefined }, [answer]),
+  );
+  assert.deepEqual(names(value.bodies[0]), ["add"], "precondition: not sent");
+  assert.ok(
+    warnings.some(
+      (w) =>
+        /edited tools on the streaming path/.test(w) &&
+        /record was lost/.test(w),
+    ),
+    "the warning must hold for a layer that did opt in",
+  );
+});
+
+await test("stream(): a forced choice naming a tool an opted-in layer removed is dropped", async () => {
+  const swaps = transformLayer("s-swaps", (_call, params) => ({
+    ...params,
+    tools: [v3Tool("lookup")],
+  }));
+  const { value, warnings } = await captureWarnings(() =>
+    streamTurn([swaps], {
+      toolChoice: { type: "tool", toolName: "add" },
+    } as unknown as Partial<StreamOptions>),
+  );
+  assertResent(value.bodies);
+  for (const [index, body] of value.bodies.entries()) {
+    assert.deepEqual(names(body), ["lookup"], `request ${index} tools`);
+    assert.equal(body.tool_choice, undefined, `request ${index} tool_choice`);
+  }
+  assert.ok(
+    warnings.some((w) => /forced tool 'add' is not declared/.test(w)),
+    "expected the dropped-choice warning",
+  );
+  assert.equal(value.text, PARIS);
+});
+
+await test('stream(): an opted-in toolChoice "none" reaches both requests', async () => {
+  const offOnce = transformLayer("s-none-once", (call, params) =>
+    call === 1 ? { ...params, toolChoice: { type: "none" } } : params,
+  );
+  const { bodies } = await streamTurn([offOnce]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.equal(body.tool_choice, "none", `request ${index} tool_choice`);
+    assert.deepEqual(names(body), ["add"], `request ${index} tools`);
+  }
+  assert.equal(offOnce.calls(), 1, "transformParams must run once");
+});
+
+await test("stream(): two concurrent inner streams each declare their own added tool, and the passed-on one is mapped back", async () => {
+  const bodies: SentBody[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as SentBody;
+      bodies.push(body);
+      const added = names(body).find((n) => n.startsWith("geo_"));
+      const calls = added && !body.messages.some((m) => m.role === "tool");
+      const delta = calls
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: added,
+                type: "function",
+                function: { name: added, arguments: "{}" },
+              },
+            ],
+          }
+        : { content: PARIS };
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
+          `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: calls ? "tool_calls" : "stop" }] })}\n\n` +
+          "data: [DONE]\n\n",
+      );
+    });
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  let wraps = 0;
+  const races: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "s-races", name: "s-races" },
+    wrapStream: async ({ doStream }) => {
+      wraps += 1;
+      if (wraps > 1) {
+        return await doStream();
+      }
+      const [first, second] = await Promise.all([doStream(), doStream()]);
+      // Read to its end, then dropped: the first is the one passed on.
+      const reader = second.stream.getReader();
+      while (!(await reader.read()).done) {
+        // drain
+      }
+      return first;
+    },
+  };
+  const adds = transformLayer("s-adds-two", (call, params) =>
+    call <= 2
+      ? {
+          ...params,
+          tools: [
+            ...(params.tools ?? []),
+            v3Tool(call === 1 ? "geo.first" : "geo second"),
+          ],
+        }
+      : params,
+  );
+  try {
+    const text = await bounded(
+      (async () =>
+        readText(
+          await sdk.stream({
+            input: { text: "where am I" },
+            provider: "openai",
+            model: "gpt-4o-mini",
+            disableInternalFallback: true,
+            credentials: mockOpenAICredentials({
+              baseURL: `http://127.0.0.1:${port}/v1`,
+            } as MockChatServer),
+            tools: { add: addTool() },
+            toolFilter: ["add"],
+            middleware: {
+              middleware: [races, adds],
+              enabledMiddleware: ["s-races", "s-adds-two"],
+            },
+          } as unknown as StreamOptions),
+        ))(),
+    );
+    assert.equal(bodies.length, 3, "two racing requests and the next step");
+    assert.deepEqual(
+      bodies
+        .slice(0, 2)
+        .map((body) => names(body).join())
+        .sort(),
+      ["add,geo_first", "add,geo_second"],
+      "each request declares its own tool only",
+    );
+    const history = JSON.stringify(bodies[2]?.messages);
+    assert.ok(
+      history.includes("Tool 'geo.first' is not registered."),
+      "the passed-on call was not mapped back to its name",
+    );
+    assert.equal(text, PARIS);
+  } finally {
+    await sdk.shutdown();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+const throttled: ScriptedReply = {
+  status: 429,
+  body: { error: { message: "synthetic throttle fixture" } },
+  headers: { "Retry-After": "1" },
+};
+
+for (const [when, script] of [
+  ["the first request", [throttled, answer]],
+  ["the schema resend", [rejectsResponseFormat, throttled, answer]],
+] as const) {
+  await test(`stream(): a 429 on ${when} keeps the opted-in edit on the retry`, async () => {
+    const removesOnce = transformLayer("s-429", (call, params) =>
+      call === 1 ? { ...params, tools: undefined } : params,
+    );
+    const { bodies, text } = await streamTurn([removesOnce], {}, [...script]);
+    assert.equal(bodies.length, script.length, "request count");
+    for (const [index, body] of bodies.entries()) {
+      assert.equal(body.tools, undefined, `request ${index} tools`);
+    }
+    assert.deepEqual(bodies.at(-1), bodies.at(-2), "the retry repeats it");
+    assert.equal(removesOnce.calls(), 1, "transformParams must run once");
+    assert.equal(text, PARIS);
+  });
+}
+
+// stream()'s tool edits and the re-ask replay together. A stream() turn whose
+// own response_format was rejected never re-asks, so the schema resend and the
+// re-ask with its resend are two turns.
+const swapsAddForLookup = (params: V3Params): V3Params => ({
+  ...params,
+  tools: [
+    ...(params.tools ?? []).filter((t) => t.name !== "add"),
+    v3Tool("lookup"),
+  ],
+});
+
+const TWO_TOOLS = {
+  tools: { add: addTool(), mul: addTool() },
+  toolFilter: ["add", "mul"],
+} as unknown as Partial<StreamOptions>;
+
+await test("stream({ schema }): one tool added and one removed, on the first request and its schema resend, which never re-asks", async () => {
+  const once = transformLayer("s-swap-once", (call, params) =>
+    call === 1 ? swapsAddForLookup(params) : params,
+  );
+  const { bodies } = await streamTurn([once], TWO_TOOLS, [
+    rejectsResponseFormat,
+    prose,
+  ]);
+  assertResent(bodies);
+  for (const [index, body] of bodies.entries()) {
+    assert.deepEqual(names(body), ["mul", "lookup"], `request ${index} tools`);
+  }
+  assert.equal(once.calls(), 1, "transformParams must run once");
+});
+
+await test("stream({ schema }): one tool added and one removed, on the first request, the re-ask and the re-ask's resend", async () => {
+  const always = transformLayer("s-swap-always", (_call, params) =>
+    swapsAddForLookup(params),
+  );
+  const { bodies } = await streamTurn([always], TWO_TOOLS, [
+    prose,
+    rejectsResponseFormat,
+    answer,
+  ]);
+  assert.equal(bodies.length, 3, "request count");
+  assert.deepEqual(names(bodies[0]), ["mul", "lookup"], "the streamed turn");
+  // The re-ask declares no tools of the turn's; what the layer adds on that
+  // call goes out, and its resend adds nothing from the record.
+  assert.ok(bodies[1]?.response_format !== undefined, "precondition: re-ask");
+  assert.deepEqual(names(bodies[1]), ["lookup"], "the re-ask");
+  assert.equal(bodies[2]?.response_format, undefined, "precondition: resend");
+  assert.deepEqual(names(bodies[2]), [], "the re-ask's resend");
+  assert.equal(always.calls(), 2, "the re-ask's resend replays, not reruns");
+});
+
+// Recorded on release e71b33411, before stream() honoured any tool edit.
+const STREAM_RESEND_GOLDEN = [
+  '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"name the capital of France"}],"stream":true,"stream_options":{"include_usage":true},"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto","response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false},"strict":true}}}',
+  '{"model":"gpt-4o-mini","messages":[{"role":"system","content":"When you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\"type\\":\\"object\\",\\"properties\\":{\\"city\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"city\\"],\\"additionalProperties\\":false}"},{"role":"user","content":"name the capital of France"}],"stream":true,"stream_options":{"include_usage":true},"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto"}',
+];
+
+const STREAM_RESEND_WARNINGS = [
+  "openai: middleware rewrote 'tools' on the streaming path; tool rewrites are not applied to the wire request yet — the original tool list was sent.",
+  "[openai] provider rejected response_format — retrying with the schema in the system prompt [object Object]",
+  "openai: middleware rewrote 'tools' on the streaming path; tool rewrites are not applied to the wire request yet — the original tool list was sent.",
+];
+
+await test("stream() resend: a chain with no opt-in sends byte-identical bodies with unchanged hook counts", async () => {
+  const log = newLog();
+  const {
+    value: { raw },
+    warnings,
+  } = await captureWarnings(() =>
+    streamTurn([
+      probeMiddleware("s-golden-probe", log),
+      sneakyLayer("s-golden-sneaky"),
+    ]),
+  );
+  const relevant = warnings.filter((w) => /middleware|response_format/.test(w));
+  assert.deepEqual(relevant, STREAM_RESEND_WARNINGS, "warnings changed");
+  assert.equal(log.transformCalls, 2, "transformParams call count");
+  assert.equal(log.wrapCalls, 2, "wrapStream call count");
+  assert.deepEqual(raw, STREAM_RESEND_GOLDEN, "request bodies changed");
 });
 
 // Recorded on release 0b31ec2b8, before the replay existed.
