@@ -3,7 +3,7 @@
  * Continuous Test Suite: TaskManager
  *
  * Comprehensive test suite covering the full TaskManager system across
- * 6 groups with 59 test functions:
+ * 6 groups with 63 test functions:
  *
  * GROUP 1 — Unit Tests (32 tests, no external deps)
  *   CRUD operations, lifecycle management (pause/resume), schedule types,
@@ -25,7 +25,7 @@
  * GROUP 5 — Tool Discovery (1 test, REQUIRES AI provider)
  *   AI discovers and uses task management tools.
  *
- * GROUP 6 — BullMQ + Redis (10 tests, REQUIRES Redis on localhost:6379)
+ * GROUP 6 — BullMQ + Redis (14 tests, REQUIRES Redis on localhost:6379)
  *   Init/health, CRUD with Redis store, execution, continuation,
  *   maxRuns, pause/resume, concurrent tasks, cron schedule,
  *   once schedule (delayed job), shutdown cleanup.
@@ -1911,12 +1911,11 @@ async function cleanRedis(): Promise<void> {
   }
 }
 
+const BULLMQ_REDIS = { host: "localhost", port: 6379, db: 15 };
+
 function createBullMQSDK(): NeuroLink {
   return new NeuroLink({
-    tasks: {
-      backend: "bullmq",
-      redis: { host: "localhost", port: 6379, db: 15 },
-    },
+    tasks: { backend: "bullmq", redis: BULLMQ_REDIS },
   });
 }
 
@@ -3974,6 +3973,219 @@ async function testBullMQOnceSchedule(): Promise<boolean | null> {
   }
 }
 
+// ── BullMQ cron day fields ──
+
+/** What BullMQ holds for a task's scheduler: the pattern and the next run. */
+async function readScheduler(
+  taskId: string,
+): Promise<{ pattern?: string; next: Date }> {
+  const { Queue } = await import("bullmq");
+  const queue = new Queue("neurolink-tasks", { connection: BULLMQ_REDIS });
+  try {
+    const scheduler = await queue.getJobScheduler(taskId);
+    if (!scheduler?.next) {
+      throw new Error("no scheduler with a next run");
+    }
+    return { pattern: scheduler.pattern, next: new Date(scheduler.next) };
+  } finally {
+    await queue.close();
+  }
+}
+
+function cronTask(name: string, expression: string): TaskDefinition {
+  return {
+    name,
+    prompt: "Reply: OK",
+    schedule: { type: "cron", expression, timezone: "UTC" },
+  };
+}
+
+// A range covering every day has always meant "any day" here, so the other day
+// field alone decides when the task runs.
+async function testBullMQCronFullDayRanges(): Promise<boolean | null> {
+  logSection("BullMQ cron: full day ranges mean any day");
+  const label = "Full day ranges still mean any day";
+  const monday = (next: Date) => next.getUTCDay() === 1;
+  const fifteenth = (next: Date) => next.getUTCDate() === 15;
+  const cases = [
+    { expr: "0 0 1-31 * 1", pattern: "0 0 * * 1", due: monday },
+    { expr: "0 0 */1 * 1", pattern: "0 0 * * 1", due: monday },
+    { expr: "0 0 1-31/1 * 1", pattern: "0 0 * * 1", due: monday },
+    { expr: "0 0 0 1-31 * 1", pattern: "0 0 0 * * 1", due: monday },
+    { expr: "0 0 15 * 0-7", pattern: "0 0 15 * *", due: fifteenth },
+    { expr: "0 0 15 * 1-7", pattern: "0 0 15 * *", due: fifteenth },
+    { expr: "0 0 15 * */1", pattern: "0 0 15 * *", due: fifteenth },
+    { expr: "0 0 1-15,16-31 * 1", pattern: "0 0 * * 1", due: monday },
+    { expr: "0 0 1/1 * 1", pattern: "0 0 * * 1", due: monday },
+    { expr: "0 0 15 * 0-6,7", pattern: "0 0 15 * *", due: fifteenth },
+    // The old parser counted Sunday for any range or step that reaches 7.
+    { expr: "0 0 15 * 7-7,1-6", pattern: "0 0 15 * *", due: fifteenth },
+    { expr: "0 0 * * 1-7/4", pattern: "0 0 * * 0,1,5", due: () => true },
+    // cron-parser 5 refuses a list that repeats a value.
+    { expr: "0 1-5,3 15 * *", pattern: "0 1,2,3,4,5 15 * *", due: fifteenth },
+    { expr: "0 0 15 * *", pattern: "0 0 15 * *", due: fifteenth },
+    // 0-6 is not a wildcard: with a day of month set, either one matches.
+    { expr: "0 0 15 * 0-6", pattern: "0 0 15 * 0-6", due: () => true },
+  ];
+  const manager = createBullMQSDK().tasks;
+  try {
+    const failures: string[] = [];
+    for (const { expr, pattern, due } of cases) {
+      let task: Task;
+      try {
+        task = await manager.create(cronTask("cron-days", expr));
+      } catch {
+        failures.push(`"${expr}" was refused`);
+        continue;
+      }
+      const scheduler = await readScheduler(task.id);
+      const stored = await manager.get(task.id);
+      if (scheduler.pattern !== pattern || !due(scheduler.next)) {
+        failures.push(
+          `"${expr}" -> pattern "${scheduler.pattern}", next ${scheduler.next.toISOString().slice(0, 10)}`,
+        );
+      }
+      if (
+        stored?.schedule.type !== "cron" ||
+        stored.schedule.expression !== expr
+      ) {
+        failures.push(`"${expr}" was not stored as written`);
+      }
+      await manager.delete(task.id);
+    }
+    logTest(label, failures.length ? "FAIL" : "PASS", failures.join("; "));
+    return failures.length === 0;
+  } catch (error) {
+    logTest(label, "FAIL", error instanceof Error ? error.message : "error");
+    return false;
+  } finally {
+    await manager.shutdown();
+  }
+}
+
+// A scheduler stored with the expression as written is what BullMQ 5 left in
+// Redis; starting the manager has to bring it back to the old meaning.
+async function testBullMQCronStoredScheduler(): Promise<boolean | null> {
+  logSection("BullMQ cron: stored scheduler is corrected on start");
+  const label = "Stored full-range scheduler is corrected on start";
+  try {
+    const { Queue } = await import("bullmq");
+    const failures: string[] = [];
+    for (const expr of ["0 0 1-31 * 1", "0 0 1-15,16-31 * 1"]) {
+      const first = createBullMQSDK().tasks;
+      const task = await first.create(cronTask("cron-stored", expr));
+      await first.shutdown();
+
+      const queue = new Queue("neurolink-tasks", { connection: BULLMQ_REDIS });
+      await queue.upsertJobScheduler(
+        task.id,
+        { pattern: expr, tz: "UTC" },
+        { name: task.name, data: { taskId: task.id, task } },
+      );
+      await queue.close();
+
+      const second = createBullMQSDK().tasks;
+      await second.list();
+      const { pattern, next } = await readScheduler(task.id);
+      await second.delete(task.id);
+      await second.shutdown();
+
+      // On a Sunday the daily and the weekly schedule both run next on Monday.
+      if (pattern !== "0 0 * * 1" || next.getUTCDay() !== 1) {
+        failures.push(
+          `"${expr}" -> "${pattern}", next ${next.toISOString().slice(0, 10)}`,
+        );
+      }
+    }
+    logTest(label, failures.length ? "FAIL" : "PASS", failures.join("; "));
+    return failures.length === 0;
+  } catch (error) {
+    logTest(label, "FAIL", error instanceof Error ? error.message : "error");
+    return false;
+  }
+}
+
+async function testBullMQCronInvalid(): Promise<boolean | null> {
+  logSection("BullMQ cron: invalid day fields are still rejected");
+  const label = "Invalid day fields are still rejected";
+  const manager = createBullMQSDK().tasks;
+  try {
+    const accepted: string[] = [];
+    for (const expr of [
+      "0 0 1-99 * 1",
+      "0 0 *,foo * 1",
+      "0 0 15 * 1-9",
+      "99 0 1-31 * 1",
+      "0 0 *,20-10 * 1",
+      "0 0 *,mon * 1",
+      "0 0 * * *,5-1",
+    ]) {
+      try {
+        await manager.create(cronTask("cron-invalid", expr));
+        accepted.push(expr);
+      } catch {
+        // expected: the scheduler refuses the expression
+      }
+    }
+    logTest(label, accepted.length ? "FAIL" : "PASS", accepted.join("; "));
+    return accepted.length === 0;
+  } finally {
+    await manager.shutdown();
+  }
+}
+
+// Some meanings no pattern can express, so a task whose run times may change
+// is announced; every other task stays quiet.
+async function testBullMQCronChangeWarning(): Promise<boolean | null> {
+  logSection("BullMQ cron: schedules that cannot be kept warn");
+  const label = "Schedules that cannot be kept warn once each";
+  const cases = [
+    { name: "cron-nth-and-day", expr: "0 0 15 * 1#2", warns: true },
+    { name: "cron-month-length", expr: "0 0 1-30 * 1", warns: true },
+    { name: "cron-last-in-list", expr: "0 0 L,1-31 * 1", warns: true },
+    { name: "cron-nth-only", expr: "0 0 * * 1#2", warns: false },
+    { name: "cron-days-only", expr: "0 0 1-30 * *", warns: false },
+    { name: "cron-last-only", expr: "0 0 1,L * *", warns: false },
+    { name: "cron-full-weekday", expr: "0 0 1-30 * 0-7", warns: false },
+  ];
+  // Captured with debug logging off: a user must see it by default.
+  const originalError = console.error;
+  const originalDebug = process.env.NEUROLINK_DEBUG;
+  const lines: string[] = [];
+  const manager = createBullMQSDK().tasks;
+  try {
+    await manager.list();
+    delete process.env.NEUROLINK_DEBUG;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map((arg) => String(arg)).join(" "));
+    };
+    for (const { name, expr } of cases) {
+      await manager.create(cronTask(name, expr));
+    }
+    console.error = originalError;
+
+    const failures = cases.flatMap(({ name, expr, warns }) => {
+      const found = lines.filter((line) => line.includes(`"${name}"`));
+      const ok = warns
+        ? found.length === 1 &&
+          found[0].includes(expr) &&
+          found[0].includes("run times may change")
+        : found.length === 0;
+      return ok ? [] : [`${name}: ${found.length} warning(s)`];
+    });
+    logTest(label, failures.length ? "FAIL" : "PASS", failures.join("; "));
+    return failures.length === 0;
+  } finally {
+    console.error = originalError;
+    if (originalDebug === undefined) {
+      delete process.env.NEUROLINK_DEBUG;
+    } else {
+      process.env.NEUROLINK_DEBUG = originalDebug;
+    }
+    await manager.shutdown();
+  }
+}
+
 // ── Test #59: Shutdown cleanup with BullMQ ──
 
 async function testBullMQShutdown(): Promise<boolean | null> {
@@ -4126,6 +4338,10 @@ const bullmqUnitTests: Array<{
   { name: "BullMQ init & health check", fn: testBullMQInit },
   { name: "CRUD with Redis store", fn: testBullMQCRUD },
   { name: "Shutdown cleanup with BullMQ", fn: testBullMQShutdown },
+  { name: "BullMQ cron full day ranges", fn: testBullMQCronFullDayRanges },
+  { name: "BullMQ cron stored scheduler", fn: testBullMQCronStoredScheduler },
+  { name: "BullMQ cron invalid day fields", fn: testBullMQCronInvalid },
+  { name: "BullMQ cron change warning", fn: testBullMQCronChangeWarning },
 ];
 
 const bullmqAITests: Array<{
@@ -4151,11 +4367,11 @@ const bullmqAITests: Array<{
 async function runAllTests(): Promise<void> {
   const startTime = Date.now();
   log(
-    "\n--- NeuroLink Continuous Test Suite: TaskManager (62 tests) ---",
+    "\n--- NeuroLink Continuous Test Suite: TaskManager (66 tests) ---",
     "bright",
   );
   log(
-    "   Groups: Unit (32) | Edge Cases (5) | Production (9) | AI Exec (2) | Tools (1) | BullMQ (10)",
+    "   Groups: Unit (32) | Edge Cases (5) | Production (9) | AI Exec (2) | Tools (1) | BullMQ (14)",
     "cyan",
   );
 
@@ -4281,7 +4497,7 @@ for (const arg of process.argv.slice(2)) {
   if (arg === "--help" || arg === "-h") {
     console.log("Usage: npx tsx test/continuous-test-suite-tasks.ts");
     console.log(
-      "\nComprehensive TaskManager test suite with 62 tests across 6 groups:",
+      "\nComprehensive TaskManager test suite with 66 tests across 6 groups:",
     );
     console.log("  Group 1: Unit Tests (32 tests) -- no external deps");
     console.log("  Group 2: Edge Cases (5 tests) -- no AI needed");
@@ -4291,7 +4507,7 @@ for (const arg of process.argv.slice(2)) {
     console.log("  Group 4: AI Execution (2 tests) -- requires AI provider");
     console.log("  Group 5: Tool Discovery (1 test) -- requires AI provider");
     console.log(
-      "  Group 6: BullMQ + Redis (10 tests) -- requires Redis on localhost:6379",
+      "  Group 6: BullMQ + Redis (14 tests) -- requires Redis on localhost:6379",
     );
     console.log(
       "\nGroups with unavailable dependencies are auto-skipped (not failed).",
