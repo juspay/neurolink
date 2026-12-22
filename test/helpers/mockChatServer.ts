@@ -178,6 +178,8 @@ export type ScriptedReply =
       body: Record<string, unknown>;
       /** Extra response headers, e.g. a `Retry-After` on a 429. */
       headers?: Record<string, string>;
+      /** Hold a non-streamed reply back this long. */
+      delayMs?: number;
     };
 
 const replyStatus = (reply: ScriptedReply): number =>
@@ -280,11 +282,19 @@ export function startScriptedChatServer(
           res.end(streamed);
           return;
         }
-        res.writeHead(replyStatus(reply), {
-          "Content-Type": "application/json",
-          ...replyHeaders(reply),
-        });
-        res.end(JSON.stringify(replyBody(reply)));
+        const send = (): void => {
+          res.writeHead(replyStatus(reply), {
+            "Content-Type": "application/json",
+            ...replyHeaders(reply),
+          });
+          res.end(JSON.stringify(replyBody(reply)));
+        };
+        const { delayMs } = reply as { delayMs?: unknown };
+        if (typeof delayMs === "number") {
+          setTimeout(send, delayMs);
+          return;
+        }
+        send();
       })
       .catch(() => {
         res.writeHead(500);

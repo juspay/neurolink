@@ -554,8 +554,8 @@ export type StreamLoopArgs = {
   onReaskRolledBack?: () => void;
   /**
    * Whether a schema resend in this loop replays opted-in middleware edits.
-   * True only for generate()'s own loop; the structured-output recovery's
-   * reruns leave it unset, so their resends run every layer again.
+   * True for generate()'s loop and its structured-output recovery reruns;
+   * stream()'s loop leaves it off, so its resend runs every layer again.
    */
   schemaResendReplay?: boolean;
   /**

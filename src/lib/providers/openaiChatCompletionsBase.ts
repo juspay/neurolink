@@ -43,6 +43,7 @@ import { observeGeneration } from "../telemetry/observation.js";
 import { withGeneration } from "../telemetry/withSpan.js";
 import type {
   LanguageModel,
+  LanguageModelV3,
   LanguageModelV3CallOptions,
   ModelsResponse,
   OpenAICompatBuildBodyArgs,
@@ -1298,8 +1299,15 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
   >[0] {
     return {
       providerName: this.providerName,
-      modelWithMiddleware: (options) =>
-        this.getAISDKModelWithMiddleware(options),
+      modelWithMiddleware: async (options, around) => {
+        const base = await this.getAISDKModel();
+        return this.applyMiddlewareToModel(
+          around && typeof base !== "string"
+            ? around(base as LanguageModelV3)
+            : base,
+          options,
+        );
+      },
     };
   }
 
@@ -1648,9 +1656,6 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           conversation: conv as OpenAICompatChatMessage[],
           openAITools: withTools ? openAITools : undefined,
           dispatchTools: withTools,
-          // A structured-output re-ask is not replayed (yet): its resend
-          // runs every layer again.
-          schemaResendReplay: false,
           onResponseFormatDropped: () => {
             formatDropped = true;
             turn.rejectSchemaFormat();

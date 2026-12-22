@@ -54,9 +54,11 @@ export type NeuroLinkMiddlewareMetadata = {
   configSchema?: Record<string, unknown>;
   /**
    * Opt in to having this middleware's `transformParams` edits recorded and
-   * replayed when a schema request is sent again: on generate()'s resend
-   * after a provider rejects `response_format`, the recorded edits are applied
-   * to this layer's input instead of calling `transformParams` a second time.
+   * replayed when a schema request is sent again: on generate()'s resend, and
+   * on a structured-output re-ask's resend, after a provider rejects
+   * `response_format`, the recorded edits are applied to this layer's input
+   * instead of calling `transformParams` a second time. stream()'s own resend
+   * does not replay yet.
    * Edits to `providerOptions`, `headers`, `abortSignal` or `responseFormat`
    * are not replayed (a warning names them). A layer with
    * duplicate tool names in its input or output keeps no record and runs
@@ -118,6 +120,13 @@ export type MiddlewareReplayRecord = {
     readonly cleared?: true;
   };
   readonly toolChoice?: MiddlewareReplayChange<ReplayToolChoice>;
+  /**
+   * Set when the layer changed the prompt, or the prompt could not be copied or
+   * read to tell: one holding a class instance, a function or a getter cannot
+   * be. The change itself is not recorded:
+   * a resend that must keep it starts from the prompt the request carried.
+   */
+  readonly promptChanged?: true;
   readonly sampling: {
     readonly maxOutputTokens?: MiddlewareReplayChange<number>;
     readonly temperature?: MiddlewareReplayChange<number>;

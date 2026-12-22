@@ -66,9 +66,11 @@ Configuration schema for the middleware
 > `optional` **schemaResend?**: `"replay-transform"`
 
 Opt in to having this middleware's `transformParams` edits recorded and
-replayed when a schema request is sent again: on generate()'s resend
-after a provider rejects `response_format`, the recorded edits are applied
-to this layer's input instead of calling `transformParams` a second time.
+replayed when a schema request is sent again: on generate()'s resend, and
+on a structured-output re-ask's resend, after a provider rejects
+`response_format`, the recorded edits are applied to this layer's input
+instead of calling `transformParams` a second time. stream()'s own resend
+does not replay yet.
 Edits to `providerOptions`, `headers`, `abortSignal` or `responseFormat`
 are not replayed (a warning names them). A layer with
 duplicate tool names in its input or output keeps no record and runs

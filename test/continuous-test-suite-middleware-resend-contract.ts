@@ -354,6 +354,21 @@ const rejectsResponseFormat: ScriptedReply = {
 };
 
 const answer = chatCompletion({ content: '{"city":"Paris"}' });
+const prose = chatCompletion({ content: "Paris is the capital." });
+
+// Recorded on release e71b33411, before the re-asks replayed.
+const REASK_GOLDEN: Record<Mode, string[]> = {
+  generate: [
+    '{"model":"scripted-recovery-model","messages":[{"role":"user","content":"name the capital of France"}],"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto"}',
+    '{"model":"scripted-recovery-model","messages":[{"role":"user","content":"name the capital of [redacted]"},{"role":"assistant","content":"Paris is the capital."},{"role":"user","content":"Return that same answer as a single JSON value conforming to the required schema. No prose before or after it, and no markdown code fence."}],"temperature":0.25,"response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false},"strict":true}}}',
+    '{"model":"scripted-recovery-model","messages":[{"role":"system","content":"When you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\"type\\":\\"object\\",\\"properties\\":{\\"city\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"city\\"],\\"additionalProperties\\":false}"},{"role":"user","content":"name the capital of [redacted]"},{"role":"assistant","content":"Paris is the capital."},{"role":"user","content":"Return that same answer as a single JSON value conforming to the required schema. No prose before or after it, and no markdown code fence."}],"temperature":0.25}',
+  ],
+  stream: [
+    '{"model":"scripted-recovery-model","messages":[{"role":"user","content":"name the capital of France"}],"stream":true,"stream_options":{"include_usage":true},"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto"}',
+    '{"model":"scripted-recovery-model","messages":[{"role":"user","content":"name the capital of [redacted]"},{"role":"assistant","content":"Paris is the capital."},{"role":"user","content":"Return that same answer as a single JSON value conforming to the required schema. No prose before or after it, and no markdown code fence."}],"temperature":0.25,"response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false},"strict":true}}}',
+    '{"model":"scripted-recovery-model","messages":[{"role":"system","content":"When you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\"type\\":\\"object\\",\\"properties\\":{\\"city\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"city\\"],\\"additionalProperties\\":false}"},{"role":"user","content":"name the capital of France"},{"role":"assistant","content":"Paris is the capital."},{"role":"user","content":"Return that same answer as a single JSON value conforming to the required schema. No prose before or after it, and no markdown code fence."}],"temperature":0.25}',
+  ],
+};
 
 type SentBody = {
   messages: Array<{ role: string; content: unknown }>;
@@ -1226,61 +1241,616 @@ await test("generate() resend: duplicate names reaching a sampling-only record m
   assert.equal(bodies[1].temperature, undefined, "its record was replayed");
 });
 
-await test("generate({ schema }): a structured-output re-ask whose format is rejected runs the opted-in layer again", async () => {
-  const marks = transformLayer("recovery-layer", (call, params) => ({
-    ...params,
-    temperature: call === 1 ? 0.1 : call === 2 ? 0.2 : 0.5,
-  }));
-  const server = await startScriptedChatServer([
-    chatCompletion({ content: "Paris is the capital." }),
-    rejectsResponseFormat,
-    answer,
-  ]);
+/**
+ * One schema turn whose first answer is prose, so the structured-output re-ask
+ * runs, on openai-compatible with a tool (which holds `response_format` back
+ * from the turn's own request). Returns every body and the parsed object.
+ */
+async function reaskRun(
+  mode: Mode,
+  chain: NeuroLinkMiddleware[],
+  script: ScriptedReply[] = [prose, rejectsResponseFormat, answer],
+  provider: "openai" | "openai-compatible" = "openai-compatible",
+  extra: Partial<GenerateOptions> = {},
+  started: (requestCount: () => number) => void = () => undefined,
+): Promise<{ raw: string[]; bodies: SentBody[]; data: unknown }> {
+  const server = await startScriptedChatServer(script);
   const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const options = {
+    input: { text: "name the capital of France" },
+    provider,
+    model: provider === "openai" ? "gpt-4o-mini" : "scripted-recovery-model",
+    disableInternalFallback: true,
+    credentials:
+      provider === "openai"
+        ? mockOpenAICredentials(server)
+        : { openaiCompatible: { apiKey: "mock", baseURL: server.baseURL } },
+    schema: CITY,
+    tools: { add: addTool() },
+    toolFilter: ["add"],
+    middleware: {
+      middleware: chain,
+      enabledMiddleware: chain.map((m) => m.metadata.id),
+    },
+    ...extra,
+  } as unknown as GenerateOptions & StreamOptions;
   try {
-    await bounded(
-      sdk.generate({
-        input: { text: "name the capital of France" },
-        provider: "openai-compatible",
-        model: "scripted-recovery-model",
-        disableInternalFallback: true,
-        credentials: {
-          openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
-        },
-        schema: CITY,
-        tools: { add: addTool() },
-        toolFilter: ["add"],
-        middleware: {
-          middleware: [marks],
-          enabledMiddleware: ["recovery-layer"],
-        },
-      } as unknown as GenerateOptions),
-    );
-    const bodies = server
-      .getAllRequestBodies()
-      .map((b) => JSON.parse(b) as SentBody);
-    assert.equal(bodies.length, 3, "request count");
-    assert.equal(
-      bodies[0].response_format,
-      undefined,
-      "precondition: tools suppressed the format",
-    );
-    assert.notEqual(
-      bodies[1].response_format,
-      undefined,
-      "precondition: the re-ask sent the format",
-    );
-    assertResent(bodies.slice(1));
-    assert.equal(
-      bodies[2].temperature,
-      0.5,
-      "the re-ask's resend must run the layer again, not replay it",
-    );
-    assert.equal(marks.calls(), 3, "the layer runs on the re-ask's resend");
+    started(() => server.requestCount());
+    let data: unknown;
+    if (mode === "generate") {
+      data = (await bounded(sdk.generate(options))).structuredData;
+    } else {
+      const result = await bounded(sdk.stream(options));
+      await bounded(readText(result));
+      data = result.metadata?.structuredData;
+    }
+    const raw = server.getAllRequestBodies();
+    return { raw, bodies: raw.map((b) => JSON.parse(b) as SentBody), data };
   } finally {
     await sdk.shutdown();
     await server.close();
   }
+}
+
+/** The fixture reached the re-ask's own rejection and its resend. */
+const assertReaskResent = (bodies: SentBody[]): void => {
+  assert.equal(bodies.length, 3, "request count");
+  assert.equal(
+    bodies[0].response_format,
+    undefined,
+    "precondition: tools suppressed the format",
+  );
+  assert.notEqual(
+    bodies[1].response_format,
+    undefined,
+    "precondition: the re-ask sent the format",
+  );
+  assertResent(bodies.slice(1));
+};
+
+/** Replaces "France" throughout the prompt, on the re-ask's first request only. */
+const redactsOnReask = (call: number, params: V3Params): V3Params =>
+  call === 2
+    ? {
+        ...params,
+        prompt: JSON.parse(
+          JSON.stringify(params.prompt).replaceAll("France", "[redacted]"),
+        ) as unknown,
+      }
+    : params;
+
+for (const mode of MODES) {
+  await test(`${mode}() schema re-ask: the resend replays the sampling and tool choice the layer set on the re-ask`, async () => {
+    const seen: Array<unknown> = [];
+    const once = transformLayer("reask-sampling", (call, params) =>
+      call === 2
+        ? {
+            ...params,
+            temperature: 0.2,
+            topP: 0.4,
+            seed: 7,
+            toolChoice: { type: "none" },
+          }
+        : call > 2
+          ? { ...params, temperature: 0.9 }
+          : params,
+    );
+    const watches = transformLayer(
+      "reask-watches",
+      (_call, params) => {
+        seen.push(params.toolChoice);
+        return params;
+      },
+      false,
+    );
+    const { bodies, data } = await reaskRun(mode, [once, watches]);
+    assertReaskResent(bodies);
+    for (const body of bodies.slice(1)) {
+      assert.equal(body.temperature, 0.2);
+      assert.equal(body.top_p, 0.4);
+      assert.equal(body.seed, 7);
+    }
+    assert.deepEqual(seen[2], { type: "none" }, "the tool choice was lost");
+    assert.equal(once.calls(), 2, "transformParams must not run again");
+    assert.deepEqual(data, { city: "Paris" });
+  });
+
+  await test(`${mode}() schema re-ask: a one-time prompt redaction is kept on the resend`, async () => {
+    const redacts = transformLayer("reask-redacts", redactsOnReask);
+    const { bodies, data } = await reaskRun(mode, [redacts]);
+    assertReaskResent(bodies);
+    for (const body of bodies.slice(1)) {
+      const sent = JSON.stringify(body.messages);
+      assert.ok(sent.includes("[redacted]"), "the redaction is missing");
+      assert.ok(!sent.includes("France"), "the original text was sent again");
+    }
+    assert.equal(redacts.calls(), 2, "transformParams must not run again");
+    assert.deepEqual(data, { city: "Paris" });
+  });
+
+  await test(`${mode}() schema re-ask: a chain with no opt-in sends byte-identical bodies with unchanged hook counts`, async () => {
+    const log = newLog();
+    const redacts = transformLayer("reask-plain", redactsOnReask, false);
+    const { raw } = await reaskRun(mode, [
+      probeMiddleware("reask-probe", log),
+      redacts,
+    ]);
+    assert.equal(redacts.calls(), 3, "transformParams call count");
+    assert.equal(log.transformCalls, 3, "probe transformParams call count");
+    assert.equal(log.wrapCalls, 3, "wrap call count");
+    assert.deepEqual(raw, REASK_GOLDEN[mode], "request bodies changed");
+  });
+}
+
+for (const mode of MODES) {
+  await test(`${mode}() schema re-ask: a tool the layer added once is not put back on the tools-off resend`, async () => {
+    const adds = transformLayer("reask-adds", (call, params) =>
+      call === 2
+        ? { ...params, tools: [...(params.tools ?? []), v3Tool("x")] }
+        : params,
+    );
+    // stream()'s re-ask sends an added tool; on openai-compatible that would
+    // drop its response_format, so this case runs stream() on openai.
+    const { bodies } = await reaskRun(
+      mode,
+      [adds],
+      undefined,
+      mode === "stream" ? "openai" : "openai-compatible",
+    );
+    assert.equal(bodies.length, 3, "request count");
+    assert.notEqual(bodies[1].response_format, undefined);
+    assertResent(bodies.slice(1));
+    if (mode === "stream") {
+      assert.deepEqual(names(bodies[1]), ["x"], "precondition: x was added");
+    }
+    assert.equal(bodies[2].tools, undefined, "the record put a tool back");
+    assert.equal(bodies[2].tool_choice, undefined);
+    assert.equal(adds.calls(), 2, "transformParams must not run again");
+  });
+}
+
+/** A layer without the opt-in that declares `tool` on every call. */
+const declares = (id: string, tool: V3Tool) =>
+  transformLayer(
+    id,
+    (_call, params) => ({
+      ...params,
+      tools: [...(params.tools ?? []), { ...tool }],
+    }),
+    false,
+  );
+
+await test("stream() schema re-ask: a tool an opted-in layer removed is not sent on the resend", async () => {
+  const adds = declares("declares-t", v3Tool("t"));
+  const removes = transformLayer("removes-t", (call, params) =>
+    call === 2
+      ? { ...params, tools: (params.tools ?? []).filter((x) => x.name !== "t") }
+      : params,
+  );
+  const { bodies } = await reaskRun(
+    "stream",
+    [adds, removes],
+    undefined,
+    "openai",
+  );
+  assert.equal(bodies.length, 3, "request count");
+  assert.deepEqual(names(bodies[1]), [], "precondition: t was removed");
+  assertResent(bodies.slice(1));
+  assert.deepEqual(names(bodies[2]), [], "the removed tool was sent again");
+  assert.equal(removes.calls(), 2, "transformParams must not run again");
+});
+
+await test("stream() schema re-ask: a tool description an opted-in layer redacted stays redacted on the resend", async () => {
+  const adds = declares("declares-secret", v3Tool("t", "SECRET definition"));
+  const redacts = transformLayer("redacts-t", (call, params) =>
+    call === 2
+      ? {
+          ...params,
+          tools: (params.tools ?? []).map((x) => ({
+            ...x,
+            description: "redacted",
+          })),
+        }
+      : params,
+  );
+  const { raw, bodies } = await reaskRun(
+    "stream",
+    [adds, redacts],
+    undefined,
+    "openai",
+  );
+  assert.equal(bodies.length, 3, "request count");
+  assertResent(bodies.slice(1));
+  assert.equal(bodies[2].tools?.[0]?.function.description, "redacted");
+  assert.ok(!raw[2].includes("SECRET"), "the description was sent again");
+  assert.equal(redacts.calls(), 2, "transformParams must not run again");
+});
+
+await test("stream() schema re-ask: a replayed forced choice of an undeclared tool is dropped", async () => {
+  const adds = declares("declares-y", v3Tool("y"));
+  const forces = transformLayer("forces-x", (call, params) =>
+    call === 2
+      ? {
+          ...params,
+          tools: [...(params.tools ?? []), v3Tool("x")],
+          toolChoice: { type: "tool", toolName: "x" },
+        }
+      : params,
+  );
+  const { bodies } = await reaskRun(
+    "stream",
+    [adds, forces],
+    undefined,
+    "openai",
+  );
+  assert.equal(bodies.length, 3, "request count");
+  assert.deepEqual(
+    bodies[1].tool_choice,
+    { type: "function", function: { name: "x" } },
+    "precondition: the re-ask forced x",
+  );
+  assertResent(bodies.slice(1));
+  assert.deepEqual(names(bodies[2]), ["y"]);
+  assert.equal(bodies[2].tool_choice, undefined, "x is not declared");
+});
+
+/** `message` with a property that throws when read; the provider never does. */
+const unreadable = (message: object): object =>
+  Object.defineProperty({ ...message }, "trace", {
+    enumerable: true,
+    get: (): never => {
+      throw new Error("unreadable");
+    },
+  });
+
+/** Copies `message` without reading it, getters included. */
+const recreate = (message: object): object =>
+  Object.defineProperties({}, Object.getOwnPropertyDescriptors(message));
+
+const withLast = (
+  prompt: unknown,
+  change: (message: object) => object,
+): unknown[] => {
+  const messages = prompt as object[];
+  return [...messages.slice(0, -1), change(messages[messages.length - 1])];
+};
+
+// Which side of the opted-in layer the unreadable message is on: what it was
+// handed (and so cannot be copied) or what it returns (and so cannot be read).
+for (const side of ["input", "output"] as const) {
+  await test(`stream() schema re-ask: a prompt ${side} that cannot be read does not discard the tool removal`, async () => {
+    const declaresT = transformLayer(
+      "declares-unreadable",
+      (call, params) => ({
+        ...params,
+        tools: [...(params.tools ?? []), v3Tool("t")],
+        ...(side === "input" && call === 2
+          ? { prompt: withLast(params.prompt, unreadable) }
+          : {}),
+      }),
+      false,
+    );
+    const removes = transformLayer("removes-unreadable", (call, params) =>
+      call === 2
+        ? {
+            ...params,
+            prompt: withLast(
+              params.prompt,
+              side === "input" ? recreate : unreadable,
+            ),
+            tools: (params.tools ?? []).filter((x) => x.name !== "t"),
+          }
+        : params,
+    );
+    const { bodies } = await reaskRun(
+      "stream",
+      [declaresT, removes],
+      undefined,
+      "openai",
+    );
+    assert.equal(bodies.length, 3, "request count");
+    assert.deepEqual(names(bodies[1]), [], "precondition: t was removed");
+    assertResent(bodies.slice(1));
+    assert.deepEqual(names(bodies[2]), [], "the removed tool was sent again");
+    assert.equal(removes.calls(), 2, "transformParams must not run again");
+  });
+}
+
+await test("stream() schema re-ask: an opted-in layer can still replace a prompt that throws when read", async () => {
+  const breaks = transformLayer(
+    "breaks-prompt",
+    (call, params) =>
+      call === 2
+        ? (Object.defineProperty({ ...params }, "prompt", {
+            enumerable: true,
+            get: (): never => {
+              throw new Error("unreadable");
+            },
+          }) as V3Params)
+        : params,
+    false,
+  );
+  // Builds its result field by field: a spread would read the prompt.
+  const repairs = transformLayer("repairs-prompt", (call, params) =>
+    call === 2
+      ? {
+          prompt: [{ role: "user", content: "repaired" }],
+          responseFormat: params.responseFormat,
+          abortSignal: params.abortSignal,
+          temperature: 0.1,
+        }
+      : params,
+  );
+  const { bodies } = await reaskRun("stream", [breaks, repairs]);
+  assertReaskResent(bodies);
+  assert.equal(bodies[2].temperature, 0.1, "the sampling was not replayed");
+  assert.ok(JSON.stringify(bodies[2].messages).includes("repaired"));
+  assert.equal(repairs.calls(), 2, "transformParams must not run again");
+});
+
+/** A message part that a redactor can edit in place. */
+class Note {
+  constructor(public text: string) {}
+}
+
+type Holder<T> = {
+  make: () => T;
+  copy: (held: T) => T;
+  redact: (held: T) => void;
+  read: (held: T) => string;
+};
+
+const holder = <T>(h: Holder<T>): Holder<unknown> => h as Holder<unknown>;
+
+const HOLDERS: Record<string, Holder<unknown>> = {
+  "class instance": holder<Note>({
+    make: () => new Note("SECRET"),
+    copy: (held) => new Note(held.text),
+    redact: (held) => {
+      held.text = "HIDDEN";
+    },
+    read: (held) => held.text,
+  }),
+  Buffer: holder<Buffer>({
+    make: () => Buffer.from("SECRET"),
+    copy: (held) => Buffer.from(held),
+    redact: (held) => {
+      held.write("HIDDEN");
+    },
+    read: (held) => held.toString(),
+  }),
+  URL: holder<URL>({
+    make: () => new URL("https://example.test/SECRET"),
+    copy: (held) => new URL(held),
+    redact: (held) => {
+      held.pathname = "/HIDDEN";
+    },
+    read: (held) => held.pathname,
+  }),
+};
+
+type Held = { role: string; content: unknown; held?: unknown };
+
+for (const [kind, h] of Object.entries(HOLDERS)) {
+  await test(`stream() schema re-ask: a redaction made in place inside a ${kind} is kept`, async () => {
+    // Rebuilds the last message from its input on every re-ask request, and
+    // the innermost layer writes what is held into the text that is sent.
+    // Neither touches the turn's own request, whose rewrite is its history.
+    const rebuilds = transformLayer(
+      "rebuilds",
+      (call, params) =>
+        call === 1
+          ? params
+          : {
+              ...params,
+              prompt: withLast(params.prompt, (message) => {
+                const { held } = message as Held;
+                return {
+                  ...message,
+                  held: held === undefined ? h.make() : h.copy(held),
+                };
+              }),
+            },
+      false,
+    );
+    const redacts = transformLayer("redacts-in-place", (call, params) => {
+      if (call !== 2) {
+        return params;
+      }
+      const messages = params.prompt as Held[];
+      h.redact(messages[messages.length - 1].held);
+      return { ...params, prompt: [...messages] };
+    });
+    const renders = transformLayer(
+      "renders",
+      (call, params) =>
+        call === 1
+          ? params
+          : {
+              ...params,
+              prompt: withLast(params.prompt, (message) => ({
+                ...message,
+                content: h.read((message as Held).held),
+              })),
+            },
+      false,
+    );
+    const { bodies } = await reaskRun("stream", [rebuilds, redacts, renders]);
+    assertReaskResent(bodies);
+    for (const body of bodies.slice(1)) {
+      const sent = JSON.stringify(body.messages);
+      assert.ok(sent.includes("HIDDEN"), "the redaction is missing");
+      assert.ok(!sent.includes("SECRET"), "the original was sent again");
+    }
+    assert.equal(redacts.calls(), 2, "transformParams must not run again");
+  });
+}
+
+await test("stream() schema re-ask: binary, URL, Date and parsed JSON parts left alone do not count as a changed prompt", async () => {
+  const appends = transformLayer(
+    "appends-parts",
+    (call, params) =>
+      call === 1
+        ? params
+        : {
+            ...params,
+            prompt: [
+              ...(params.prompt as unknown[]),
+              {
+                role: "user",
+                content: "APPENDED",
+                parts: [
+                  Buffer.from("a"),
+                  new Uint8Array([1, 2]),
+                  new ArrayBuffer(2),
+                  new URL("https://example.test/a"),
+                  new Date(0),
+                  // An own key named __proto__, as parsed tool data can hold.
+                  JSON.parse('{"__proto__":{"a":1},"b":2}'),
+                ],
+              },
+            ],
+          },
+    false,
+  );
+  const cools = transformLayer("cools-parts", (call, params) =>
+    call === 2 ? { ...params, temperature: 0.1 } : params,
+  );
+  const { raw, bodies } = await reaskRun("stream", [appends, cools]);
+  assertReaskResent(bodies);
+  for (const body of raw.slice(1)) {
+    assert.equal(body.split("APPENDED").length - 1, 1, "appended text");
+  }
+  assert.equal(bodies[2].temperature, 0.1, "the sampling was not replayed");
+});
+
+await test("stream() schema re-ask: the resend is not changed by a layer that clears the rejected prompt", async () => {
+  const redacts = transformLayer("redacts-before-clear", redactsOnReask);
+  const clears: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "clears-after", name: "clears after" },
+    wrapGenerate: async ({ doGenerate, params }) => {
+      try {
+        return await doGenerate();
+      } catch (error) {
+        const messages = params.prompt as unknown as Held[];
+        for (const message of messages) {
+          message.content = "GONE";
+        }
+        messages.length = 0;
+        throw error;
+      }
+    },
+  };
+  const { bodies } = await reaskRun("stream", [redacts, clears]);
+  assertReaskResent(bodies);
+  const sent = JSON.stringify(bodies[2].messages);
+  assert.ok(sent.includes("[redacted]"), "the conversation was lost");
+  assert.ok(sent.includes("Paris is the capital"), "the answer was lost");
+  assert.ok(!sent.includes("GONE"), "a later edit reached the resend");
+});
+
+await test("stream() schema re-ask: text another layer appends is sent once when the opted-in layer left the prompt alone", async () => {
+  const cools = transformLayer("cools", (call, params) =>
+    call === 2 ? { ...params, temperature: 0.1 } : params,
+  );
+  // Not on the turn's own request: that rewrite would become its history.
+  const appends = transformLayer(
+    "appends",
+    (call, params) =>
+      call === 1
+        ? params
+        : {
+            ...params,
+            prompt: [
+              ...(params.prompt as unknown[]),
+              { role: "user", content: "APPENDED" },
+            ],
+          },
+    false,
+  );
+  const { raw, bodies } = await reaskRun("stream", [appends, cools]);
+  assertReaskResent(bodies);
+  for (const body of raw.slice(1)) {
+    assert.equal(body.split("APPENDED").length - 1, 1, "appended text");
+  }
+  assert.equal(bodies[2].temperature, 0.1, "the sampling was not replayed");
+});
+
+for (const mode of MODES) {
+  await test(`${mode}() schema re-ask: a caller's abort during the replayed resend ends the turn as a cancel`, async () => {
+    const cools = transformLayer("cools-abort", (call, params) =>
+      call === 2 ? { ...params, temperature: 0.1 } : params,
+    );
+    const controller = new AbortController();
+    const reason = new Error("the caller gave up");
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let outcome: unknown = "the call resolved";
+    let inFlight = 0;
+    try {
+      await reaskRun(
+        mode,
+        [cools],
+        [
+          prose,
+          rejectsResponseFormat,
+          {
+            status: 200,
+            body: answer as Record<string, unknown>,
+            delayMs: 3000,
+          },
+        ],
+        "openai-compatible",
+        { abortSignal: controller.signal },
+        (requestCount) => {
+          poll = setInterval(() => {
+            if (requestCount() === 3 && !controller.signal.aborted) {
+              inFlight = requestCount();
+              controller.abort(reason);
+            }
+          }, 5);
+        },
+      );
+    } catch (error) {
+      outcome = error;
+    } finally {
+      clearInterval(poll);
+    }
+    assert.equal(inFlight, 3, "precondition: aborted on the resend");
+    if (mode === "stream") {
+      // The documented check for a cancelled stream (docs/features/streaming.md).
+      assert.ok(outcome instanceof Error, String(outcome));
+      assert.equal(outcome.name, "AbortError");
+    } else {
+      // generate() reports any caller's cancel as the provider error that
+      // carries the reason.
+      assert.ok(outcome instanceof Error, String(outcome));
+      assert.match(outcome.message, /the caller gave up/);
+    }
+    assert.equal(cools.calls(), 2, "the resend replayed the layer");
+  });
+}
+
+await test("generate() schema re-ask: a validation-only re-ask runs the opted-in layer again", async () => {
+  const marks = transformLayer("validation-layer", (call, params) => ({
+    ...params,
+    temperature: call === 1 ? 0.1 : call === 2 ? 0.2 : 0.5,
+  }));
+  // The re-ask's format is accepted, but its answer is not the object.
+  const { bodies, data } = await reaskRun(
+    "generate",
+    [marks],
+    [prose, prose, answer],
+  );
+  assert.equal(bodies.length, 3, "request count");
+  assert.notEqual(bodies[1].response_format, undefined);
+  assert.equal(bodies[2].response_format, undefined);
+  assert.deepEqual(
+    bodies.map((b) => b.temperature),
+    [0.1, 0.2, 0.5],
+  );
+  assert.equal(marks.calls(), 3, "nothing was rejected: the layer runs again");
+  assert.deepEqual(data, { city: "Paris" });
 });
 
 await test("generate() resend: a rejection an inner wrapper rethrows from its cache does not replace the record of the request that was sent", async () => {
