@@ -11,6 +11,7 @@ import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
   LanguageModelV3Content,
+  MiddlewareReplayRecord,
   OpenAICompatChatTool,
   OpenAICompatMessage,
   OpenAICompatMiddlewareStep,
@@ -27,8 +28,11 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import {
+  applyReplayToolEdits,
   getSentMiddlewareReplayRecords,
   runWithMiddlewareReplay,
+  unsentToolEdits,
+  wrapsReplayLayer,
 } from "../middleware/wrapLanguageModel.js";
 import {
   buildWireToolNameMaps,
@@ -627,9 +631,12 @@ export function createChatCompletionsStepMiddleware(ctx: {
         }>;
         // generate() only: cancels this step's requests still in flight.
         outstanding?: AbortController;
-        // generate() only: the tool choice shown to the middleware,
-        // serialized, so a changed choice is told apart from none.
+        // The tool choice shown to the middleware, serialized, so a changed
+        // choice is told apart from none.
         toolChoiceSnapshot?: string;
+        // stream() with an opted-in layer only: untouched copies of the tools
+        // and tool choice shown, which the replay records are applied to.
+        offered?: Pick<LanguageModelV3CallOptions, "tools" | "toolChoice">;
         /** The request declares no tools, whatever a middleware adds. */
         toolFree?: boolean;
         // generate() only: the response format shown to the middleware as
@@ -667,6 +674,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
   // rewrote the prompt, and its own sampling unless it changed any.
   const prepareStepCall = (
     params: LanguageModelV3CallOptions | undefined,
+    records: ReadonlyMap<string, MiddlewareReplayRecord> | undefined,
   ): {
     step: NonNullable<typeof activeStep>;
     conversation: ReturnType<typeof messageBuilderToOpenAI> | undefined;
@@ -676,6 +684,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
     toolsOverride: OpenAICompatChatTool[] | null | undefined;
     toolChoiceOverride: OpenAICompatToolChoiceWire | null | undefined;
     stepTimeoutMs: number | null | undefined;
+    // stream() only: wire → registry names of the tools this request added.
+    addedFromWire: Map<string, string> | undefined;
   } => {
     refuseEndedStepCall(params);
     const step = activeStep;
@@ -686,16 +696,25 @@ export function createChatCompletionsStepMiddleware(ctx: {
     }
     // generate() declares the tools its middleware returned, as its native
     // path built the request from them; tool calls still run against the
-    // registered tools, as they did there. stream() keeps its list.
+    // registered tools, as they did there. stream() keeps its list, plus what
+    // the layers that opted in to replay changed about it.
+    const honoured = step.offered
+      ? applyReplayToolEdits(step.offered, records)
+      : undefined;
+    const declared = options.stepWire === "generate" ? params : honoured;
     let toolsOverride: OpenAICompatChatTool[] | null | undefined;
+    let toWire = step.toWire;
+    let addedFromWire: Map<string, string> | undefined;
     // By content: a copied but unchanged list is not an edit.
-    const toolsEdited = JSON.stringify(params?.tools) !== step.toolsSnapshot;
-    if (toolsEdited && options.stepWire === "generate") {
+    const toolsEdited =
+      (options.stepWire === "generate" || honoured !== undefined) &&
+      JSON.stringify(declared?.tools) !== step.toolsSnapshot;
+    if (toolsEdited) {
       // A declaration the middleware added gets a wire-safe name of its
       // own; tools already declared keep theirs, since the conversation
       // may reference them. The step's maps carry it both ways, so a
       // call the model makes to it is translated back.
-      const added = (params?.tools ?? [])
+      const added = (declared?.tools ?? [])
         .filter((t) => t.type === "function")
         .map((t) => t.name)
         .filter((name) => !(name in toolsRecord));
@@ -709,21 +728,37 @@ export function createChatCompletionsStepMiddleware(ctx: {
         ]);
         const extra = buildWireToolNameMaps(added, taken);
         if (extra) {
-          step.toWire = new Map([...(step.toWire ?? []), ...extra.toWire]);
-          step.fromWire = new Map([
-            ...(step.fromWire ?? []),
-            ...extra.fromWire,
-          ]);
+          toWire = new Map([...(step.toWire ?? []), ...extra.toWire]);
+          // generate() keeps them on the step. A stream() request keeps its
+          // own, so a second request of the step names its tools the same.
+          if (options.stepWire === "generate") {
+            step.toWire = toWire;
+            step.fromWire = new Map([
+              ...(step.fromWire ?? []),
+              ...extra.fromWire,
+            ]);
+          } else {
+            addedFromWire = extra.fromWire;
+          }
         }
       }
-      toolsOverride = v3ToolsToOpenAI(params?.tools, step.toWire) ?? null;
+      toolsOverride = v3ToolsToOpenAI(declared?.tools, toWire) ?? null;
     } else if (
+      !honoured &&
       params?.tools !== undefined &&
       params.tools !== step.sampling.tools
     ) {
       logger.warn(
         `${providerNameForLoop}: middleware rewrote 'tools' on the streaming path; tool rewrites are not applied to the wire request yet — the original tool list was sent.`,
       );
+    }
+    if (honoured) {
+      const unsent = unsentToolEdits(params ?? {}, honoured);
+      if (unsent.length > 0) {
+        logger.warn(
+          `${providerNameForLoop}: middleware edited ${unsent.join(" and ")} on the streaming path and that edit was not sent. stream() sends only edits it has a record of, from layers that opted in with schemaResend: "replay-transform"; there is none for a layer that did not opt in or returned duplicate tool names, or when the record was lost (the browser build, or work queued from another async context).`,
+        );
+      }
     }
     // Untouched prompt: the loop's own conversation goes out byte for byte.
     // An edit is a replaced array or one changed in place, so it is
@@ -735,7 +770,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         ? carryToolOutputs(
             messageBuilderToOpenAI(
               params.prompt as OpenAICompatMessage[],
-              step.toWire,
+              toWire,
               replayReasoning,
               step.toolOrigins,
             ),
@@ -848,12 +883,16 @@ export function createChatCompletionsStepMiddleware(ctx: {
       (toolsOverride !== undefined
         ? (toolsOverride?.length ?? 0) > 0
         : (step.sampling.tools?.length ?? 0) > 0);
+    // stream() applies both rules to the tools an opted-in layer changed.
+    const streamToolsChanged =
+      honoured !== undefined && toolsOverride !== undefined;
     if (
-      options.stepWire === "generate" &&
       effectiveHasTools &&
-      suppressResponseFormatWithTools() &&
-      (responseFormatOverride ?? step.shownFormat) !== undefined &&
-      responseFormatOverride !== null
+      (streamToolsChanged ||
+        (options.stepWire === "generate" &&
+          (responseFormatOverride ?? step.shownFormat) !== undefined &&
+          responseFormatOverride !== null)) &&
+      suppressResponseFormatWithTools()
     ) {
       responseFormatOverride = null;
     }
@@ -862,7 +901,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
     // alone) leaves a tool-free request, which carries the schema format,
     // as the native generate path decided it from the transformed tools.
     if (
-      options.stepWire === "generate" &&
+      (options.stepWire === "generate" || streamToolsChanged) &&
       responseFormatSuppressed &&
       !schemaFormatRejected &&
       schemaResponseFormat !== undefined &&
@@ -875,18 +914,22 @@ export function createChatCompletionsStepMiddleware(ctx: {
     ) {
       responseFormatOverride = schemaResponseFormat;
     }
-    // generate()'s middleware may change the step's tool choice, as the native
-    // path built it from the transformed parameters. A choice added to a step
+    // generate()'s middleware may change the step's tool choice (on stream(),
+    // an opted-in layer's), as the native path built it from the transformed
+    // parameters. A choice added to a step
     // that had none counts too (the snapshot is absent); the tools-off re-ask
     // and the declared-name check still apply when the request is built.
     let toolChoiceOverride: OpenAICompatToolChoiceWire | null | undefined;
     const transformedToolChoice =
-      params?.toolChoice === undefined
+      declared?.toolChoice === undefined
         ? undefined
-        : JSON.stringify(params.toolChoice);
-    if (transformedToolChoice !== step.toolChoiceSnapshot) {
-      toolChoiceOverride = params?.toolChoice
-        ? (v3ToolChoiceToOpenAI(params.toolChoice, step.toWire) ?? null)
+        : JSON.stringify(declared.toolChoice);
+    if (
+      (options.stepWire === "generate" || honoured !== undefined) &&
+      transformedToolChoice !== step.toolChoiceSnapshot
+    ) {
+      toolChoiceOverride = declared?.toolChoice
+        ? (v3ToolChoiceToOpenAI(declared.toolChoice, toWire) ?? null)
         : null;
     }
     // generate()'s per-request timeout, as its native path read it from the
@@ -918,6 +961,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       toolsOverride,
       toolChoiceOverride,
       stepTimeoutMs,
+      addedFromWire,
     };
   };
   const stepBaseModel: LanguageModelV3 = {
@@ -949,17 +993,30 @@ export function createChatCompletionsStepMiddleware(ctx: {
         // model was looked up.
         abortSignal?.throwIfAborted();
         refuseEndedStepCall(params);
+        // stream() shows an opted-in chain the step's toolChoice. An
+        // inspection is not the step, so it is not handed that choice (a
+        // forced one would turn a judge's reply into a tool call); one a
+        // middleware set goes out, as before.
+        let inspected = params;
+        if (
+          owner?.offered &&
+          params.toolChoice !== undefined &&
+          promptPrint(params.toolChoice) === owner.toolChoiceSnapshot
+        ) {
+          inspected = { ...params };
+          delete inspected.toolChoice;
+        }
         const auxiliary = await model.doGenerate(
           abortSignal
             ? {
-                ...params,
+                ...inspected,
                 abortSignal: AbortSignal.any(
                   [abortSignal, params?.abortSignal].filter(
                     (signal) => signal !== undefined,
                   ),
                 ),
               }
-            : params,
+            : inspected,
         );
         // Its tokens were spent: they join the step they were made in, once.
         if (owner && options.stepWire !== "generate") {
@@ -989,7 +1046,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         toolsOverride,
         toolChoiceOverride,
         stepTimeoutMs,
-      } = prepareStepCall(params);
+      } = prepareStepCall(params, undefined);
       const outstanding = (step.outstanding ??= new AbortController());
       const runSignal = params?.abortSignal
         ? AbortSignal.any([params.abortSignal, outstanding.signal])
@@ -1102,7 +1159,28 @@ export function createChatCompletionsStepMiddleware(ctx: {
     doStream: async (params) => {
       // As in doGenerate: the request carries its invocation's records.
       const replayRecords = getSentMiddlewareReplayRecords(stepBaseModel);
-      const { step, conversation, sampled } = prepareStepCall(params);
+      const {
+        step,
+        conversation,
+        sampled,
+        responseFormatOverride,
+        toolsOverride,
+        toolChoiceOverride,
+        addedFromWire,
+      } = prepareStepCall(params, replayRecords);
+      // A doStream() inside generate() sends the loop's own tools, as before.
+      const streamEdits =
+        options.stepWire === "generate"
+          ? {}
+          : {
+              ...(responseFormatOverride !== undefined
+                ? { responseFormat: responseFormatOverride }
+                : {}),
+              ...(toolsOverride !== undefined ? { tools: toolsOverride } : {}),
+              ...(toolChoiceOverride !== undefined
+                ? { toolChoice: toolChoiceOverride }
+                : {}),
+            };
       const stepChannel = createStreamChannel<OpenAICompatStreamChunk>();
       // This request alone can be cancelled (a stream the middleware drops),
       // beside the caller's own signal.
@@ -1111,6 +1189,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         ...(conversation ? { conversation } : {}),
         ...(sampled ? { options: sampled } : {}),
         ...(replayRecords ? { replayRecords } : {}),
+        ...streamEdits,
         abortSignal: params?.abortSignal
           ? AbortSignal.any([params.abortSignal, cancel.signal])
           : cancel.signal,
@@ -1121,6 +1200,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         cancel,
         // The rewrite this request went out with, as prepareStepCall left it.
         rewrite: lastStepRewrite,
+        ...(addedFromWire ? { addedFromWire } : {}),
         // A first step sends the loop's own conversation, which each request
         // may have rewritten in place: what this one was sent is kept, so it
         // can be put back if this is the stream passed on.
@@ -1269,9 +1349,12 @@ export function createChatCompletionsStepMiddleware(ctx: {
         };
       }
       // generate() shows the middleware the step's tool choice in V3
-      // form, with registry names, as its native path did.
+      // form, with registry names, as its native path did. stream() shows it
+      // only to a chain with a layer that opted in to replay.
+      const streamReplays =
+        options.stepWire !== "generate" && wrapsReplayLayer(stepBaseModel);
       if (
-        options.stepWire === "generate" &&
+        (options.stepWire === "generate" || streamReplays) &&
         stepTools &&
         stepToolChoiceWire !== undefined
       ) {
@@ -1299,6 +1382,14 @@ export function createChatCompletionsStepMiddleware(ctx: {
           ? { toolChoiceSnapshot: JSON.stringify(sampling.toolChoice) }
           : {}),
         ...(shownFormat ? { shownFormat } : {}),
+        ...(streamReplays
+          ? {
+              offered: structuredClone({
+                tools: sampling.tools,
+                toolChoice: sampling.toolChoice,
+              }),
+            }
+          : {}),
         toWire: fromWire
           ? new Map([...fromWire].map(([wire, registry]) => [registry, wire]))
           : undefined,
@@ -1454,11 +1545,13 @@ export function createChatCompletionsStepMiddleware(ctx: {
         } else {
           const { stream } = await untilAborted(
             stepScope.run(step, () =>
-              wrappedStepModel.doStream({
-                ...sampling,
-                prompt,
-                ...(abortSignal ? { abortSignal } : {}),
-              }),
+              runWithMiddlewareReplay(stepBaseModel, replay, () =>
+                wrappedStepModel.doStream({
+                  ...sampling,
+                  prompt,
+                  ...(abortSignal ? { abortSignal } : {}),
+                }),
+              ),
             ),
             abortSignal,
           );
@@ -1686,10 +1779,13 @@ export function createChatCompletionsStepMiddleware(ctx: {
           shortCircuitText === ranResult.text
             ? stepResult
             : { ...stepResult, deliveredText: shortCircuitText };
+        const answer = passedOn?.addedFromWire
+          ? { ...delivered, addedFromWire: passedOn.addedFromWire }
+          : delivered;
         return generatedReasoning !== undefined &&
           generatedReasoning !== (ranResult.reasoning ?? "")
-          ? { ...delivered, deliveredReasoning: generatedReasoning }
-          : delivered;
+          ? { ...answer, deliveredReasoning: generatedReasoning }
+          : answer;
       }
       // The caller cancelled while a middleware answered the step: the
       // turn ends with the abort, as a provider request would.

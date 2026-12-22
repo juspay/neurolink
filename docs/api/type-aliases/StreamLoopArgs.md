@@ -299,8 +299,8 @@ step before it, so state kept per step outside the loop can go back too.
 > `optional` **schemaResendReplay?**: `boolean`
 
 Whether a schema resend in this loop replays opted-in middleware edits.
-True for generate()'s loop and its structured-output recovery reruns;
-stream()'s loop leaves it off, so its resend runs every layer again.
+True for the turn's own loop (generate() and stream()); generate()'s
+structured-output recovery reruns inherit it.
 
 ---
 

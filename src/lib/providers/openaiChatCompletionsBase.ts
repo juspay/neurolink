@@ -1446,8 +1446,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     //
     // Honoured on the way back in, for that step only: `prompt`,
     // `maxOutputTokens`, `temperature`, `topP` and `stopSequences`; on
-    // generate()'s wire also `tools` and `responseFormat`. stream() offers
-    // `tools` read-only and warns on a rewrite. The tools are added per step,
+    // generate()'s wire also `tools` and `responseFormat`. stream() sends the
+    // `tools` and `toolChoice` edits of layers that opted in to schemaResend
+    // replay, and warns on any other. The tools are added per step,
     // below, as a copy for the middleware.
     const v3Sampling: Omit<LanguageModelV3CallOptions, "prompt"> = {
       ...(options.maxTokens !== undefined
@@ -1611,9 +1612,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // The discarded step's middleware state (its raw finish included)
       // goes with it: the turn reports the earlier step.
       onReaskRolledBack: turn.rollBackStep,
-      // generate()'s schema resend replays opted-in middleware edits;
-      // stream() does not.
-      schemaResendReplay: options.stepWire === "generate",
+      // The turn's schema resend replays opted-in middleware edits.
+      schemaResendReplay: true,
     };
     const loopPromise: Promise<
       Awaited<ReturnType<OpenAIChatCompletionsProvider["runStreamLoop"]>>

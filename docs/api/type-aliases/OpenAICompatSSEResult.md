@@ -118,3 +118,12 @@ The `response_format` the request that produced this reply carried.
 > `optional` **requestHadTools?**: `boolean`
 
 Whether the request that produced this reply declared any tool.
+
+---
+
+### addedFromWire?
+
+> `optional` **addedFromWire?**: `Map`\<`string`, `string`\>
+
+stream() only: wire → registry names of the tools an opted-in middleware
+layer added to the request, to dispatch a call the model makes to one.
