@@ -159,6 +159,13 @@ export class TelemetryCommandFactory {
             type: "number",
             default: 3,
             describe: "Planned backend body retention; not applied",
+          })
+          .option("captureBodies", {
+            alias: "capture-bodies",
+            type: "boolean",
+            default: false,
+            describe:
+              "Stage proxy request/response body capture (large); off by default",
           }),
       handler: async (args) => {
         try {

@@ -258,7 +258,11 @@ export async function prepareNativeTelemetry(args: TelemetryNativePrepareArgs) {
     NEUROLINK_PROXY_BODY_STREAM_HEADER: bodyStream,
   };
   // Every value in these public snippets is independently restricted above.
-  const proxyEnv = `NEUROLINK_PROXY_LOG_SINK=otel\nOTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://${metadataListen}/v1/logs\nNEUROLINK_PROXY_OTLP_BODIES_ENDPOINT=http://127.0.0.1:${args.bodyPort}/v1/logs\n`;
+  // Body capture is opt-in: it resends whole agent conversations per request.
+  const bodyEnv = args.captureBodies
+    ? `NEUROLINK_PROXY_BODY_CAPTURE=true\nNEUROLINK_PROXY_OTLP_BODIES_ENDPOINT=http://127.0.0.1:${args.bodyPort}/v1/logs\n`
+    : "";
+  const proxyEnv = `NEUROLINK_PROXY_LOG_SINK=otel\nOTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://${metadataListen}/v1/logs\n${bodyEnv}`;
   const doctorEnv = `NEUROLINK_OPENOBSERVE_URL=${url.origin}\nNEUROLINK_OPENOBSERVE_ORG=${url.pathname.split("/")[2]}\nNEUROLINK_PROXY_STREAM_HEADER=${metadataStream}\nNEUROLINK_PROXY_BODY_STREAM_HEADER=${bodyStream}\nNEUROLINK_OTEL_COLLECTOR_METRICS_URL=http://127.0.0.1:${metricsPort}/metrics\n`;
   const contents = [
     profile,
@@ -285,6 +289,7 @@ export async function prepareNativeTelemetry(args: TelemetryNativePrepareArgs) {
       diskQuotaBytes: quotaMib * mib,
       metadataRetentionDays: args.metadataRetentionDays,
       bodyRetentionDays: args.bodyRetentionDays,
+      captureBodies: args.captureBodies === true,
       enforced: false,
     },
     pending: pendingChecks,
