@@ -46,6 +46,9 @@ import { logger } from "../utils/logger.js";
  */
 const DEFERRED_TOOL_RESOLVER_KEY = Symbol.for("neurolink.deferredToolResolver");
 
+/** Symbol key for the names of the record's deferred catalog. */
+const DEFERRED_TOOL_NAMES_KEY = Symbol.for("neurolink.deferredToolNames");
+
 /**
  * Above this many tools, a WARN suggests enabling `tools.discovery` when it
  * is off. Chosen from the measured degradation range (30-50 tools).
@@ -243,6 +246,10 @@ export function partitionToolsForDiscovery(
     });
     return toolDef;
   };
+  Object.defineProperty(hot, DEFERRED_TOOL_NAMES_KEY, {
+    value: deferredSet,
+    enumerable: false,
+  });
   Object.defineProperty(hot, DEFERRED_TOOL_RESOLVER_KEY, {
     value: resolver,
     enumerable: false,
@@ -279,6 +286,20 @@ export function resolveDeferredTool(
   return typeof resolver === "function"
     ? (resolver as DeferredToolResolver)(name)
     : undefined;
+}
+
+/**
+ * The names in a record's deferred catalog, hydrated or not: a model may call
+ * one by name before it is declared, so no other tool may take it on the
+ * wire. Empty for a record without a catalog.
+ */
+export function deferredToolNames(
+  record: Record<string, Tool> | undefined,
+): ReadonlySet<string> {
+  const names = record
+    ? (record as Record<symbol, unknown>)[DEFERRED_TOOL_NAMES_KEY]
+    : undefined;
+  return names instanceof Set ? (names as Set<string>) : new Set<string>();
 }
 
 /**

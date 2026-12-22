@@ -107,6 +107,24 @@ export const buildWireToolNameMaps = (
 };
 
 /**
+ * Wire names for tools a middleware declared, beside the `taken` ones. A name
+ * that is already wire-safe and free keeps it, so only a name that is not can
+ * be given a suffix.
+ */
+export const buildAddedToolNameMaps = (
+  names: readonly string[],
+  taken: ReadonlySet<string>,
+): ReturnType<typeof buildWireToolNameMaps> => {
+  const kept = new Set(
+    names.filter((name) => WIRE_TOOL_NAMES.isValid(name) && !taken.has(name)),
+  );
+  return buildWireToolNameMaps(
+    names.filter((name) => !kept.has(name)),
+    new Set([...taken, ...kept]),
+  );
+};
+
+/**
  * Estimate the input-token cost of a fully-built wire request (messages +
  * tool definitions). Used by the per-request max_tokens fit against a
  * RUNTIME-DISCOVERED context window — deliberately the same char-based

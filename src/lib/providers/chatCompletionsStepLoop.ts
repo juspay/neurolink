@@ -17,6 +17,7 @@ import {
 import { guardOpenAICompatConversation } from "../context/openaiCompatLoopGuard.js";
 import { RETRIEVE_CONTEXT_TOOL_NAME } from "../context/toolOutputLimits.js";
 import { StepSpans } from "../telemetry/withSpan.js";
+import { deferredToolNames } from "../tools/toolDiscovery.js";
 import type {
   DeferredUsage,
   OpenAICompatChatChoice,
@@ -47,7 +48,7 @@ import {
 } from "../core/generateStepHelpers.js";
 import {
   buildToolsForOpenAI,
-  buildWireToolNameMaps,
+  buildAddedToolNameMaps,
   estimateWireTokens,
   KEPT_REASONING,
   mergeUsage,
@@ -395,7 +396,8 @@ export async function runChatCompletionsStepLoop(
   try {
     // May grow mid-turn: hydrated tools with wire-unsafe names need
     // reverse-mapping even when the initial name set required none.
-    let effectiveToolNameFromWire = toolNameFromWire;
+    const effectiveToolNameFromWire =
+      toolNameFromWire ?? new Map<string, string>();
     // The provider's REAL prompt-token count for the previous step, used to
     // calibrate the guard's char-based estimate for free, paired with the
     // guard's own estimate for that same request — a ratio between counts of
@@ -451,31 +453,38 @@ export async function runChatCompletionsStepLoop(
         const declared = new Set(
           openAITools.map(
             (t) =>
-              effectiveToolNameFromWire?.get(t.function.name) ??
-              t.function.name,
+              effectiveToolNameFromWire.get(t.function.name) ?? t.function.name,
           ),
         );
         const hydrated = Object.fromEntries(
           Object.entries(toolsRecord).filter(([name]) => !declared.has(name)),
         );
         if (Object.keys(hydrated).length > 0) {
-          // Seed with the wire names already declared this turn — mapping
-          // only the hydrated subset could otherwise re-issue a wire name
-          // an earlier tool claimed (sanitized or literal), making the
-          // reverse mapping ambiguous.
-          const extraMaps = buildWireToolNameMaps(
-            Object.keys(hydrated),
-            new Set(openAITools.map((t) => t.function.name)),
+          // A tool the turn already sent keeps its wire name. The others
+          // take none of the names sent or declared so far, nor the deferred
+          // catalog's: a name means one tool for the whole turn.
+          const sent = new Set(effectiveToolNameFromWire.values());
+          const fresh = Object.keys(hydrated).filter((name) => !sent.has(name));
+          const extraMaps = buildAddedToolNameMaps(
+            fresh,
+            new Set([
+              ...openAITools.map((t) => t.function.name),
+              ...effectiveToolNameFromWire.keys(),
+              ...[...deferredToolNames(toolsRecord)].filter(
+                (name) => !fresh.includes(name),
+              ),
+            ]),
           );
-          if (extraMaps) {
-            effectiveToolNameFromWire ??= new Map<string, string>();
-            for (const [wireName, registryName] of extraMaps.fromWire) {
-              effectiveToolNameFromWire.set(wireName, registryName);
-            }
+          for (const name of fresh) {
+            effectiveToolNameFromWire.set(
+              extraMaps?.toWire.get(name) ?? name,
+              name,
+            );
           }
-          openAITools.push(
-            ...(buildToolsForOpenAI(hydrated, extraMaps?.toWire) ?? []),
+          const toWire = new Map(
+            [...effectiveToolNameFromWire].map(([wire, name]) => [name, wire]),
           );
+          openAITools.push(...(buildToolsForOpenAI(hydrated, toWire) ?? []));
           logger.info(
             `${host.providerName}: ${Object.keys(hydrated).length} tool(s) hydrated mid-turn via discovery: ${Object.keys(hydrated).join(", ")}`,
           );
@@ -609,7 +618,7 @@ export async function runChatCompletionsStepLoop(
         RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord &&
         !!tools?.some(
           (t) =>
-            (effectiveToolNameFromWire?.get(t.function.name) ??
+            (effectiveToolNameFromWire.get(t.function.name) ??
               t.function.name) === RETRIEVE_CONTEXT_TOOL_NAME,
         );
       // After the middleware chain: a request's own copy of the messages,
@@ -758,7 +767,7 @@ export async function runChatCompletionsStepLoop(
           RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord &&
           !sentTools?.some(
             (t) =>
-              (effectiveToolNameFromWire?.get(t.function.name) ??
+              (effectiveToolNameFromWire.get(t.function.name) ??
                 t.function.name) === RETRIEVE_CONTEXT_TOOL_NAME,
           )
         ) {
@@ -1219,13 +1228,7 @@ export async function runChatCompletionsStepLoop(
           stepResult,
           conversation,
           toolsRecord,
-          // With the tools an opted-in layer added to this stream() request.
-          toolNameFromWire: stepResult.addedFromWire
-            ? new Map([
-                ...(effectiveToolNameFromWire ?? []),
-                ...stepResult.addedFromWire,
-              ])
-            : effectiveToolNameFromWire,
+          toolNameFromWire: effectiveToolNameFromWire,
           toolsUsed,
           toolExecutionSummaries,
           options,

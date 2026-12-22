@@ -127,12 +127,3 @@ Whether the request that produced this reply declared any tool.
 
 With model middleware: what the request that produced this reply sent in
 place of the loop's own, for the next step's context guard.
-
----
-
-### addedFromWire?
-
-> `optional` **addedFromWire?**: `Map`\<`string`, `string`\>
-
-stream() only: wire → registry names of the tools an opted-in middleware
-layer added to the request, to dispatch a call the model makes to one.

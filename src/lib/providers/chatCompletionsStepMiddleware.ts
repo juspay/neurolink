@@ -34,8 +34,9 @@ import {
   unsentToolEdits,
   wrapsReplayLayer,
 } from "../middleware/wrapLanguageModel.js";
+import { deferredToolNames } from "../tools/toolDiscovery.js";
 import {
-  buildWireToolNameMaps,
+  buildAddedToolNameMaps,
   MAX_COPY_VISITS,
   mergeUsage,
   messageBuilderToOpenAI,
@@ -487,7 +488,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
   modelId: string;
   providerName: string;
   toolsRecord: Record<string, Tool>;
-  wireNameMaps: ReturnType<typeof buildWireToolNameMaps>;
   v3Sampling: Omit<LanguageModelV3CallOptions, "prompt">;
   schemaJson: Record<string, unknown> | undefined;
   responseFormatSuppressed: boolean;
@@ -509,7 +509,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
     options,
     modelId,
     toolsRecord,
-    wireNameMaps,
     v3Sampling,
     schemaJson,
     responseFormatSuppressed,
@@ -580,10 +579,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
         sampling: Omit<LanguageModelV3CallOptions, "prompt">;
         // Registry → wire names for this step, tools hydrated mid-turn
         // included, used to put a rewritten prompt back on the wire.
-        toWire: Map<string, string> | undefined;
-        // Wire → registry names, for the tool calls a generate-wire step
-        // hands the middleware.
-        fromWire: Map<string, string> | undefined;
+        toWire: Map<string, string>;
+        // Wire → registry names: the turn's own map, which the loop dispatches
+        // by and this step adds the names it sends to.
+        fromWire: Map<string, string>;
         run: OpenAICompatStepRun;
         /**
          * The inner stream each finish part of THIS step came from, with the
@@ -671,6 +670,40 @@ export function createChatCompletionsStepMiddleware(ctx: {
       );
     }
   };
+  // Every wire name that already means a tool: those the turn has sent, the
+  // registered names that need no mapping and so go out literally (a discovery
+  // map lists only what it renamed), and the deferred catalog's, which a model
+  // may call undeclared. A name among `claiming` is not held against itself.
+  const takenWireNames = (
+    step: NonNullable<typeof activeStep>,
+    claiming: readonly string[],
+  ): Set<string> =>
+    new Set<string>([
+      ...step.fromWire.keys(),
+      ...Object.keys(toolsRecord).filter(
+        (name) => !step.toWire.has(name) && !claiming.includes(name),
+      ),
+      ...[...deferredToolNames(toolsRecord)].filter(
+        (name) => !claiming.includes(name),
+      ),
+    ]);
+  // Registry → wire names, with each of `names` given one for the rest of the
+  // turn: a tool keeps its first wire name, and a wire name means one tool.
+  const claimWireNames = (
+    step: NonNullable<typeof activeStep>,
+    names: readonly string[],
+  ): Map<string, string> => {
+    const fresh = [...new Set(names)].filter((name) => !step.toWire.has(name));
+    if (fresh.length > 0) {
+      const extra = buildAddedToolNameMaps(fresh, takenWireNames(step, fresh));
+      for (const name of fresh) {
+        const wire = extra?.toWire.get(name) ?? name;
+        step.toWire.set(name, wire);
+        step.fromWire.set(wire, name);
+      }
+    }
+    return step.toWire;
+  };
   // What one step's model call sends, from the parameters the middleware
   // chain handed down: the step's own conversation unless the middleware
   // rewrote the prompt, and its own sampling unless it changed any.
@@ -686,8 +719,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
     toolsOverride: OpenAICompatChatTool[] | null | undefined;
     toolChoiceOverride: OpenAICompatToolChoiceWire | null | undefined;
     stepTimeoutMs: number | null | undefined;
-    // stream() only: wire → registry names of the tools this request added.
-    addedFromWire: Map<string, string> | undefined;
   } => {
     refuseEndedStepCall(params);
     const step = activeStep;
@@ -705,45 +736,21 @@ export function createChatCompletionsStepMiddleware(ctx: {
       : undefined;
     const declared = options.stepWire === "generate" ? params : honoured;
     let toolsOverride: OpenAICompatChatTool[] | null | undefined;
-    let toWire = step.toWire;
-    let addedFromWire: Map<string, string> | undefined;
+    const toWire = step.toWire;
     // By content: a copied but unchanged list is not an edit.
     const toolsEdited =
       (options.stepWire === "generate" || honoured !== undefined) &&
       JSON.stringify(declared?.tools) !== step.toolsSnapshot;
     if (toolsEdited) {
-      // A declaration the middleware added gets a wire-safe name of its
-      // own; tools already declared keep theirs, since the conversation
-      // may reference them. The step's maps carry it both ways, so a
-      // call the model makes to it is translated back.
-      const added = (declared?.tools ?? [])
-        .filter((t) => t.type === "function")
-        .map((t) => t.name)
-        .filter((name) => !(name in toolsRecord));
-      if (added.length > 0) {
-        // Every name the declarations already use on the wire: the
-        // mapped ones, and the registered names that need no mapping and
-        // so go out literally (a discovery map lists only what it renamed).
-        const taken = new Set<string>([
-          ...(step.toWire?.values() ?? []),
-          ...Object.keys(toolsRecord).filter((name) => !step.toWire?.has(name)),
-        ]);
-        const extra = buildWireToolNameMaps(added, taken);
-        if (extra) {
-          toWire = new Map([...(step.toWire ?? []), ...extra.toWire]);
-          // generate() keeps them on the step. A stream() request keeps its
-          // own, so a second request of the step names its tools the same.
-          if (options.stepWire === "generate") {
-            step.toWire = toWire;
-            step.fromWire = new Map([
-              ...(step.fromWire ?? []),
-              ...extra.fromWire,
-            ]);
-          } else {
-            addedFromWire = extra.fromWire;
-          }
-        }
-      }
+      // A declaration the middleware added gets a wire-safe name of its own;
+      // tools already sent keep theirs, since the conversation may reference
+      // them.
+      claimWireNames(
+        step,
+        (declared?.tools ?? [])
+          .filter((t) => t.type === "function")
+          .map((t) => t.name),
+      );
       toolsOverride = v3ToolsToOpenAI(declared?.tools, toWire) ?? null;
     } else if (
       !honoured &&
@@ -963,7 +970,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
       toolsOverride,
       toolChoiceOverride,
       stepTimeoutMs,
-      addedFromWire,
     };
   };
   // A request made around a step, fitted like the step's own. Its prompt is
@@ -1197,7 +1203,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
         content.push({
           type: "tool-call",
           toolCallId: call.id,
-          toolName: step.fromWire?.get(call.name) ?? call.name,
+          toolName: step.fromWire.get(call.name) ?? call.name,
           input: call.argsBuffered,
         });
       }
@@ -1268,7 +1274,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
         responseFormatOverride,
         toolsOverride,
         toolChoiceOverride,
-        addedFromWire,
       } = prepareStepCall(params, replayRecords);
       // A doStream() inside generate() sends the loop's own tools, as before.
       const streamEdits =
@@ -1302,7 +1307,6 @@ export function createChatCompletionsStepMiddleware(ctx: {
         cancel,
         // The rewrite this request went out with, as prepareStepCall left it.
         rewrite: lastStepRewrite,
-        ...(addedFromWire ? { addedFromWire } : {}),
         // A first step sends the loop's own conversation, which each request
         // may have rewritten in place: what this one was sent is kept, so it
         // can be put back if this is the stream passed on.
@@ -1384,7 +1388,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       replay,
       fit,
     }) => {
-      const fromWire = toolNameFromWire ?? wireNameMaps?.fromWire;
+      const fromWire = toolNameFromWire;
       const prompt = openAIToMessageBuilder(
         conversation,
         fromWire,
@@ -1494,9 +1498,9 @@ export function createChatCompletionsStepMiddleware(ctx: {
               }),
             }
           : {}),
-        toWire: fromWire
-          ? new Map([...fromWire].map(([wire, registry]) => [registry, wire]))
-          : undefined,
+        toWire: new Map(
+          [...fromWire].map(([wire, registry]) => [registry, wire]),
+        ),
         fromWire,
         run,
       };
@@ -1847,7 +1851,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
           ? withMiddlewareToolCalls(
               providerResult,
               generatedToolCalls,
-              step.toWire,
+              claimWireNames(
+                step,
+                generatedToolCalls.map((call) => call.toolName),
+              ),
               generatedFinish?.unified,
             )
           : providerResult;
@@ -1883,13 +1890,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
           shortCircuitText === ranResult.text
             ? stepResult
             : { ...stepResult, deliveredText: shortCircuitText };
-        const answer = passedOn?.addedFromWire
-          ? { ...delivered, addedFromWire: passedOn.addedFromWire }
-          : delivered;
         return generatedReasoning !== undefined &&
           generatedReasoning !== (ranResult.reasoning ?? "")
-          ? { ...answer, deliveredReasoning: generatedReasoning }
-          : answer;
+          ? { ...delivered, deliveredReasoning: generatedReasoning }
+          : delivered;
       }
       // The caller cancelled while a middleware answered the step: the
       // turn ends with the abort, as a provider request would.
@@ -1956,7 +1960,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
           ? withMiddlewareToolCalls(
               middlewareAnswer,
               generatedToolCalls,
-              step.toWire,
+              claimWireNames(
+                step,
+                generatedToolCalls.map((call) => call.toolName),
+              ),
               finish?.finishReason.unified,
             )
           : middlewareAnswer;

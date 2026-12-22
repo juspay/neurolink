@@ -113,7 +113,10 @@ import { resolveToolChoice } from "../utils/toolChoice.js";
 import { transformToolExecutions } from "../utils/transformationUtils.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
 import { guardToolExecutor } from "../core/toolExecutionGuards.js";
-import { resolveDeferredTool } from "../tools/toolDiscovery.js";
+import {
+  deferredToolNames,
+  resolveDeferredTool,
+} from "../tools/toolDiscovery.js";
 import {
   buildAPIError,
   buildBody,
@@ -1378,7 +1381,15 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // Wire-name mapping: only materializes when a registered tool name is
       // outside the OpenAI-compatible alphabet (see buildWireToolNameMaps).
       wireNameMaps = shouldUseTools
-        ? buildWireToolNameMaps(Object.keys(toolsRecord))
+        ? buildWireToolNameMaps(
+            Object.keys(toolsRecord),
+            // Not the ones search_tools has already put in the record.
+            new Set(
+              [...deferredToolNames(toolsRecord)].filter(
+                (name) => !(name in toolsRecord),
+              ),
+            ),
+          )
         : undefined;
       openAITools = shouldUseTools
         ? buildToolsForOpenAI(toolsRecord, wireNameMaps?.toWire)
@@ -1493,7 +1504,6 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       modelId,
       providerName: providerNameForLoop,
       toolsRecord,
-      wireNameMaps,
       v3Sampling,
       schemaJson,
       responseFormatSuppressed,
@@ -1595,7 +1605,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       openAITools,
       stepToolChoice,
       toolsRecord,
-      toolNameFromWire: wireNameMaps?.fromWire,
+      // One map for the turn, its schema-recovery rerun included: a wire
+      // name, once sent, means one tool.
+      toolNameFromWire: new Map(wireNameMaps?.fromWire),
       toolsUsed,
       toolExecutionSummaries,
       pushChunk: channel.push,
