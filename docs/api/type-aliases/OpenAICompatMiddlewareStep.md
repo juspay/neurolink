@@ -74,6 +74,14 @@ The schema resend only: the records, by layer id, of the request
 whose rejection escaped the previous attempt of this step. An opted-in
 layer with a record applies it instead of running `transformParams`.
 
+#### fit?
+
+(`conversation`, `tools`, `format`, `maxTokens`) => [`OpenAICompatChatMessage`](OpenAICompatChatMessage.md)[]
+
+Fits a request made around the step (a wrapStream inspecting the reply)
+to the window, by what it sends. Returns the given list itself when it
+fits.
+
 ## Returns
 
 `Promise`\<[`OpenAICompatSSEResult`](OpenAICompatSSEResult.md)\>

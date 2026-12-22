@@ -4,8 +4,16 @@
  * OpenAIChatCompletionsProvider.executeStream).
  */
 
-import { recoverAction } from "./rules/topicRules.js";
-import { getAvailableInputTokens } from "../constants/contextWindows.js";
+import {
+  getContextOverflowRefitMargin,
+  recoverAction,
+} from "./rules/topicRules.js";
+import {
+  getAvailableInputTokens,
+  getContextWindowSize,
+  getOutputReserve,
+  getRuntimeOutputCeiling,
+} from "../constants/contextWindows.js";
 import { guardOpenAICompatConversation } from "../context/openaiCompatLoopGuard.js";
 import { RETRIEVE_CONTEXT_TOOL_NAME } from "../context/toolOutputLimits.js";
 import { StepSpans } from "../telemetry/withSpan.js";
@@ -15,6 +23,7 @@ import type {
   OpenAICompatChatMessage,
   OpenAICompatChatResponse,
   OpenAICompatResponseFormat,
+  OpenAICompatSentOverrides,
   OpenAICompatSSEResult,
   OpenAICompatUsage,
   OpenAICompatStepFailure,
@@ -52,6 +61,7 @@ import {
   getFinishReasonMap,
   translateFinishReason,
 } from "./rules/finishReasons.js";
+import { getOutputBudgetFields } from "./rules/requestFields.js";
 import {
   getWireUsage,
   readWireUsage,
@@ -251,6 +261,13 @@ export function withBoundedCacheRead(
   };
 }
 
+/** The output budget a request body carried, in either wire spelling. */
+function sentOutputBudget(body: object | undefined): unknown {
+  const fields = getOutputBudgetFields("openai-chat");
+  const sent = body as Record<string, unknown> | undefined;
+  return sent?.[fields.maxTokens] ?? sent?.[fields.maxCompletionTokens];
+}
+
 export async function runChatCompletionsStepLoop(
   host: {
     providerName: string;
@@ -385,6 +402,9 @@ export async function runChatCompletionsStepLoop(
     // two different payloads would be meaningless.
     let lastObservedPromptTokens: number | undefined;
     let lastSentEstimate: number | undefined;
+    // With model middleware: what the previous step's request sent instead of
+    // the loop's own tools, format and output budget.
+    let previousSent: OpenAICompatSentOverrides | undefined;
     // Completed-step records handed to a caller's prepareStep hook.
     const stepRecords: StepResult<Record<string, Tool>>[] = [];
     let stepsRun = 0;
@@ -481,49 +501,103 @@ export async function runChatCompletionsStepLoop(
       // message per result, growth the pre-dispatch budget check never sees.
       // Shares its reclaim policy with the other loops (loopGuardCore); leaves
       // `conversation` byte-identical while the request fits.
+      // Tool definitions ride outside the message array. Passing an empty
+      // message list yields the tools-only overhead, and reuses the same
+      // estimator the wire path already trusts. The format counts too.
+      const fixedTokens = (
+        tools: typeof openAITools,
+        format: OpenAICompatResponseFormat | undefined,
+      ): number =>
+        estimateWireTokens([], tools, host.providerName) +
+        (format
+          ? estimateTokens(serializeForEstimate(format), host.providerName)
+          : 0);
+      // The default omission notice tells the model to read the rest back
+      // with retrieve_context. Name it only when the request declares it, as
+      // ToolsManager's own previews do.
+      const noticeFor = (namesRetrieveContext: boolean) =>
+        namesRetrieveContext
+          ? {}
+          : {
+              notice: (omittedBytes: number) =>
+                `\n\n[... ${omittedBytes} bytes omitted ...]\n\n`,
+            };
+      // Both halves of the calibration ratio must describe the same request:
+      // the tokens the provider reported, and this guard's own estimate for
+      // what was sent to earn them.
+      let calibration = {
+        observedPromptTokens: lastObservedPromptTokens,
+        previousSentEstimate: lastSentEstimate,
+      };
+      // The output budget to count against the history. One larger than the
+      // turn's own never costs history: the wire lowers max_tokens to what the
+      // window has left. A smaller one leaves more room.
+      const reserveFor = (asked: number | undefined): number | undefined => {
+        const own = options.maxTokens ?? undefined;
+        if (asked === own) {
+          return own;
+        }
+        const window = getContextWindowSize(host.providerName, modelId);
+        const capped =
+          asked === undefined
+            ? undefined
+            : Math.min(
+                asked,
+                getRuntimeOutputCeiling(host.providerName, modelId) ?? asked,
+              );
+        return getOutputReserve(window, capped) < getOutputReserve(window, own)
+          ? capped
+          : own;
+      };
+      // What the guard below budgeted with, to tell whether a request sends
+      // more than that.
+      let assumed = { availableInputTokens: 0, fixedOverheadTokens: 0 };
       const fitToContext = (): void => {
-        const guarded = guardOpenAICompatConversation({
-          conversation,
+        // With model middleware, budget by what the previous step's request
+        // really sent: the chain may replace the loop's tools, format or
+        // output budget. A tool-free step says nothing about the others.
+        const special = reaskPending || toolFreeContinuation;
+        const sent =
+          !special && previousSent && !previousSent.special
+            ? previousSent
+            : undefined;
+        const tools =
+          sent?.tools === undefined ? openAITools : (sent.tools ?? undefined);
+        const format =
+          sent?.responseFormat === undefined || formatDropped
+            ? activeResponseFormat
+            : (sent.responseFormat ?? undefined);
+        const maxTokens =
+          sent?.maxTokens === undefined
+            ? (options.maxTokens ?? undefined)
+            : reserveFor(sent.maxTokens ?? undefined);
+        assumed = {
           availableInputTokens: getAvailableInputTokens(
             host.providerName,
             modelId,
-            options.maxTokens ?? undefined,
+            maxTokens,
           ),
-          // Tool definitions ride outside the message array. Passing an empty
-          // message list yields the tools-only overhead, and reuses the same
-          // estimator the wire path already trusts.
-          // A tool-free continuation declares none; the format counts too.
-          fixedOverheadTokens:
-            estimateWireTokens(
-              [],
-              toolFreeContinuation ? undefined : openAITools,
-              host.providerName,
-            ) +
-            (activeResponseFormat
-              ? estimateTokens(
-                  serializeForEstimate(activeResponseFormat),
-                  host.providerName,
-                )
-              : 0),
-          provider: host.providerName,
+          // A tool-free continuation declares none.
+          fixedOverheadTokens: fixedTokens(
+            toolFreeContinuation ? undefined : tools,
+            format,
+          ),
+        };
+        calibration = {
           observedPromptTokens: lastObservedPromptTokens,
-          // Both halves of the calibration ratio must describe the same
-          // request: the tokens the provider reported, and this guard's own
-          // estimate for what was sent to earn them.
           previousSentEstimate: lastSentEstimate,
+        };
+        const guarded = guardOpenAICompatConversation({
+          conversation,
+          ...assumed,
+          provider: host.providerName,
+          ...calibration,
           onSentEstimate: (tokens) => {
             lastSentEstimate = tokens;
           },
-          // The default omission notice tells the model to read the rest
-          // back with retrieve_context. Name it only when this request
-          // declares it, as ToolsManager's own previews do (a tool-free
-          // continuation declares none).
-          ...(RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord && !toolFreeContinuation
-            ? {}
-            : {
-                notice: (omittedBytes: number) =>
-                  `\n\n[... ${omittedBytes} bytes omitted ...]\n\n`,
-              }),
+          ...noticeFor(
+            RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord && !toolFreeContinuation,
+          ),
         });
         if (guarded) {
           conversation.length = 0;
@@ -531,7 +605,39 @@ export async function runChatCompletionsStepLoop(
         }
       };
       fitToContext();
-
+      const declaresRetrieveContext = (tools: typeof openAITools): boolean =>
+        RETRIEVE_CONTEXT_TOOL_NAME in toolsRecord &&
+        !!tools?.some(
+          (t) =>
+            (effectiveToolNameFromWire?.get(t.function.name) ??
+              t.function.name) === RETRIEVE_CONTEXT_TOOL_NAME,
+        );
+      // After the middleware chain: a request's own copy of the messages,
+      // trimmed only when what it sends is over the available input.
+      const fitRequest = (
+        list: OpenAICompatChatMessage[],
+        tools: typeof openAITools,
+        format: OpenAICompatResponseFormat | undefined,
+        maxTokens: number | undefined,
+      ): OpenAICompatChatMessage[] =>
+        guardOpenAICompatConversation({
+          conversation: list,
+          availableInputTokens: Math.min(
+            getAvailableInputTokens(
+              host.providerName,
+              modelId,
+              reserveFor(maxTokens),
+            ),
+            getContextWindowSize(host.providerName, modelId) -
+              getContextOverflowRefitMargin(),
+          ),
+          fixedOverheadTokens: fixedTokens(tools, format),
+          provider: host.providerName,
+          ...calibration,
+          thresholdRatio: 1,
+          flatImageParts: true,
+          ...noticeFor(declaresRetrieveContext(tools)),
+        }) ?? list;
       // Set once any delta of this step reaches the consumer: a retry would
       // then repeat text the caller already has.
       let emitted = false;
@@ -592,6 +698,59 @@ export async function runChatCompletionsStepLoop(
         // this request keeps its own copy of the list.
         const carriedPrompt = (overrides.conversation ?? conversation).slice();
         let sentPrompt = carriedPrompt;
+        // A generate() middleware may clear (null) or replace the format.
+        const sentFormat =
+          overrides.responseFormat === null
+            ? undefined
+            : (overrides.responseFormat ?? activeResponseFormat);
+        // Fit this request when the chain replaced something, or when it
+        // sends more than the guard above assumed (an edit made on earlier
+        // steps only). The loop's history is left as it is.
+        let requestRecord: OpenAICompatSentOverrides | undefined;
+        const maxTokens = (overrides.options ?? options).maxTokens ?? undefined;
+        const budgetChanged = maxTokens !== (options.maxTokens ?? undefined);
+        if (middlewareStep) {
+          const fixedSent = fixedTokens(
+            dispatchTools || toolFreeContinuation ? sentTools : openAITools,
+            sentFormat,
+          );
+          const availableSent = getAvailableInputTokens(
+            host.providerName,
+            modelId,
+            reserveFor(maxTokens),
+          );
+          if (
+            overrides.conversation ||
+            overrides.tools !== undefined ||
+            overrides.responseFormat !== undefined ||
+            budgetChanged ||
+            availableSent - fixedSent <
+              assumed.availableInputTokens - assumed.fixedOverheadTokens
+          ) {
+            sentPrompt = fitRequest(
+              carriedPrompt,
+              sentTools,
+              sentFormat,
+              maxTokens,
+            );
+          }
+          // The estimate on hand is for another request: no calibration.
+          if (
+            sentPrompt !== carriedPrompt ||
+            fixedSent !== assumed.fixedOverheadTokens
+          ) {
+            sentRewrittenPrompt = true;
+          }
+          requestRecord = {
+            special: reaskPending || toolFreeContinuation,
+            ...(overrides.tools !== undefined
+              ? { tools: sentTools ?? null }
+              : {}),
+            ...(overrides.responseFormat !== undefined
+              ? { responseFormat: sentFormat ?? null }
+              : {}),
+          };
+        }
         // The guard named retrieve_context in its previews because the turn
         // declares it; a request that does not (a middleware removed it)
         // must not point the model at it.
@@ -634,11 +793,6 @@ export async function runChatCompletionsStepLoop(
         const stepSignal = overrides.abortSignal
           ? composeAbortSignalsScoped(abortSignal, overrides.abortSignal)
           : undefined;
-        // A generate() middleware may clear (null) or replace the format.
-        const sentFormat =
-          overrides.responseFormat === null
-            ? undefined
-            : (overrides.responseFormat ?? activeResponseFormat);
         return host
           .streamObservedStep({
             modelId,
@@ -681,6 +835,15 @@ export async function runChatCompletionsStepLoop(
           .then(
             (result) => {
               stepSignal?.dispose();
+              // The next step counts a changed output budget only when the
+              // wire sent it as asked, not lowered to a ceiling or window.
+              if (
+                requestRecord &&
+                budgetChanged &&
+                sentOutputBudget(result.requestBody) === maxTokens
+              ) {
+                requestRecord.maxTokens = maxTokens ?? null;
+              }
               if (result.usage) {
                 completedUsage = mergeUsage(
                   completedUsage,
@@ -691,6 +854,7 @@ export async function runChatCompletionsStepLoop(
                 ...result,
                 requestFormat: sentFormat,
                 requestHadTools: !!sentTools?.length,
+                ...(requestRecord ? { sentOverrides: requestRecord } : {}),
               };
             },
             (error: unknown) => {
@@ -744,6 +908,7 @@ export async function runChatCompletionsStepLoop(
                   ? { toolChoice: openAIToolChoice }
                   : {}),
                 ...(stepReplay ? { replay: stepReplay } : {}),
+                fit: fitRequest,
               })
             : sendStep({
                 pushChunk: bufferedGenerate
@@ -916,6 +1081,9 @@ export async function runChatCompletionsStepLoop(
           stepReplay = undefined;
         }
       }
+      // Of the request whose reply the step took: a side call's own tools or
+      // budget say nothing about the next step.
+      previousSent = stepResult.sentOverrides ?? previousSent;
       const wasReask = reaskPending;
       reaskPending = false;
       // An auxiliary request's tokens skew the estimate: no calibration.

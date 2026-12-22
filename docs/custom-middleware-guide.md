@@ -159,6 +159,26 @@ On `stream({ schema })`'s re-ask, the resend starts from the rejected request's 
 - Replay works in Node only; in the browser build the layer runs again on the resend, as before, and `stream()` does not send its tool or `toolChoice` edits.
 - A wrapper must call `doGenerate` or `doStream` in the same async context it was called in; work queued from another context (a queue or rate limiter set up elsewhere) may lose or mix replay records.
 
+### Context window fit
+
+This section covers the providers that use the Chat Completions wire (OpenAI and the OpenAI-compatible providers). Other providers, including the Google AI Studio, Vertex and Bedrock request loops, are unchanged. It applies to every middleware and needs no opt-in.
+
+NeuroLink fits a request to the context window in two places. The **available input** is the model's context window minus the tokens reserved for output.
+
+**Before your middleware.** As before, when a turn's history is estimated above 85% of the available input, old tool results are trimmed. The trim is kept for the rest of the turn, and `transformParams` receives the trimmed history. From the second step of a turn, the estimate uses the tool declarations and response format that the previous step's request actually sent, so tools your middleware removes free their space and larger ones are counted. A lowered `maxOutputTokens` also counts, when the provider was sent it as you set it. The first step, and steps that run without tools, use the request's own values.
+
+**After your middleware.** If what your middleware produced is above 100% of the available input (more content or larger tools), that one request is trimmed. The same happens when a request sends more than the step before it, for example because your middleware removes a tool on some steps only. The history and the arrays you passed in are not changed. A request that fits is not touched, even above 85%. An image part counts as a fixed number of tokens here, not by the size of its data. A request made by a `wrapStream` that calls `doGenerate` is fitted the same way.
+
+What is trimmed, in both places: old tool results are shortened to previews, then the oldest tool calls are dropped together with their results. System and user messages, including ones your middleware added, are never removed, so a request can still be too long when they alone exceed the window.
+
+A `maxOutputTokens` larger than the request's own never trims history. Where NeuroLink has learned the model's real window from the provider, it lowers `max_tokens` to what is left; otherwise the value is sent as you set it and the provider applies its own limit.
+
+The estimate before your middleware looks one step back. If the tool declarations your middleware sends alternate between large and small from step to step, a step with the small set is measured with the large one, and saved history can be trimmed a little sooner than that step needed.
+
+If your middleware adds a large block on every step, and that block alone pushes the request past the window, each step's copy is trimmed again. The start of the request then changes between steps, so provider prompt caching helps less. Without the trim the request would be too long to send.
+
+On `stream()`, only the tool edits of layers that [opted in to replay](#opting-in-to-schema-resend-replay-schemaresend) are sent, and the fit counts those in the same way, on every request including the schema resend. The re-ask of `stream({ schema })` carries no tool results, so there is nothing to trim on it.
+
 ## Complete Examples
 
 ### Example 1: Request Logging Middleware

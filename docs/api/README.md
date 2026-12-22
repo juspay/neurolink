@@ -2081,6 +2081,7 @@ console.log(result.content);
 - [OpenAICompatStepRun](type-aliases/OpenAICompatStepRun.md)
 - [OpenAICompatStepRewrite](type-aliases/OpenAICompatStepRewrite.md)
 - [OpenAICompatMiddlewareStep](type-aliases/OpenAICompatMiddlewareStep.md)
+- [OpenAICompatSentOverrides](type-aliases/OpenAICompatSentOverrides.md)
 - [StreamLoopArgs](type-aliases/StreamLoopArgs.md)
 - [GenerateWireRerun](type-aliases/GenerateWireRerun.md)
 - [OpenAICompatBuildBodyArgs](type-aliases/OpenAICompatBuildBodyArgs.md)

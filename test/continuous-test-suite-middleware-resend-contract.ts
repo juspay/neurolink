@@ -28,6 +28,11 @@ import "dotenv/config";
  * its first request and its schema resend; a chain without the opt-in sends
  * what release sends.
  *
+ * Context fit: after the chain has run, a request is fitted to the window
+ * using the tools, messages and output budget actually sent. A request that
+ * fits, or that the chain leaves alone, is byte-identical to one without
+ * middleware.
+ *
  * The recorder itself has no public surface and is covered by
  * continuous-test-suite-middleware-replay-recorder.ts.
  *
@@ -2809,6 +2814,1243 @@ await test("stream() resend: a chain with no opt-in sends byte-identical bodies 
 });
 
 // Recorded on release 0b31ec2b8, before the replay existed.
+// ---------------------------------------------------------------------------
+// Context fit after the chain: what is sent is what is measured.
+// ---------------------------------------------------------------------------
+
+const FIT_MODEL = "context-fit-model";
+const FIT_WINDOW = 8_000;
+const OUTPUT_CHARS = 4_000;
+const OUTPUT_TEXT = "lorem ipsum "
+  .repeat(Math.ceil(OUTPUT_CHARS / 12))
+  .slice(0, OUTPUT_CHARS);
+const PADDING = "pad word ".repeat(1_400);
+
+type FitMessage = {
+  role: string;
+  content?: unknown;
+  tool_calls?: Array<{ id: string }>;
+  tool_call_id?: string;
+};
+type FitBody = Omit<SentBody, "messages"> & { messages: FitMessage[] };
+
+const toolTurn = (index: number) =>
+  chatCompletion({
+    content: null,
+    finishReason: "tool_calls",
+    toolCalls: [
+      {
+        id: `call_${index}`,
+        type: "function",
+        function: { name: "lookup", arguments: '{"word":"x"}' },
+      },
+    ],
+  });
+
+const lookupTool = () =>
+  tool({
+    description: "Looks a word up.",
+    inputSchema: z.object({ word: z.string() }),
+    execute: async () => OUTPUT_TEXT,
+  });
+
+const retrieveTool = () =>
+  tool({
+    description: "Reads back an omitted tool output.",
+    inputSchema: z.object({ id: z.string() }),
+    execute: async () => "",
+  });
+
+const bulkyTool = () =>
+  tool({
+    description: PADDING,
+    inputSchema: z.object({ word: z.string() }),
+    execute: async () => "",
+  });
+
+const fitCredentials = (server: MockChatServer) => ({
+  openaiCompatible: { apiKey: "mock", baseURL: server.baseURL },
+});
+
+/** Registers FIT_WINDOW for FIT_MODEL the way a backend states it. */
+const taughtWindows = new Map<string, Promise<void>>();
+const teachFitWindow = (
+  provider: "openai" | "openai-compatible" = "openai-compatible",
+): Promise<void> => {
+  const taught =
+    taughtWindows.get(provider) ??
+    (async () => {
+      const server = await startScriptedChatServer([
+        {
+          status: 400,
+          body: {
+            error: {
+              message: `This model's maximum context length is ${FIT_WINDOW} tokens. However, your messages resulted in 90000 tokens.`,
+              type: "invalid_request_error",
+              code: "context_length_exceeded",
+            },
+          },
+        },
+      ]);
+      const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+      try {
+        await sdk
+          .generate({
+            input: { text: "hi" },
+            provider,
+            model: FIT_MODEL,
+            disableTools: true,
+            disableInternalFallback: true,
+            credentials:
+              provider === "openai"
+                ? mockOpenAICredentials(server)
+                : fitCredentials(server),
+          })
+          .catch(() => undefined);
+      } finally {
+        await sdk.shutdown();
+        await server.close();
+      }
+    })();
+  taughtWindows.set(provider, taught);
+  return taught;
+};
+
+type FitRun = {
+  mode?: Mode;
+  middleware?: NeuroLinkMiddleware[];
+  steps?: number;
+  extraTools?: Record<string, unknown>;
+  extra?: Record<string, unknown>;
+  /** Reported prompt tokens, by the step whose reply reports them. */
+  usage?: Record<number, number>;
+};
+
+/** A `steps`-step tool loop; returns every request body sent. */
+async function fitBodies({
+  mode = "generate",
+  middleware,
+  steps = 4,
+  extraTools = {},
+  extra = {},
+  usage = {},
+}: FitRun): Promise<FitBody[]> {
+  await teachFitWindow();
+  const server = await startScriptedChatServer([
+    ...Array.from({ length: steps }, (_, i) => ({
+      ...toolTurn(i + 1),
+      ...(usage[i + 1]
+        ? {
+            usage: {
+              prompt_tokens: usage[i + 1],
+              completion_tokens: 1,
+              total_tokens: (usage[i + 1] as number) + 1,
+            },
+          }
+        : {}),
+    })),
+    chatCompletion({ content: "done" }),
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const tools = { lookup: lookupTool(), ...extraTools };
+  const options = {
+    input: { text: "look the words up" },
+    provider: "openai-compatible",
+    model: FIT_MODEL,
+    maxTokens: 100,
+    disableInternalFallback: true,
+    credentials: fitCredentials(server),
+    tools,
+    toolFilter: Object.keys(tools),
+    ...(middleware
+      ? {
+          middleware: {
+            middleware,
+            enabledMiddleware: middleware.map((m) => m.metadata.id),
+          },
+        }
+      : {}),
+    ...extra,
+  } as unknown as GenerateOptions & StreamOptions;
+  try {
+    if (mode === "generate") {
+      await bounded(sdk.generate(options));
+    } else {
+      await bounded(sdk.stream(options).then(readText));
+    }
+    const bodies = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody);
+    assert.equal(bodies.length, steps + 1, `${mode}: request count`);
+    return bodies;
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+}
+
+const toolContents = (body: FitBody): string[] =>
+  body.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+
+const assertFull = (body: FitBody, outputs: number, label: string): void => {
+  const contents = toolContents(body);
+  assert.equal(contents.length, outputs, `${label}: tool message count`);
+  assert.ok(
+    contents.every((c) => c.includes(OUTPUT_TEXT)),
+    `${label}: a tool output was trimmed`,
+  );
+};
+
+const assertTrimmed = (body: FitBody, outputs: number, label: string): void => {
+  const contents = toolContents(body);
+  assert.ok(
+    contents.length < outputs ||
+      contents.some((c) => c.includes("bytes omitted")),
+    `${label}: nothing was trimmed`,
+  );
+};
+
+/** Every tool call has its result and every result its call. */
+const assertPaired = (body: FitBody, label: string): void => {
+  const calls = body.messages.flatMap((m) =>
+    (m.tool_calls ?? []).map((c) => c.id),
+  );
+  const results = body.messages
+    .filter((m) => m.role === "tool")
+    .map((m) => m.tool_call_id);
+  assert.deepEqual(results, calls, `${label}: a tool pair was split`);
+};
+
+const replaceTools = (params: V3Params): V3Params => ({
+  ...params,
+  tools: [v3Tool("lookup", PADDING)],
+});
+
+const padded = (factor: number): string =>
+  PADDING.repeat(Math.ceil(factor)).slice(
+    0,
+    Math.floor(PADDING.length * factor),
+  );
+
+const withSystem = (params: V3Params, content: string): V3Params => ({
+  ...params,
+  prompt: [{ role: "system", content }, ...(params.prompt as unknown[])],
+});
+
+const toolSnapshot = (params: V3Params): string =>
+  JSON.stringify(
+    (params.prompt as Array<{ role: string }>).filter((m) => m.role === "tool"),
+  );
+
+/** How many of the tool outputs shown to a middleware were shown in full. */
+const fullOutputsIn = (serialized: string): number =>
+  serialized.split(OUTPUT_TEXT).length - 1;
+
+for (const mode of MODES) {
+  await test(`${mode}(): large replacement tools are counted from the second step, and the trim is saved`, async () => {
+    assertFull((await fitBodies({ mode }))[4], 4, "control");
+    let seen = "";
+    const layer = transformLayer(
+      "big-tools",
+      (_, params) => {
+        seen = toolSnapshot(params);
+        return replaceTools(params);
+      },
+      mode === "stream",
+    );
+    const last = (await fitBodies({ mode, middleware: [layer] }))[4];
+    assert.equal(
+      last.tools?.[0]?.function.description,
+      PADDING,
+      "precondition: the replacement was sent",
+    );
+    assertTrimmed(last, 4, "replacement tools");
+    assertPaired(last, "replacement tools");
+    assert.ok(
+      fullOutputsIn(seen) < 4,
+      "the trim was not saved to the history the middleware is shown",
+    );
+  });
+
+  await test(`${mode}(): tools a middleware removes free their space from the second step`, async () => {
+    const extraTools = { bulky: bulkyTool() };
+    assertTrimmed(
+      (await fitBodies({ mode, extraTools }))[4],
+      4,
+      "control: the loop's own tools do not fit",
+    );
+    const layer = transformLayer(
+      "drops-bulky",
+      (_, params) => ({
+        ...params,
+        tools: params.tools?.filter((t) => t.name !== "bulky"),
+      }),
+      mode === "stream",
+    );
+    const bodies = await fitBodies({
+      mode,
+      extraTools,
+      middleware: [layer],
+    });
+    bodies.forEach((body, step) =>
+      assertFull(body, step, `request ${step + 1}`),
+    );
+  });
+}
+
+for (const mode of MODES) {
+  await test(`${mode}() (guard): a raised maxOutputTokens never costs history, even one that fits`, async () => {
+    for (const steps of [4, 9]) {
+      const plain = await fitBodies({ mode, steps });
+      for (const asked of [3_200, 7_000]) {
+        const layer = transformLayer(
+          "raise",
+          (_, params) => ({ ...params, maxOutputTokens: asked }),
+          false,
+        );
+        const bodies = await fitBodies({ mode, steps, middleware: [layer] });
+        assert.equal(
+          bodies[0]?.max_tokens,
+          asked,
+          "precondition: the raise was sent",
+        );
+        bodies.forEach((body, step) =>
+          assert.deepEqual(
+            toolContents(body),
+            toolContents(plain[step] as FitBody),
+            `${asked}, request ${step + 1}: history differs from release's`,
+          ),
+        );
+      }
+    }
+  });
+
+  await test(`${mode}() (guard): maxOutputTokens at or past the window keeps history`, async () => {
+    for (const asked of [FIT_WINDOW - 100, FIT_WINDOW, 100_000]) {
+      const layer = transformLayer(
+        "huge-output",
+        (_, params) => ({ ...params, maxOutputTokens: asked }),
+        false,
+      );
+      const bodies = await fitBodies({ mode, middleware: [layer] });
+      bodies.forEach((body, step) =>
+        assertFull(body, step, `${asked}, request ${step + 1}`),
+      );
+    }
+  });
+
+  await test(`${mode}(): inserted content that overflows is fitted on that request only`, async () => {
+    const conversationMessages = [
+      { role: "user", content: "earlier question" },
+      { role: "assistant", content: "earlier answer" },
+    ];
+    const before = structuredClone(conversationMessages);
+    const layer = transformLayer(
+      "overflow-once",
+      (call, params) => (call === 5 ? withSystem(params, PADDING) : params),
+      false,
+    );
+    const bodies = await fitBodies({
+      mode,
+      steps: 5,
+      middleware: [layer],
+      extra: { maxTokens: 600, conversationMessages },
+    });
+    assert.ok(
+      bodies[4]?.messages.some((m) => m.content === PADDING),
+      "the inserted content was not sent whole",
+    );
+    assertTrimmed(bodies[4] as FitBody, 4, "request 5");
+    assertPaired(bodies[4] as FitBody, "request 5");
+    assertFull(bodies[5] as FitBody, 5, "request 6");
+    assert.deepEqual(conversationMessages, before, "caller history changed");
+  });
+
+  await test(`${mode}() (guard): an edit that stays inside the available input is not trimmed`, async () => {
+    const inserted = padded(0.8);
+    const layer = transformLayer(
+      "near-full",
+      (call, params) => (call === 5 ? withSystem(params, inserted) : params),
+      false,
+    );
+    const last = (await fitBodies({ mode, middleware: [layer] }))[4];
+    assert.ok(
+      last?.messages.some((m) => m.content === inserted),
+      "precondition: the content was inserted",
+    );
+    assertFull(last as FitBody, 4, mode);
+  });
+
+  await test(`${mode}(): a trim drops whole tool batches, not halves of them`, async () => {
+    const layer = transformLayer(
+      "squeeze",
+      (call, params) => (call === 6 ? withSystem(params, padded(1.3)) : params),
+      false,
+    );
+    const last = (
+      await fitBodies({
+        mode,
+        steps: 5,
+        middleware: [layer],
+        extra: { maxTokens: 600 },
+      })
+    )[5] as FitBody;
+    assert.ok(
+      toolContents(last).length < 5,
+      "precondition: a whole batch was dropped",
+    );
+    assert.ok(
+      last.messages.some((m) =>
+        String(m.content).includes("removed to fit the context window"),
+      ),
+      "no notice marks the removed history",
+    );
+    assertPaired(last, mode);
+  });
+}
+
+await test("generate() (guard): an added 200 KB image does not trim a request that fits", async () => {
+  const image = "A".repeat(200_000);
+  const layer = transformLayer(
+    "adds-image",
+    (_, params) => ({
+      ...params,
+      prompt: [
+        ...(params.prompt as unknown[]),
+        {
+          role: "user",
+          content: [{ type: "image", image, mediaType: "image/png" }],
+        },
+      ],
+    }),
+    false,
+  );
+  const bodies = await fitBodies({ middleware: [layer] });
+  bodies.forEach((body, step) => {
+    assert.ok(
+      JSON.stringify(body).includes(image),
+      "precondition: the image was sent",
+    );
+    assertFull(body, step, `request ${step + 1}`);
+  });
+});
+
+for (const mode of MODES) {
+  await test(`${mode}(): the omission notice names retrieve_context only when it is sent`, async () => {
+    // A long first output and short later ones: previewing the first is enough.
+    const longOutput = OUTPUT_TEXT.repeat(5);
+    for (const kept of [true, false]) {
+      let executions = 0;
+      const extraTools = {
+        lookup: tool({
+          description: "Looks a word up.",
+          inputSchema: z.object({ word: z.string() }),
+          execute: async () => (executions++ === 0 ? longOutput : "short"),
+        }),
+        retrieve_context: retrieveTool(),
+      };
+      const layer = transformLayer(
+        "notice",
+        (call, params) => ({
+          ...(call === 4 ? withSystem(params, PADDING) : params),
+          tools: params.tools?.filter(
+            (t) => kept || t.name !== "retrieve_context",
+          ),
+        }),
+        mode === "stream",
+      );
+      const last = (
+        await fitBodies({
+          mode,
+          steps: 3,
+          extraTools,
+          middleware: [layer],
+        })
+      )[3] as FitBody;
+      const previews = toolContents(last).filter((c) =>
+        c.includes("bytes omitted"),
+      );
+      assert.equal(
+        previews.length,
+        1,
+        "precondition: one output was previewed",
+      );
+      assert.equal(
+        previews[0]?.includes("retrieve_context"),
+        kept,
+        `notice does not match retrieve_context sent=${kept}`,
+      );
+    }
+  });
+
+  await test(`${mode}(): a preview the guard made before the chain drops retrieve_context when the chain removes it`, async () => {
+    const layer = transformLayer(
+      "no-retrieve",
+      (_, params) => ({
+        ...params,
+        tools: params.tools?.filter((t) => t.name !== "retrieve_context"),
+      }),
+      mode === "stream",
+    );
+    const last = (
+      await fitBodies({
+        mode,
+        steps: 1,
+        extraTools: {
+          // Alone over the threshold, so the guard previews it.
+          lookup: tool({
+            description: "Looks a word up.",
+            inputSchema: z.object({ word: z.string() }),
+            execute: async () => OUTPUT_TEXT.repeat(8),
+          }),
+          retrieve_context: retrieveTool(),
+        },
+        middleware: [layer],
+      })
+    )[1] as FitBody;
+    const previews = toolContents(last).filter((c) =>
+      c.includes("bytes omitted"),
+    );
+    assert.equal(previews.length, 1, "precondition: the output was previewed");
+    assert.ok(
+      !previews[0]?.includes("retrieve_context"),
+      "the preview names a tool this request does not declare",
+    );
+  });
+}
+
+for (const mode of MODES) {
+  await test(`${mode}() (guard): on an over-budget turn the middleware sees what release showed it`, async () => {
+    const plain = await fitBodies({ mode, steps: 9 });
+    const seen: string[][] = [];
+    const layer = transformLayer(
+      "looks",
+      (_, params) => {
+        seen.push(
+          (params.prompt as Array<{ role: string; content: unknown }>)
+            .filter((m) => m.role === "tool")
+            .map((m) => JSON.stringify(m.content)),
+        );
+        return params;
+      },
+      false,
+    );
+    await fitBodies({ mode, steps: 9, middleware: [layer] });
+    assertTrimmed(plain[9] as FitBody, 9, "precondition: over budget");
+    plain.forEach((body, step) => {
+      const sent = toolContents(body);
+      assert.equal(seen[step]?.length, sent.length, `request ${step + 1}`);
+      assert.equal(
+        fullOutputsIn(JSON.stringify(seen[step])),
+        sent.filter((c) => c.includes(OUTPUT_TEXT)).length,
+        `request ${step + 1}: full outputs shown`,
+      );
+    });
+  });
+
+  await test(`${mode}() (guard): a middleware that rewrites every step keeps release's bounded history and stable prefix`, async () => {
+    const plain = await fitBodies({ mode, steps: 9 });
+    // A new array with the same content: a rewrite that adds no tokens.
+    const layer = transformLayer(
+      "rewrites",
+      (_, params) => ({
+        ...params,
+        prompt: (params.prompt as object[]).map((m) => ({ ...m })),
+      }),
+      false,
+    );
+    const rewritten = await fitBodies({ mode, steps: 9, middleware: [layer] });
+    rewritten.forEach((body, step) =>
+      assert.deepEqual(
+        toolContents(body),
+        toolContents(plain[step] as FitBody),
+        `request ${step + 1}: history differs from release's`,
+      ),
+    );
+    let stable = 0;
+    for (let step = 1; step < rewritten.length; step++) {
+      const previous = (rewritten[step - 1] as FitBody).messages;
+      const next = (rewritten[step] as FitBody).messages;
+      if (
+        JSON.stringify(next.slice(0, previous.length)) ===
+        JSON.stringify(previous)
+      ) {
+        stable += 1;
+      }
+    }
+    assert.ok(stable >= 5, `only ${stable} requests extended the one before`);
+  });
+}
+
+await test("stream(): a request a wrapStream makes is fitted with its response format, keeping its own parts", async () => {
+  await teachFitWindow();
+  const steps = 4;
+  const aside = chatCompletion({ content: "noted" });
+  const image = "A".repeat(2_000);
+  const server = await startScriptedChatServer([
+    ...Array.from({ length: steps }, (_, i) => [aside, toolTurn(i + 1)]).flat(),
+    aside,
+    chatCompletion({ content: "done" }),
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const inspects: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "inspects", name: "inspects" },
+    wrapStream: async ({ doGenerate, doStream, params }) => {
+      await doGenerate();
+      const { prompt } = params as unknown as { prompt: unknown[] };
+      // The same prompt, with a schema large enough to overflow and a part of
+      // its own.
+      if (JSON.stringify(prompt).split(OUTPUT_TEXT).length > steps) {
+        const model = doGenerate as unknown as () => Promise<unknown>;
+        Object.assign(params, {
+          prompt: [
+            ...prompt,
+            {
+              role: "user",
+              content: [{ type: "image", image, mediaType: "image/png" }],
+            },
+          ],
+          // With no tools declared the format goes on the wire.
+          tools: [],
+          responseFormat: {
+            type: "json",
+            schema: {
+              type: "object",
+              properties: {
+                a: { type: "string", description: padded(1.5) },
+              },
+            },
+          },
+        });
+        await model();
+      }
+      return await doStream();
+    },
+  };
+  try {
+    await bounded(
+      sdk
+        .stream({
+          input: { text: "look the words up" },
+          provider: "openai-compatible",
+          model: FIT_MODEL,
+          maxTokens: 100,
+          disableInternalFallback: true,
+          credentials: fitCredentials(server),
+          tools: { lookup: lookupTool() },
+          toolFilter: ["lookup"],
+          middleware: {
+            middleware: [inspects],
+            enabledMiddleware: ["inspects"],
+          },
+        } as unknown as StreamOptions)
+        .then(readText),
+    );
+    const inspection = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody)
+      .find((body) => body.response_format !== undefined);
+    assert.ok(inspection, "precondition: the second inspection was sent");
+    assert.ok(
+      JSON.stringify(inspection).includes(image),
+      "the inspection lost its image",
+    );
+    assertTrimmed(inspection, steps, "inspection");
+    assertPaired(inspection, "inspection");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+// An edit made on some steps only: the next step's guard assumes it again.
+
+await test("generate(): a tool removed on the steps before does not leave this step's request unfitted", async () => {
+  const layer = transformLayer(
+    "drops-bulky-some",
+    (call, params) =>
+      call === 4
+        ? params
+        : { ...params, tools: params.tools?.filter((t) => t.name !== "bulky") },
+    false,
+  );
+  const bodies = await fitBodies({
+    extraTools: {
+      bulky: tool({
+        description: padded(1.5),
+        inputSchema: z.object({ word: z.string() }),
+        execute: async () => "",
+      }),
+    },
+    middleware: [layer],
+  });
+  const fourth = bodies[3] as FitBody;
+  assert.ok(
+    fourth.tools?.some((t) => t.function.name === "bulky"),
+    "precondition: the fourth request declares the bulky tool",
+  );
+  assertTrimmed(fourth, 3, "request 4");
+  assertPaired(fourth, "request 4");
+});
+
+await test("generate(): an output budget lowered on the steps before does not leave this step's request unfitted", async () => {
+  const layer = transformLayer(
+    "lowers-some",
+    (call, params) =>
+      call === 4 ? params : { ...params, maxOutputTokens: 100 },
+    false,
+  );
+  const bodies = await fitBodies({
+    middleware: [layer],
+    extra: { maxTokens: 5_000 },
+  });
+  assertFull(bodies[2] as FitBody, 2, "request 3");
+  assertTrimmed(bodies[3] as FitBody, 3, "request 4");
+  assertPaired(bodies[3] as FitBody, "request 4");
+});
+
+await test("generate(): a step that sends more than the guard assumed does not calibrate the next one", async () => {
+  const layer = transformLayer(
+    "drops-bulky-once",
+    (call, params) =>
+      call === 2
+        ? { ...params, tools: params.tools?.filter((t) => t.name !== "bulky") }
+        : params,
+    false,
+  );
+  const bodies = await fitBodies({
+    extraTools: {
+      bulky: tool({
+        description: padded(0.8),
+        inputSchema: z.object({ word: z.string() }),
+        execute: async () => "",
+      }),
+    },
+    middleware: [layer],
+    // The third reply reports what its request really held.
+    usage: { 3: 5_000 },
+  });
+  assertFull(bodies[3] as FitBody, 3, "request 4");
+});
+
+await test("generate(): a second doGenerate without tools does not leave the next step's first one unfitted", async () => {
+  await teachFitWindow();
+  const aside = chatCompletion({ content: "noted" });
+  const server = await startScriptedChatServer([
+    ...[1, 2, 3].flatMap((i) => [toolTurn(i), aside]),
+    chatCompletion({ content: "done" }),
+    aside,
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const twice: NeuroLinkMiddleware = {
+    specificationVersion: "v3",
+    metadata: { id: "twice", name: "twice" },
+    wrapGenerate: async ({ doGenerate, params }) => {
+      const first = await doGenerate();
+      Object.assign(params, { tools: [] });
+      await doGenerate();
+      return first;
+    },
+  };
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "look the words up" },
+        provider: "openai-compatible",
+        model: FIT_MODEL,
+        maxTokens: 100,
+        disableInternalFallback: true,
+        credentials: fitCredentials(server),
+        tools: {
+          lookup: lookupTool(),
+          bulky: tool({
+            description: padded(1.5),
+            inputSchema: z.object({ word: z.string() }),
+            execute: async () => "",
+          }),
+        },
+        toolFilter: ["lookup", "bulky"],
+        middleware: { middleware: [twice], enabledMiddleware: ["twice"] },
+      } as unknown as GenerateOptions),
+    );
+    const fourth = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody)[6] as FitBody;
+    assert.ok(
+      fourth.tools?.some((t) => t.function.name === "bulky"),
+      "precondition: the fourth step's first request declares the tools",
+    );
+    assertTrimmed(fourth, 3, "fourth step");
+    assertPaired(fourth, "fourth step");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+await test("generate(): a budget the model's output ceiling lowers is not counted as sent", async () => {
+  // litellm's /model/info states a window and an output ceiling; the scripted
+  // server's first reply answers it.
+  const model = "context-fit-ceiling-model";
+  const run = async (middleware?: NeuroLinkMiddleware): Promise<FitBody[]> => {
+    const server = await startScriptedChatServer([
+      {
+        data: [
+          {
+            model_name: model,
+            model_info: { max_input_tokens: 8_000, max_output_tokens: 2_000 },
+          },
+        ],
+      },
+      ...[1, 2, 3, 4].map(toolTurn),
+      chatCompletion({ content: "done" }),
+    ]);
+    const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+    try {
+      await bounded(
+        sdk.generate({
+          input: { text: "look the words up" },
+          provider: "litellm",
+          model,
+          maxTokens: 4_000,
+          disableInternalFallback: true,
+          credentials: {
+            litellm: { apiKey: "mock", baseURL: server.baseURL },
+          },
+          // Sized so four results sit just under release's threshold.
+          tools: {
+            lookup: tool({
+              description: "Looks a word up.",
+              inputSchema: z.object({ word: z.string() }),
+              execute: async () => OUTPUT_TEXT + OUTPUT_TEXT.slice(0, 400),
+            }),
+          },
+          toolFilter: ["lookup"],
+          ...(middleware
+            ? {
+                middleware: {
+                  middleware: [middleware],
+                  enabledMiddleware: [middleware.metadata.id],
+                },
+              }
+            : {}),
+        } as unknown as GenerateOptions),
+      );
+      assert.equal(server.getAllRequestBodies()[0], "", "no discovery request");
+      return server
+        .getAllRequestBodies()
+        .slice(1)
+        .map((body) => JSON.parse(body) as FitBody);
+    } finally {
+      await sdk.shutdown();
+      await server.close();
+    }
+  };
+  const plain = await run();
+  const lowered = await run(
+    transformLayer(
+      "lowers-above-ceiling",
+      (_, params) => ({ ...params, maxOutputTokens: 2_500 }),
+      false,
+    ),
+  );
+  // The ceiling caps the request's own budget and the middleware's alike.
+  assert.equal(plain[0]?.max_tokens, 2_000, "precondition: the ceiling");
+  assert.equal(lowered[0]?.max_tokens, 2_000, "precondition: the ceiling");
+  assert.equal(
+    toolContents(plain[4] as FitBody).filter((c) => c.includes(OUTPUT_TEXT))
+      .length,
+    4,
+    "precondition: release keeps all four results",
+  );
+  lowered.forEach((body, step) =>
+    assert.deepEqual(
+      toolContents(body),
+      toolContents(plain[step] as FitBody),
+      `request ${step + 1}: history differs from release's`,
+    ),
+  );
+});
+
+await test("stream() (guard): an image added on the first step is carried into the history, as on release", async () => {
+  const image = "A".repeat(200_000);
+  const layer = transformLayer(
+    "adds-image-once",
+    (call, params) =>
+      call === 1
+        ? {
+            ...params,
+            prompt: [
+              ...(params.prompt as unknown[]),
+              {
+                role: "user",
+                content: [{ type: "image", image, mediaType: "image/png" }],
+              },
+            ],
+          }
+        : params,
+    false,
+  );
+  const bodies = await fitBodies({ mode: "stream", middleware: [layer] });
+  bodies.forEach((body, step) =>
+    assert.ok(
+      JSON.stringify(body).includes(image),
+      `request ${step + 1} lost the image`,
+    ),
+  );
+  // Release's guard counts an image in the history by the length of its data,
+  // so the old tool results make way for it.
+  assertFull(bodies[1] as FitBody, 1, "request 2");
+  assertTrimmed(bodies[4] as FitBody, 4, "request 5");
+});
+
+/** Four lookups and their results, as a prompt carries them. */
+const toolHistory = (): unknown[] =>
+  [1, 2, 3, 4].flatMap((i) => [
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: `past_${i}`,
+          toolName: "lookup",
+          input: '{"word":"x"}',
+        },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: `past_${i}`,
+          toolName: "lookup",
+          output: { type: "text", value: OUTPUT_TEXT },
+        },
+      ],
+    },
+  ]);
+
+await test("stream(): an opted-in layer's larger tools are counted on the first request and on the schema resend", async () => {
+  await teachFitWindow("openai");
+  const server = await startScriptedChatServer([rejectsResponseFormat, answer]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const history = transformLayer(
+    "history",
+    (_, params) => {
+      const prompt = params.prompt as Array<{ role: string }>;
+      return prompt.some((m) => m.role === "tool")
+        ? params
+        : { ...params, prompt: [...prompt, ...toolHistory()] };
+    },
+    false,
+  );
+  const description = padded(1.2);
+  // Once: the resend has it only from the replay.
+  const enlarges = transformLayer("enlarges", (call, params) =>
+    call === 1 ? { ...params, tools: [v3Tool("lookup", description)] } : params,
+  );
+  try {
+    await bounded(
+      sdk
+        .stream({
+          input: { text: "name the capital of France" },
+          provider: "openai",
+          model: FIT_MODEL,
+          maxTokens: 100,
+          disableInternalFallback: true,
+          credentials: mockOpenAICredentials(server),
+          schema: CITY,
+          tools: { lookup: lookupTool() },
+          toolFilter: ["lookup"],
+          middleware: {
+            middleware: [history, enlarges],
+            enabledMiddleware: ["history", "enlarges"],
+          },
+        } as unknown as StreamOptions)
+        .then(readText),
+    );
+    const bodies = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody);
+    assertResent(bodies as unknown as SentBody[]);
+    bodies.forEach((body, index) => {
+      const label = `request ${index + 1}`;
+      assert.equal(
+        body.tools?.[0]?.function.description,
+        description,
+        `${label}: precondition: the larger tool was sent`,
+      );
+      assertTrimmed(body, 4, label);
+      assertPaired(body, label);
+    });
+    assert.deepEqual(
+      toolContents(bodies[1] as FitBody),
+      toolContents(bodies[0] as FitBody),
+      "the resend was not fitted from the same history as the first request",
+    );
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+await test("generate(): a re-ask and its schema resend are each fitted from the untrimmed history", async () => {
+  await teachFitWindow();
+  const server = await startScriptedChatServer([
+    ...[1, 2, 3, 4].map(toolTurn),
+    chatCompletion({ content: "done" }),
+    rejectsResponseFormat,
+    answer,
+  ]);
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const block = padded(1.3);
+  // Only on the re-ask, which declares no tools.
+  const adds = transformLayer(
+    "adds-on-reask",
+    (_, params) =>
+      // By inclusion: the resend's system message also holds the schema.
+      params.tools?.length ||
+      (params.prompt as Array<{ content: unknown }>).some((m) =>
+        String(m.content).includes(block),
+      )
+        ? params
+        : withSystem(params, block),
+    false,
+  );
+  try {
+    await bounded(
+      sdk.generate({
+        input: { text: "look the words up" },
+        provider: "openai-compatible",
+        model: FIT_MODEL,
+        maxTokens: 100,
+        disableInternalFallback: true,
+        credentials: fitCredentials(server),
+        schema: CITY,
+        tools: { lookup: lookupTool() },
+        toolFilter: ["lookup"],
+        middleware: {
+          middleware: [adds],
+          enabledMiddleware: ["adds-on-reask"],
+        },
+      } as unknown as GenerateOptions),
+    );
+    const bodies = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody);
+    assert.equal(bodies.length, 7, "request count");
+    assert.ok(
+      bodies[5]?.response_format !== undefined &&
+        bodies[6]?.response_format === undefined,
+      "precondition: the re-ask's format was rejected and sent again",
+    );
+    for (const body of bodies.slice(5)) {
+      assert.equal(
+        body.messages.filter((m) => String(m.content).includes(block)).length,
+        1,
+        "the added block was not sent once",
+      );
+      assertTrimmed(body, 4, "re-ask");
+      assertPaired(body, "re-ask");
+    }
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+// A side call's own tools or budget say nothing about the step's next request.
+
+type SideRun = { bodies: FitBody[]; seen: number[] };
+
+/**
+ * A four-step loop under a wrapper that answers each step with its first
+ * request's reply, after making `side`'s request of its own. `bodies` are the
+ * first requests and `seen` the full tool outputs the wrapper was shown.
+ */
+async function sideCallRun(
+  mode: Mode,
+  side: Record<string, unknown> | undefined,
+  extra: Record<string, unknown> = {},
+  extraTools: Record<string, unknown> = {},
+): Promise<SideRun> {
+  await teachFitWindow();
+  const aside = chatCompletion({ content: "noted" });
+  const turns = [
+    ...[1, 2, 3, 4].map(toolTurn),
+    chatCompletion({ content: "done" }),
+  ];
+  const server = await startScriptedChatServer(
+    side ? turns.flatMap((turn) => [turn, aside]) : turns,
+  );
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  const seen: number[] = [];
+  const note = (params: unknown): void => {
+    seen.push(
+      fullOutputsIn(JSON.stringify((params as { prompt: unknown }).prompt)),
+    );
+  };
+  const drain = async (stream: ReadableStream<unknown>): Promise<unknown[]> => {
+    const parts: unknown[] = [];
+    for await (const part of stream as unknown as AsyncIterable<unknown>) {
+      parts.push(part);
+    }
+    return parts;
+  };
+  const judges = {
+    specificationVersion: "v3",
+    metadata: { id: "judges", name: "judges" },
+    ...(mode === "generate"
+      ? {
+          wrapGenerate: async ({
+            doGenerate,
+            params,
+          }: {
+            doGenerate: () => Promise<unknown>;
+            params: object;
+          }) => {
+            note(params);
+            const first = await doGenerate();
+            if (side) {
+              Object.assign(params, side);
+              await doGenerate();
+            }
+            return first;
+          },
+        }
+      : {
+          wrapStream: async ({
+            doStream,
+            params,
+          }: {
+            doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+            params: object;
+          }) => {
+            note(params);
+            const first = await doStream();
+            // Read to the end first, so the requests arrive in this order.
+            const parts = await drain(first.stream);
+            if (side) {
+              Object.assign(params, side);
+              await drain((await doStream()).stream);
+            }
+            return {
+              ...first,
+              stream: new ReadableStream({
+                start(controller) {
+                  parts.forEach((part) => controller.enqueue(part));
+                  controller.close();
+                },
+              }),
+            };
+          },
+        }),
+  } as unknown as NeuroLinkMiddleware;
+  const tools = { lookup: lookupTool(), ...extraTools };
+  const options = {
+    input: { text: "look the words up" },
+    provider: "openai-compatible",
+    model: FIT_MODEL,
+    maxTokens: 100,
+    disableInternalFallback: true,
+    credentials: fitCredentials(server),
+    tools,
+    toolFilter: Object.keys(tools),
+    middleware: { middleware: [judges], enabledMiddleware: ["judges"] },
+    ...extra,
+  } as unknown as GenerateOptions & StreamOptions;
+  try {
+    if (mode === "generate") {
+      await bounded(sdk.generate(options));
+    } else {
+      await bounded(sdk.stream(options).then(readText));
+    }
+    const all = server
+      .getAllRequestBodies()
+      .map((body) => JSON.parse(body) as FitBody);
+    const bodies = side ? all.filter((_, i) => i % 2 === 0) : all;
+    assert.equal(bodies.length, 5, `${mode}: request count`);
+    return { bodies, seen };
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+}
+
+const assertSameAsAlone = (run: SideRun, alone: SideRun): void => {
+  assert.deepEqual(run.seen, alone.seen, "the saved history differs");
+  run.bodies.forEach((body, step) =>
+    assert.deepEqual(
+      toolContents(body),
+      toolContents(alone.bodies[step] as FitBody),
+      `request ${step + 1} differs`,
+    ),
+  );
+};
+
+await test("generate(): a side call with larger tools does not cost the turn saved history", async () => {
+  const alone = await sideCallRun("generate", undefined);
+  assert.equal(alone.seen[4], 4, "precondition: the turn fits by itself");
+  assertSameAsAlone(
+    await sideCallRun("generate", { tools: [v3Tool("judge", padded(1.5))] }),
+    alone,
+  );
+});
+
+await test("generate(): a side call with smaller tools leaves the turn its saved trim", async () => {
+  const extraTools = { bulky: bulkyTool() };
+  const alone = await sideCallRun("generate", undefined, {}, extraTools);
+  assert.ok(
+    (alone.seen[4] as number) < 4,
+    "precondition: the turn's history is trimmed and saved",
+  );
+  assertSameAsAlone(
+    await sideCallRun("generate", { tools: [] }, {}, extraTools),
+    alone,
+  );
+});
+
+await test("stream(): a hedged request with a smaller output budget leaves the turn its saved trim", async () => {
+  const extra = { maxTokens: 5_000 };
+  const alone = await sideCallRun("stream", undefined, extra);
+  assert.ok(
+    (alone.seen[4] as number) < 4,
+    "precondition: the turn's history is trimmed and saved",
+  );
+  assertSameAsAlone(
+    await sideCallRun("stream", { maxOutputTokens: 100 }, extra),
+    alone,
+  );
+});
+
+for (const mode of MODES) {
+  await test(`${mode}() (guard): a request that fits, and one the chain leaves alone, are byte-identical to no middleware`, async () => {
+    for (const steps of [3, 9]) {
+      const passthrough = transformLayer(
+        "passthrough",
+        (_, params) => params,
+        false,
+      );
+      const plain = await fitBodies({ mode, steps });
+      const chained = await fitBodies({
+        mode,
+        steps,
+        middleware: [passthrough],
+      });
+      assert.equal(
+        JSON.stringify(chained),
+        JSON.stringify(plain),
+        `${steps} steps: bodies differ`,
+      );
+      if (steps === 9) {
+        assertTrimmed(plain[9], 9, "precondition: the long loop was trimmed");
+      }
+    }
+  });
+}
+
 const RESEND_GOLDEN = [
   '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"name the capital of France"}],"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto","response_format":{"type":"json_schema","json_schema":{"name":"response","schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false},"strict":true}}}',
   '{"model":"gpt-4o-mini","messages":[{"role":"system","content":"When you give your final answer, respond with only a single JSON value that conforms to the following JSON Schema. No prose before or after it, and no markdown code fence. JSON Schema: {\\"type\\":\\"object\\",\\"properties\\":{\\"city\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"city\\"],\\"additionalProperties\\":false}"},{"role":"user","content":"name the capital of France"}],"max_tokens":16384,"temperature":0.25,"tools":[{"type":"function","function":{"name":"add","description":"Add two integers.","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"],"additionalProperties":false}}}],"tool_choice":"auto"}',
