@@ -25,6 +25,7 @@ import type {
   ArtifactStore,
   ArtifactWindow,
 } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Characters used for the quick preview embedded in surrogate results. */
 export const DEFAULT_PREVIEW_CHARS = 500;
@@ -61,7 +62,7 @@ export function generateArtifactPreview(
   if (payload.length <= chars) {
     return payload;
   }
-  return `${payload.slice(0, chars)}…`;
+  return `${ownedPrefix(payload, chars)}…`;
 }
 
 /** Cut one window out of a payload already in memory. */

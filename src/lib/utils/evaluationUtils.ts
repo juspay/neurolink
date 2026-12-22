@@ -5,6 +5,7 @@
  */
 
 import type { EvaluationData } from "../types/index.js";
+import { ownedPrefix } from "./ownedString.js";
 
 /**
  * Default values for required EvaluationData fields
@@ -160,7 +161,7 @@ function truncateString(str: string, maxLength: number): string {
   if (str.length <= maxLength) {
     return str;
   }
-  return str.substring(0, maxLength - 3) + "...";
+  return ownedPrefix(str, maxLength - 3) + "...";
 }
 
 /**

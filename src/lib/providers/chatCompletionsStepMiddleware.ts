@@ -4,7 +4,6 @@
  * createChatCompletionsStepMiddleware).
  */
 
-import { AsyncLocalStorage } from "async_hooks";
 import type {
   LanguageModel,
   LanguageModelV3StreamPart,
@@ -27,6 +26,7 @@ import type {
   OpenAICompatStreamRun,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { ScopedStorage } from "../utils/scopedStorage.js";
 import {
   applyReplayToolEdits,
   getSentMiddlewareReplayRecords,
@@ -573,6 +573,9 @@ export function createChatCompletionsStepMiddleware(ctx: {
         loopLength: number;
         // Whether this is the turn's first middleware step.
         first: boolean;
+        // Its number among the turn's middleware steps, which is what the
+        // step's async context carries.
+        ordinal: number;
         // This step's own copy of the sampling options, so a middleware
         // that edits an array in place (stopSequences) edits this step
         // only, never the caller's options or the next step.
@@ -654,7 +657,10 @@ export function createChatCompletionsStepMiddleware(ctx: {
   // The step that started a middleware chain. A middleware may keep its inner
   // model call and invoke it later (a timer, a retry); it still carries that
   // step's async context, so a call from a step that already ended is refused.
-  const stepScope = new AsyncLocalStorage<object>();
+  // It holds the step's number, never the step: a connection keeps the context
+  // it was opened in for as long as the pool keeps it, and the step holds the
+  // whole conversation.
+  const stepScope = new ScopedStorage<number>();
   // The prompts of steps that ended: a call that carries one (a saved inner
   // call invoked from a later step's wrapper) belongs to that ended step
   // whatever async context it runs in.
@@ -662,7 +668,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
   const refuseEndedStepCall = (params?: LanguageModelV3CallOptions): void => {
     const owner = stepScope.getStore();
     if (
-      (owner !== undefined && owner !== activeStep) ||
+      (owner !== undefined && owner !== activeStep?.ordinal) ||
       (params?.prompt !== undefined && endedStepPrompts.has(params.prompt))
     ) {
       throw new Error(
@@ -1475,13 +1481,15 @@ export function createChatCompletionsStepMiddleware(ctx: {
                   stepToolChoiceWire.function.name,
               };
       }
+      const ordinal = middlewareStepsStarted++;
       const step: NonNullable<typeof activeStep> = {
         prompt,
         toolOrigins,
         promptSnapshot: promptPrint(prompt),
         loop: conversation as Array<Record<string, unknown>>,
         loopLength: conversation.length,
-        first: middlewareStepsStarted++ === 0,
+        first: ordinal === 0,
+        ordinal,
         sampling,
         toolsSnapshot: JSON.stringify(sampling.tools),
         ...(toolFree ? { toolFree } : {}),
@@ -1605,7 +1613,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
           // On the schema resend, the chain over this turn's base model
           // replays what its opted-in layers changed on the rejected request.
           generated = await untilAborted(
-            stepScope.run(step, () =>
+            stepScope.run(ordinal, () =>
               runWithMiddlewareReplay(stepBaseModel, replay, () =>
                 wrappedStepModel.doGenerate({
                   ...sampling,
@@ -1652,7 +1660,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
           } as Extract<LanguageModelV3StreamPart, { type: "finish" }>;
         } else {
           const { stream } = await untilAborted(
-            stepScope.run(step, () =>
+            stepScope.run(ordinal, () =>
               runWithMiddlewareReplay(stepBaseModel, replay, () =>
                 wrappedStepModel.doStream({
                   ...sampling,

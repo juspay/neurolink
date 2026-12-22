@@ -9,6 +9,7 @@ import type {
   SpanData,
   SpanProcessor,
 } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * No-op processor that passes spans through unchanged
@@ -179,7 +180,7 @@ export class TruncationProcessor implements SpanProcessor {
 
   private truncateValue(value: unknown): unknown {
     if (typeof value === "string" && value.length > this.maxStringLength) {
-      return value.substring(0, this.maxStringLength) + "...[truncated]";
+      return ownedPrefix(value, this.maxStringLength) + "...[truncated]";
     }
 
     if (Array.isArray(value) && value.length > this.maxArrayLength) {

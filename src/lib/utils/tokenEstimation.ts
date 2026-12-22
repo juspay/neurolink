@@ -13,6 +13,7 @@
  */
 
 import type { ChatMessage } from "../types/index.js";
+import { ownedPrefix } from "./ownedString.js";
 
 /** Characters per token for English text */
 export const CHARS_PER_TOKEN = 4;
@@ -237,5 +238,5 @@ export function truncateToTokenBudget(
   );
 
   const cutPoint = lastSentence > maxChars * 0.5 ? lastSentence + 1 : maxChars;
-  return { text: text.slice(0, cutPoint) + "...", truncated: true };
+  return { text: ownedPrefix(text, cutPoint) + "...", truncated: true };
 }

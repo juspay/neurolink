@@ -465,9 +465,18 @@ export class ToolCache<T = unknown> extends EventEmitter {
   }
 
   private startAutoCleanup(): void {
-    this.cleanupTimer = setInterval(() => {
-      this.cleanupExpired();
+    // The timer reaches the cache through a WeakRef: held strongly, it would
+    // keep every dropped cache, and its entries, alive for the process's life.
+    const cacheRef = new WeakRef(this);
+    const timer = setInterval(() => {
+      const cache = cacheRef.deref();
+      if (cache) {
+        cache.cleanupExpired();
+      } else {
+        clearInterval(timer);
+      }
     }, this.config.cleanupInterval);
+    this.cleanupTimer = timer;
 
     // Don't keep the process alive just for cleanup
     if (this.cleanupTimer.unref) {

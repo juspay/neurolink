@@ -39,6 +39,7 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { recoverStructuredData } from "./structuredRecovery.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 // ── Defaults (all overridable via options) ─────────────────────────────────
 
@@ -142,7 +143,7 @@ function isEmptyResultText(resultText: string): boolean {
 
 function summarizeParams(params: unknown, maxChars = 120): string {
   const text = stableStringify(params);
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+  return text.length > maxChars ? `${ownedPrefix(text, maxChars)}…` : text;
 }
 
 function addUsage(total: TokenUsage, delta?: TokenUsage): void {
@@ -219,7 +220,7 @@ export function buildMechanicalDigest(records: ToolExecutionRecord[]): {
       params: summarizeParams(r.params),
       resultText:
         r.resultText.length > 2000
-          ? `${r.resultText.slice(0, 2000)}…`
+          ? `${ownedPrefix(r.resultText, 2000)}…`
           : r.resultText,
     }));
   return { kind: "mechanical-digest", toolsRun, excerpts };
@@ -505,7 +506,7 @@ async function runResearchLeg(
       agentId: definition.id,
       timestamp: Date.now(),
       toolName: record.toolName,
-      resultSummary: record.resultText.slice(0, EVENT_RESULT_SUMMARY_CHARS),
+      resultSummary: ownedPrefix(record.resultText, EVENT_RESULT_SUMMARY_CHARS),
       isError: record.isError,
     });
 

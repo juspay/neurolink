@@ -32,6 +32,7 @@ import {
 } from "./webErrors.js";
 import { WebToolkitRuntime } from "./webRuntime.js";
 import { compileUrlPatterns, isSameOrigin, normalizeWebUrl } from "./webUrl.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const MAP_MAX_LIMIT = 5000;
 const CRAWL_MAX_LIMIT = 200;
@@ -426,7 +427,7 @@ async function runWebCrawl(
         if (markdown.length > remaining) {
           pages.push({
             ...page,
-            markdown: markdown.slice(0, remaining),
+            markdown: ownedPrefix(markdown, remaining),
             truncated: true,
             depth,
           });

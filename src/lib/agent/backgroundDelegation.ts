@@ -65,6 +65,7 @@ import {
   resolveChecklistSessionId,
   setChecklistDelegateCountsSource,
 } from "./taskChecklist.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * Every outstanding job in the process, keyed by workerId.
@@ -131,7 +132,7 @@ function refusal(message: string): DelegateRefusal {
 }
 
 function bounded(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+  return text.length > maxChars ? `${ownedPrefix(text, maxChars)}…` : text;
 }
 
 function firstLine(text: string, maxChars: number): string {

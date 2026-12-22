@@ -61,6 +61,7 @@ import {
   resolveChecklistSessionId,
   setChecklistCommandCountsSource,
 } from "./taskChecklist.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * Every command this process started, keyed by taskId.
@@ -139,7 +140,7 @@ function refusal(message: string): BackgroundCommandRefusal {
 }
 
 function bounded(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+  return text.length > maxChars ? `${ownedPrefix(text, maxChars)}…` : text;
 }
 
 function labelFor(argv: string[], explicit?: string): string {

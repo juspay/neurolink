@@ -78,6 +78,7 @@ import {
   serializeConversation,
 } from "../utils/redis.js";
 import { getDefaultGeminiModel } from "../providers/rules/fallbackModel.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const redisTracer = tracers.redis;
 const REDIS_TIMEOUT_MS = 5000;
@@ -1656,7 +1657,7 @@ export class RedisConversationMemoryManager implements IConversationMemoryManage
       "[RedisConversationMemoryManager] Generating conversation title",
       {
         userMessageLength: userMessage.length,
-        userMessagePreview: userMessage.substring(0, 100),
+        userMessagePreview: ownedPrefix(userMessage, 100),
       },
     );
 
@@ -1712,7 +1713,7 @@ User message: "${userMessage}"`;
         "[RedisConversationMemoryManager] Failed to generate conversation title",
         {
           error: error instanceof Error ? error.message : String(error),
-          userMessagePreview: userMessage.substring(0, 100),
+          userMessagePreview: ownedPrefix(userMessage, 100),
         },
       );
 

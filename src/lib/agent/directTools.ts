@@ -28,13 +28,15 @@ import {
   resolveWithinRoot,
 } from "../utils/pathSandbox.js";
 import { TIMEOUTS } from "../constants/timeouts.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const MAX_OUTPUT_BYTES = 102400; // 100KB
 
 function truncateOutput(output: string): string {
   if (output.length > MAX_OUTPUT_BYTES) {
     return (
-      output.slice(0, MAX_OUTPUT_BYTES) + "\n... [output truncated at 100KB]"
+      ownedPrefix(output, MAX_OUTPUT_BYTES) +
+      "\n... [output truncated at 100KB]"
     );
   }
   return output;

@@ -165,6 +165,7 @@ import {
   resolveStreamStructuredData,
 } from "./chatCompletionsSchemaRecovery.js";
 import { createChatCompletionsStepMiddleware } from "./chatCompletionsStepMiddleware.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Fields added to a classified error for `wrapGenerate` only, by error. */
 const MIDDLEWARE_ONLY_FIELDS = new WeakMap<object, string[]>();
@@ -2585,7 +2586,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           json.error.message ?? JSON.stringify(json.error),
         ).slice(0, 500)}`,
         {
-          upstreamError: JSON.stringify(json.error).slice(0, 500),
+          upstreamError: ownedPrefix(JSON.stringify(json.error), 500),
           partialTextLength: 0,
         },
       );

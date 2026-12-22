@@ -29,6 +29,7 @@ import type {
   JudgeScoreResult,
 } from "../../types/index.js";
 import { WorkflowError } from "../../types/index.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 const functionTag = "JudgeScorer";
 
 // ============================================================================
@@ -587,7 +588,7 @@ function truncateReasoning(reasoning: string): string {
   if (reasoning.length <= MAX_REASONING_LENGTH) {
     return reasoning;
   }
-  return reasoning.substring(0, MAX_REASONING_LENGTH - 3) + "...";
+  return ownedPrefix(reasoning, MAX_REASONING_LENGTH - 3) + "...";
 }
 
 /**

@@ -163,6 +163,7 @@ import { generateOnceNative } from "../utils/nativeSingleShot.js";
 import { validateExecutionControl } from "../utils/parameterValidation.js";
 import { extractTokenUsage } from "../utils/tokenUtils.js";
 import { preserveLiveStreamAccessors } from "../utils/streamResultAccessors.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * Abstract base class for all AI providers
@@ -3799,7 +3800,7 @@ export abstract class BaseProvider implements AIProvider {
         if (formatted instanceof Error) {
           activeSpan.setAttribute(
             "error.message",
-            formatted.message.substring(0, 500),
+            ownedPrefix(formatted.message, 500),
           );
         }
       }

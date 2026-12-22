@@ -391,6 +391,7 @@ import { SpanSerializer } from "./observability/utils/spanSerializer.js";
 import { endSpanWhenDropped, withSpan } from "./telemetry/withSpan.js";
 import { getActiveTraceContext } from "./telemetry/traceContext.js";
 import { calculateCost } from "./utils/pricing.js";
+import { ScopedStorage } from "./utils/scopedStorage.js";
 import { createToolExecutionId } from "./utils/toolExecutionId.js";
 import {
   TimeoutError,
@@ -623,6 +624,7 @@ import {
 import { getErrorStatusCode } from "./utils/providerRetry.js";
 import { detectAndRedactPII } from "./utils/piiDetector.js";
 import { validateResponse } from "./utils/responseValidator.js";
+import { ownedPrefix } from "./utils/ownedString.js";
 
 /**
  * NL-002: Classify MCP error messages into categories for AI disambiguation.
@@ -1302,7 +1304,7 @@ export class NeuroLink {
     this.tagEventWithSession(event, payload),
   );
   /** Request ownership for conversation capture; unscoped emitter events are ignored. */
-  private readonly conversationEventContext = new AsyncLocalStorage<symbol>();
+  private readonly conversationEventContext = new ScopedStorage<symbol>();
   /**
    * Who each turn in flight belongs to (session, user and request id from the
    * turn's `context`), by the turn's event scope. Read when an event is
@@ -1318,7 +1320,7 @@ export class NeuroLink {
    * runs inside this one. `scope` is the conversation scope the call started
    * in (a stream's, when a tool calls generate() from inside one).
    */
-  private readonly turnIdentityContext = new AsyncLocalStorage<{
+  private readonly turnIdentityContext = new ScopedStorage<{
     identity: McpCallContext;
     scope: symbol | undefined;
   }>();
@@ -5557,7 +5559,7 @@ Current user's request: ${currentInput}`;
           span = SpanSerializer.updateAttributes(span, {
             output:
               content.length > 5000
-                ? content.substring(0, 5000) + "...[truncated]"
+                ? ownedPrefix(content, 5000) + "...[truncated]"
                 : content,
           });
         }
@@ -5642,7 +5644,7 @@ Current user's request: ${currentInput}`;
         span = SpanSerializer.updateAttributes(span, {
           input:
             promptStr.length > 5000
-              ? promptStr.substring(0, 5000) + "...[truncated]"
+              ? ownedPrefix(promptStr, 5000) + "...[truncated]"
               : promptStr,
         });
       }
@@ -5652,7 +5654,7 @@ Current user's request: ${currentInput}`;
         span = SpanSerializer.updateAttributes(span, {
           output:
             streamContent.length > 5000
-              ? streamContent.substring(0, 5000) + "...[truncated]"
+              ? ownedPrefix(streamContent, 5000) + "...[truncated]"
               : streamContent,
         });
       }
@@ -5716,9 +5718,10 @@ Current user's request: ${currentInput}`;
 
       if (data.result) {
         try {
-          span.attributes["tool.result"] = JSON.stringify(
-            data.result,
-          ).substring(0, 500);
+          span.attributes["tool.result"] = ownedPrefix(
+            JSON.stringify(data.result),
+            500,
+          );
         } catch {
           // Non-blocking
         }
@@ -9318,7 +9321,7 @@ Current user's request: ${currentInput}`;
             : error instanceof Error
               ? error.name
               : "UNKNOWN";
-        retryErrors.push({ code: errCode, message: errMsg.substring(0, 500) });
+        retryErrors.push({ code: errCode, message: ownedPrefix(errMsg, 500) });
 
         logger.debug(
           `[${functionTag}] MCP generation failed on attempt ${attempt}/${maxAttempts}`,
@@ -17813,12 +17816,12 @@ Current user's request: ${currentInput}`;
 
       toolSpan.setAttribute(
         "tool.error.message",
-        (errorText ?? "Unknown error").substring(0, 500),
+        ownedPrefix(errorText ?? "Unknown error", 500),
       );
       toolSpan.setAttribute("tool.error.category", errorCategory);
       toolSpan.setStatus({
         code: SpanStatusCode.ERROR,
-        message: `MCP tool returned isError: ${(errorText ?? "Unknown error").substring(0, 200)}`,
+        message: `MCP tool returned isError: ${ownedPrefix(errorText ?? "Unknown error", 200)}`,
       });
 
       prepared.metrics.failedExecutions++;

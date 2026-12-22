@@ -210,6 +210,7 @@ import {
   outputWithReasoning,
   splitIncludedCount,
 } from "../rules/wireUsage.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 const ANTHROPIC_MESSAGES_FINISH = getFinishReasonMap("anthropic", "messages");
 
@@ -7089,7 +7090,7 @@ export class GoogleVertexProvider extends BaseProvider {
 
     logger.info("🎨 Starting Vertex AI image generation (REST API)", {
       model: imageModelName,
-      prompt: prompt.substring(0, 100),
+      prompt: ownedPrefix(prompt, 100),
       provider: this.providerName,
       projectId: this.projectId,
       location: location,
@@ -7521,7 +7522,7 @@ export class GoogleVertexProvider extends BaseProvider {
       logger.error("Image generation failed", {
         error: error instanceof Error ? error.message : String(error),
         model: imageModelName,
-        prompt: prompt.substring(0, 100),
+        prompt: ownedPrefix(prompt, 100),
       });
 
       throw this.handleProviderError(error);

@@ -1,5 +1,7 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 /**
  * Continuous Test Suite — MCP Infrastructure
@@ -1585,6 +1587,269 @@ async function testWiredDispose(): Promise<void> {
   }
 }
 
+// ============================================================
+// Instance release (issue #2306)
+// ============================================================
+
+// A child process with --expose-gc: only a forced collection can show whether
+// a dropped object is still held. Three things once outlived every turn: the
+// process-exit list of stdio server managers held the whole instance, the
+// result cache's sweep timer held the cache, and on Node 22 each instance's
+// (and each middleware turn's) AsyncLocalStorage stayed registered, adding one
+// property to every later async resource.
+const INSTANCE_RELEASE_CHILD = `
+import { createServer } from "node:http";
+import { AsyncLocalStorage, executionAsyncResource } from "node:async_hooks";
+const [distUrl, fixture, mode] = process.argv.slice(-3);
+const { NeuroLink, ToolCache } = await import(distUrl);
+const chunk = (delta, finish) => "data: " + JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] }) + "\\n\\n";
+const server = createServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+    response.end(chunk({ role: "assistant", content: "ok" }, null) + chunk({}, "stop") + "data: [DONE]\\n\\n");
+  });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const baseURL = "http://127.0.0.1:" + server.address().port + "/v1";
+let released = 0;
+let answered = 0;
+const registry = new FinalizationRegistry(() => { released++; });
+const collect = async (expected) => {
+  for (let k = 0; k < 40 && (released < expected || k < 8); k++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    globalThis.gc();
+  }
+};
+// How many stores a new async resource inherits.
+const stores = () => new Promise((resolve) => setImmediate(() => resolve(Object.getOwnPropertySymbols(executionAsyncResource()).length)));
+const report = (result) => process.stdout.write("\\nRELEASE " + JSON.stringify(result) + "\\n");
+
+if (mode === "tool-cache") {
+  let swept = 0;
+  const make = (ttl, cleanupInterval) => {
+    const cache = new ToolCache({ strategy: "lru", maxSize: 10, ttl, enableAutoCleanup: true, cleanupInterval });
+    cache.on("evict", () => { swept++; });
+    return cache;
+  };
+  const used = make(20, 30);
+  for (const key of ["first", "second"]) {
+    used.set(key, 1);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  // Dropped with an unused timer, and with an entry that has not expired.
+  await (async () => {
+    registry.register(make(60000, 60000), "unused");
+    const full = make(60000, 60000);
+    full.set("live", 1);
+    registry.register(full, "full");
+  })();
+  await collect(2);
+  report({ answered: swept, released, before: 0, after: 0, probe: 0 });
+  process.exit(0);
+}
+
+if (mode === "timer-exit") {
+  // No destroy() and no process.exit(): a live sweep timer must not hold the process.
+  const cache = new ToolCache({ strategy: "lru", maxSize: 10, ttl: 600000, enableAutoCleanup: true, cleanupInterval: 600000 });
+  cache.set("live", 1);
+  process.on("exit", () => report({ answered: cache.get("live") ?? 0, released: 0, before: 0, after: 0, probe: 0 }));
+  server.close();
+} else {
+
+const passthrough = { specificationVersion: "v3", metadata: { id: "pass", name: "pass" }, wrapStream: async ({ doStream }) => doStream() };
+const create = () => new NeuroLink({ conversationMemory: { enabled: false }, credentials: { openaiCompatible: { apiKey: "mock", baseURL } } });
+const shared = mode === "reused-middleware" ? create() : undefined;
+const kept = [];
+const turn = async (track) => {
+  const nl = shared ?? create();
+  if (track && (mode === "server-kept" || mode === "server-removed")) {
+    const added = await nl.addExternalMCPServer("fixture", { id: "fixture", name: "fixture", description: "fixture", transport: "stdio", status: "initializing", tools: [], command: process.execPath, args: [fixture, "serve"] });
+    if (!added.success) throw new Error("server not added");
+    if (mode === "server-removed") await nl.removeExternalMCPServer("fixture");
+    else kept.push(nl);
+  }
+  const result = await nl.stream({ provider: "openai-compatible", model: "scripted-model-release", disableInternalFallback: true, disableTools: true, input: { text: "go" }, ...(shared ? { middleware: { middleware: [passthrough], enabledMiddleware: ["pass"] } } : {}) });
+  let out = "";
+  for await (const part of result.stream) out += part?.content ?? "";
+  if (out === "ok") answered++;
+  if (track && !shared) registry.register(nl, "instance");
+};
+const turns = 3;
+await turn(true);
+const before = await stores();
+for (let i = 1; i < turns; i++) await turn(true);
+// The logger keeps the newest instance's event emitter: let an untracked
+// instance take that place.
+await turn(false);
+const after = await stores();
+server.closeAllConnections();
+await collect(mode === "plain" || mode === "server-removed" ? turns : 0);
+// SIGTERM with a host handler present runs only NeuroLink's own cleanup of the
+// managers it listed (nothing force-kills the servers), so a server that goes
+// away was reached through that list.
+const listed = () => kept.reduce((total, nl) => total + nl.listExternalMCPServers().length, 0);
+const connected = listed();
+// On Windows a process that signals itself ends at once, handler or not.
+if (mode === "server-kept" && process.platform !== "win32") {
+  process.on("SIGTERM", () => {});
+  process.kill(process.pid, "SIGTERM");
+  for (let k = 0; k < 200 && listed() > 0; k++) await new Promise((resolve) => setTimeout(resolve, 25));
+}
+const remaining = listed();
+// Control: whether this runtime shows a newly used storage on a resource.
+const unused = await stores();
+const probe = await new AsyncLocalStorage().run(1, async () => (await stores()) - unused);
+report({ answered, released, before, after, probe, connected, remaining });
+for (const nl of kept) await nl.dispose();
+server.close();
+process.exit(0);
+}
+`;
+
+async function testDroppedInstancesAreReleased(): Promise<void> {
+  logSection("Instance release after stream() turns");
+
+  const distUrl = new URL("../dist/index.js", import.meta.url).href;
+  const fixture = fileURLToPath(
+    new URL("./fixtures/mcp-stdio-lifecycle-server.mjs", import.meta.url),
+  );
+  const runChild = (mode: string) =>
+    new Promise<{
+      answered: number;
+      released: number;
+      before: number;
+      after: number;
+      probe: number;
+      connected: number;
+      remaining: number;
+    }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          "--expose-gc",
+          "--input-type=module",
+          "-e",
+          INSTANCE_RELEASE_CHILD,
+          "--",
+          distUrl,
+          fixture,
+          mode,
+        ],
+        {
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            DOTENV_CONFIG_PATH: "/dev/null",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        },
+        (error, out) => {
+          const line = String(out)
+            .split("\n")
+            .find((l) => l.startsWith("RELEASE "));
+          if (error || !line) {
+            reject(new Error(`the ${mode} child process reported nothing`));
+            return;
+          }
+          resolve(JSON.parse(line.slice("RELEASE ".length)));
+        },
+      );
+    });
+
+  // Releasing an instance also needs the managers with no server to be left
+  // out of the process-exit list (PR #2310).
+  for (const [mode, name] of [
+    ["plain", "dropped instances are released after their turns"],
+    ["server-removed", "instances are released once their server is removed"],
+  ]) {
+    try {
+      const got = await runChild(mode);
+      recordTest(
+        name,
+        got.answered === 4 && got.released === 3,
+        false,
+        `${got.answered}/4 turns answered, ${got.released}/3 instances released`,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      recordTest(name, false, false, msg);
+    }
+  }
+
+  const keptName =
+    "a turn's instance with a live stdio server is still reached by signal cleanup";
+  try {
+    const got = await runChild("server-kept");
+    recordTest(
+      keptName,
+      got.answered === 4 &&
+        got.connected === 3 &&
+        (process.platform === "win32" || got.remaining === 0),
+      false,
+      `${got.answered}/4 turns answered, ${got.connected}/3 servers before SIGTERM, ${got.remaining} after`,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    recordTest(keptName, false, false, msg);
+  }
+
+  // From Node 24 on, AsyncLocalStorage keeps no process-wide list, so there is
+  // nothing to leave behind and these two would pass without the fix.
+  const keepsStorageList = Number(process.versions.node.split(".")[0]) < 24;
+  for (const [mode, name] of [
+    ["plain", "new instances leave no async storage behind"],
+    [
+      "reused-middleware",
+      "middleware stream turns leave no async storage behind",
+    ],
+  ]) {
+    if (!keepsStorageList) {
+      recordTest(
+        name,
+        false,
+        true,
+        `Node ${process.versions.node} keeps no async storage list (only before 24)`,
+      );
+      continue;
+    }
+    try {
+      const got = await runChild(mode);
+      recordTest(
+        name,
+        // probe: a newly used storage does show up, so the count can see one.
+        got.answered === 4 && got.after === got.before && got.probe === 1,
+        false,
+        `${got.answered}/4 turns answered, ${got.before} stores after the first turn, ${got.after} after the last, control added ${got.probe}`,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      recordTest(name, false, false, msg);
+    }
+  }
+
+  for (const [mode, name, answered, released] of [
+    ["tool-cache", "a dropped tool cache is not held by its sweep timer", 2, 2],
+    ["timer-exit", "a tool cache's sweep timer lets the process exit", 1, 0],
+  ] as const) {
+    try {
+      const got = await runChild(mode);
+      recordTest(
+        name,
+        got.answered === answered && got.released === released,
+        false,
+        mode === "tool-cache"
+          ? `${got.answered}/2 expired entries swept, ${got.released}/2 dropped caches released`
+          : `the process exited on its own with the entry ${got.answered ? "still cached" : "gone"}`,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      recordTest(name, false, false, msg);
+    }
+  }
+}
+
 await runSuite(async () => {
   // Part 1 — Core MCP infrastructure
   await testToolRouter();
@@ -1616,4 +1881,7 @@ await runSuite(async () => {
 
   // Tool execution budget
   await testToolTotalTimeoutBudget();
+
+  // What outlives a dropped instance (issue #2306)
+  await testDroppedInstancesAreReleased();
 });

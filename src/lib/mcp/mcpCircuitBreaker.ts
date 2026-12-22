@@ -16,6 +16,7 @@ import type {
 } from "../types/index.js";
 
 import { CircuitBreakerOpenError } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 // Re-export CircuitBreakerOpenError from shared types to preserve public API
 export { CircuitBreakerOpenError } from "../types/index.js";
@@ -313,7 +314,7 @@ export class MCPCircuitBreaker extends EventEmitter {
         "circuit.name": this.name,
         "circuit.from_state": oldState,
         "circuit.to_state": newState,
-        "circuit.reason": reason.slice(0, 128),
+        "circuit.reason": ownedPrefix(reason, 128),
         "circuit.failure_count": this.callHistory.filter((c) => !c.success)
           .length,
       });
