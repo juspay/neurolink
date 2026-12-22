@@ -4,6 +4,7 @@ import type {
   ProviderModelTokenLimit,
   ProviderTokenLimitTables,
 } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 function requireLimitsSection<T>(key: string, value: T | undefined): T {
   if (value === undefined) {
@@ -274,7 +275,7 @@ export const TokenUtils = {
     }
 
     // Truncate and add ellipsis
-    return text.substring(0, maxChars - 3) + "...";
+    return ownedPrefix(text, maxChars - 3) + "...";
   },
 } as const;
 

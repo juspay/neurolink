@@ -17,6 +17,7 @@ import type {
   ProxyLifecycleLoggerSnapshot,
   QueuedProxyLifecycleEvent,
 } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const SCHEMA_VERSION = 1;
 const DEFAULT_QUEUE_CAPACITY = 10_000;
@@ -72,7 +73,7 @@ function clip(value: unknown): string | undefined {
   }
   return value.length <= MAX_SHORT_FIELD_LENGTH
     ? value
-    : value.slice(0, MAX_SHORT_FIELD_LENGTH);
+    : ownedPrefix(value, MAX_SHORT_FIELD_LENGTH);
 }
 
 function finiteNonNegative(value: number | undefined): number | undefined {

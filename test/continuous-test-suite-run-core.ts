@@ -15047,8 +15047,8 @@ const turn = async () => {
   return out;
 };
 const text = await turn();
-// Keep-alive sockets opened inside the step keep its async context alive:
-// close them, so only what the test kept can hold the step.
+// Close the held and keep-alive connections, so only what the test kept is
+// left to hold the step.
 for (const r of held) r.destroy();
 server.closeAllConnections();
 await new Promise((r) => setTimeout(r, 300));
@@ -15119,6 +15119,267 @@ await test("stream(): a copy of a delta a wrapStream keeps after its step does n
   assert(
     kept.finalized === kept.registered && kept.registered === 1,
     `a kept copy of one delta held the discarded stream's run after the turn (${kept.finalized} of ${kept.registered} released)`,
+  );
+});
+
+// A connection captures the async context it was opened in and keeps it for as
+// long as the pool keeps the connection, so what a step stores there outlives
+// the turn. The child runs one turn, leaves the connection open, and waits for
+// the step's prompt to be collected. A control keeps the prompt.
+const POOLED_CONNECTION_CHILD = `
+import { createServer } from "node:http";
+const distUrl = process.argv.at(-2);
+const keep = process.argv.at(-1) === "keep";
+const { NeuroLink } = await import(distUrl);
+const chunk = (delta, finish) => "data: " + JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] }) + "\\n\\n";
+let open = 0;
+const server = createServer((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(chunk({ role: "assistant", content: "pooled answer" }, null) + chunk({}, "stop") + "data: [DONE]\\n\\n");
+  });
+});
+server.keepAliveTimeout = 30000;
+server.on("connection", (socket) => { open++; socket.on("close", () => open--); });
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const baseURL = "http://127.0.0.1:" + server.address().port + "/v1";
+let released = 0;
+let registered = 0;
+const registry = new FinalizationRegistry(() => { released++; });
+const kept = [];
+const middleware = {
+  specificationVersion: "v3",
+  metadata: { id: "watches-the-prompt", name: "Watches a step's prompt" },
+  wrapStream: async ({ doStream, params }) => {
+    registry.register(params.prompt, "prompt");
+    registered++;
+    if (keep) kept.push(params.prompt);
+    return doStream();
+  },
+};
+let text = "";
+await (async () => {
+  const nl = new NeuroLink({ conversationMemory: { enabled: false }, credentials: { openaiCompatible: { apiKey: "mock", baseURL } } });
+  const result = await nl.stream({ provider: "openai-compatible", model: "scripted-model-pooled", disableInternalFallback: true, disableTools: true, input: { text: "go" }, middleware: { middleware: [middleware], enabledMiddleware: ["watches-the-prompt"] } });
+  for await (const c of result.stream) text += c?.content ?? "";
+})();
+for (let k = 0; k < 40 && (released < registered || k < 8); k++) { await new Promise((r) => setTimeout(r, 25)); globalThis.gc(); }
+process.stdout.write("POOLED " + JSON.stringify({ text, registered, released, open }) + "\\n");
+process.exit(0);
+`;
+
+await test("stream(): a pooled keep-alive connection does not keep a finished step's prompt in memory", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const distUrl = new URL("../dist/index.js", import.meta.url).href;
+  const { execFile } = await import("node:child_process");
+  const runChild = (mode: "keep" | "drop") =>
+    new Promise<{
+      text: string;
+      registered: number;
+      released: number;
+      open: number;
+    }>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          "--expose-gc",
+          "--input-type=module",
+          "-e",
+          POOLED_CONNECTION_CHILD,
+          "--",
+          distUrl,
+          mode,
+        ],
+        {
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            DOTENV_CONFIG_PATH: "/dev/null",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        },
+        (error, out) => {
+          const line = String(out)
+            .split("\n")
+            .find((l) => l.startsWith("POOLED "));
+          if (error || !line) {
+            reject(new Error(`the ${mode} child process reported nothing`));
+            return;
+          }
+          resolve(JSON.parse(line.slice("POOLED ".length)));
+        },
+      );
+    });
+  const control = await runChild("keep");
+  assert(
+    control.text === "pooled answer" &&
+      control.registered === 1 &&
+      control.released === 0,
+    `precondition: a prompt the middleware kept was reported released (${JSON.stringify(control)})`,
+  );
+  const dropped = await runChild("drop");
+  assert(
+    dropped.text === "pooled answer" && dropped.open === 1,
+    `precondition: the turn left no pooled connection open (${JSON.stringify(dropped)})`,
+  );
+  assert(
+    dropped.released === 1 && dropped.registered === 1,
+    `the pooled connection still holds the finished step's prompt (${dropped.released} of ${dropped.registered} released)`,
+  );
+});
+
+const RECORDED_TEXT_CHILD = `
+import { createServer } from "node:http";
+import v8 from "node:v8";
+const distUrl = process.argv.at(-2);
+const keep = process.argv.at(-1) === "keep";
+const { NeuroLink } = await import(distUrl);
+const TURNS = 3;
+// Flat strings with multi-byte text, and an emoji that the 5000-character cut splits.
+const big = (tag) => {
+  const head = tag + " \\u00e9\\u4e2d ";
+  return JSON.parse(JSON.stringify(head + "x".repeat(4999 - head.length) + "\\ud83d\\ude00" + "y".repeat(200000)));
+};
+// A copy: a plain slice here would itself keep the whole text alive.
+const cut = (text, end) => (text.length > end ? JSON.parse(JSON.stringify(text.slice(0, end))) : text);
+let answer = "";
+const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+const base = { id: "r", created: 1, model: "m" };
+const server = createServer((request, response) => {
+  let body = "";
+  request.on("data", (d) => { body += d; });
+  request.on("end", () => {
+    if (!body.includes('"stream":true')) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ...base, object: "chat.completion", usage, choices: [{ index: 0, message: { role: "assistant", content: answer }, finish_reason: "stop" }] }));
+      return;
+    }
+    const chunk = (choice) => "data: " + JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [choice] }) + "\\n\\n";
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(chunk({ index: 0, delta: { role: "assistant", content: answer }, finish_reason: null }) + chunk({ index: 0, delta: {}, finish_reason: "stop" }) + "data: [DONE]\\n\\n");
+  });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const nl = new NeuroLink({ conversationMemory: { enabled: false }, mcp: { cache: { enabled: false } }, credentials: { openaiCompatible: { apiKey: "mock", baseURL: "http://127.0.0.1:" + server.address().port + "/v1" } } });
+let toolText = "";
+nl.registerTool("bulk", { name: "bulk", description: "bulk", inputSchema: { type: "object", properties: {} }, execute: async () => ({ text: toolText }) });
+const kept = [];
+const expected = [];
+const turn = { provider: "openai-compatible", model: "scripted-model-recorded", disableInternalFallback: true, disableTools: true };
+for (let i = 0; i < TURNS; i++) {
+  await (async () => {
+    const streamIn = big("BULK-stream-in" + i);
+    answer = big("BULK-stream-out" + i);
+    const streamOut = answer;
+    const result = await nl.stream({ ...turn, input: { text: streamIn } });
+    for await (const c of result.stream) void c;
+    expected.push(["input", cut(streamIn, 5000) + "...[truncated]"], ["output", cut(streamOut, 5000) + "...[truncated]"]);
+    const genIn = big("WHOLE-generate-in" + i);
+    answer = big("BULK-generate-out" + i);
+    const genOut = answer;
+    await nl.generate({ ...turn, input: { text: genIn } });
+    expected.push(["input", genIn], ["output", cut(genOut, 5000) + "...[truncated]"]);
+    toolText = big("BULK-tool" + i);
+    await nl.executeTool("bulk", {});
+    if (keep) kept.push(streamIn, streamOut, genOut, toolText);
+  })();
+}
+answer = "small";
+toolText = "small";
+for await (const c of (await nl.stream({ ...turn, input: { text: "small" } })).stream) void c;
+await nl.executeTool("bulk", {});
+server.closeAllConnections();
+/small/.test("small");
+await new Promise((resolve) => setTimeout(resolve, 200));
+for (let k = 0; k < 8; k++) { globalThis.gc(); await new Promise((resolve) => setTimeout(resolve, 20)); }
+const parts = [];
+for await (const part of v8.getHeapSnapshot()) parts.push(part);
+const heap = JSON.parse(Buffer.concat(parts).toString());
+const fields = heap.snapshot.meta.node_fields;
+const types = heap.snapshot.meta.node_types[0];
+const held = {};
+for (let at = 0; at < heap.nodes.length; at += fields.length) {
+  if (types[heap.nodes[at]] !== "string" || heap.nodes[at + fields.indexOf("self_size")] < 100000) continue;
+  // The held string of a tool result is its JSON, so the tag is not at the very start.
+  const hit = /BULK-([a-z-]+)/.exec(heap.strings[heap.nodes[at + 1]].slice(0, 100));
+  if (hit) held[hit[1]] = (held[hit[1]] ?? 0) + 1;
+}
+const spans = nl.getSpans();
+const missing = expected.filter(([key, text]) => !spans.some((span) => span.attributes[key] === text)).map(([key, text]) => key + " " + text.slice(0, 24));
+const toolResults = spans.map((span) => span.attributes["tool.result"]).filter((text) => typeof text === "string" && text.includes("BULK-tool")).map((text) => text.length);
+process.stdout.write("RECORDED " + JSON.stringify({ expected: expected.length, missing, held, toolResults, kept: kept.length }) + "\\n");
+process.exit(0);
+`;
+
+await test("getSpans(): the shortened text a span records does not keep the whole input, output or tool result in memory", async () => {
+  // Head-only: the recorded loop has no span text to compare against.
+  headOnly();
+  const distUrl = new URL("../dist/index.js", import.meta.url).href;
+  const { execFile } = await import("node:child_process");
+  type Recorded = {
+    expected: number;
+    missing: string[];
+    held: Record<string, number>;
+    toolResults: number[];
+  };
+  const runChild = (mode: "keep" | "drop") =>
+    new Promise<Recorded>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          "--expose-gc",
+          "--input-type=module",
+          "-e",
+          RECORDED_TEXT_CHILD,
+          "--",
+          distUrl,
+          mode,
+        ],
+        {
+          timeout: 120_000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: {
+            ...process.env,
+            DOTENV_CONFIG_PATH: "/dev/null",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        },
+        (error, out) => {
+          const line = String(out)
+            .split("\n")
+            .find((l) => l.startsWith("RECORDED "));
+          if (error || !line) {
+            reject(new Error(`the ${mode} child process reported nothing`));
+            return;
+          }
+          resolve(JSON.parse(line.slice("RECORDED ".length)));
+        },
+      );
+    });
+  const control = await runChild("keep");
+  for (const tag of ["stream-in", "stream-out", "generate-out", "tool"]) {
+    assert(
+      (control.held[tag] ?? 0) >= 3,
+      `precondition: a kept ${tag} text was not counted (${JSON.stringify(control.held)})`,
+    );
+  }
+  const dropped = await runChild("drop");
+  assert(
+    dropped.expected === 12 && dropped.missing.length === 0,
+    `the recorded text changed (${JSON.stringify(dropped.missing)})`,
+  );
+  assert(
+    dropped.toolResults.length >= 3 &&
+      dropped.toolResults.every((length) => length === 500),
+    `tool results were not recorded cut to 500 (${JSON.stringify(dropped.toolResults)})`,
+  );
+  assert(
+    Object.keys(dropped.held).length === 0,
+    `recorded spans still hold whole texts (${JSON.stringify(dropped.held)})`,
   );
 });
 

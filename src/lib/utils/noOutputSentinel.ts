@@ -6,6 +6,7 @@ import type {
 } from "../types/index.js";
 import { observationLevel } from "../telemetry/observation.js";
 import { NoOutputGeneratedError } from "./generationErrors.js";
+import { ownedPrefix } from "./ownedString.js";
 
 export async function buildNoOutputSentinel(
   error: unknown,
@@ -80,8 +81,8 @@ export async function buildNoOutputSentinel(
   // returned.
   const modelResponseRaw =
     cause !== undefined
-      ? String(cause).slice(0, 500)
-      : `${messageSource.name}: ${messageSource.message}`.slice(0, 500);
+      ? ownedPrefix(String(cause), 500)
+      : ownedPrefix(`${messageSource.name}: ${messageSource.message}`, 500);
   return {
     content: "",
     metadata: {

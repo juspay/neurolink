@@ -55,6 +55,7 @@ import {
 } from "../utils/tokenEstimation.js";
 import { inModelFamily } from "./rules/modelFamilies.js";
 import { toWireParams } from "./rules/requestFields.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 export const stripTrailingSlash = (s: string): string => s.replace(/\/+$/, "");
 
@@ -1213,7 +1214,7 @@ export const parseSSEStream = async (
           chunk.error.message ?? JSON.stringify(chunk.error),
         ).slice(0, 500)}`,
         {
-          upstreamError: JSON.stringify(chunk.error).slice(0, 500),
+          upstreamError: ownedPrefix(JSON.stringify(chunk.error), 500),
           partialTextLength: result.text.length,
         },
       );

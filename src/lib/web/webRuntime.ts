@@ -40,6 +40,7 @@ import {
 } from "./webErrors.js";
 import { WebFetcherRegistry } from "./webFetcherRegistry.js";
 import { isSameOrigin, normalizeWebUrl } from "./webUrl.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 export const DEFAULT_WEB_USER_AGENT =
   "Mozilla/5.0 (compatible; NeuroLinkBot/1.0; +https://github.com/juspay/neurolink)";
@@ -138,7 +139,7 @@ function truncate(
   maxChars: number,
 ): { value: string; truncated: boolean } {
   return value.length > maxChars
-    ? { value: value.slice(0, maxChars), truncated: true }
+    ? { value: ownedPrefix(value, maxChars), truncated: true }
     : { value, truncated: false };
 }
 

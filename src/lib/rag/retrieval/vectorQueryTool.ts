@@ -21,6 +21,7 @@ import type {
   VectorQueryToolConfig,
   VectorStore,
 } from "../../types/index.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 /**
  * Creates a vector query tool for semantic search
@@ -161,7 +162,7 @@ export function createVectorQueryTool(
             const queryTime = Date.now() - startTime;
 
             logger.info("[VectorQueryTool] Query completed", {
-              query: params.query.slice(0, 50),
+              query: ownedPrefix(params.query, 50),
               resultsCount: results.length,
               queryTime,
               reranked,
@@ -183,7 +184,7 @@ export function createVectorQueryTool(
             };
           } catch (error) {
             logger.error("[VectorQueryTool] Query failed", {
-              query: params.query.slice(0, 50),
+              query: ownedPrefix(params.query, 50),
               error: error instanceof Error ? error.message : String(error),
             });
             throw error;

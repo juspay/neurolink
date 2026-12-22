@@ -333,6 +333,7 @@ import type {
   CallbackResult,
 } from "../types/index.js";
 import { credentialEnv } from "../utils/credentialPolicy.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 // =============================================================================
 // MAIN OAUTH CLASS
@@ -665,7 +666,7 @@ export class AnthropicOAuth {
           logger.error("Token exchange failed", {
             url,
             status: response.status,
-            error: redactTokens(errorBody).slice(0, 500),
+            error: ownedPrefix(redactTokens(errorBody), 500),
           });
           lastError = new OAuthTokenExchangeError(
             `Token exchange failed: ${response.status} - ${errorBody}`,
@@ -786,7 +787,7 @@ export class AnthropicOAuth {
           logger.error("Token refresh failed", {
             url,
             status: response.status,
-            error: redactTokens(errorBody).slice(0, 500),
+            error: ownedPrefix(redactTokens(errorBody), 500),
           });
           lastError = new OAuthTokenRefreshError(
             `Token refresh failed: ${response.status} - ${errorBody}`,
@@ -1017,7 +1018,7 @@ export class AnthropicOAuth {
         const errorBody = await response.text();
         logger.error("Token revocation failed", {
           status: response.status,
-          error: redactTokens(errorBody).slice(0, 500),
+          error: ownedPrefix(redactTokens(errorBody), 500),
         });
         throw new OAuthTokenRevocationError(
           `Token revocation failed: ${response.status} - ${errorBody}`,

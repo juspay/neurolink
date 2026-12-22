@@ -21,6 +21,7 @@ import type {
   BM25Index,
   HybridSearchOptions,
 } from "../../types/index.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 /**
  * In-memory BM25 implementation for testing and development
@@ -258,7 +259,7 @@ export function createHybridSearch(options: HybridSearchOptions) {
       "rag.operation": "search",
       "rag.topK": topK,
       "rag.fusionMethod": fusionMethod,
-      "rag.query": query.slice(0, 200),
+      "rag.query": ownedPrefix(query, 200),
     });
     const spanStartTime = Date.now();
 
@@ -440,7 +441,7 @@ export function createHybridSearch(options: HybridSearchOptions) {
       const queryTime = Date.now() - startTime;
 
       logger.info("[HybridSearch] Search completed", {
-        query: query.slice(0, 50),
+        query: ownedPrefix(query, 50),
         vectorResults: vectorResults.length,
         bm25Results: bm25Results.length,
         fusedResults: fusedResults.length,
@@ -467,7 +468,7 @@ export function createHybridSearch(options: HybridSearchOptions) {
       getMetricsAggregator().recordSpan(endedSpan);
 
       logger.error("[HybridSearch] Search failed", {
-        query: query.slice(0, 50),
+        query: ownedPrefix(query, 50),
         error: error instanceof Error ? error.message : String(error),
       });
       throw error;

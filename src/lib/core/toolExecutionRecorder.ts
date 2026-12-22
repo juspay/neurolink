@@ -19,6 +19,7 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import { carryExecutorCountMark } from "../utils/turnAttempt.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Default cap on serialized result characters kept per record (~8KB). */
 export const DEFAULT_TOOL_RESULT_CAPTURE_CHARS = 8192;
@@ -48,7 +49,7 @@ export function serializeToolResult(result: unknown, maxChars: number): string {
   }
   if (text.length > maxChars) {
     const dropped = text.length - maxChars;
-    text = `${text.slice(0, maxChars)}…[truncated ${dropped} chars]`;
+    text = `${ownedPrefix(text, maxChars)}…[truncated ${dropped} chars]`;
   }
   return text;
 }

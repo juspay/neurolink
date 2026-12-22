@@ -32,6 +32,7 @@ import type {
   BankedArtifactRef,
 } from "../types/index.js";
 import { readArtifactWindow } from "./artifactReader.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Preview length when the caller does not ask for one. */
 const DEFAULT_BANK_PREVIEW_CHARS = 1000;
@@ -67,7 +68,7 @@ function boundedPreview(payload: string, requested?: number): string {
     Math.max(0, requested ?? DEFAULT_BANK_PREVIEW_CHARS),
     MAX_BANK_PREVIEW_CHARS,
   );
-  return payload.length <= chars ? payload : `${payload.slice(0, chars)}…`;
+  return payload.length <= chars ? payload : `${ownedPrefix(payload, chars)}…`;
 }
 
 /**

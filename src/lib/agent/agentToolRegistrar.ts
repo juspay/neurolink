@@ -28,6 +28,7 @@ import {
   hasOpenIsolatedAgentHandle,
   runIsolatedAgent,
 } from "./isolatedAgentRunner.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const DEFAULT_POOL_CAPACITY = 4;
 const DEFAULT_POOL_QUEUE_TIMEOUT_MS = 30_000;
@@ -468,7 +469,7 @@ async function executeDelegation(
       ...(outcome.content && {
         content:
           outcome.content.length > DELEGATION_RESULT_CONTENT_CHARS
-            ? `${outcome.content.slice(0, DELEGATION_RESULT_CONTENT_CHARS)}…`
+            ? `${ownedPrefix(outcome.content, DELEGATION_RESULT_CONTENT_CHARS)}…`
             : outcome.content,
       }),
       ...(outcome.stopReason && { stopReason: outcome.stopReason }),

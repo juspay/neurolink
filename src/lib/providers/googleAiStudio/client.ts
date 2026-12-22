@@ -114,6 +114,7 @@ import {
   splitIncludedCount,
 } from "../rules/wireUsage.js";
 import { getDefaultBaseURL } from "../rules/topicRules.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 const GEMINI_USAGE = getWireUsage("gemini");
 
@@ -462,7 +463,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
 
     logger.info("🎨 Starting Google AI Studio image generation", {
       model: imageModelName,
-      prompt: prompt.substring(0, 100),
+      prompt: ownedPrefix(prompt, 100),
       provider: this.providerName,
     });
 
@@ -722,7 +723,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
       // If we reach here, no image was generated
       logger.warn("No image data found in response", {
         model: imageModelName,
-        prompt: prompt.substring(0, 100),
+        prompt: ownedPrefix(prompt, 100),
         hasTextContent: !!textContent,
         textContent: textContent.substring(0, 200),
       });
@@ -736,7 +737,7 @@ export class GoogleAIStudioProvider extends BaseProvider {
       logger.error("Image generation failed", {
         error: error instanceof Error ? error.message : String(error),
         model: imageModelName,
-        prompt: prompt.substring(0, 100),
+        prompt: ownedPrefix(prompt, 100),
       });
 
       throw this.handleProviderError(error);

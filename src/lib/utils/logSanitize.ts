@@ -20,6 +20,7 @@
 
 import { createHash } from "crypto";
 import { basename, resolve as resolvePath } from "path";
+import { ownedPrefix } from "./ownedString.js";
 
 const TOKEN_PREFIXES = [
   "sk",
@@ -137,11 +138,11 @@ export function sanitizeForLog(text: string, maxLen = 500): string {
   if (!text) {
     return text;
   }
-  return text
-    .slice(0, maxLen)
-    .replace(SECRET_PATTERN, (_match, key?: string, quote?: string) =>
+  return ownedPrefix(text, maxLen).replace(
+    SECRET_PATTERN,
+    (_match, key?: string, quote?: string) =>
       key === undefined ? "***" : `${key}${quote ?? ""}***`,
-    );
+  );
 }
 
 /**
@@ -186,7 +187,7 @@ export function safeDebugSerialize(value: unknown, maxLen = 10_000): string {
       return String(value);
     }
     return json.length > maxLen
-      ? `${json.slice(0, maxLen)}…[truncated ${json.length - maxLen} chars]`
+      ? `${ownedPrefix(json, maxLen)}…[truncated ${json.length - maxLen} chars]`
       : json;
   } catch (error) {
     return `[unserializable: ${error instanceof Error ? error.message : String(error)}]`;
@@ -256,7 +257,7 @@ export function redactUrlCredentials(url: string): string {
  */
 export function redactUrlForError(url: string): string {
   const truncate = (s: string): string =>
-    s.length > 200 ? `${s.slice(0, 200)}…` : s;
+    s.length > 200 ? `${ownedPrefix(s, 200)}…` : s;
   try {
     const parsed = new URL(url);
     // `user:pass@host:80` has no `//`, so it is not an authority: it parses as
