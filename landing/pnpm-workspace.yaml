@@ -8,7 +8,11 @@ onlyBuiltDependencies:
 # version, and the lockfile records the same overrides.
 minimumReleaseAge: 4320
 overrides:
-  tar: ">=7.5.24 <8"
+  # The tar advisories still open against the newest 7.x are fixed only in 8.x
+  # (one from 8.0.2). This is outside
+  # the "^7.4.0" that @mapbox/node-pre-gyp declares; it reaches landing/ through
+  # @sveltejs/adapter-vercel > @vercel/nft, and no npm release of it accepts tar 8.
+  tar: ">=8.0.2 <9"
   devalue: ">=5.9.3 <6"
   rollup: ">=4.59.0"
   "glob@>=13.0.0 <14": ">=14.0.2 <15"
@@ -20,3 +24,9 @@ overrides:
   "postcss@<8.5.23": ">=8.5.23 <9"
   "source-map-js@<1.2.2": ">=1.2.2"
   "minimatch@>=11.0.0 <11.0.10": ">=11.0.10 <12"
+# tar 8 changed its API, so node-pre-gyp 2.0.3 cannot unpack with it unpatched.
+# This is the lib/ part of mapbox/node-pre-gyp#1032 (its 3.0.0, not on npm).
+# Delete it and the tar override once @vercel/nft depends on node-pre-gyp 3 or
+# drops it (vercel/nft#662). No landing build runs the patched code.
+patchedDependencies:
+  "@mapbox/node-pre-gyp@2.0.3": "patches/@mapbox__node-pre-gyp@2.0.3.patch"
