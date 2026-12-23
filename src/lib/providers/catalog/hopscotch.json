@@ -1,0 +1,90 @@
+{
+  "$schema": "./provider-catalog.schema.json",
+  "id": "hopscotch",
+  "displayName": "Hopscotch",
+  "aliases": [],
+  "tier": 2,
+  "wire": {
+    "baseURL": "https://api.hopscotchlabs.ai/v1"
+  },
+  "models": {
+    "default": "z-ai/glm-5.3",
+    "fallbacks": ["google-aistudio/gemini-4-neon", "z-ai/glm-5.3-flash"],
+    "defaultContextWindow": 1000000,
+    "defaultMaxOutputTokens": 128000,
+    "catalog": {
+      "z-ai/glm-5.3": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "vision": false,
+        "status": "production",
+        "description": "GLM-5.3 (Z.ai) through Hopscotch: default. Authenticated GET https://api.hopscotchlabs.ai/v1/models (2026-12-17): context_window_tokens 1000000, max_output_tokens 128000, vision no. Reasoning is always on and spends part of max_tokens."
+      },
+      "google-aistudio/gemini-4-neon": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 65536,
+        "vision": false,
+        "status": "production",
+        "description": "Gemini 4 Neon (Google AI Studio) through Hopscotch: first fallback, from a second model family. Authenticated GET https://api.hopscotchlabs.ai/v1/models (2026-12-17): context_window_tokens 1048576, max_output_tokens 65536. Vision not recorded on the roster, so not claimed."
+      },
+      "z-ai/glm-5.3-flash": {
+        "contextWindow": 262144,
+        "maxOutputTokens": 65536,
+        "vision": false,
+        "status": "production",
+        "description": "GLM-5.3 Flash (Z.ai) through Hopscotch: smaller GLM fallback. Authenticated GET https://api.hopscotchlabs.ai/v1/models (2026-12-17): context_window_tokens 262144, max_output_tokens 65536. Vision not recorded on the roster, so not claimed."
+      }
+    },
+    "topModels": [
+      "z-ai/glm-5.3",
+      "google-aistudio/gemini-4-neon",
+      "z-ai/glm-5.3-flash"
+    ]
+  },
+  "capabilities": {
+    "text": true,
+    "streaming": true,
+    "tools": true,
+    "toolsWithStreaming": false,
+    "structuredOutput": true,
+    "structuredOutputWithTools": false,
+    "embeddings": false,
+    "thinking": false
+  },
+  "errorRules": [
+    {
+      "status": 401,
+      "class": "authentication",
+      "message": "Invalid Hopscotch API key (HTTP 401). Check {apiKeyEnvVar}; create a key at {setupUrl}"
+    }
+  ],
+  "setup": {
+    "url": "https://platform.hopscotchlabs.ai/keys",
+    "apiKeyFormat": "^ub_live_.{43}$",
+    "billingPolicy": "no-free-tier",
+    "instructions": [
+      "1. Create an API key at https://platform.hopscotchlabs.ai/keys (keys start with ub_live_)",
+      "2. Add funds to the account balance (usage is billed from a prepaid balance; there is no free tier)",
+      "3. Set {apiKeyEnvVar} in your .env file",
+      "4. Model ids are pinned as provider/model (for example z-ai/glm-5.3); authenticated GET https://api.hopscotchlabs.ai/v1/models lists them. Set HOPSCOTCH_MODEL to select another model",
+      "5. This provider covers chat models. Hopscotch also serves embeddings at /v1/embeddings (for example cohere/embed-english-v3.0), but NeuroLink does not route embeddings to it yet"
+    ]
+  },
+  "evidence": {
+    "rosterVerified": {
+      "date": "2026-12-17",
+      "status": 200,
+      "method": "authenticated GET https://api.hopscotchlabs.ai/v1/models: 837 models; z-ai/glm-5.3, google-aistudio/gemini-4-neon and z-ai/glm-5.3-flash present"
+    },
+    "authProbe": {
+      "date": "2026-12-17",
+      "status": 401,
+      "method": "GET https://api.hopscotchlabs.ai/v1/models without a key, and with a malformed key (401 invalid_api_key)"
+    },
+    "liveMatrix": {
+      "date": "2026-12-18",
+      "result": "z-ai/glm-5.3: provider matrix 4/4 (generate, stream, tools, structured output); CLI generate resolves the default and returns HELLO. SDK generate returned ok for google-aistudio/gemini-4-neon and z-ai/glm-5.3-flash. An invalid key raises the 401 authentication rule. Streaming tool calls, tools plus response_format in one request, vision, embeddings and thinking controls are not claimed."
+    },
+    "addedInPR": "https://github.com/juspay/neurolink/pull/2311"
+  }
+}

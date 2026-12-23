@@ -55,6 +55,7 @@ export enum AIProviderName {
   GRADIENTAI = "gradientai",
   GROQ = "groq",
   HETZNER_INFERENCE = "hetzner-inference",
+  HOPSCOTCH = "hopscotch",
   HUGGINGFACE = "huggingface",
   INCEPTION_LABS = "inception-labs",
   INCEPTRON = "inceptron",
@@ -1681,6 +1682,12 @@ export enum GroqModels {
 export enum HetznerInferenceModels {
   QWEN_QWEN3_6_35B_A3B_FP8 = "Qwen/Qwen3.6-35B-A3B-FP8",
   QWEN3_8_27B = "Qwen3.8-27B",
+}
+
+export enum HopscotchModels {
+  Z_AI_GLM_5_3 = "z-ai/glm-5.3",
+  GOOGLE_AISTUDIO_GEMINI_4_NEON = "google-aistudio/gemini-4-neon",
+  Z_AI_GLM_5_3_FLASH = "z-ai/glm-5.3-flash",
 }
 
 export enum HuggingFaceModels {
