@@ -35,6 +35,7 @@
 import { spawnSync } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
+import { Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -87,9 +88,42 @@ import type {
   TranscribeStreamEvent,
 } from "../dist/index.js";
 
-const { test, runSuite } = defineSuite("Transcribe (inference type)", {
+const { test: declare, runSuite } = defineSuite("Transcribe (inference type)", {
   offline: true,
 });
+
+// No case here is live, so a connection that would leave this machine is
+// refused and fails the case that made it: most of these calls fail open.
+let refused = 0;
+const connect = Socket.prototype.connect;
+Socket.prototype.connect = function (this: Socket, ...args: unknown[]) {
+  // `net.connect()` hands its arguments on as one array.
+  const first: unknown = Array.isArray(args[0]) ? args[0][0] : args[0];
+  const host =
+    typeof first === "object" && first !== null && "host" in first
+      ? first.host
+      : typeof first === "number"
+        ? args[1]
+        : undefined;
+  if (
+    typeof host !== "string" ||
+    /^(localhost|::1|0\.0\.0\.0|127(\.\d+){3})$/.test(host)
+  ) {
+    return Reflect.apply(connect, this, args);
+  }
+  refused += 1;
+  process.nextTick(() =>
+    this.destroy(new Error("this suite is offline: connection refused")),
+  );
+  return this;
+} as typeof connect;
+
+const test = (name: string, run: () => Promise<void> | void): Promise<void> =>
+  declare(name, async () => {
+    const before = refused;
+    await run();
+    assert(refused === before, "the case tried to connect off this machine");
+  });
 
 // ---------------------------------------------------------------------------
 // Environment: nothing configured, so every default is the documented one.
@@ -161,6 +195,17 @@ const BLANKED_ENV = [
 for (const name of BLANKED_ENV) {
   delete process.env[name];
 }
+/**
+ * A rewrite that names no provider goes to generate(), which walks its own
+ * list of providers and reaches any this machine has a credential or endpoint
+ * for (`.env`, the shell, a cloud profile). Naming one whose key is blanked
+ * above makes it fail before any request, as these cases expect.
+ */
+const OFFLINE_REWRITE_PROVIDER = "openai";
+process.env.NEUROLINK_STT_REWRITE_PROVIDER = OFFLINE_REWRITE_PROVIDER;
+// A provider build loads a model registry, fetched over the network unless one
+// is named. CLI children inherit this.
+process.env.MODEL_CONFIG_URL = resolve("config", "models.json");
 const EMPTY_WHISTLE_DIR = tempDir("neurolink-whistle-empty-");
 process.env.NEUROLINK_WHISTLE_AUTO_DOWNLOAD = "0";
 process.env.NEUROLINK_WHISTLE_DIR = EMPTY_WHISTLE_DIR;
@@ -184,6 +229,7 @@ function cliEnv(extra: Record<string, string> = {}): Record<string, string> {
   for (const name of BLANKED_ENV) {
     env[name] = "";
   }
+  env.NEUROLINK_STT_REWRITE_PROVIDER = OFFLINE_REWRITE_PROVIDER;
   return { ...env, ...extra };
 }
 
