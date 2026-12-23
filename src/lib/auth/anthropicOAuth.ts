@@ -50,7 +50,11 @@ function escapeHtml(str: string): string {
  */
 function redactTokens(s: string): string {
   return s
-    .replace(/[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/g, "[JWT]")
+    .replace(
+      // A match starts only at the beginning of a run, so that work stays linear.
+      /[A-Za-z0-9\-_]+(\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)?/g,
+      (run, rest?: string) => (rest ? "[JWT]" : run),
+    )
     .replace(/\b[A-Za-z0-9\-_]{32,}\b/g, "[TOKEN]");
 }
 

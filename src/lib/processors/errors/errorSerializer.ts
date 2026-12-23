@@ -293,8 +293,11 @@ function normalizeErrorMessage(message: string): string {
       .replace(/"[^"]*"/g, "STR")
       // Timestamps (ISO format)
       .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g, "TIMESTAMP")
-      // Email addresses
-      .replace(/[\w.-]+@[\w.-]+\.\w+/g, "EMAIL")
+      // Email addresses. A match starts only at the beginning of a run, so that
+      // the work stays linear.
+      .replace(/[\w.-]+(@[\w.-]+\.\w+)?/g, (run, domain?: string) =>
+        domain ? "EMAIL" : run,
+      )
       // IP addresses
       .replace(/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/g, "IP")
   );

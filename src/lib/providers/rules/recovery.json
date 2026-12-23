@@ -25,7 +25,7 @@
     {
       "provider": "bedrock",
       "patterns": [
-        "ValidationException.*token",
+        "ValidationException(?:(?!ValidationException).)*?token",
         "Input is too long",
         "exceeds the model's maximum"
       ]
