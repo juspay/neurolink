@@ -23,7 +23,7 @@ import type {
 } from "../types/index.js";
 import { prepareDecisionMedia } from "../utils/decisionMedia.js";
 import { logger } from "../utils/logger.js";
-import { redactUrlsInText } from "../utils/logSanitize.js";
+import { redactUrlSecrets, redactUrlsInText } from "../utils/logSanitize.js";
 import {
   composeAbortSignalsScoped,
   readJsonWithSignal,
@@ -75,7 +75,7 @@ export function describeValidationErrors(detail: readonly unknown[]): string {
  * serves. The first is the caller's data and the second is the gateway's, so
  * both are cut.
  */
-export function redactCredentials(message: string, apiKey: string): string {
+export function maskCredentials(message: string, apiKey: string): string {
   const withoutKey = apiKey
     ? message.split(apiKey).join("[redacted]")
     : message;
@@ -102,6 +102,16 @@ export function redactCredentials(message: string, apiKey: string): string {
       .replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, "[media]")
       .trim()
   );
+}
+
+/**
+ * `maskCredentials`, and then the user info, query and fragment of every URL.
+ * For what is returned and logged; the rules match the masked text, which still
+ * has what a URL's query said. The key goes first, so that cutting a URL cannot
+ * leave part of it behind.
+ */
+export function redactCredentials(message: string, apiKey: string): string {
+  return redactUrlSecrets(maskCredentials(message, apiKey));
 }
 
 /**

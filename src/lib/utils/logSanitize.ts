@@ -19,8 +19,14 @@
  */
 
 import { createHash } from "crypto";
+import { types } from "util";
 import { basename, resolve as resolvePath } from "path";
 import { ownedPrefix } from "./ownedString.js";
+import type {
+  LogValueNode,
+  UrlAuthorityScan,
+  UrlSecretSpan,
+} from "../types/index.js";
 
 const TOKEN_PREFIXES = [
   "sk",
@@ -459,26 +465,1008 @@ export function normalizeUrlForCache(url: string): string {
   }
 }
 
-/**
- * Scrub any embedded absolute URLs out of free-form text — typically the
- * `.message` of an underlying network/DNS/TLS error thrown by `fetch`,
- * undici's `request()`, or Node's resolver, all of which frequently embed
- * the full request URL (query string, credentials, and all) verbatim.
- * Interpolating that message raw into a thrown or logged error would leak a
- * presigned URL's token even after the explicit URL argument was already
- * redacted via {@link redactUrlForError}. Finds each `scheme://…` run in the
- * text and replaces it with its redacted form.
- *
- * @param text - Free-form text (typically `Error.message`) to scrub.
- */
+/** Redacts every URL inside `text`. */
 export function redactUrlsInText(text: string): string {
-  // A match starts only at the beginning of a run of scheme characters, so
-  // that the work stays linear.
+  // The optional `name:password@` group lets a password hold `)` or a quote,
+  // which would otherwise end the URL in front of its `@`.
   return text.replace(
-    /(^|[^a-zA-Z0-9+.-])([0-9+.-]*)([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>)]+)/g,
+    /(^|[^a-zA-Z0-9+.-])([0-9+.-]*)([a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:[^\s/?#@:"'<>(),]*:[^\s/?#@,]*@)?[^\s"'<>)]+)/g,
     (_match, before: string, lead: string, url: string) =>
       `${before}${lead}${redactUrlForError(url)}`,
   );
+}
+
+// `://`, also as JSON writes it: `:\/\/`.
+const HOLDS_URL = /:(?:\\?\/){2}/;
+const MAY_HOLD_SECRET = /[@?#]/;
+// A match starts only where a run of scheme characters does, so that a long
+// run holding no `://` is read once.
+const URL_START = /(?<![a-zA-Z0-9+.-])[a-zA-Z0-9+.-]*:(?:\\?\/){2}/g;
+const NEXT_URL = /[a-zA-Z][a-zA-Z0-9+.-]{0,31}:(?:\\?\/){2}/y;
+const SPECIAL_SCHEME = /^(?:https?|wss?|ftp|file)$/i;
+/** `url` without the punctuation that belongs to the text around it. */
+function bareLength(url: string): number {
+  const trailing = url.includes("[") ? `.,;:!?)}"'\\` : `.,;:!?)]}"'\\`;
+  let end = url.length;
+  while (end > 0 && trailing.includes(url[end - 1])) {
+    end--;
+  }
+  return end;
+}
+
+/** Whether the quote or bracket at `at` closes the URL rather than sits in it. */
+function closesUrl(text: string, at: number): boolean {
+  const after = text.slice(at + 1, at + 3);
+  return (
+    after === "" ||
+    /^[\s,}\]:)<>"']/.test(after) ||
+    /^[.;!?](?:\s|$)/.test(after)
+  );
+}
+
+/** Whether another URL starts at `at`, which ends the one before it. */
+function startsUrl(text: string, at: number): boolean {
+  NEXT_URL.lastIndex = at;
+  return NEXT_URL.test(text);
+}
+
+/** Whether a Markdown link's text ends at `at` and its target starts. */
+function startsLinkTarget(text: string, at: number): boolean {
+  return text.startsWith("](", at);
+}
+
+// What may follow `name:` as a port: digits, or a placeholder for one. Each
+// part has a bounded length, so a match reads a bounded piece of text.
+const PORT_AS_WRITTEN =
+  /(?:\d{1,10}|\$\{\w{0,40}\}|\$\w{1,40}|\{{1,2}\w{0,40}\}{1,2}|<\w{0,40}>|%[A-Z_]{1,40}%|[A-Z_]{0,30}PORT[A-Z0-9_]{0,30})(?![\w.-])/y;
+// The brackets of an IPv6 host.
+const IPV6_HOST = /\[[\w:.%]{0,64}\]/y;
+// Text that starts a field of its own after a `,`, `;`, `|` or `&`.
+const NEXT_FIELD = /[\w.-]{0,40}[=:]|["'{[(<]/y;
+const HOST_AS_WRITTEN = /^(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d{1,10})?$/;
+const CLOSER_OF: Record<string, string> = {
+  "'": "'",
+  '"': '"',
+  "(": ")",
+  "<": ">",
+  "[": "]",
+  "{": "}",
+  "`": "`",
+  "*": "*",
+};
+// The characters that stand around an address in the text that holds it.
+const WRAPPERS = "\"'`()[]{}<>*";
+// The rest of a name and then its password, after a character in the name.
+// With no rest of a name, a `:` and a quote are a key and its value.
+const PASSWORD_AHEAD =
+  /(?!mailto:|:["'`])[\p{L}\p{N}_.%+'-]{0,64}:[^\s/?#@]{0,256}@/uy;
+
+/**
+ * What has been read of one authority. Each question about it is answered once
+ * and kept, so that the whole text is read in linear time.
+ */
+function startAuthority(
+  text: string,
+  start: number,
+  from: number,
+): UrlAuthorityScan {
+  IPV6_HOST.lastIndex = from;
+  return {
+    from,
+    ipv6End: IPV6_HOST.test(text) ? IPV6_HOST.lastIndex : -1,
+    opened: CLOSER_OF[text[start - 1] ?? ""],
+    lastAt: -1,
+    password: false,
+    portEnd: -1,
+    delimited: false,
+    stop: -1,
+    lastBreak: -1,
+  };
+}
+
+/** Notes the `@` or `:` at `at`. */
+function readAuthority(text: string, at: number, scan: UrlAuthorityScan): void {
+  if (text[at] === "@") {
+    scan.lastAt = at;
+    scan.portEnd = -1;
+    scan.delimited = false;
+    return;
+  }
+  // The first `:` of `name:password`. The brackets of an IPv6 host are no name.
+  if (
+    text[at] === ":" &&
+    scan.lastAt < 0 &&
+    !scan.password &&
+    scan.portEnd < 0 &&
+    text[scan.from] !== "["
+  ) {
+    PORT_AS_WRITTEN.lastIndex = at + 1;
+    if (PORT_AS_WRITTEN.test(text)) {
+      scan.portEnd = PORT_AS_WRITTEN.lastIndex;
+    } else {
+      scan.password = true;
+    }
+  }
+}
+
+/**
+ * Whether the password still runs past the wrapper at `at`: an `@` comes
+ * before anything that would end the authority, and either a letter or digit
+ * follows the wrapper or nothing before that `@` separates one value from the
+ * next.
+ */
+function insidePassword(
+  text: string,
+  at: number,
+  scan: UrlAuthorityScan,
+): boolean {
+  if (scan.stop <= at) {
+    let next = at + 1;
+    for (; next < text.length && !/[@/?#\s]/.test(text[next]); next++) {
+      if (",:;|=&".includes(text[next])) {
+        scan.lastBreak = next;
+      }
+    }
+    scan.stop = next;
+  }
+  return (
+    text[scan.stop] === "@" &&
+    (scan.lastBreak <= at || /[\p{L}\p{N}]/u.test(text[at + 1] ?? ""))
+  );
+}
+
+/**
+ * Whether a password has clearly started: `name:` followed by what is not a
+ * port, and no host after an `@` since.
+ */
+function passwordStarted(
+  text: string,
+  at: number,
+  scan: UrlAuthorityScan,
+): boolean {
+  return (
+    scan.password &&
+    !(
+      scan.lastAt >= 0 &&
+      at - scan.lastAt <= 256 &&
+      HOST_AS_WRITTEN.test(text.slice(scan.lastAt + 1, at))
+    )
+  );
+}
+
+/** Whether the wrapper at `at` ends the authority; see `endsAuthority`. */
+function endsAtWrapper(
+  text: string,
+  at: number,
+  scan: UrlAuthorityScan,
+): boolean {
+  // Inside a port written as a placeholder, or the brackets of an IPv6 host,
+  // or directly before the `@` that ends the user info.
+  if (at < scan.portEnd || at < scan.ipv6End || text[at + 1] === "@") {
+    return false;
+  }
+  const char = text[at];
+  if (!passwordStarted(text, at, scan)) {
+    // The host wins, unless the name runs on to a password.
+    if (scan.lastAt < 0 && scan.portEnd < 0) {
+      PASSWORD_AHEAD.lastIndex = at + 1;
+      return !PASSWORD_AHEAD.test(text);
+    }
+    return true;
+  }
+  if (insidePassword(text, at, scan)) {
+    return false;
+  }
+  return (
+    char === scan.opened || (!"]}`*".includes(char) && closesUrl(text, at))
+  );
+}
+
+/**
+ * Whether what stands before the delimiter at `at` is a host, so that the text
+ * after it is something else.
+ */
+function endsHost(text: string, at: number, scan: UrlAuthorityScan): boolean {
+  if (at < scan.portEnd) {
+    return false;
+  }
+  if (at === scan.portEnd) {
+    return true;
+  }
+  // Without a port, only the first delimiter after the name is asked.
+  if (scan.password && scan.lastAt < 0) {
+    // What follows a `:` and is no port is a password, after any name.
+    return false;
+  }
+  if (scan.delimited) {
+    return false;
+  }
+  scan.delimited = true;
+  const from = scan.lastAt < 0 ? scan.from : scan.lastAt + 1;
+  if (at - from > 255) {
+    return false;
+  }
+  // A name with no password has no `,`, `;`, `|` or `&` in it.
+  return scan.lastAt < 0 || HOST_AS_WRITTEN.test(text.slice(from, at));
+}
+
+/**
+ * Whether the authority ends at `at`: at `/`, `?`, `#` or a space as in the
+ * URL rules, or where the text around the URL takes over again.
+ *
+ * Where a password and a host followed by other text can be read either way,
+ * one rule decides: once a password has clearly started, hiding it wins;
+ * before that, the host wins.
+ */
+function endsAuthority(
+  text: string,
+  at: number,
+  special: boolean,
+  scan: UrlAuthorityScan,
+): boolean {
+  const char = text[at];
+  if (char === "\\") {
+    // An escape written into the text, such as `\/` or `\"`.
+    return special || /[/"'\\nrt]/.test(text[at + 1] ?? "");
+  }
+  if (/[/?#\s]/.test(char) || startsLinkTarget(text, at)) {
+    return true;
+  }
+  if (WRAPPERS.includes(char)) {
+    return endsAtWrapper(text, at, scan);
+  }
+  if (",;|&".includes(char)) {
+    NEXT_FIELD.lastIndex = at + 1;
+    return (
+      endsHost(text, at, scan) ||
+      NEXT_FIELD.test(text) ||
+      startsUrl(text, at + 1)
+    );
+  }
+  return false;
+}
+
+/** Where the URL whose path starts at `from` stops. */
+function urlEnd(text: string, from: number): number {
+  let query = false;
+  let at = from;
+  for (; at < text.length && !/\s/.test(text[at]); at++) {
+    const char = text[at];
+    if (char === "?" || char === "#") {
+      query = true;
+    } else if (`"')<>`.includes(char)) {
+      // Followed by more of the URL it is part of it.
+      if (closesUrl(text, at)) {
+        break;
+      }
+    } else if (
+      !query &&
+      (startsLinkTarget(text, at) ||
+        (",;|/".includes(char) && startsUrl(text, at + 1)))
+    ) {
+      break;
+    }
+  }
+  return at;
+}
+
+/**
+ * Every URL in `text` that has something to remove, and what is left of it.
+ * The user info ends at the last `@` of the authority, so the host that is
+ * left is the one the URL named.
+ */
+function findUrlSecrets(text: string): UrlSecretSpan[] {
+  const spans: UrlSecretSpan[] = [];
+  const starts = new RegExp(URL_START);
+  for (let match = starts.exec(text); match; match = starts.exec(text)) {
+    const scheme = match[0].search(/[a-zA-Z]/);
+    if (scheme < 0 || match[0][scheme] === ":") {
+      continue;
+    }
+    const start = match.index + scheme;
+    const authority = match.index + match[0].length;
+    const special = SPECIAL_SCHEME.test(
+      match[0].slice(scheme, match[0].indexOf(":")),
+    );
+    let host = authority;
+    let at = authority;
+    const scan = startAuthority(text, start, authority);
+    for (; at < text.length && !endsAuthority(text, at, special, scan); at++) {
+      readAuthority(text, at, scan);
+      if (text[at] === "@") {
+        host = at + 1;
+      }
+    }
+    const stop = urlEnd(text, at);
+    starts.lastIndex = Math.max(stop, authority);
+    const end = start + bareLength(text.slice(start, stop));
+    const url = text.slice(start, end);
+    // `c://\\…` is a Windows drive path after a first pass, not an address.
+    if (end <= authority || /^[a-z]:\/\/\\/i.test(url)) {
+      continue;
+    }
+    const clean =
+      text.slice(start, authority) + text.slice(host, end).split(/[?#]/, 1)[0];
+    if (clean !== url) {
+      spans.push({ start, end, clean });
+    }
+  }
+  return spans;
+}
+
+function replaceSpans(text: string, spans: UrlSecretSpan[]): string {
+  let result = "";
+  let done = 0;
+  for (const span of spans) {
+    result += text.slice(done, span.start) + span.clean;
+    done = span.end;
+  }
+  return result + text.slice(done);
+}
+
+/**
+ * `text` with the user info, query and fragment removed from every URL in it,
+ * and everything around them as written.
+ */
+export function redactUrlSecrets(text: string): string {
+  // Without one of `@ ? #` there is no user info, query or fragment.
+  return typeof text === "string" &&
+    MAY_HOLD_SECRET.test(text) &&
+    HOLDS_URL.test(text)
+    ? replaceSpans(text, findUrlSecrets(text))
+    : text;
+}
+
+// How much of one value is read. Past it nothing is passed on unread.
+const MAX_LOG_VALUES = 500_000;
+const NOT_READ = "[not logged: too large]";
+// Errors keep these as own properties that `Object.keys` does not list.
+const ERROR_KEYS = ["message", "stack", "cause", "errors"];
+
+/** Also an error made in another realm, such as a `vm` context. */
+function isErrorObject(value: unknown): value is Error {
+  return value instanceof Error || types.isNativeError(value);
+}
+
+/** A property as read, or a placeholder where reading it throws. */
+function readLogProperty(source: object, key: string): unknown {
+  try {
+    return (source as Record<string, unknown>)[key];
+  } catch {
+    return "[unreadable]";
+  }
+}
+
+function toJsonView(value: object): unknown {
+  const toJSON = readLogProperty(value, "toJSON");
+  if (typeof toJSON !== "function") {
+    return value;
+  }
+  try {
+    return toJSON.call(value);
+  } catch {
+    return "[unreadable]";
+  }
+}
+
+/** A URL object, as the text a log line shows for it. */
+function logText(value: unknown): unknown {
+  return value instanceof URL ? value.href : value;
+}
+
+/** A list too long to read through. */
+function isTooLong(value: unknown): boolean {
+  return (
+    (Array.isArray(value) && value.length >= MAX_LOG_VALUES) ||
+    ((value instanceof Map || value instanceof Set) &&
+      value.size >= MAX_LOG_VALUES)
+  );
+}
+
+/**
+ * What a log line would show of `value`, or undefined for a value that is left
+ * alone. With `asPrinted`, an object that has `toJSON` is read as its result.
+ */
+function logNode(value: unknown, asPrinted: boolean): LogValueNode | undefined {
+  if (value === null || typeof value !== "object") {
+    return undefined;
+  }
+  if (
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    value instanceof Date ||
+    value instanceof RegExp
+  ) {
+    return undefined;
+  }
+  if (value instanceof Map) {
+    return { shape: "map", entries: [...value] };
+  }
+  if (value instanceof Set) {
+    return { shape: "set", entries: [...value].map((item) => [0, item]) };
+  }
+  if (value instanceof Headers || value instanceof URLSearchParams) {
+    return { shape: "object", entries: [...value] };
+  }
+  if (Array.isArray(value)) {
+    // Not `map`, which keeps the holes of a sparse array.
+    return {
+      shape: "array",
+      entries: Array.from(value, (item, i) => [i, item]),
+    };
+  }
+  const isError = isErrorObject(value);
+  const proto = Object.getPrototypeOf(value);
+  const view =
+    asPrinted && !isError ? toJsonView(value) : (value as object | string);
+  if (view !== value) {
+    return (
+      logNode(view, false) ?? { shape: "object", entries: [["value", view]] }
+    );
+  }
+  const keys = isError
+    ? [
+        ...new Set([
+          ...ERROR_KEYS.filter((key) => key in value),
+          ...Object.keys(value),
+        ]),
+      ]
+    : Object.keys(value);
+  if (!isError && keys.length === 0 && proto !== Object.prototype) {
+    return undefined;
+  }
+  return {
+    shape: isError ? "error" : "object",
+    entries: keys.map((key) => [key, readLogProperty(value, key)]),
+  };
+}
+
+/**
+ * Whether reading `value` again may give something else: it has a `toJSON` or a
+ * getter of its own.
+ */
+function readsAnew(value: unknown): boolean {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    value instanceof Date ||
+    value instanceof URL ||
+    ArrayBuffer.isView(value)
+  ) {
+    return false;
+  }
+  try {
+    return (
+      typeof readLogProperty(value, "toJSON") === "function" ||
+      Object.values(Object.getOwnPropertyDescriptors(value)).some(
+        (field) => field.get !== undefined && field.enumerable,
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether `data` shows a URL secret, or is too large to be sure. With
+ * `anew`, also whether a later reading of it may show something else.
+ */
+function mayHoldUrlSecret(data: unknown, anew = false): boolean {
+  const seen = new Set<unknown>();
+  const pending = [data];
+  for (let read = 0; pending.length > 0; read++) {
+    if (read >= MAX_LOG_VALUES) {
+      return true;
+    }
+    const value = logText(pending.pop());
+    if (typeof value === "string") {
+      if (redactUrlSecrets(value) !== value) {
+        return true;
+      }
+    } else if (isTooLong(value) || (anew && readsAnew(value))) {
+      return true;
+    } else if (!seen.has(value)) {
+      seen.add(value);
+      // Its own fields, which a sink can read, and what `toJSON` prints.
+      const printsApart =
+        value !== null &&
+        typeof value === "object" &&
+        typeof readLogProperty(value, "toJSON") === "function";
+      for (const asPrinted of printsApart ? [false, true] : [false]) {
+        for (const [key, item] of logNode(value, asPrinted)?.entries ?? []) {
+          if (typeof key === "string" && redactUrlSecrets(key) !== key) {
+            return true;
+          }
+          pending.push(key, item);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function emptyCopy(node: LogValueNode): object {
+  switch (node.shape) {
+    case "error":
+      return new Error();
+    case "array":
+      return [];
+    case "map":
+      return new Map();
+    case "set":
+      return new Set();
+    default:
+      return {};
+  }
+}
+
+/**
+ * `data` with the user info, query and fragment removed from every URL it
+ * shows: in strings, keys, URL objects, arrays, objects, maps, sets and
+ * errors. Data that shows none is returned as it is. Otherwise a copy is
+ * returned, in which a class instance is a plain object: `data` is only read.
+ * With `snapshot`, for data that is read again later, a copy is also returned
+ * where a second reading could differ from the first.
+ */
+export function redactUrlSecretsInData(
+  data: unknown,
+  { snapshot = false } = {},
+): unknown {
+  if (!mayHoldUrlSecret(data, snapshot)) {
+    return data;
+  }
+  // Without recursion, so that no depth of nesting overflows the stack.
+  const copies = new Map<unknown, object>();
+  const pending: [object, object, LogValueNode][] = [];
+  let read = 0;
+  const copyOf = (original: unknown): unknown => {
+    if (read++ >= MAX_LOG_VALUES || isTooLong(original)) {
+      return NOT_READ;
+    }
+    const value = logText(original);
+    if (typeof value === "string") {
+      return redactUrlSecrets(value);
+    }
+    const known = copies.get(value);
+    if (known) {
+      return known;
+    }
+    // What `toJSON` prints, asked for once.
+    let shown = value;
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      !isErrorObject(value) &&
+      !(value instanceof Date) &&
+      !ArrayBuffer.isView(value)
+    ) {
+      shown = logText(toJsonView(value));
+      if (typeof shown === "string") {
+        return redactUrlSecrets(shown);
+      }
+    }
+    const node = logNode(shown, false);
+    if (!node) {
+      return shown;
+    }
+    const copy = emptyCopy(node);
+    copies.set(value, copy);
+    pending.push([value as object, copy, node]);
+    return copy;
+  };
+  const result = copyOf(data);
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [source, copy, node] = next;
+    const entries: [unknown, unknown][] =
+      node.shape === "error"
+        ? [["name", readLogProperty(source, "name")], ...node.entries]
+        : node.entries;
+    // The keys that stay as they are, which a cleaned one must not take.
+    const kept = new Set<string>();
+    for (const [key] of entries) {
+      if (typeof key === "string" && redactUrlSecrets(key) === key) {
+        kept.add(key);
+      }
+    }
+    // The next number to try for each cleaned key, so that keys which clean
+    // to the same text are not tried against one another again.
+    const numbers = new Map<string, number>();
+    const free = (key: string, taken: (name: string) => boolean): string => {
+      const base = redactUrlSecrets(key);
+      let name = base;
+      if (base !== key) {
+        let n = numbers.get(base) ?? 2;
+        while (kept.has(name) || taken(name)) {
+          name = `${base} (${n++})`;
+        }
+        numbers.set(base, n);
+      }
+      return name;
+    };
+    for (const [key, item] of entries) {
+      const full = read >= MAX_LOG_VALUES;
+      // A `toJSON` left on a copy would be asked again by whoever prints it.
+      if (key === "toJSON" && typeof item === "function") {
+        continue;
+      }
+      if (copy instanceof Map) {
+        copy.set(
+          typeof key === "string"
+            ? free(key, (name) => copy.has(name))
+            : copyOf(key),
+          copyOf(item),
+        );
+      } else if (copy instanceof Set) {
+        copy.add(copyOf(item));
+      } else if (Array.isArray(copy)) {
+        copy.push(copyOf(item));
+      } else {
+        const name = free(String(key), (next) => Object.hasOwn(copy, next));
+        Object.defineProperty(copy, name, {
+          value: copyOf(item),
+          enumerable:
+            node.shape !== "error" ||
+            Object.prototype.propertyIsEnumerable.call(source, String(key)),
+          writable: true,
+          configurable: true,
+        });
+      }
+      if (full) {
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Cleans, in `text`, the URLs that `quoted` also holds. A link that a message
+ * adds itself, such as a help page with a query, is left alone.
+ */
+export function redactQuotedUrlSecrets(text: string, quoted: string): string {
+  if (!HOLDS_URL.test(text) || !HOLDS_URL.test(quoted)) {
+    return text;
+  }
+  const theirs = new Set(
+    findUrlSecrets(quoted).map((span) => quoted.slice(span.start, span.end)),
+  );
+  return replaceSpans(
+    text,
+    findUrlSecrets(text).filter((span) =>
+      theirs.has(text.slice(span.start, span.end)),
+    ),
+  );
+}
+
+// An error's own fields that hold what was thrown, as it was: callers read them.
+const KEPT_ERROR_KEYS = new Set(["originalError"]);
+
+// Past this many causes of causes, or errors in all, the rest is not read.
+const MAX_CAUSE_DEPTH = 100;
+const MAX_ERRORS = 10_000;
+
+/**
+ * Cleans the fields of `error`, handing the errors inside to `inner`. Returns
+ * false where a field that had to change could not be written.
+ */
+function cleanErrorFields(
+  error: Error,
+  inner: (nested: Error) => unknown,
+): boolean {
+  let written = true;
+  const keys = new Set([
+    ...ERROR_KEYS.filter((key) => key in error),
+    ...Object.keys(error),
+  ]);
+  const clean = (value: unknown): unknown =>
+    isErrorObject(value) ? inner(value) : redactUrlSecretsInData(value);
+  for (const key of keys) {
+    if (
+      KEPT_ERROR_KEYS.has(key) ||
+      (key === "cause" && error.name === "SageMakerError")
+    ) {
+      continue;
+    }
+    const value = readLogProperty(error, key);
+    try {
+      let next: unknown;
+      if (Array.isArray(value) && value.some(isErrorObject)) {
+        const items = value.map(clean);
+        next = items.every((item, i) => item === value[i]) ? value : items;
+      } else {
+        next = clean(value);
+      }
+      // A getter that no setter changes is covered by a property of its own.
+      if (next !== value) {
+        const stored = () => readLogProperty(error, key) === next;
+        if (!Reflect.set(error, key, next) || !stored()) {
+          Reflect.defineProperty(error, key, {
+            value: next,
+            writable: true,
+            configurable: true,
+          });
+          written = stored() && written;
+        }
+      }
+    } catch {
+      written = false;
+    }
+  }
+  return written;
+}
+
+/**
+ * A copy of `error` that reads like it, or undefined where none can be made:
+ * its class keeps private fields, or a getter does not answer on a copy.
+ */
+function copyError(error: Error): Error | undefined {
+  try {
+    const getters: string[] = [];
+    for (
+      let proto = Object.getPrototypeOf(error);
+      proto && proto !== Error.prototype && proto !== Object.prototype;
+      proto = Object.getPrototypeOf(proto)
+    ) {
+      if (/\.#[\w$]/.test(String(proto.constructor))) {
+        return undefined;
+      }
+      for (const [key, field] of Object.entries(
+        Object.getOwnPropertyDescriptors(proto),
+      )) {
+        if (field.get) {
+          getters.push(key);
+        }
+      }
+    }
+    const copy = new Error();
+    Object.setPrototypeOf(copy, Object.getPrototypeOf(error));
+    const fields: PropertyDescriptorMap =
+      Object.getOwnPropertyDescriptors(error);
+    for (const field of Object.values(fields)) {
+      field.configurable = true;
+      if ("value" in field) {
+        field.writable = true;
+      }
+    }
+    Object.defineProperties(copy, fields);
+    for (const key of ["name", "message", "stack"]) {
+      Object.defineProperty(copy, key, {
+        value: Reflect.get(error, key),
+        enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
+        writable: true,
+        configurable: true,
+      });
+    }
+    for (const key of getters) {
+      Reflect.get(copy, key);
+    }
+    return copy;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A plain error that reads like `error`, for one that cannot be copied. It has
+ * its name, message, stack, cause, code, status and retry hints, and nothing
+ * that leads back to it. Its cause is cleaned by `inner`.
+ * A `DOMException` stays one.
+ */
+function plainError(error: Error, inner: (cause: Error) => Error): Error {
+  const text = (key: string): string | undefined => {
+    const value = readLogProperty(error, key);
+    return typeof value === "string" ? redactUrlSecrets(value) : undefined;
+  };
+  const message = text("message") ?? "";
+  const name = text("name") ?? "Error";
+  const domException = error instanceof DOMException;
+  const plain = domException
+    ? new DOMException(message, name)
+    : new Error(message);
+  const stack = text("stack") ?? `${name}: ${message}`;
+  Object.defineProperty(plain, "stack", { value: stack, writable: true });
+  if ("cause" in error) {
+    const cause = readLogProperty(error, "cause");
+    Object.defineProperty(plain, "cause", {
+      value: isErrorObject(cause)
+        ? inner(cause)
+        : redactUrlSecretsInData(cause),
+      writable: true,
+      configurable: true,
+    });
+  }
+  if (!domException) {
+    Object.defineProperty(plain, "name", { value: name, writable: true });
+  }
+  const carried = ["isRetryable", "retriable", "retryAfterMs"];
+  // A `DOMException` has its `code` from its name.
+  carried.push(...(domException ? [] : ["code", "status", "statusCode"]));
+  for (const key of carried) {
+    const value = readLogProperty(error, key);
+    if (["number", "string", "boolean"].includes(typeof value)) {
+      Object.defineProperty(plain, key, {
+        value: typeof value === "string" ? redactUrlSecrets(value) : value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return plain;
+}
+
+/**
+ * `error` for code that runs before the error itself can be cleaned: a cleaned
+ * copy of its class, so the original is only read. Where no copy of the class
+ * can be made it is a plain error, which `instanceof` does not tell apart. It
+ * is the same object when it shows no URL secret.
+ */
+export function cleanedError<T>(
+  error: T,
+  copies = new Map<Error, Error>(),
+  depth = 0,
+): T {
+  if (!isErrorObject(error) || !mayHoldUrlSecret(error)) {
+    return error;
+  }
+  const known = copies.get(error);
+  if (known) {
+    return known as T;
+  }
+  if (depth > MAX_CAUSE_DEPTH || copies.size >= MAX_ERRORS) {
+    return new Error(NOT_READ) as T;
+  }
+  const copy = copyError(error);
+  if (copy) {
+    copies.set(error, copy);
+    if (
+      cleanErrorFields(copy, (nested) =>
+        cleanedError(nested, copies, depth + 1),
+      )
+    ) {
+      return copy as T;
+    }
+  }
+  // Noted before its cause is read, which may lead back to it.
+  const plain = plainError(error, (cause) => {
+    copies.set(error, new Error(NOT_READ));
+    return cleanedError(cause, copies, depth + 1);
+  });
+  copies.set(error, plain);
+  return plain as T;
+}
+
+/**
+ * Removes credentials in URLs from an error that is about to reach a caller:
+ * its message, stack, cause and own fields. Returns what to throw: the same
+ * object, so its class, name, code and status are what they were, or a cleaned
+ * copy of one that cannot be written to.
+ */
+export function scrubErrorUrls(
+  error: unknown,
+  seen = new Map<Error, unknown>(),
+  depth = 0,
+): unknown {
+  if (!isErrorObject(error)) {
+    return error;
+  }
+  if (seen.has(error)) {
+    return seen.get(error);
+  }
+  if (depth > MAX_CAUSE_DEPTH || seen.size >= MAX_ERRORS) {
+    return new Error(NOT_READ);
+  }
+  seen.set(error, error);
+  const inner = (nested: Error) => scrubErrorUrls(nested, seen, depth + 1);
+  if (cleanErrorFields(error, inner)) {
+    return error;
+  }
+  const copy = cleanedError(error);
+  seen.set(error, copy);
+  return copy;
+}
+
+// The fields of an event that say what went wrong.
+const EVENT_ERROR_KEYS = ["error", "errorMessage", "lastError", "reason"];
+
+/**
+ * `payload` of the event `event` with URL secrets removed from what it says
+ * went wrong. The text of an event that reports an error is also in `content`
+ * and `message`; elsewhere those hold the conversation, and are left alone.
+ * The payload itself is only read.
+ */
+export function cleanedEventPayload(
+  event: string | symbol,
+  payload: unknown,
+): unknown {
+  if (isErrorObject(payload)) {
+    return cleanedError(payload);
+  }
+  if (typeof event !== "string" || !payload || typeof payload !== "object") {
+    return payload;
+  }
+  const keys = /error|fail/i.test(event)
+    ? [...EVENT_ERROR_KEYS, "content", "message"]
+    : EVENT_ERROR_KEYS;
+  let cleaned: Record<string, unknown> | undefined;
+  for (const key of keys) {
+    if (!(key in payload)) {
+      continue;
+    }
+    const value = readLogProperty(payload, key);
+    const next = isErrorObject(value)
+      ? cleanedError(value)
+      : redactUrlSecretsInData(value);
+    if (next !== value) {
+      cleaned ??= { ...(payload as Record<string, unknown>) };
+      cleaned[key] = next;
+    }
+  }
+  return cleaned ?? payload;
+}
+
+const scrubbed = new WeakSet<object>();
+
+/** Cleans what reading `stream` throws, without replacing the object. */
+export function scrubStreamErrors(stream: unknown): void {
+  if (!stream || typeof stream !== "object" || scrubbed.has(stream)) {
+    return;
+  }
+  scrubbed.add(stream);
+  const target = stream as Record<PropertyKey, unknown>;
+  for (const name of ["next", "return", "throw"]) {
+    const original = target[name];
+    if (typeof original === "function") {
+      Reflect.set(
+        target,
+        name,
+        async function (this: unknown, ...args: unknown[]) {
+          try {
+            return await original.apply(this, args);
+          } catch (error) {
+            throw scrubErrorUrls(error);
+          }
+        },
+      );
+    }
+  }
+  const open = target[Symbol.asyncIterator];
+  if (typeof open === "function") {
+    Reflect.set(target, Symbol.asyncIterator, function (this: unknown) {
+      const iterator: unknown = open.call(this);
+      scrubStreamErrors(iterator);
+      return iterator;
+    });
+  }
+}
+
+/**
+ * Makes every error `target`'s methods throw, at the call or while their stream
+ * is read, pass through `scrubErrorUrls`.
+ */
+export function scrubErrorsFrom(target: object, methods: string[]): void {
+  for (const name of methods) {
+    const original: unknown = Reflect.get(target, name);
+    if (typeof original !== "function") {
+      continue;
+    }
+    Object.defineProperty(target, name, {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: async function (this: unknown, ...args: unknown[]) {
+        try {
+          const result = await original.apply(this, args);
+          scrubStreamErrors(
+            (result as { stream?: unknown } | undefined)?.stream,
+          );
+          return result;
+        } catch (error) {
+          throw scrubErrorUrls(error);
+        }
+      },
+    });
+  }
 }
 
 /**

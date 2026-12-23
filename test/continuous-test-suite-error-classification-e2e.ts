@@ -1,8 +1,15 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
+import { execFile } from "node:child_process";
+import { mkdtemp } from "node:fs/promises";
 import http from "node:http";
+import { runInNewContext } from "node:vm";
 import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { z } from "zod";
 import "./helpers/requireFreshDist.js";
 import { tool } from "../dist/index.js";
@@ -42,6 +49,12 @@ import { TOGETHER_AI_DEFAULT_MODEL } from "./helpers/togetherAiCatalog.js";
 // (provider-side retries: withProviderRetry for the ai-package path, the AWS
 // SDK's own StandardRetryStrategy for Bedrock) is satisfied unconditionally.
 // ---------------------------------------------------------------------------
+
+type EmbeddingCalls = {
+  embed(text: string): Promise<number[]>;
+  embedMany(texts: string[]): Promise<number[][]>;
+  rerank(query: string, documents: string[]): Promise<unknown>;
+};
 
 type MockResponseSpec = {
   status: number;
@@ -3773,6 +3786,20 @@ async function main(): Promise<void> {
           "openai-compatible",
           400,
         ],
+        [
+          "cleaning a long error around a URL",
+          "a.",
+          32,
+          "openai-compatible",
+          400,
+        ],
+        [
+          "cleaning a long error full of URLs",
+          "a://b/c ",
+          32,
+          "openai-compatible",
+          400,
+        ],
         ["matching huggingface's rules", "model ", 96, "huggingface", 400],
         ["matching aihubmix's model rule", "model ", 96, "aihubmix", 404],
         [
@@ -3877,6 +3904,450 @@ async function main(): Promise<void> {
         );
       }
 
+      // Credentials a web address carries in the provider's text. All made up.
+      const signedUrl =
+        "https://fake-user:fake-password@proxy.example.test/v1/x?token=fake-query-token";
+      const askOptions = {
+        provider: "openai-compatible",
+        model: "gpt-4o-mini",
+        input: { text: "ping" },
+        disableTools: true,
+      };
+      const calls = {
+        "generate()": () => nl().generate(askOptions),
+        "stream()": async () => {
+          const result = await nl().stream(askOptions);
+          for await (const chunk of result.stream) {
+            void chunk;
+          }
+        },
+      };
+      const shape = (error: Error) =>
+        `${error.constructor.name}, ${error.message.length} characters`;
+      const secrets = /fake-user|fake-password|fake-pa|fake-query-token/;
+      for (const [method, call] of Object.entries(calls)) {
+        const signed = await rejected(
+          `upstream call to ${signedUrl} was rejected`,
+          call,
+        );
+        record(
+          `${method} error text does not repeat credentials from a URL`,
+          signed.message.includes(
+            "upstream call to https://proxy.example.test/v1/x was rejected",
+          ) &&
+            !/fake-user|fake-password|fake-query-token/.test(
+              `${signed.message}\n${signed.stack}`,
+            ),
+          shape(signed),
+        );
+        const plain = await rejected(
+          "upstream call to https://proxy.example.test was rejected",
+          call,
+        );
+        record(
+          `${method} error text keeps a URL without credentials as written`,
+          plain.message.endsWith(
+            "upstream call to https://proxy.example.test was rejected",
+          ),
+          shape(plain),
+        );
+      }
+      // The configured address is named in an "unreachable" error too.
+      setEnv(
+        "OPENAI_COMPATIBLE_BASE_URL",
+        "http://fake-user:fake-password@127.0.0.1:65533",
+      );
+      const unreachable = await rejected("unused", calls["generate()"]);
+      record(
+        "an error naming the configured base URL does not repeat its credentials",
+        unreachable.message.includes("127.0.0.1:65533") &&
+          !/fake-user|fake-password/.test(unreachable.message),
+        shape(unreachable),
+      );
+      setEnv("OPENAI_COMPATIBLE_BASE_URL", `${mockOrigin}/v1`);
+      const { classifyProviderError: toProviderError, DEFAULT_ERROR_RULES } =
+        await import("../dist/utils/errorClassifier.js");
+      const byQuery = toProviderError(
+        new Error(`failed at ${signedUrl}&reason=ECONNREFUSED`),
+        DEFAULT_ERROR_RULES,
+        "acme",
+      );
+      record(
+        "an error is classified by the text as received, then cleaned",
+        byQuery instanceof NetworkError &&
+          byQuery.message.endsWith(
+            "Connection error: failed at https://proxy.example.test/v1/x",
+          ),
+        shape(byQuery),
+      );
+      for (const unit of [
+        "x://a@b?c ",
+        "a.",
+        "@",
+        "://",
+        "x://u:) ",
+        'x://u:"a',
+        "a://@,",
+        ")",
+        ":",
+      ]) {
+        await linearGrowth(
+          `cleaning a classified error on repeated "${unit.trim()}"`,
+          unit,
+          64 * 1024,
+          async (text) =>
+            toProviderError(
+              new Error(`x://u:${text}`),
+              DEFAULT_ERROR_RULES,
+              "acme",
+            ),
+          (error) => error instanceof ProviderError,
+        );
+      }
+
+      // Only what can hold a credential is removed; the rest is as written.
+      const kept = [
+        [
+          "https://fake-user:fake-password@Proxy.Example.test:443?sig=fake-query-token",
+          "https://Proxy.Example.test:443",
+        ],
+        [
+          `https://fake-user:fake-password@proxy.example.test/${"p/".repeat(150)}end#fake-query-token`,
+          `https://proxy.example.test/${"p/".repeat(150)}end`,
+        ],
+        [
+          `https://fake-user:fake-pa)ss"wo'rd@proxy.example.test/v1`,
+          "https://proxy.example.test/v1",
+        ],
+        [
+          "https://proxy.example.test/models/name@20250101",
+          "https://proxy.example.test/models/name@20250101",
+        ],
+        [
+          '{"url":"http://proxy.example.test:8080","mail":"someone@example.test"}',
+          '{"url":"http://proxy.example.test:8080","mail":"someone@example.test"}',
+        ],
+        [
+          "(see http://proxy.example.test:80) or write to someone@example.test",
+          "(see http://proxy.example.test:80) or write to someone@example.test",
+        ],
+      ];
+      for (const [index, [written, expected]] of kept.entries()) {
+        const error = toProviderError(
+          new Error(`failed at ${written}`),
+          DEFAULT_ERROR_RULES,
+          "acme",
+        );
+        record(
+          `cleaning a URL removes only what can hold a credential (${index + 1})`,
+          error.message.endsWith(`failed at ${expected}`),
+          shape(error),
+        );
+      }
+
+      // Log lines, the log-event stream and spans hear of a failure too.
+      const said = `upstream call to ${signedUrl} was rejected`;
+      const heard = "proxy.example.test";
+      for (const [method, call] of Object.entries(calls)) {
+        const written: string[] = [];
+        const events: string[] = [];
+        const methods = ["log", "info", "warn", "error", "debug"] as const;
+        const originals = methods.map((name) => console[name]);
+        for (const name of methods) {
+          console[name] = (...args: unknown[]) => {
+            written.push(args.map(String).join(" "));
+          };
+        }
+        const client = nl();
+        client.getEventEmitter().on("log-event", (event: unknown) => {
+          events.push(JSON.stringify(event));
+        });
+        try {
+          await rejected(said, async () => {
+            if (method === "generate()") {
+              await client.generate(askOptions);
+              return;
+            }
+            const result = await client.stream(askOptions);
+            for await (const chunk of result.stream) {
+              void chunk;
+            }
+          });
+        } finally {
+          methods.forEach((name, index) => {
+            console[name] = originals[index];
+          });
+        }
+        for (const [sink, lines] of Object.entries({
+          "console output": written,
+          "log-event payloads": events,
+        })) {
+          const text = lines.join("\n");
+          // generate() hands its error back and logs nothing above debug.
+          record(
+            `${method} ${sink} do not repeat credentials from a URL`,
+            (method === "generate()" || text.includes(heard)) &&
+              !secrets.test(text),
+            `${lines.length} lines`,
+          );
+        }
+      }
+      const cliHome = await mkdtemp(join(tmpdir(), "neurolink-error-url-"));
+      // A child process, with its own home and nothing but made-up settings.
+      // Its standard output is returned with its standard error.
+      const runNode = (args: string[]) => {
+        setHandler(jsonError(400, said));
+        return new Promise<string>((resolveOutput) => {
+          execFile(
+            process.execPath,
+            args,
+            {
+              cwd: cliHome,
+              timeout: 60_000,
+              env: {
+                PATH: process.env.PATH,
+                HOME: cliHome,
+                NODE_OPTIONS: process.env.NODE_OPTIONS,
+                OPENAI_COMPATIBLE_API_KEY: "mock",
+                OPENAI_COMPATIBLE_BASE_URL: `${mockOrigin}/v1`,
+              },
+            },
+            (_error, stdout, stderr) => resolveOutput(`${stdout}\n${stderr}`),
+          );
+        });
+      };
+      // Spans are read in a process of their own: a tracer keeps the first
+      // provider it meets, so a provider registered here could miss them.
+      const spanScript = `
+        import { trace } from ${JSON.stringify(import.meta.resolve("@opentelemetry/api"))};
+        import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor }
+          from ${JSON.stringify(import.meta.resolve("@opentelemetry/sdk-trace-base"))};
+        const exporter = new InMemorySpanExporter();
+        trace.setGlobalTracerProvider(new BasicTracerProvider({
+          spanProcessors: [new SimpleSpanProcessor(exporter)],
+        }));
+        const { NeuroLink } = await import(${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)});
+        const client = new NeuroLink({ conversationMemory: { enabled: false } });
+        const options = ${JSON.stringify(askOptions)};
+        for (const method of ["generate", "stream"]) {
+          exporter.reset();
+          try {
+            const result = await client[method](options);
+            for await (const chunk of result.stream ?? []) void chunk;
+          } catch {}
+          const spans = exporter.getFinishedSpans();
+          const text = JSON.stringify(spans.map((span) =>
+            [span.name, span.status, span.attributes, span.events]));
+          console.log("SPANS", method, spans.length,
+            text.includes(${JSON.stringify(heard)}),
+            ${secrets}.test(text));
+        }
+        process.exit(0);
+      `;
+      const spanReport = await runNode([
+        "--input-type=module",
+        "--eval",
+        spanScript,
+      ]);
+      for (const method of ["generate", "stream"]) {
+        const [, count, sawError, sawSecret] =
+          new RegExp(`SPANS ${method} (\\d+) (\\w+) (\\w+)`).exec(spanReport) ??
+          [];
+        record(
+          `${method}() spans do not repeat credentials from a URL`,
+          sawError === "true" && sawSecret === "false",
+          `${count ?? "no"} spans, error recorded: ${sawError}`,
+        );
+      }
+      for (const command of ["generate", "stream"]) {
+        const output = await runNode([
+          fileURLToPath(new URL("../dist/cli/index.js", import.meta.url)),
+          command,
+          "ping",
+          "--provider",
+          "openai-compatible",
+          "--model",
+          "gpt-4o-mini",
+          "--disableTools",
+        ]);
+        record(
+          `CLI ${command} output does not repeat credentials from a URL`,
+          output.includes(heard) && !secrets.test(output),
+          `${output.length} characters`,
+        );
+      }
+
+      // Providers that word their own errors.
+      for (const provider of ["ideogram", "replicate"]) {
+        const failed = await rejected(said, () =>
+          nl().generate({
+            provider,
+            input: { text: "a cat" },
+            ...(provider === "ideogram" && { output: { mode: "image" } }),
+            credentials: {
+              [provider]: { apiKey: "mock", baseURL: mockOrigin },
+            },
+            disableTools: true,
+            disableInternalFallback: true,
+          }),
+        );
+        record(
+          `generate() with ${provider} does not repeat credentials from a URL`,
+          failed.message.includes(heard) &&
+            !secrets.test(`${failed.message}\n${failed.stack}`),
+          shape(failed),
+        );
+      }
+      // Cleaning a log line reads what it was handed and must do no more.
+      const { logger } = await import("../dist/utils/logger.js");
+      const logSecret = signedUrl;
+      const cyclic: Record<string, unknown> = { url: logSecret };
+      cyclic.self = cyclic;
+      const throwingGetter = {
+        url: logSecret,
+        get broken(): string {
+          throw new Error("no");
+        },
+      };
+      const frozen = Object.freeze({
+        nested: Object.freeze([Object.freeze({ url: logSecret })]),
+      });
+      const readOnly = new Error("x");
+      Object.defineProperty(readOnly, "message", {
+        value: `failed at ${logSecret}`,
+        writable: false,
+      });
+      Object.freeze(readOnly);
+      let deep: Record<string, unknown> = { url: logSecret };
+      for (let level = 0; level < 100_000; level++) {
+        deep = { deep };
+      }
+      const wide = {
+        list: Array.from({ length: 200_000 }, (_, i) => `item ${i}`),
+        url: logSecret,
+      };
+      const revocable = Proxy.revocable({}, {});
+      revocable.revoke();
+      for (const [name, value, check] of [
+        ["a cyclic object", cyclic, () => cyclic.url === logSecret],
+        [
+          "a getter that throws",
+          throwingGetter,
+          () => throwingGetter.url === logSecret,
+        ],
+        ["a frozen object", frozen, () => frozen.nested[0].url === logSecret],
+        [
+          "an Error with a read-only message",
+          readOnly,
+          () => readOnly.message === `failed at ${logSecret}`,
+        ],
+        ["a very deep object", deep, () => "deep" in deep],
+        ["a very large object", wide, () => wide.url === logSecret],
+        ["a revoked proxy", revocable.proxy, () => true],
+      ] as const) {
+        const events: { data?: unknown }[] = [];
+        const sink = {
+          emit: (_name: string, event: unknown) => {
+            events.push(event as { data?: unknown });
+            return true;
+          },
+        };
+        const previous = logger.getEventEmitter();
+        const consoleError = console.error;
+        let threw = false;
+        logger.setEventEmitter(sink);
+        console.error = () => {};
+        try {
+          logger.error(`failed at ${logSecret}`, value);
+        } catch {
+          threw = true;
+        } finally {
+          console.error = consoleError;
+          logger.clearEventEmitter(sink);
+          if (previous) {
+            logger.setEventEmitter(previous);
+          }
+        }
+        record(
+          `logging ${name} does not throw, repeat a credential or change it`,
+          !threw &&
+            events.length === 1 &&
+            !secrets.test(inspect(events[0], { depth: 8 })) &&
+            check(),
+          `threw: ${threw}, ${events.length} events`,
+        );
+      }
+      const ordinary = {
+        url: "https://proxy.example.test/v1",
+        list: [1, "two"],
+        error: new Error("plain"),
+      };
+      let passedOn: unknown;
+      const keeper = {
+        emit: () => true,
+      };
+      logger.setEventEmitter(keeper);
+      const consoleWrite = console.error;
+      console.error = (...args: unknown[]) => {
+        passedOn = args.at(-1);
+      };
+      try {
+        logger.error("plain", ordinary);
+      } finally {
+        console.error = consoleWrite;
+        logger.clearEventEmitter(keeper);
+      }
+      record(
+        "a log line with nothing to hide keeps its data",
+        logger.getLogs().at(-1)?.data === ordinary && passedOn !== undefined,
+        "stored data is the caller's own object",
+      );
+
+      // Embedding and rerank calls go to the provider itself, not through
+      // generate(), so they are driven through the exported factory.
+      const { AIProviderFactory } = await import("../dist/index.js");
+      for (const [provider, method, run] of [
+        ["jina", "embed", (p: EmbeddingCalls) => p.embed("a")],
+        ["jina", "embedMany", (p: EmbeddingCalls) => p.embedMany(["a"])],
+        ["jina", "rerank", (p: EmbeddingCalls) => p.rerank("a", ["b"])],
+        ["voyage", "embed", (p: EmbeddingCalls) => p.embed("a")],
+        ["voyage", "embedMany", (p: EmbeddingCalls) => p.embedMany(["a"])],
+      ] as const) {
+        const failed = await rejected(said, async () => {
+          const created = await AIProviderFactory.createProvider(
+            provider,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            { [provider]: { apiKey: "mock", baseURL: mockOrigin } },
+          );
+          await run(created as unknown as EmbeddingCalls);
+        });
+        record(
+          `${provider} ${method}() does not repeat credentials from a URL`,
+          hitCount > 0 &&
+            failed instanceof ProviderError &&
+            failed.message.includes(heard) &&
+            !secrets.test(inspect(failed, { depth: 6 })),
+          `${hitCount} requests, ${shape(failed)}`,
+        );
+      }
+
+      const refused = await rejected(said, () =>
+        nl().decide({
+          provider: "laya",
+          state: "s",
+          questions: { q: { type: "boolean", instructions: "?" } },
+        }),
+      );
+      record(
+        "a decision error does not repeat credentials from a URL",
+        refused.message.includes(heard) &&
+          !secrets.test(`${refused.message}\n${refused.stack}`),
+        shape(refused),
+      );
+
       // The exported classifier a model pool cools members down with.
       for (const unit of ["token ", "exceeds ", "input "]) {
         await linearGrowth(
@@ -3972,6 +4443,866 @@ async function main(): Promise<void> {
           if (value !== undefined) {
             process.env[name] = value;
           }
+        }
+      }
+
+      // Every way out of stream(), run() and the embedding calls.
+      const leaked = /fake-user|fake-password|fake-query-token/;
+      const shows = (value: unknown) =>
+        leaked.test(inspect(value, { depth: 8, showHidden: true }));
+      const thrownBy = async (call: () => Promise<unknown>) => {
+        try {
+          await call();
+        } catch (error) {
+          return error as Error;
+        }
+        return undefined;
+      };
+      for (const [where, baseURL] of [
+        ["refused", "http://fake-user:fake-password@127.0.0.1:65533"],
+        ["invalid", "http://fake-user:fake-password@[bad"],
+      ]) {
+        setEnv("OPENAI_COMPATIBLE_BASE_URL", baseURL);
+        for (const disableTools of [true, false]) {
+          const events: unknown[] = [];
+          const seen: unknown[] = [];
+          const client = nl();
+          for (const name of ["stream:error", "generation:end", "error"]) {
+            client.getEventEmitter().on(name, (event: unknown) => {
+              events.push(event);
+            });
+          }
+          const failed = await thrownBy(async () => {
+            const result = await client.stream({
+              ...askOptions,
+              disableTools,
+              onError: (event: unknown) => {
+                seen.push(event);
+              },
+            });
+            for await (const chunk of result.stream) {
+              void chunk;
+            }
+          });
+          record(
+            `stream() with a ${where} base URL keeps its credentials out, tools ${disableTools ? "off" : "on"}`,
+            failed !== undefined && !shows([failed, events, seen]),
+            failed ? shape(failed) : "nothing was thrown",
+          );
+        }
+        const ran: unknown[] = [];
+        const failed = await thrownBy(async () => {
+          for await (const event of nl().run(askOptions)) {
+            ran.push(event);
+          }
+        });
+        record(
+          `run() with a ${where} base URL keeps its credentials out`,
+          (failed !== undefined || ran.length > 0) && !shows([failed, ran]),
+          `${ran.length} events`,
+        );
+      }
+      setEnv("OPENAI_COMPATIBLE_BASE_URL", `${mockOrigin}/v1`);
+
+      const frames = http.createServer((req, res) => {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta: { content: "a" } }] })}\n\n`,
+          );
+          res.end(
+            `data: ${JSON.stringify({ error: { message: `lost at ${signedUrl} now` } })}\n\n`,
+          );
+        });
+      });
+      const framesOrigin = await startMockServer(frames);
+      setEnv("OPENAI_COMPATIBLE_BASE_URL", `${framesOrigin}/v1`);
+      const events: unknown[] = [];
+      const client = nl();
+      for (const name of ["stream:error", "generation:end"]) {
+        client.getEventEmitter().on(name, (event: unknown) => {
+          events.push(event);
+        });
+      }
+      const framed = await thrownBy(async () => {
+        const result = await client.stream(askOptions);
+        for await (const chunk of result.stream) {
+          void chunk;
+        }
+      });
+      record(
+        "an error frame in a stream does not repeat credentials from a URL",
+        framed?.constructor.name === "NeuroLinkError" &&
+          framed.message.includes(
+            "lost at https://proxy.example.test/v1/x now",
+          ) &&
+          !shows([framed, events]),
+        framed ? shape(framed) : "nothing was thrown",
+      );
+      frames.closeAllConnections();
+      frames.close();
+      setEnv("OPENAI_COMPATIBLE_BASE_URL", `${mockOrigin}/v1`);
+
+      for (const provider of ["cohere", "litellm", "ollama"] as const) {
+        for (const method of ["embed", "embedMany"] as const) {
+          const failed = await thrownBy(async () => {
+            const created = (await AIProviderFactory.createProvider(
+              provider,
+              undefined,
+              false,
+              undefined,
+              undefined,
+              {
+                [provider]: {
+                  apiKey: "mock",
+                  baseURL: "http://fake-user:fake-password@127.0.0.1:65533/v1",
+                },
+              },
+            )) as unknown as EmbeddingCalls;
+            await (method === "embed"
+              ? created.embed("a")
+              : created.embedMany(["a"]));
+          });
+          record(
+            `${provider} ${method}() keeps a base URL's credentials out`,
+            failed !== undefined && !shows(failed),
+            failed ? shape(failed) : "nothing was thrown",
+          );
+        }
+      }
+
+      for (const status of [429, 500]) {
+        const seen: unknown[] = [];
+        await rejected(
+          said,
+          () =>
+            nl().generate({
+              ...askOptions,
+              onError: (event: unknown) => {
+                seen.push(event);
+              },
+            }),
+          status,
+        );
+        record(
+          `generate() onError does not repeat credentials from a URL (${status})`,
+          seen.length > 0 && !shows(seen),
+          `${seen.length} calls`,
+        );
+      }
+
+      // Where one URL ends and the text around it starts.
+      for (const [index, [written, expected]] of [
+        [
+          `https://a.example.test/x,${signedUrl}`,
+          "https://a.example.test/x,https://proxy.example.test/v1/x",
+        ],
+        [
+          `https://a.example.test/x;${signedUrl}`,
+          "https://a.example.test/x;https://proxy.example.test/v1/x",
+        ],
+        [
+          `https://a.example.test/x|${signedUrl}`,
+          "https://a.example.test/x|https://proxy.example.test/v1/x",
+        ],
+        [
+          `https://a.example.test,${signedUrl}`,
+          "https://a.example.test,https://proxy.example.test/v1/x",
+        ],
+        [
+          "https:\\/\\/fake-user:fake-password@proxy.example.test\\/v1?k=fake-query-token",
+          "https:\\/\\/proxy.example.test\\/v1",
+        ],
+        [
+          "https://proxy.example.test/v1?k=a)fake-query-token",
+          "https://proxy.example.test/v1",
+        ],
+        [
+          'https://proxy.example.test/v1?k=a"fake-query-token',
+          "https://proxy.example.test/v1",
+        ],
+        [
+          "https://proxy.example.test/v1?k=a'fake-query-token",
+          "https://proxy.example.test/v1",
+        ],
+        [
+          "https://proxy.example.test/w/A_(b)?k=fake-query-token",
+          "https://proxy.example.test/w/A_(b)",
+        ],
+        [
+          "https://proxy.example.test/v1?b=1, then retry",
+          "https://proxy.example.test/v1, then retry",
+        ],
+        [
+          "https://proxy.example.test/v1?b=1 status=500 retry=true",
+          "https://proxy.example.test/v1 status=500 retry=true",
+        ],
+        [
+          "https://proxy.example.test/v1?b=1? Yes.",
+          "https://proxy.example.test/v1? Yes.",
+        ],
+        [
+          "https://proxy.example.test/v1? Yes.",
+          "https://proxy.example.test/v1? Yes.",
+        ],
+        [
+          '{\\"url\\":\\"https://proxy.example.test/v1?k=1\\",\\"a\\":1}',
+          '{\\"url\\":\\"https://proxy.example.test/v1\\",\\"a\\":1}',
+        ],
+        // An `@` after the host is not user info, and the host never changes.
+        [
+          "https://api.example.com:8443/users/john@acme.com",
+          "https://api.example.com:8443/users/john@acme.com",
+        ],
+        [
+          "https://cdn.example.test:443/raw/logo@2x.png",
+          "https://cdn.example.test:443/raw/logo@2x.png",
+        ],
+        [
+          "http://localhost:8080/a@b.test#c@d.test",
+          "http://localhost:8080/a@b.test",
+        ],
+        [
+          "https://proxy.example.test:8443?to=a@b.test",
+          "https://proxy.example.test:8443",
+        ],
+        [
+          "https://proxy.example.test:8443#a@b.test",
+          "https://proxy.example.test:8443",
+        ],
+        [
+          '{"url":"http://h.example.test:80","mail":"a@b.test"}',
+          '{"url":"http://h.example.test:80","mail":"a@b.test"}',
+        ],
+        [
+          '{\\"url\\":\\"http://h.example.test:80\\",\\"mail\\":\\"a@b.test\\"}',
+          '{\\"url\\":\\"http://h.example.test:80\\",\\"mail\\":\\"a@b.test\\"}',
+        ],
+        [
+          "http://h.example.test:80\\nwrite to=a@b.test",
+          "http://h.example.test:80\\nwrite to=a@b.test",
+        ],
+        ["http://h.example.test\\a@b.test", "http://h.example.test\\a@b.test"],
+        // A Markdown link's text ends where its target starts.
+        [
+          "[https://proxy.example.test](mailto:x@y.test)",
+          "[https://proxy.example.test](mailto:x@y.test)",
+        ],
+        [
+          `[https://a.example.test](${signedUrl})`,
+          "[https://a.example.test](https://proxy.example.test/v1/x)",
+        ],
+        // Unquoted, what follows a name and `:` and is no port is a password.
+        ["http://h.example.test:abc,owner@corp.test", "http://corp.test"],
+      ].entries()) {
+        const error = toProviderError(
+          new Error(`failed at ${written}`),
+          DEFAULT_ERROR_RULES,
+          "acme",
+        );
+        record(
+          `a URL is cleaned where it stands (${index + 1})`,
+          error.message.endsWith(`failed at ${expected}`),
+          shape(error),
+        );
+      }
+
+      // A host is never taken for a user name by what is written after it.
+      const beside = [
+        '{"url":"http://localhost:${PORT}","mail":"a@b.test"}',
+        "'https://svc:PORT',owner@corp.test",
+        '"https://svc:abc",owner@corp.test',
+        "(https://h.example.test)owner@corp.test",
+        "[https://h.example.test:80]owner@corp.test",
+        "{http://[::1]:80}owner@corp.test",
+        "url='amqp://localhost:{port}'|owner@corp.test",
+        "http://localhost:${PORT},owner@corp.test",
+        "http://localhost:8080;mail=owner@corp.test",
+        "http://h.example.test|owner@corp.test",
+        "http://svc&owner@corp.test",
+      ];
+      for (const [index, written] of beside.entries()) {
+        const error = toProviderError(
+          new Error(`failed at ${written}`),
+          DEFAULT_ERROR_RULES,
+          "acme",
+        );
+        record(
+          `what stands beside an address keeps its host (${index + 1})`,
+          error.message.endsWith(`failed at ${written}`),
+          shape(error),
+        );
+      }
+      await linearGrowth(
+        "cleaning a password full of closing brackets",
+        ")",
+        8 * 1024,
+        async (text) =>
+          toProviderError(
+            new Error(`at a://u:x${text}@h`),
+            DEFAULT_ERROR_RULES,
+            "acme",
+          ),
+        (error) => error.message.includes("a://"),
+      );
+
+      // What a plain error that stands in for another one still says.
+      class Kept extends Error {
+        #attempt = 1;
+        get attempt(): number {
+          return this.#attempt;
+        }
+      }
+      const carried: (Error & {
+        isRetryable?: boolean;
+        retryAfterMs?: number;
+      })[] = [];
+      const stubbed = globalThis.fetch;
+      globalThis.fetch = async () => {
+        throw Object.freeze(
+          Object.assign(
+            new Kept(`lost at ${signedUrl}`, {
+              cause: new Error(`under ${signedUrl}`),
+            }),
+            { isRetryable: false, retryAfterMs: 7 },
+          ),
+        );
+      };
+      try {
+        await thrownBy(async () => {
+          const result = await nl().stream({
+            ...askOptions,
+            onError: (event: { error: Error }) => {
+              carried.push(event.error);
+            },
+          });
+          for await (const chunk of result.stream) {
+            void chunk;
+          }
+        });
+      } finally {
+        globalThis.fetch = stubbed;
+      }
+      const [standIn] = carried;
+      record(
+        "a plain error keeps the cause and the retry hints, cleaned",
+        standIn?.isRetryable === false &&
+          standIn.retryAfterMs === 7 &&
+          String((standIn.cause as Error | undefined)?.message).includes(
+            "proxy.example.test",
+          ) &&
+          !shows([standIn, (standIn.cause as Error).stack]),
+        standIn ? Object.keys(standIn).join(",") : "no callback",
+      );
+
+      // Both sides of the one rule, for every character that can stand around an
+      // address: left, a password that holds it and must be gone; right, a host
+      // with an e-mail address against it, which must stay the host.
+      const port = "${PORT}";
+      const around: [string, string][] = [
+        ["'", "'"],
+        ['"', '"'],
+        ["`", "`"],
+        ["(", ")"],
+        ["[", "]"],
+        ["<", ">"],
+        ["{", "}"],
+        ["**", "**"],
+      ];
+      const table = around.flatMap(([open, close]) =>
+        [
+          [
+            `${open}https://u:FAKE${close}ss@h.test/x${close}`,
+            `${open}http://h.test${close}owner@corp.test`,
+          ],
+          [
+            `${open}https://john.doe:FA${close}KE@h.test/x${close}`,
+            `${open}http://localhost:8080${close}owner@corp.test`,
+          ],
+          [
+            `${open}https://o'brien:FAKE${open}ss@h.test/x${close}`,
+            `${open}http://localhost:${port}${close}owner@corp.test`,
+          ],
+          [
+            `https://u:FAKE${close}ss@h.test/x`,
+            `http://h.test${close}owner@corp.test`,
+          ],
+          [
+            `['https://u:FAKE${close}']@h.test/x']`,
+            `${open}http://svc:abc${close},owner@corp.test`,
+          ],
+        ].map(([secret, host]) => ({ secret, host })),
+      );
+      // A key and its value are no password; a name ending in a quote has one.
+      table.push(
+        {
+          secret: `"https://u':FAKE@h.test/x"`,
+          host: `{"https://h.test":"owner@corp.test"}`,
+        },
+        {
+          secret: "https://john.doe:FA,KE@h.test/x",
+          host: `"https://h.test:abc",owner@corp.test`,
+        },
+        {
+          secret: "https://localhost:FA,KE@h.test/x",
+          host: `{"url":"http://h.test:abc","mail":"a@b.test"}`,
+        },
+      );
+      for (const [index, { secret, host }] of table.entries()) {
+        const [hidden, kept] = [secret, host].map(
+          (written) =>
+            toProviderError(
+              new Error(`failed at ${written} now`),
+              DEFAULT_ERROR_RULES,
+              "acme",
+            ).message,
+        );
+        record(
+          `the password is gone and the host stays (${index + 1})`,
+          !/FA.{0,2}KE/.test(hidden) &&
+            hidden.includes("h.test/x") &&
+            kept.endsWith(`failed at ${host} now`),
+          `password ${/FA.{0,2}KE/.test(hidden) ? "left" : "gone"}, host ${kept.endsWith(`failed at ${host} now`) ? "kept" : "changed"}`,
+        );
+      }
+
+      await linearGrowth(
+        "cleaning keys that become the same",
+        "k",
+        1500,
+        async (text) => {
+          const keys: Record<string, number> = {};
+          for (let n = 0; n < text.length; n++) {
+            keys[`https://h.test/p?n=${n}`] = n;
+          }
+          const consoleError = console.error;
+          console.error = () => {};
+          try {
+            logger.error("keys", keys);
+          } finally {
+            console.error = consoleError;
+          }
+          return logger.getLogs().at(-1)?.data as Record<string, number>;
+        },
+        (data, text) => Object.keys(data).length === text.length,
+      );
+
+      // Errors of every make, as a provider's transport could throw them.
+      class Sealed extends Error {
+        #attempt = 1;
+        get attempt(): number {
+          return this.#attempt;
+        }
+      }
+      const failure = `lost at ${signedUrl} now`;
+      const makes: [string, () => Error][] = [
+        ["a DOMException", () => new DOMException(failure, "DataError")],
+        ["a class with private fields", () => new Sealed(failure)],
+        [
+          "a frozen error with private fields",
+          () => Object.freeze(new Sealed(failure)),
+        ],
+        ["a frozen error", () => Object.freeze(new Error(failure))],
+        [
+          "an error from another realm",
+          () => runInNewContext("new Error(text)", { text: failure }) as Error,
+        ],
+        [
+          "an error whose message is a getter",
+          () =>
+            Object.defineProperty(new Error(), "message", {
+              get: () => failure,
+              configurable: true,
+            }),
+        ],
+        [
+          "an error whose message setter ignores what it is given",
+          () =>
+            Object.defineProperty(new Error(), "message", {
+              get: () => failure,
+              set: () => {},
+              configurable: true,
+            }),
+        ],
+      ];
+      // Proxied requests do not go through `globalThis.fetch`.
+      const proxyKeys = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+      ];
+      const proxies = proxyKeys.map((key) => [key, process.env[key]] as const);
+      for (const key of proxyKeys) {
+        delete process.env[key];
+      }
+      const transport = globalThis.fetch;
+      const drain = async () => {
+        const result = await nl().stream(askOptions);
+        for await (const chunk of result.stream) {
+          void chunk;
+        }
+      };
+      for (const [name, make] of makes) {
+        const heardBy: unknown[] = [];
+        let thrown: Error | undefined;
+        globalThis.fetch = async () => {
+          throw make();
+        };
+        try {
+          thrown = await thrownBy(async () => {
+            const result = await nl().stream({
+              ...askOptions,
+              onError: (event: { error: Error }) => {
+                heardBy.push(String(event.error.message));
+              },
+            });
+            for await (const chunk of result.stream) {
+              void chunk;
+            }
+          });
+        } finally {
+          globalThis.fetch = transport;
+        }
+        record(
+          `no onError callback is shown the credentials of ${name}`,
+          heardBy.length === 1 && !shows(heardBy),
+          `${heardBy.length} callbacks`,
+        );
+        record(
+          `stream() hands on a readable error for ${name}`,
+          heardBy.length === 1 &&
+            String(heardBy[0]).includes("proxy.example.test") &&
+            thrown !== undefined &&
+            thrown.message.includes("proxy.example.test") &&
+            !shows([thrown.message, thrown.stack]),
+          `${heardBy.length} callbacks, ${thrown ? shape(thrown) : "nothing"}`,
+        );
+      }
+
+      // The errors of an AggregateError are siblings, not a chain of causes.
+      globalThis.fetch = async () => {
+        throw new AggregateError(
+          Array.from({ length: 150 }, () => new Error(failure)),
+          "all failed",
+        );
+      };
+      let many: unknown;
+      try {
+        many = await thrownBy(() => drain());
+      } finally {
+        globalThis.fetch = transport;
+      }
+      const siblings = (many as AggregateError | undefined)?.errors ?? [];
+      record(
+        "every error of a large AggregateError is kept and cleaned",
+        siblings.length === 150 &&
+          siblings.every((error: Error) =>
+            error.message.includes("proxy.example.test"),
+          ) &&
+          siblings.every(
+            (error: Error) => !shows([error.message, error.stack]),
+          ),
+        `${siblings.length} errors`,
+      );
+      for (const [key, value] of proxies) {
+        if (value !== undefined) {
+          process.env[key] = value;
+        }
+      }
+
+      // A wrapped method still runs on whatever it is called on.
+      const jinaAt = async (baseURL: string) =>
+        (await AIProviderFactory.createProvider(
+          "jina",
+          undefined,
+          false,
+          undefined,
+          undefined,
+          { jina: { apiKey: "mock", baseURL } },
+        )) as unknown as EmbeddingCalls;
+      const elsewhere = await jinaAt("http://127.0.0.1:65533");
+      const here = await jinaAt(mockOrigin);
+      const borrowed = await rejected("answered here", () =>
+        elsewhere.embed.call(here, "a"),
+      );
+      record(
+        "a provider method uses the instance it is called on",
+        borrowed.message.includes("answered here"),
+        shape(borrowed),
+      );
+
+      // What a log line shows of an object, however it holds the URL.
+      class Holder {
+        url = signedUrl;
+      }
+      const held = {
+        "a URL object": { url: new URL(signedUrl) },
+        "a class instance": { holder: new Holder() },
+        "a Map": { map: new Map([["url", signedUrl]]) },
+        "a Set": { set: new Set([signedUrl]) },
+        "an object key": { [signedUrl]: 1 },
+        "a sparse array": {
+          list: Object.assign(new Array(5), { 3: signedUrl }),
+        },
+      };
+      let chained = 0;
+      const chain = (): object => ({
+        get next() {
+          chained++;
+          return chain();
+        },
+      });
+      for (const [name, value] of Object.entries({
+        ...held,
+        "an endless chain of getters": chain(),
+      })) {
+        const consoleError = console.error;
+        console.error = () => {};
+        try {
+          logger.error("held", value);
+        } finally {
+          console.error = consoleError;
+        }
+        const stored = logger.getLogs().at(-1)?.data;
+        record(
+          `a log line does not show a credential held in ${name}`,
+          stored !== value &&
+            !leaked.test(inspect(stored, { depth: 4 })) &&
+            chained < 2_000_000,
+          "stored data shows it, or is the caller's own object",
+        );
+      }
+      record(
+        "cleaning a log line leaves the caller's objects as they were",
+        held["a URL object"].url.href === new URL(signedUrl).href &&
+          held["a class instance"].holder.url === signedUrl &&
+          held["a Map"].map.get("url") === signedUrl &&
+          held["a Set"].set.has(signedUrl),
+      );
+
+      // What an event, a span or a rule is given, where the error is made or
+      // passed on somewhere other than the way out of the call.
+      {
+        const gateway =
+          "https://proxy.example.test/chat?reason=API_KEY_INVALID&t=fake-query-token";
+        const chunk = (delta: object) =>
+          `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta }] })}\n\n`;
+        let ending = "data: [DONE]\n\n";
+        const sse = http.createServer((req, res) => {
+          req.resume();
+          req.on("end", () => {
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.end(`${chunk({ content: "a" })}${ending}`);
+          });
+        });
+        const sseOrigin = await startMockServer(sse);
+        setEnv("OPENAI_COMPATIBLE_BASE_URL", `${sseOrigin}/v1`);
+        const client = nl();
+        const heardBy: unknown[] = [];
+        for (const name of ["stream:error", "generation:end"]) {
+          client.getEventEmitter().on(name, (event: unknown) => {
+            heardBy.push(event);
+          });
+        }
+        client.getEventEmitter().on("stream:chunk", () => {
+          throw new Error(`listener lost ${signedUrl}`);
+        });
+        await thrownBy(async () => {
+          const result = await client.stream(askOptions);
+          for await (const part of result.stream) {
+            void part;
+          }
+        });
+        record(
+          "events of a stream a listener broke do not repeat credentials",
+          heardBy.length > 0 &&
+            inspect(heardBy, { depth: 8 }).includes("proxy.example.test") &&
+            !shows(heardBy),
+          `${heardBy.length} events`,
+        );
+
+        setEnv("LITELLM_BASE_URL", sseOrigin);
+        setEnv("LITELLM_API_KEY", "mock");
+        ending = `data: ${JSON.stringify({ error: { message: `Rejected ${gateway}` } })}\n\n`;
+        const framed = await thrownBy(() =>
+          nl().generate({
+            ...askOptions,
+            provider: "litellm",
+            disableInternalFallback: true,
+          }),
+        );
+        record(
+          "an error frame is classified on the text as received",
+          framed?.constructor.name === "AuthenticationError" && !shows(framed),
+          framed ? shape(framed) : "nothing was thrown",
+        );
+        sse.closeAllConnections();
+        sse.close();
+        setEnv("OPENAI_COMPATIBLE_BASE_URL", `${mockOrigin}/v1`);
+
+        setEnv("XOR_BASE_URL", mockOrigin);
+        setEnv("XOR_API_KEY", "private-token?suffix");
+        const decideOnce = async (status: number, message: string) => {
+          setHandler(jsonError(status, message));
+          return (await thrownBy(() =>
+            nl().decide({
+              provider: "xor",
+              state: "s",
+              questions: { q: { type: "boolean", instructions: "?" } },
+            }),
+          )) as (Error & { cause?: { kind?: string } }) | undefined;
+        };
+        const long = await decideOnce(
+          502,
+          "https://gateway.example.test/error?reason=context-length-exceeded",
+        );
+        record(
+          "a decision rule reads what a URL's query said",
+          long?.cause?.kind === "max_tokens_exceeded" &&
+            !long.message.includes("reason="),
+          `kind ${long?.cause?.kind}`,
+        );
+        const keyed = await decideOnce(
+          400,
+          "refused https://gateway.example.test/private-token?suffix",
+        );
+        record(
+          "cutting a URL leaves no part of a configured key",
+          keyed !== undefined &&
+            keyed.message.includes("gateway.example.test") &&
+            !keyed.message.includes("private-token"),
+          keyed ? shape(keyed) : "nothing was thrown",
+        );
+
+        for (const [written, expected] of [
+          [
+            "https://fake-user:fake-pa')ss@proxy.example.test/p?token=x",
+            "https://proxy.example.test/p",
+          ],
+          [
+            "'https://fake-user:fake-pa\"<ss@proxy.example.test/p'",
+            "'https://proxy.example.test/p'",
+          ],
+          [
+            '{"url":"http://h.example.test:8443","mail":"a@b.test"}',
+            '{"url":"http://h.example.test:8443","mail":"a@b.test"}',
+          ],
+        ]) {
+          const error = toProviderError(
+            new Error(`failed at ${written}`),
+            DEFAULT_ERROR_RULES,
+            "acme",
+          );
+          record(
+            `a quote beside an @ is read for what it is: ${expected}`,
+            error.message.endsWith(`failed at ${expected}`),
+            shape(error),
+          );
+        }
+
+        const logged = (value: unknown) => {
+          const consoleError = console.error;
+          console.error = () => {};
+          try {
+            logger.error("held", value);
+          } finally {
+            console.error = consoleError;
+          }
+          return logger.getLogs().at(-1)?.data;
+        };
+        let asked = 0;
+        const twoFaced = {
+          toJSON: () => (asked++ === 0 ? "safe" : signedUrl),
+        };
+        let got = 0;
+        const shifting = {
+          get url() {
+            return got++ === 0 ? "safe" : signedUrl;
+          },
+        };
+        for (const [name, value] of Object.entries({ twoFaced, shifting })) {
+          const stored = logged({ value });
+          record(
+            `a log line keeps one reading of ${name}`,
+            !secrets.test(`${JSON.stringify(stored)}${JSON.stringify(stored)}`),
+            "a later reading shows it",
+          );
+        }
+        const bare = "https://proxy.example.test/v1/x";
+        for (const [order, value] of Object.entries({
+          "cleaned key first": { [signedUrl]: 1, [bare]: 2 },
+          "cleaned key last": { [bare]: 2, [signedUrl]: 1 },
+          "a Map": new Map([
+            [signedUrl, 1],
+            [bare, 2],
+          ]),
+        })) {
+          const stored = logged(value);
+          const values =
+            stored instanceof Map
+              ? [...stored.values()]
+              : Object.values(stored as object);
+          record(
+            `two keys that clean to one keep both values (${order})`,
+            values.length === 2 && !shows(stored),
+            `${values.length} values`,
+          );
+        }
+
+        const script = `
+          import { trace } from ${JSON.stringify(import.meta.resolve("@opentelemetry/api"))};
+          import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor }
+            from ${JSON.stringify(import.meta.resolve("@opentelemetry/sdk-trace-base"))};
+          const exporter = new InMemorySpanExporter();
+          trace.setGlobalTracerProvider(new BasicTracerProvider({
+            spanProcessors: [new SimpleSpanProcessor(exporter)],
+          }));
+          const { tracers, withSpan } = await import(${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)});
+          const url = ${JSON.stringify(signedUrl)};
+          const report = (name) => {
+            const spans = exporter.getFinishedSpans();
+            const text = JSON.stringify(spans.map((span) =>
+              [span.status, span.attributes, span.events]));
+            console.log("SPAN", name, text.includes("proxy.example.test"),
+              ${secrets}.test(text));
+            exporter.reset();
+          };
+          for (const [name, value] of [
+            ["string", "lost " + url],
+            ["object", { message: "lost " + url, stack: "at " + url }],
+          ]) {
+            const span = tracers.sdk.startSpan(name);
+            span.recordException(value);
+            span.end();
+            report(name);
+          }
+          try {
+            await withSpan(
+              { name: "s", tracer: tracers.sdk, failureSummary: () => "lost " + url },
+              async () => { throw new Error("x"); },
+            );
+          } catch {}
+          report("summary");
+          process.exit(0);
+        `;
+        const report = await new Promise<string>((resolveReport) => {
+          execFile(
+            process.execPath,
+            ["--input-type=module", "--eval", script],
+            { timeout: 120_000 },
+            (_error, stdout, stderr) => resolveReport(`${stdout}\n${stderr}`),
+          );
+        });
+        for (const name of ["string", "object", "summary"]) {
+          record(
+            `a span does not repeat credentials from a URL given as ${name}`,
+            report.includes(`SPAN ${name} true false`),
+            "missing, or the credential is there",
+          );
         }
       }
 
