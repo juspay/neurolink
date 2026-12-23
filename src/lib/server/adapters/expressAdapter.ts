@@ -532,10 +532,14 @@ export class ExpressServerAdapter extends BaseServerAdapter {
       res.write(`event: error\n`);
       res.write(
         `data: ${JSON.stringify({
-          error: shaped.message,
-          code: shaped.code,
-          status: shaped.status,
+          type: "error",
+          error: {
+            code: shaped.code,
+            message: shaped.message,
+            status: shaped.status,
+          },
           requestId: ctx.requestId,
+          timestamp: Date.now(),
         })}\n\n`,
       );
       res.end();

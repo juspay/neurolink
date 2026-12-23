@@ -602,6 +602,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
                 message: errorResult.error?.message ?? "Stream error",
                 status: statusCode,
               },
+              requestId: ctx.requestId,
               timestamp: Date.now(),
             }),
           });
@@ -628,6 +629,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
               message: shaped.message,
               status: shaped.status,
             },
+            requestId: ctx.requestId,
             timestamp: Date.now(),
           }),
         });

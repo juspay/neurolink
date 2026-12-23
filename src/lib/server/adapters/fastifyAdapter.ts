@@ -599,10 +599,14 @@ export class FastifyServerAdapter extends BaseServerAdapter {
       reply.raw.write(`event: error\n`);
       reply.raw.write(
         `data: ${JSON.stringify({
-          error: shaped.message,
-          code: shaped.code,
-          status: shaped.status,
+          type: "error",
+          error: {
+            code: shaped.code,
+            message: shaped.message,
+            status: shaped.status,
+          },
           requestId: ctx.requestId,
+          timestamp: Date.now(),
         })}\n\n`,
       );
       reply.raw.end();

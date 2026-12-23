@@ -860,7 +860,9 @@ id, never the exception's text, which stays in the server log under that id:
 | `INTERNAL_ERROR`          | 500    | Anything else                                              |
 
 SSE error events on `/agent/stream` carry the same `code`, `message` and
-`requestId`.
+`requestId`, on every adapter in one shape:
+`{ type: "error", error: { code, message, status }, requestId, timestamp }`.
+The SDK client's `stream()` reads that shape and passes `error` to `onError`.
 
 ### Memory Endpoints
 
