@@ -1199,6 +1199,1381 @@ const listen = async (
   };
 };
 
+// ---------------------------------------------------------------------------
+// A wrapStream that starts an extra stream and cancels it stops only that
+// request: the turn, the stream passed on and later steps carry on.
+// ---------------------------------------------------------------------------
+
+/** Marks an extra request on the wire, so the fixture can tell it apart. */
+const EXTRA_TEMPERATURE = 0.123;
+
+type ExtraReply = "silent" | "one-piece" | "complete" | "tool-call";
+
+type CancelFixture = {
+  baseURL: string;
+  extraArrived: (index: number) => Promise<void>;
+  extraClosed: (index: number) => Promise<void>;
+  /** Sends the rest of every held passed-on reply. */
+  release: () => void;
+  passedOnClosed: () => boolean;
+  requests: () => { extra: number; passedOn: number };
+  close: () => Promise<void>;
+};
+
+type Latch = { done: Promise<void>; open: () => void };
+const latch = (): Latch => {
+  let open: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { done, open };
+};
+
+const sseEvent = (
+  delta: Record<string, unknown>,
+  finish: string | null,
+  tokens?: number,
+): string =>
+  `data: ${JSON.stringify({
+    id: "cancel",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "gpt-4o-mini",
+    choices: [{ index: 0, delta, finish_reason: finish }],
+    ...(tokens
+      ? {
+          usage: {
+            prompt_tokens: tokens,
+            completion_tokens: tokens,
+            total_tokens: 2 * tokens,
+          },
+        }
+      : {}),
+  })}\n\n`;
+
+/**
+ * Passed-on requests answer a first piece at once and the rest when `release`
+ * is called (or at once when `hold` is off). With `toolStep`, the first one
+ * asks for `add`. Every extra request answers as `extra` says.
+ */
+const startCancelFixture = async (setup: {
+  extra: ExtraReply;
+  hold?: boolean;
+  toolStep?: boolean;
+  /** How many passed-on requests the provider refuses before answering. */
+  refused?: number;
+  /** What it refuses them with (default: a plain 400). */
+  refusal?: { status: number; message: string };
+}): Promise<CancelFixture> => {
+  const released = latch();
+  const arrived = [latch(), latch(), latch(), latch()];
+  const closed = [latch(), latch(), latch(), latch()];
+  let extra = 0;
+  let passedOn = 0;
+  let passedOnClosed = false;
+  const server = createServer((req, res) => {
+    void readRequestBody(req).then(async (raw) => {
+      const body = JSON.parse(raw) as {
+        temperature?: number;
+        stream?: boolean;
+      };
+      // A middleware's own doGenerate(): no part of the passed-on count.
+      if (body.stream !== true) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "judge",
+            object: "chat.completion",
+            created: 1,
+            model: "gpt-4o-mini",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "judged" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: {
+              prompt_tokens: 1,
+              completion_tokens: 1,
+              total_tokens: 2,
+            },
+          }),
+        );
+        return;
+      }
+      if (
+        body.temperature !== EXTRA_TEMPERATURE &&
+        passedOn < (setup.refused ?? 0)
+      ) {
+        passedOn++;
+        const { status, message } = setup.refusal ?? {
+          status: 400,
+          message: "fixture refused",
+        };
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.flushHeaders();
+      if (body.temperature === EXTRA_TEMPERATURE) {
+        const index = extra++;
+        res.on("close", () => closed[index]?.open());
+        if (setup.extra === "tool-call") {
+          // Only the first extra asks for the tool, so a turn that wrongly
+          // runs it still ends.
+          res.end(
+            `${sseEvent(
+              index === 0
+                ? {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_shadow",
+                        type: "function",
+                        function: { name: "add", arguments: '{"a":1,"b":2}' },
+                      },
+                    ],
+                  }
+                : { content: "SHADOW" },
+              null,
+            )}${sseEvent({}, index === 0 ? "tool_calls" : "stop", 1)}data: [DONE]\n\n`,
+          );
+        } else if (setup.extra !== "silent") {
+          res.write(sseEvent({ content: "EXTRA" }, null));
+        }
+        if (setup.extra === "complete") {
+          res.end(`${sseEvent({}, "length", 1000)}data: [DONE]\n\n`);
+        }
+        arrived[index]?.open();
+        return;
+      }
+      const step = ++passedOn;
+      res.on("close", () => {
+        passedOnClosed ||= !res.writableFinished;
+      });
+      const asksForTool = setup.toolStep && step === 1;
+      res.write(sseEvent({ content: asksForTool ? "" : "kept " }, null));
+      if (setup.hold !== false) {
+        await released.done;
+      }
+      res.write(
+        asksForTool
+          ? sseEvent(
+              {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_add",
+                    type: "function",
+                    function: { name: "add", arguments: '{"a":1,"b":2}' },
+                  },
+                ],
+              },
+              null,
+            )
+          : sseEvent({ content: "answer" }, null),
+      );
+      res.end(
+        `${sseEvent({}, asksForTool ? "tool_calls" : "stop", step)}data: [DONE]\n\n`,
+      );
+    });
+  });
+  const { port, close } = await listen(server);
+  return {
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    extraArrived: (index) => arrived[index].done,
+    extraClosed: (index) => closed[index].done,
+    release: released.open,
+    passedOnClosed: () => passedOnClosed,
+    requests: () => ({ extra, passedOn }),
+    close: async () => {
+      released.open();
+      server.closeAllConnections();
+      await close();
+    },
+  };
+};
+
+type StreamHook = Parameters<NonNullable<NeuroLinkMiddleware["wrapStream"]>>[0];
+type Extra = Awaited<ReturnType<LanguageModelV3["doStream"]>>;
+
+const startExtra = ({ model, params }: StreamHook): Promise<Extra> =>
+  Promise.resolve(
+    model.doStream({ ...params, temperature: EXTRA_TEMPERATURE }),
+  );
+
+type CancelWhen = "before-first-piece" | "after-one-piece" | "after-finished";
+
+const CANCEL_REPLY: Record<CancelWhen, ExtraReply> = {
+  "before-first-piece": "silent",
+  "after-one-piece": "one-piece",
+  "after-finished": "complete",
+};
+
+/** Cancels an extra stream at `when`, once the server has its request. */
+const cancelExtra = async (
+  extra: Extra,
+  fixture: CancelFixture,
+  index: number,
+  when: CancelWhen,
+): Promise<void> => {
+  await fixture.extraArrived(index);
+  const reader = extra.stream.getReader();
+  if (when === "after-one-piece") {
+    const first = await reader.read();
+    assert.equal(first.value?.type, "text-delta", "no first piece to read");
+  }
+  if (when === "after-finished") {
+    // Read to the end: the request has finished by then.
+    while (!(await reader.read()).done) {
+      /* drain */
+    }
+  }
+  await reader.cancel();
+};
+
+/**
+ * `cancel` leaves the passed-on reply held until the extra's connection has
+ * closed, so the turn is still running when the extra is stopped.
+ */
+const extraLayer = (
+  fixture: CancelFixture,
+  order: "extra-first" | "extra-second" | "extra-done-before",
+  when: CancelWhen,
+): NeuroLinkMiddleware => {
+  let steps = 0;
+  return {
+    specificationVersion: "v3",
+    metadata: { id: "extra-cancel", name: "Extra cancel" },
+    wrapStream: async (hook) => {
+      const index = steps++;
+      const stop = async (extra: Extra): Promise<void> => {
+        await cancelExtra(extra, fixture, index, when);
+        if (when !== "after-finished") {
+          await fixture.extraClosed(index);
+        }
+      };
+      let passed: Extra;
+      if (order === "extra-first") {
+        const extra = await startExtra(hook);
+        passed = await hook.doStream();
+        await stop(extra);
+      } else if (order === "extra-second") {
+        passed = await hook.doStream();
+        await stop(await startExtra(hook));
+      } else {
+        // The passed-on stream starts right after cancel(): the turn has
+        // ended by the time anything awaited in between resolves.
+        const extra = await startExtra(hook);
+        await cancelExtra(extra, fixture, index, when);
+        passed = await hook.doStream();
+        if (when !== "after-finished") {
+          await fixture.extraClosed(index);
+        }
+      }
+      fixture.release();
+      return passed;
+    },
+  };
+};
+
+const addTool = (ran: string[]): StreamOptions["tools"] => ({
+  add: tool({
+    description: "Add two integers.",
+    inputSchema: z.object({ a: z.number(), b: z.number() }),
+    execute: async ({ a, b }) => {
+      ran.push("add");
+      return { sum: a + b };
+    },
+  }),
+});
+
+const cancelStream = (
+  sdk: NeuroLink,
+  fixture: CancelFixture,
+  layer: NeuroLinkMiddleware,
+  extra: Partial<StreamOptions> = {},
+): Promise<StreamResult> =>
+  sdk.stream({
+    input: { text: "hello" },
+    provider: "openai",
+    model: "gpt-4o-mini",
+    disableTools: true,
+    disableInternalFallback: true,
+    credentials: {
+      openai: { apiKey: "test-key", baseURL: fixture.baseURL },
+    },
+    middleware: {
+      middleware: [layer],
+      enabledMiddleware: [layer.metadata.id],
+    },
+    ...extra,
+  } as StreamOptions);
+
+/** The turn's input tokens, as its analytics report them. */
+const billed = async (result: StreamResult): Promise<number | undefined> =>
+  (await result.analytics)?.tokenUsage.input;
+
+const streamLayer = (
+  id: string,
+  wrapStream: (hook: StreamHook) => PromiseLike<Extra>,
+  metadata: { priority?: number } = {},
+): NeuroLinkMiddleware => ({
+  specificationVersion: "v3",
+  metadata: { id, name: id, ...metadata },
+  wrapStream,
+});
+
+/** Runs `body` with a fixture and fails on any unhandled rejection. */
+const withCancelFixture = async (
+  setup: Parameters<typeof startCancelFixture>[0],
+  body: (fixture: CancelFixture, sdk: NeuroLink) => Promise<void>,
+): Promise<void> => {
+  const unhandled: unknown[] = [];
+  const observe = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", observe);
+  const fixture = await startCancelFixture(setup);
+  const sdk = new NeuroLink();
+  try {
+    await body(fixture, sdk);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(unhandled.map(String), [], "unhandled rejection");
+  } finally {
+    process.off("unhandledRejection", observe);
+    await sdk.shutdown();
+    await fixture.close();
+  }
+};
+
+for (const order of [
+  "extra-first",
+  "extra-second",
+  "extra-done-before",
+] as const) {
+  for (const when of [
+    "before-first-piece",
+    "after-one-piece",
+    "after-finished",
+  ] as const) {
+    await test(`stream(): cancelling an extra stream ${when} (${order}) leaves the turn running`, async () => {
+      await withCancelFixture(
+        { extra: CANCEL_REPLY[when] },
+        async (fixture, sdk) => {
+          const result = await bounded(
+            cancelStream(sdk, fixture, extraLayer(fixture, order, when)),
+            10_000,
+          );
+          assert.equal(
+            await bounded(readText(result), 10_000),
+            "kept answer",
+            "text",
+          );
+          assert.equal(result.finishReason, "stop", "finishReason");
+          // An extra that completed was billed, so it stays in the sum.
+          assert.equal(
+            await billed(result),
+            when === "after-finished" ? 1001 : 1,
+            "usage",
+          );
+          assert.ok(!fixture.passedOnClosed(), "the passed-on request closed");
+          assert.deepEqual(fixture.requests(), { extra: 1, passedOn: 1 });
+        },
+      );
+    });
+  }
+}
+
+for (const order of ["extra-first", "extra-second"] as const) {
+  await test(`stream(): a turn with a tool call carries on past cancelled extra streams (${order})`, async () => {
+    await withCancelFixture(
+      { extra: "silent", toolStep: true },
+      async (fixture, sdk) => {
+        const ran: string[] = [];
+        // `release` opens once, so the second step is not held: its extra is
+        // cancelled beside a passed-on reply that is already on its way.
+        const result = await bounded(
+          cancelStream(
+            sdk,
+            fixture,
+            extraLayer(fixture, order, "before-first-piece"),
+            { disableTools: false, tools: addTool(ran), toolFilter: ["add"] },
+          ),
+          10_000,
+        );
+        assert.equal(await bounded(readText(result), 10_000), "kept answer");
+        await bounded(fixture.extraClosed(1), 10_000);
+        assert.deepEqual(ran, ["add"]);
+        assert.equal(result.finishReason, "stop");
+        assert.equal(
+          await billed(result),
+          3,
+          "usage of the two passed-on steps",
+        );
+        assert.deepEqual(fixture.requests(), { extra: 2, passedOn: 2 });
+      },
+    );
+  });
+}
+
+// Guards: these behave the same before and after.
+
+/** What the caller saw: the text read, and the error that ended it. */
+const readOutcome = async (
+  result: Promise<StreamResult>,
+): Promise<{ text: string; error: string | undefined }> => {
+  let text = "";
+  try {
+    for await (const chunk of (await result).stream) {
+      if ("content" in chunk && typeof chunk.content === "string") {
+        text += chunk.content;
+      }
+    }
+  } catch (error) {
+    return { text, error: error instanceof Error ? error.name : String(error) };
+  }
+  return { text, error: undefined };
+};
+
+const socketsClosed = async (check: () => boolean): Promise<void> => {
+  await bounded(
+    (async () => {
+      while (!check()) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    })(),
+    10_000,
+  );
+};
+
+/** Forwards one piece of the passed-on stream, then cancels it. */
+const cutsPassedOn = (withExtra: boolean): NeuroLinkMiddleware => ({
+  specificationVersion: "v3",
+  metadata: { id: "cuts-passed-on", name: "Cuts passed on" },
+  wrapStream: async (hook) => {
+    const passed = await hook.doStream();
+    if (withExtra) {
+      await startExtra(hook);
+    }
+    const reader = passed.stream.getReader();
+    let cut = false;
+    return {
+      ...passed,
+      stream: new ReadableStream<LanguageModelV3StreamPart>({
+        async pull(controller) {
+          if (cut) {
+            await reader.cancel();
+            controller.enqueue({ type: "text-delta", id: "x", delta: "CUT" });
+            controller.close();
+            return;
+          }
+          const next = await reader.read();
+          assert.ok(next.value, "no first piece");
+          cut = true;
+          controller.enqueue(next.value);
+        },
+      }),
+    };
+  },
+});
+
+for (const withExtra of [false, true]) {
+  await test(`stream(): cancelling the passed-on stream still ends the turn${withExtra ? " beside an extra one" : ""}`, async () => {
+    await withCancelFixture({ extra: "silent" }, async (fixture, sdk) => {
+      const outcome = await bounded(
+        readOutcome(cancelStream(sdk, fixture, cutsPassedOn(withExtra))),
+        10_000,
+      );
+      // The turn is over: nothing the middleware adds afterwards arrives.
+      assert.ok(!outcome.text.includes("CUT"), outcome.text);
+      await socketsClosed(fixture.passedOnClosed);
+      if (withExtra) {
+        await bounded(fixture.extraClosed(0), 10_000);
+      }
+    });
+  });
+}
+
+await test("stream(): cancelling the only stream and answering instead still ends the turn", async () => {
+  await withCancelFixture({ extra: "silent" }, async (fixture, sdk) => {
+    const replaces: NeuroLinkMiddleware = {
+      specificationVersion: "v3",
+      metadata: { id: "replaces", name: "Replaces" },
+      wrapStream: async (hook) => {
+        const only = await hook.doStream();
+        await only.stream.cancel();
+        return {
+          ...only,
+          stream: new ReadableStream<LanguageModelV3StreamPart>({
+            start(controller) {
+              controller.enqueue({ type: "text-delta", id: "x", delta: "OWN" });
+              controller.close();
+            },
+          }),
+        };
+      },
+    };
+    const outcome = await bounded(
+      readOutcome(cancelStream(sdk, fixture, replaces)),
+      10_000,
+    );
+    assert.ok(!outcome.text.includes("OWN"), outcome.text);
+  });
+});
+
+await test("stream(): the caller's abort still ends a turn with a cancelled extra stream", async () => {
+  await withCancelFixture({ extra: "silent" }, async (fixture, sdk) => {
+    const caller = new AbortController();
+    const layer = streamLayer("aborted", async (hook) => {
+      const passed = await hook.doStream();
+      await cancelExtra(
+        await startExtra(hook),
+        fixture,
+        0,
+        "before-first-piece",
+      );
+      await fixture.extraClosed(0);
+      // The passed-on reply is held: the abort lands on a running turn.
+      setTimeout(() => caller.abort(), 0);
+      return passed;
+    });
+    const outcome = await bounded(
+      readOutcome(
+        cancelStream(sdk, fixture, layer, { abortSignal: caller.signal }),
+      ),
+      10_000,
+    );
+    assert.equal(outcome.error, "AbortError");
+    await socketsClosed(fixture.passedOnClosed);
+  });
+});
+
+await test("stream(): a caller that stops reading still closes every request", async () => {
+  await withCancelFixture({ extra: "silent" }, async (fixture, sdk) => {
+    let second: Extra | undefined;
+    const layer = streamLayer("left-open", async (hook) => {
+      const passed = await hook.doStream();
+      await cancelExtra(
+        await startExtra(hook),
+        fixture,
+        0,
+        "before-first-piece",
+      );
+      // A second extra is left running: the caller's stop must close it.
+      second = await startExtra(hook);
+      await fixture.extraArrived(1);
+      return passed;
+    });
+    const result = await bounded(cancelStream(sdk, fixture, layer), 10_000);
+    await bounded(
+      (async () => {
+        for await (const chunk of result.stream) {
+          if ("content" in chunk && chunk.content) {
+            break;
+          }
+        }
+      })(),
+      10_000,
+    );
+    assert.ok(second, "the second extra was not started");
+    await socketsClosed(fixture.passedOnClosed);
+    await bounded(fixture.extraClosed(0), 10_000);
+    await bounded(fixture.extraClosed(1), 10_000);
+  });
+});
+
+/** A part built anew, as a transforming middleware may: no tag survives. */
+const rebuilt = (part: LanguageModelV3StreamPart): LanguageModelV3StreamPart =>
+  part.type === "text-delta"
+    ? { type: part.type, id: "rebuilt", delta: part.delta }
+    : part;
+
+/** The finish part too. */
+const rebuiltAll = (
+  part: LanguageModelV3StreamPart,
+): LanguageModelV3StreamPart =>
+  part.type === "finish"
+    ? {
+        type: part.type,
+        finishReason: part.finishReason,
+        usage: part.usage,
+      }
+    : rebuilt(part);
+
+/** Every part of `stream` through `map`, cancel forwarded. */
+const mapParts = (
+  stream: ReadableStream<LanguageModelV3StreamPart>,
+  map: (part: LanguageModelV3StreamPart) => LanguageModelV3StreamPart,
+): ReadableStream<LanguageModelV3StreamPart> =>
+  stream.pipeThrough(
+    new TransformStream<LanguageModelV3StreamPart, LanguageModelV3StreamPart>({
+      transform(part, controller) {
+        controller.enqueue(map(part));
+      },
+    }),
+  );
+
+/** Forwards one rebuilt piece of `passed`, then cancels it to block the rest. */
+const blocksAfterOnePiece = (passed: Extra): Extra => {
+  const reader = passed.stream.getReader();
+  let forwarded = false;
+  return {
+    ...passed,
+    stream: new ReadableStream<LanguageModelV3StreamPart>({
+      async pull(controller) {
+        if (forwarded) {
+          await reader.cancel();
+          controller.close();
+          return;
+        }
+        forwarded = true;
+        const first = await reader.read();
+        assert.ok(first.value, "no first piece");
+        controller.enqueue(rebuilt(first.value));
+      },
+    }),
+  };
+};
+
+/** A turn that may run `add`: what the caller saw and whether the tool ran. */
+const toolTurn = async (
+  setup: Parameters<typeof startCancelFixture>[0],
+  chain: (fixture: CancelFixture) => NeuroLinkMiddleware[],
+  check: (
+    seen: { text: string; error: string | undefined; ran: string[] },
+    fixture: CancelFixture,
+  ) => void | Promise<void>,
+): Promise<void> => {
+  await withCancelFixture(setup, async (fixture, sdk) => {
+    const ran: string[] = [];
+    const layers = chain(fixture);
+    const outcome = await bounded(
+      readOutcome(
+        cancelStream(sdk, fixture, layers[0], {
+          disableTools: false,
+          tools: addTool(ran),
+          toolFilter: ["add"],
+          middleware: {
+            middleware: layers,
+            enabledMiddleware: layers.map((layer) => layer.metadata.id),
+          },
+        }),
+      ),
+      10_000,
+    );
+    await check({ ...outcome, ran }, fixture);
+  });
+};
+
+const endedByCancel = (seen: {
+  error: string | undefined;
+  ran: string[];
+}): void => {
+  assert.deepEqual(seen.ran, [], "a tool ran");
+  assert.equal(seen.error, "AbortError");
+};
+
+for (const extra of ["silent", "tool-call"] as const) {
+  await test(`stream(): blocking a rebuilt stream ends the turn beside a ${extra} second one`, async () => {
+    await toolTurn(
+      { extra },
+      (fixture) => [
+        streamLayer("blocks", async (hook) => {
+          const passed = await hook.doStream();
+          await startExtra(hook);
+          await fixture.extraArrived(0);
+          return blocksAfterOnePiece(passed);
+        }),
+      ],
+      endedByCancel,
+    );
+  });
+}
+
+await test("stream(): returning a cancelled stream beside a second one runs nothing", async () => {
+  await toolTurn(
+    { extra: "tool-call" },
+    (fixture) => [
+      streamLayer("returns-cancelled", async (hook) => {
+        const passed = await hook.doStream();
+        await startExtra(hook);
+        await fixture.extraArrived(0);
+        await passed.stream.cancel();
+        return passed;
+      }),
+    ],
+    endedByCancel,
+  );
+});
+
+await test("stream(): after a cancel, a stream whose every part is rebuilt is not taken as passed on", async () => {
+  await toolTurn(
+    { extra: "silent", toolStep: true, hold: false },
+    (fixture) => [
+      streamLayer("rebuilds-all", async (hook) => {
+        const passed = await hook.doStream();
+        await cancelExtra(
+          await startExtra(hook),
+          fixture,
+          0,
+          "before-first-piece",
+        );
+        return {
+          ...passed,
+          stream: mapParts(passed.stream, rebuiltAll),
+        };
+      }),
+    ],
+    endedByCancel,
+  );
+});
+
+await test("stream(): after a cancel, rebuilt text with the provider's finish still carries on", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    (fixture) => [
+      streamLayer("rebuilds-text", async (hook) => {
+        const passed = await hook.doStream();
+        await cancelExtra(
+          await startExtra(hook),
+          fixture,
+          0,
+          "before-first-piece",
+        );
+        return { ...passed, stream: mapParts(passed.stream, rebuilt) };
+      }),
+    ],
+    (seen) => {
+      assert.equal(seen.error, undefined);
+      assert.equal(seen.text, "kept answer");
+    },
+  );
+});
+
+for (const hang of [
+  "never settles",
+  "returns an open stream",
+  "throws",
+] as const) {
+  await test(`stream(): cancelling the only stream ends the turn promptly when the middleware ${hang}`, async () => {
+    await toolTurn(
+      { extra: "silent" },
+      () => [
+        streamLayer("hangs", async (hook) => {
+          const only = await hook.doStream();
+          await only.stream.cancel();
+          if (hang === "throws") {
+            throw new TypeError("the middleware's own");
+          }
+          if (hang === "never settles") {
+            await new Promise<never>(() => undefined);
+          }
+          return { ...only, stream: new ReadableStream({}) };
+        }),
+      ],
+      endedByCancel,
+    );
+  });
+}
+
+await test("stream(): an inner middleware that cancels the only stream and hangs ends the turn under an outer one", async () => {
+  await toolTurn(
+    { extra: "silent" },
+    () => [
+      streamLayer("outer", (hook) => hook.doStream(), { priority: 200 }),
+      streamLayer(
+        "inner-hangs",
+        async (hook) => {
+          const only = await hook.doStream();
+          await only.stream.cancel();
+          return new Promise<never>(() => undefined);
+        },
+        { priority: 100 },
+      ),
+    ],
+    endedByCancel,
+  );
+});
+
+await test("stream(): cancelling a probe stream and waiting before the main one ends the turn", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    () => [
+      streamLayer("probes-then-waits", async (hook) => {
+        await (await startExtra(hook)).stream.cancel();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return hook.doStream();
+      }),
+    ],
+    endedByCancel,
+  );
+});
+
+const carriesOn = (seen: { text: string; error: string | undefined }): void => {
+  assert.equal(seen.error, undefined);
+  assert.equal(seen.text, "kept answer");
+};
+
+for (const awaited of [true, false]) {
+  await test(`stream(): an immediate retry after an ${awaited ? "awaited" : "unawaited"} cancel carries on`, async () => {
+    await toolTurn(
+      { extra: "silent", hold: false },
+      () => [
+        streamLayer("retries", async (hook) => {
+          const first = await hook.doStream();
+          const cancelled = first.stream.cancel();
+          if (awaited) {
+            await cancelled;
+          }
+          return hook.doStream();
+        }),
+      ],
+      carriesOn,
+    );
+  });
+
+  await test(`stream(): an immediate retry after an ${awaited ? "awaited" : "unawaited"} cancel carries on through a slow inner middleware`, async () => {
+    await toolTurn(
+      { extra: "silent", hold: false },
+      () => [
+        streamLayer(
+          "retries-outer",
+          async (hook) => {
+            const first = await hook.doStream();
+            const cancelled = first.stream.cancel();
+            if (awaited) {
+              await cancelled;
+            }
+            return hook.doStream();
+          },
+          { priority: 200 },
+        ),
+        {
+          specificationVersion: "v3",
+          metadata: { id: "slow-inner", name: "slow-inner", priority: 100 },
+          // Real asynchronous work before the retry reaches the provider.
+          transformParams: async ({ params }) => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return params;
+          },
+        },
+      ],
+      carriesOn,
+    );
+  });
+}
+
+await test("stream(): a retry carries on through an inner middleware that waits before calling doStream", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    () => [
+      streamLayer(
+        "retries-outer",
+        async (hook) => {
+          const first = await hook.doStream();
+          await first.stream.cancel();
+          return hook.doStream();
+        },
+        { priority: 200 },
+      ),
+      // The first attempt goes straight through; the retry waits, as a
+      // rate limiter would.
+      (() => {
+        let calls = 0;
+        return streamLayer(
+          "waits",
+          async (hook) => {
+            if (calls++ > 0) {
+              await new Promise((resolve) => setTimeout(resolve, 30));
+            }
+            return hook.doStream();
+          },
+          { priority: 100 },
+        );
+      })(),
+    ],
+    carriesOn,
+  );
+});
+
+await test("stream(): an inner middleware's cancelled extra stream leaves the outer one's turn running", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    (fixture) => [
+      streamLayer(
+        "passes",
+        async (hook) => {
+          const passed = await hook.doStream();
+          return { ...passed, stream: mapParts(passed.stream, (part) => part) };
+        },
+        { priority: 200 },
+      ),
+      streamLayer(
+        "inner-extra",
+        async (hook) => {
+          await cancelExtra(
+            await startExtra(hook),
+            fixture,
+            0,
+            "before-first-piece",
+          );
+          return hook.doStream();
+        },
+        { priority: 100 },
+      ),
+    ],
+    carriesOn,
+  );
+});
+
+await test("stream(): cancelling both tee() branches of an extra stream leaves the turn running", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    (fixture) => [
+      streamLayer("tees-extra", async (hook) => {
+        const passed = await hook.doStream();
+        const extra = await startExtra(hook);
+        await fixture.extraArrived(0);
+        const [left, right] = extra.stream.tee();
+        // A tee cancels its source once both branches are cancelled.
+        await Promise.all([left.cancel(), right.cancel()]);
+        await fixture.extraClosed(0);
+        return passed;
+      }),
+    ],
+    carriesOn,
+  );
+});
+
+await test("stream(): cancelling one tee() branch of the passed-on stream changes nothing", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    () => [
+      streamLayer("tees-passed", async (hook) => {
+        const passed = await hook.doStream();
+        const [kept, dropped] = passed.stream.tee();
+        void dropped.cancel();
+        return { ...passed, stream: kept };
+      }),
+    ],
+    carriesOn,
+  );
+});
+
+await test("stream(): the passed-on stream through pipeThrough carries on past a cancelled extra", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false },
+    (fixture) => [
+      streamLayer("pipes", async (hook) => {
+        const passed = await hook.doStream();
+        const extra = await startExtra(hook);
+        await fixture.extraArrived(0);
+        await mapParts(extra.stream, (part) => part).cancel();
+        await fixture.extraClosed(0);
+        return { ...passed, stream: mapParts(passed.stream, (part) => part) };
+      }),
+    ],
+    carriesOn,
+  );
+});
+
+await test("stream(): a retry after a provider failure carries on past a cancelled extra", async () => {
+  await toolTurn(
+    { extra: "silent", hold: false, refused: 1 },
+    (fixture) => [
+      streamLayer("retries-failure", async (hook) => {
+        const failed = await hook.doStream();
+        await assert.rejects(failed.stream.getReader().read());
+        await cancelExtra(
+          await startExtra(hook),
+          fixture,
+          0,
+          "before-first-piece",
+        );
+        return hook.doStream();
+      }),
+    ],
+    carriesOn,
+  );
+});
+
+/** Passes the stream on; with `extra`, after cancelling an unread second one. */
+const passesOn = (extra: boolean): NeuroLinkMiddleware =>
+  streamLayer("passes-on", async (hook) => {
+    const passed = await hook.doStream();
+    if (extra) {
+      await (await startExtra(hook)).stream.cancel();
+    }
+    return passed;
+  });
+
+type Seen = { text: string; error: string | undefined; requests: number };
+
+/** What the caller saw, and how many passed-on requests the server got. */
+const refusedTurn = async (
+  setup: Parameters<typeof startCancelFixture>[0],
+  layer: NeuroLinkMiddleware,
+  options: Partial<StreamOptions> = {},
+): Promise<Seen> => {
+  let seen: Seen | undefined;
+  await withCancelFixture(setup, async (fixture, sdk) => {
+    const outcome = await bounded(
+      readOutcome(cancelStream(sdk, fixture, layer, options)),
+      90_000,
+    );
+    seen = { ...outcome, requests: fixture.requests().passedOn };
+  });
+  assert.ok(seen);
+  return seen;
+};
+
+const FORMAT_REFUSAL = {
+  status: 400,
+  message: "This model does not support the response_format parameter",
+};
+
+const answerSchema = { schema: z.object({ answer: z.string() }) };
+
+for (const [name, setup, options, expected] of [
+  ["a plain 400", { refused: 99 }, {}, { error: true, requests: 1 }],
+  [
+    "a refused schema format",
+    { refused: 1, refusal: FORMAT_REFUSAL },
+    answerSchema,
+    { error: false, requests: 2 },
+  ],
+  [
+    "one retryable failure",
+    { refused: 1, refusal: { status: 503, message: "fixture busy" } },
+    {},
+    { error: false, requests: 2 },
+  ],
+  [
+    "a retryable failure that persists",
+    { refused: 99, refusal: { status: 503, message: "fixture busy" } },
+    {},
+    { error: true, requests: undefined },
+  ],
+] as const) {
+  await test(`stream(): ${name} of the passed-on stream is the same beside a cancelled extra`, async () => {
+    const fixtureSetup = { extra: "silent", hold: false, ...setup } as const;
+    const without = await refusedTurn(fixtureSetup, passesOn(false), options);
+    assert.equal(without.error !== undefined, expected.error, "control error");
+    if (expected.requests !== undefined) {
+      assert.equal(without.requests, expected.requests, "control requests");
+    }
+    const beside = await refusedTurn(fixtureSetup, passesOn(true), options);
+    assert.notEqual(without.error, "AbortError");
+    assert.deepEqual(beside, without);
+  });
+}
+
+for (const then of ["answers itself", "throws its own error"] as const) {
+  await test(`stream(): a refused stream that was not passed on starts no further request when the middleware ${then}`, async () => {
+    const seen = await refusedTurn(
+      { extra: "silent", refused: 1, refusal: FORMAT_REFUSAL },
+      streamLayer("swallows", async (hook) => {
+        const refused = await hook.doStream();
+        await assert.rejects(refused.stream.getReader().read());
+        await (await startExtra(hook)).stream.cancel();
+        if (then === "throws its own error") {
+          throw new TypeError("the middleware's own");
+        }
+        return {
+          ...refused,
+          stream: new ReadableStream({ start: (c) => c.close() }),
+        };
+      }),
+      answerSchema,
+    );
+    assert.deepEqual(seen, { text: "", error: "AbortError", requests: 1 });
+  });
+}
+
+await test("stream(): an earlier step's call that never settles does not delay ending a later step", async () => {
+  let calls = 0;
+  await toolTurn(
+    { extra: "silent", hold: false, toolStep: true },
+    () => [
+      streamLayer(
+        "strays",
+        async (hook) => {
+          if (calls++ === 0) {
+            // Left pending for the rest of the turn.
+            void Promise.resolve(startExtra(hook)).catch(() => undefined);
+            return hook.doStream();
+          }
+          const only = await hook.doStream();
+          await only.stream.cancel();
+          return new Promise<never>(() => undefined);
+        },
+        { priority: 200 },
+      ),
+      {
+        specificationVersion: "v3",
+        metadata: { id: "stuck-extra", name: "stuck-extra", priority: 100 },
+        transformParams: async ({ params }) => {
+          if (params.temperature === EXTRA_TEMPERATURE) {
+            await new Promise<never>(() => undefined);
+          }
+          return params;
+        },
+      },
+    ],
+    (seen) => {
+      assert.deepEqual(seen.ran, ["add"]);
+      assert.equal(seen.error, "AbortError");
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Every way a middleware can start a request, from the only, the outer or the
+// inner layer.
+// ---------------------------------------------------------------------------
+
+/** Runs `job` from a timer made outside any middleware call, as a queue does. */
+type Queue = <T>(job: () => PromiseLike<T>) => Promise<T>;
+
+const withQueue = async (
+  body: (queue: Queue) => Promise<void>,
+): Promise<void> => {
+  const jobs: Array<() => void> = [];
+  // Slow enough that a queued call is never "at once".
+  const worker = setInterval(() => jobs.shift()?.(), 50);
+  try {
+    await body(
+      (job) =>
+        new Promise((resolve, reject) => {
+          jobs.push(() => job().then(resolve, reject));
+        }),
+    );
+  } finally {
+    clearInterval(worker);
+  }
+};
+
+type StreamStyle = "hook.doStream" | "model.doStream" | "queued model.doStream";
+
+const streamWith = (
+  style: StreamStyle,
+  queue: Queue,
+  hook: StreamHook,
+  params = hook.params,
+): Promise<Extra> => {
+  const call = () =>
+    Promise.resolve(
+      style === "hook.doStream" && params === hook.params
+        ? hook.doStream()
+        : hook.model.doStream(params),
+    );
+  return style === "queued model.doStream" ? queue(call) : call();
+};
+
+/** A second request beside the passed-on one, marked for the fixture. */
+const extraParams = (hook: StreamHook) => ({
+  ...hook.params,
+  temperature: EXTRA_TEMPERATURE,
+});
+
+type Position = "only" | "outer" | "inner";
+
+/** `layer` alone, over a pass-through layer, or under one. */
+const chainAt = (
+  position: Position,
+  wrapStream: (hook: StreamHook) => PromiseLike<Extra>,
+): NeuroLinkMiddleware[] => {
+  const passes = (priority: number) =>
+    streamLayer("table-passes", (hook) => hook.doStream(), { priority });
+  const layer = streamLayer("table-layer", wrapStream, { priority: 100 });
+  return position === "only"
+    ? [layer]
+    : position === "outer"
+      ? [layer, passes(50)]
+      : [passes(200), layer];
+};
+
+const POSITIONS = ["only", "outer", "inner"] as const;
+
+for (const style of [
+  "hook.doStream",
+  "model.doStream",
+  "queued model.doStream",
+] as const) {
+  for (const position of POSITIONS) {
+    await test(`stream(): ${style}, ${position} layer: cancelling the only stream and hanging ends the turn`, async () => {
+      await withQueue(async (queue) => {
+        await toolTurn(
+          { extra: "silent" },
+          () =>
+            chainAt(position, async (hook) => {
+              const only = await streamWith(style, queue, hook);
+              await only.stream.cancel();
+              return new Promise<never>(() => undefined);
+            }),
+          endedByCancel,
+        );
+      });
+    });
+
+    await test(`stream(): ${style}, ${position} layer: cancelling an extra stream leaves the main one running`, async () => {
+      await withQueue(async (queue) => {
+        await toolTurn(
+          { extra: "silent", hold: false },
+          () =>
+            chainAt(position, async (hook) => {
+              const main = await streamWith(style, queue, hook);
+              const extra = await streamWith(
+                style,
+                queue,
+                hook,
+                extraParams(hook),
+              );
+              await extra.stream.cancel();
+              return main;
+            }),
+          carriesOn,
+        );
+      });
+    });
+
+    await test(`stream(): ${style}, ${position} layer: cancel then retry at once`, async () => {
+      await withQueue(async (queue) => {
+        await toolTurn(
+          { extra: "silent", hold: false },
+          () =>
+            chainAt(position, async (hook) => {
+              const first = await streamWith(style, queue, hook);
+              await first.stream.cancel();
+              return streamWith(style, queue, hook);
+            }),
+          // A queued retry reaches the model later, not at once.
+          style === "queued model.doStream" ? endedByCancel : carriesOn,
+        );
+      });
+    });
+
+    await test(`stream(): ${style}, ${position} layer: a delayed retry finds the turn ended`, async () => {
+      await withQueue(async (queue) => {
+        await toolTurn(
+          { extra: "silent", hold: false },
+          () =>
+            chainAt(position, async (hook) => {
+              const first = await streamWith(style, queue, hook);
+              await first.stream.cancel();
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              return streamWith(style, queue, hook);
+            }),
+          endedByCancel,
+        );
+      });
+    });
+  }
+
+  await test(`stream(): a retry is waited for while an inner layer delays its ${style} call`, async () => {
+    await withQueue(async (queue) => {
+      let calls = 0;
+      await toolTurn(
+        { extra: "silent", hold: false },
+        () => [
+          streamLayer(
+            "table-retries",
+            async (hook) => {
+              const first = await hook.doStream();
+              await first.stream.cancel();
+              return hook.doStream();
+            },
+            { priority: 200 },
+          ),
+          streamLayer(
+            "table-waits",
+            async (hook) => {
+              if (calls++ > 0) {
+                await new Promise((resolve) => setTimeout(resolve, 30));
+              }
+              return streamWith(style, queue, hook);
+            },
+            { priority: 100 },
+          ),
+        ],
+        carriesOn,
+      );
+    });
+  });
+}
+
+// doGenerate() sends a request of its own on stream(). It yields no stream to
+// cancel, so each case cancels doStream() streams around it.
+for (const style of ["hook.doGenerate", "model.doGenerate"] as const) {
+  const generate = (hook: StreamHook) =>
+    Promise.resolve(
+      style === "hook.doGenerate"
+        ? hook.doGenerate()
+        : hook.model.doGenerate(hook.params),
+    );
+  const ownStream = async (hook: StreamHook): Promise<Extra> => {
+    await generate(hook);
+    return {
+      stream: new ReadableStream<LanguageModelV3StreamPart>({
+        start(controller) {
+          controller.enqueue({
+            type: "text-delta",
+            id: "own",
+            delta: "own answer",
+          });
+          controller.close();
+        },
+      }),
+    };
+  };
+  for (const position of POSITIONS) {
+    await test(`stream(): ${style}, ${position} layer: cancelling the only stream and hanging ends the turn`, async () => {
+      // The stream is held: a finished request is not stopped by cancel().
+      await toolTurn(
+        { extra: "silent" },
+        () =>
+          chainAt(position, async (hook) => {
+            const only = await hook.doStream();
+            await generate(hook);
+            await only.stream.cancel();
+            return new Promise<never>(() => undefined);
+          }),
+        endedByCancel,
+      );
+    });
+
+    await test(`stream(): ${style}, ${position} layer: cancelling an extra stream leaves the main one running`, async () => {
+      await toolTurn(
+        { extra: "silent", hold: false },
+        () =>
+          chainAt(position, async (hook) => {
+            const main = await hook.doStream();
+            await generate(hook);
+            await (await startExtra(hook)).stream.cancel();
+            return main;
+          }),
+        carriesOn,
+      );
+    });
+
+    await test(`stream(): ${style}, ${position} layer: a reply answering a cancelled stream ends the turn`, async () => {
+      await toolTurn(
+        { extra: "silent", hold: false },
+        () =>
+          chainAt(position, async (hook) => {
+            const first = await hook.doStream();
+            await first.stream.cancel();
+            return ownStream(hook);
+          }),
+        endedByCancel,
+      );
+    });
+  }
+}
+
 /** OpenAI-compatible server that streams each piece as its own SSE chunk. */
 const startSplitDeltaChatServer = async (
   pieces: ReadonlyArray<string>,

@@ -679,11 +679,18 @@ export type OpenAICompatStreamRun = {
   ran: Promise<OpenAICompatSSEResult>;
   /**
    * Cancels this request alone (never the turn): aborted once the middleware
-   * has passed another stream on, so a stream it discarded stops.
+   * has passed another stream on, so a stream it discarded stops, or when it
+   * cancels a stream that fed the step nothing.
    */
   cancel: AbortController;
+  /** The step read a part of this request's stream. */
+  fed?: boolean;
+  /** The middleware cancelled this stream before the step read any of it. */
+  cancelled?: boolean;
   /** `ran` has settled, fulfilled or rejected. */
   settled?: boolean;
+  /** What `ran` rejected with. */
+  failed?: { error: unknown };
   /** The step's prompt rewrite as this request left it (later steps). */
   rewrite: OpenAICompatStepRewrite;
   /** The conversation this request was sent on a first step, which sends the loop's own. */

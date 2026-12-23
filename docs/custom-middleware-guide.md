@@ -179,6 +179,18 @@ If your middleware adds a large block on every step, and that block alone pushes
 
 On `stream()`, only the tool edits of layers that [opted in to replay](#opting-in-to-schema-resend-replay-schemaresend) are sent, and the fit counts those in the same way, on every request including the schema resend. The re-ask of `stream({ schema })` carries no tool results, so there is nothing to trim on it.
 
+### Cancelling a stream in `wrapStream`
+
+On the providers that use the Chat Completions wire, in a `stream()` turn, a `wrapStream` may call `doStream()` more than once and `cancel()` the streams it does not pass on: that stops only those requests. During `generate()`, cancelling any unfinished stream a middleware started ends the turn.
+
+NeuroLink knows a stream was passed on when one of its parts, or its finish part, reaches the turn as the provider made it (a spread copy counts, a part you build yourself does not). These rules apply to a request that has not finished: cancelling after it finished cancels nothing, and its tool calls can still run.
+
+- If you cancelled a stream and no other one is known to be passed on, the turn ends with an abort error and no tool runs, so forward at least the finish part of the stream you keep.
+- Passing on a part of a stream you cancel, before or after the cancel, ends the turn.
+- Cancelling every stream of a step ends the turn, unless you call `doStream()` again as soon as `cancel()` returns. That includes a probe stream you cancel before starting the one you keep, if an asynchronous delay, such as a timer, I/O or a queue, comes in between: start the one you keep first.
+- If a queue worker sends your requests, call the `doStream()` hook there. A `model.doStream()` from a worker can be counted for another call and end the turn early.
+- A provider rejection of a stream you did not cancel is reported as it is when you let that error through unchanged.
+
 ## Complete Examples
 
 ### Example 1: Request Logging Middleware

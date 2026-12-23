@@ -24,6 +24,7 @@ import type {
   MiddlewareReplayTool,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import { ScopedStorage } from "../utils/scopedStorage.js";
 
 /**
  * Records for the call whose error escaped, by layer id, each with when it was
@@ -842,6 +843,86 @@ export const unsentToolEdits = (
   ];
 };
 
+/**
+ * Stream calls of a chain whose layer has neither called down nor answered
+ * yet: they may still start a provider stream.
+ */
+const startingStreams = new WeakMap<
+  LanguageModelV3,
+  { calls: Set<object>; waiting: Array<() => void> }
+>();
+
+/** The stream calls of the chain around `base` that are starting now. */
+export const startingStreamCalls = (
+  base: LanguageModelV3,
+): ReadonlySet<object> => new Set(startingStreams.get(base)?.calls);
+
+/**
+ * When a stream call of the chain around `base`, other than the `earlier`
+ * ones, is still starting, registers `then` to run once one of them is not,
+ * and returns true.
+ */
+export const awaitStartingStreams = (
+  base: LanguageModelV3,
+  earlier: ReadonlySet<object>,
+  then: () => void,
+): boolean => {
+  const starting = startingStreams.get(base);
+  if (!starting || [...starting.calls].every((call) => earlier.has(call))) {
+    return false;
+  }
+  starting.waiting.push(then);
+  return true;
+};
+
+/** Counts one starting stream call until the returned function first runs. */
+const markStarting = (base: LanguageModelV3): (() => void) => {
+  const starting = startingStreams.get(base) ?? {
+    calls: new Set<object>(),
+    waiting: [],
+  };
+  startingStreams.set(base, starting);
+  const call = {};
+  starting.calls.add(call);
+  return () => {
+    if (starting.calls.delete(call)) {
+      starting.waiting.splice(0).forEach((then) => then());
+    }
+  };
+};
+
+/**
+ * Which layer invocation's code is running: an empty token and nothing else. A
+ * connection or a timer keeps the async context it was made in, so anything
+ * held here would outlive the turn.
+ */
+const callingLayer = new ScopedStorage<object>();
+
+/** By the model called down to: the invocations that have not reached it yet. */
+const notCalledDown = new WeakMap<LanguageModelV3, Set<() => void>>();
+
+/**
+ * By the model called down to, then by token: what that invocation runs once a
+ * call of its reaches the model. Both go with the turn's models.
+ */
+const invocations = new WeakMap<LanguageModelV3, WeakMap<object, () => void>>();
+
+/**
+ * For the `doStream` of a model a layer calls down to, the base model included:
+ * the calling layer is no longer starting. Seen where the call arrives, so it
+ * does not matter whether the layer used its hook or its `model`. A call made
+ * outside its invocation (a queue's worker) counts for the longest waiting one.
+ */
+export const noteStreamCall = (model: LanguageModelV3): void => {
+  const token = callingLayer.getStore();
+  const own = token && invocations.get(model)?.get(token);
+  if (own) {
+    own();
+  } else {
+    notCalledDown.get(model)?.values().next().value?.();
+  }
+};
+
 const doWrap = (
   model: LanguageModelV3,
   middleware: LanguageModelV3Middleware,
@@ -920,7 +1001,7 @@ const doWrap = (
     }
   };
 
-  return {
+  const self: LanguageModelV3 = {
     specificationVersion: "v3",
     provider: middleware.overrideProvider?.({ model }) ?? model.provider,
     modelId: middleware.overrideModelId?.({ model }) ?? model.modelId,
@@ -948,21 +1029,45 @@ const doWrap = (
       params: LanguageModelV3CallOptions,
     ): Promise<LanguageModelV3StreamResult> {
       const startedAt = ++replayClock;
-      const { transformed, record } = await transform(params, "stream");
-      const doGenerate = () => model.doGenerate(transformed);
-      const doStream = () => model.doStream(transformed);
-      return await withRecord(startedAt, record, async () =>
-        middleware.wrapStream
-          ? await middleware.wrapStream({
+      const started = markStarting(base);
+      // After counting itself: the layer above stops counting from here.
+      noteStreamCall(self);
+      const waiting = notCalledDown.get(model) ?? new Set<() => void>();
+      notCalledDown.set(model, waiting);
+      const calledDown = () => {
+        waiting.delete(calledDown);
+        started();
+      };
+      try {
+        const { transformed, record } = await transform(params, "stream");
+        const token = {};
+        const below =
+          invocations.get(model) ?? new WeakMap<object, () => void>();
+        invocations.set(model, below.set(token, calledDown));
+        const doGenerate = () => model.doGenerate(transformed);
+        const doStream = () =>
+          callingLayer.run(token, () => model.doStream(transformed));
+        return await withRecord(startedAt, record, async () => {
+          if (!middleware.wrapStream) {
+            return await doStream();
+          }
+          const { wrapStream } = middleware;
+          waiting.add(calledDown);
+          return await callingLayer.run(token, () =>
+            wrapStream.call(middleware, {
               doGenerate,
               doStream,
               params: transformed,
               model,
-            })
-          : await doStream(),
-      );
+            }),
+          );
+        });
+      } finally {
+        calledDown();
+      }
     },
   };
+  return self;
 };
 
 export const wrapLanguageModel = ({
