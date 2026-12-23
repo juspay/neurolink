@@ -14,7 +14,7 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { NeuroLink } from "../dist/index.js";
+import { AIProviderFactory, NeuroLink } from "../dist/index.js";
 import { defineSuite } from "./helpers/harness.js";
 
 const { test, runSuite } = defineSuite("Decide error-body redaction (dist)", {
@@ -29,18 +29,24 @@ provider.register();
 // Assembled at runtime so no secret-shaped literal sits in the source.
 const SECRET = ["sk_", "live_", "x".repeat(24)].join("");
 
+const defaultReply = {
+  status: 500,
+  body: {
+    detail: {
+      error_type: "internal_error",
+      message: `upstream rejected credential ${SECRET}`,
+    },
+  } as unknown,
+};
+let reply = defaultReply;
+let requests = 0;
+
 const server = createServer((request, response) => {
   request.resume();
   request.on("end", () => {
-    response.writeHead(500, { "content-type": "application/json" });
-    response.end(
-      JSON.stringify({
-        detail: {
-          error_type: "internal_error",
-          message: `upstream rejected credential ${SECRET}`,
-        },
-      }),
-    );
+    requests++;
+    response.writeHead(reply.status, { "content-type": "application/json" });
+    response.end(JSON.stringify(reply.body));
   });
 });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -121,6 +127,148 @@ for (const recordInputs of ["false", "true"]) {
       const neurolink = new NeuroLink();
       assert.equal(await neurolink.tryDecide(request), null);
       assert.equal((await exportedText()).includes(SECRET), false);
+    });
+  });
+}
+
+// A proxy in front of a decision server can quote the credential back in its
+// error text. Every decision provider must remove it from the error it throws,
+// in each body shape it reads.
+const KEY = ["configured", "key", "0123456789"].join("-");
+const ECHOED = ["sk", "-", "y".repeat(24)].join("");
+const HASH = "ab12".repeat(16);
+const echo = `bad key ${KEY}. Received API Key = ${ECHOED}, Key Hash (Token) =${HASH}`;
+
+const own = { apiKey: KEY, baseURL };
+// TYPESAFE_TRANSPORT=gateway would ignore the local server.
+const direct = { ...own, transport: "direct" } as const;
+const gateway = {
+  transport: "gateway",
+  gatewayApiKey: KEY,
+  gatewayURL: `${baseURL}/gateway`,
+} as const;
+const usual = { error: { message: echo }, detail: { message: echo } };
+const cases = [
+  [
+    "typesafe",
+    { typesafe: direct },
+    "detail.message",
+    { detail: { message: echo } },
+  ],
+  [
+    "typesafe",
+    { typesafe: direct },
+    "detail.error_type",
+    { detail: { error_type: echo } },
+  ],
+  [
+    "typesafe",
+    { typesafe: direct },
+    "validation list",
+    { detail: [{ loc: ["body"], msg: echo }] },
+  ],
+  [
+    "typesafe",
+    { typesafe: direct },
+    "error.message",
+    { error: { message: echo } },
+  ],
+  [
+    "typesafe",
+    { typesafe: gateway },
+    "gateway error.message",
+    { error: { message: echo } },
+  ],
+  [
+    "typesafe",
+    { typesafe: gateway },
+    "gateway error.type",
+    { error: { type: echo } },
+  ],
+  ["perplexity-decider", { perplexityDecider: own }, "error.message", usual],
+  [
+    "cloudflare-clef",
+    { cloudflareClef: { ...own, accountId: "a".repeat(32) } },
+    "errors[].message",
+    { success: false, errors: [{ code: 1000, message: echo }] },
+  ],
+  ["laya", { laya: own }, "error.message", usual],
+  ["xor", { xor: own }, "error.message", usual],
+  ["subq", { subq: own }, "detail.message", usual],
+  ["scaledown", { scaledown: own }, "detail.message", usual],
+  ["openai-decisions", { openaiDecisions: own }, "error.message", usual],
+] as const;
+
+for (const [name, credentials, shape, body] of cases) {
+  await test(`${name}: an error quoting a key is redacted (${shape})`, async () => {
+    await withEnv("false", async () => {
+      reply = { status: 400, body };
+      const before = requests;
+      try {
+        const neurolink = new NeuroLink({ credentials });
+        await assert.rejects(
+          neurolink.decide({ ...request, provider: name }),
+          (error: Error) => {
+            assert.ok(requests > before, "the request reached the server");
+            assert.ok(error.message.includes("bad key"), "the reason is kept");
+            for (const [label, value] of [
+              ["configured key", KEY],
+              ["echoed key", ECHOED],
+              ["key hash", HASH],
+            ]) {
+              assert.equal(error.message.includes(value), false, label);
+            }
+            return true;
+          },
+        );
+      } finally {
+        reply = defaultReply;
+      }
+    });
+  });
+}
+
+// The model listing reads the same error envelopes from its own request.
+for (const [shape, body] of [
+  ["detail.message", { detail: { message: echo } }],
+  ["error.message", { error: { message: echo } }],
+] as const) {
+  await test(`listDecisionModels(): an error quoting a key is redacted (${shape})`, async () => {
+    await withEnv("false", async () => {
+      reply = { status: 400, body };
+      const before = requests;
+      try {
+        const listing = await AIProviderFactory.createProvider(
+          "typesafe",
+          undefined,
+          false,
+          undefined,
+          undefined,
+          { typesafe: direct },
+        );
+        assert.ok("listDecisionModels" in listing);
+        const list = listing.listDecisionModels;
+        assert.ok(typeof list === "function");
+        await assert.rejects(
+          Promise.resolve(list.call(listing)),
+          (error: Error) => {
+            assert.ok(requests > before, "the request reached the server");
+            assert.ok(error.message.includes("bad key"), "the reason is kept");
+            const cause = JSON.stringify(error.cause);
+            for (const [label, value] of [
+              ["configured key", KEY],
+              ["echoed key", ECHOED],
+              ["key hash", HASH],
+            ]) {
+              assert.equal(error.message.includes(value), false, label);
+              assert.equal(cause.includes(value), false, `${label} in cause`);
+            }
+            return true;
+          },
+        );
+      } finally {
+        reply = defaultReply;
+      }
     });
   });
 }
