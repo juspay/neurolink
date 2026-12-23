@@ -18,6 +18,7 @@ import {
   describeValidationErrors,
   isRecord,
   SystemOneDecisionProvider,
+  redactCredentials,
 } from "./systemOneDecision.js";
 
 const TYPESAFE_DEFAULT_BASE_URL = getDefaultBaseURL("typesafe");
@@ -344,7 +345,18 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     payload: unknown,
     requestId: string | undefined,
   ): DecisionError {
-    return parseTypeSafeError(status, payload, requestId);
+    const error = parseTypeSafeError(status, payload, requestId);
+    // A proxy in front of the API can quote credentials in any of the shapes
+    // above, so the message is redacted as every decision provider's is.
+    return {
+      ...error,
+      message:
+        redactCredentials(error.message, this.apiKey) ||
+        redactCredentials(
+          `TypeSafe request failed with HTTP ${status}`,
+          this.apiKey,
+        ),
+    };
   }
 
   /**
@@ -429,7 +441,7 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       throw this.decisionError(
-        parseTypeSafeError(
+        this.parseDecisionError(
           response.status,
           payload,
           response.headers.get("x-typesafe-request-id") ?? undefined,
