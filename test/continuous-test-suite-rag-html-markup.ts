@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { HTMLChunker, WebLoader, createChunker } from "../dist/index.js";
 import { assert, defineSuite, scaleTimeoutMs } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
+import { assertLinearGrowth } from "./helpers/linearGrowth.js";
 
 assertDistFresh({ entrypoints: ["dist/index.js", "dist/cli/index.js"] });
 const { test, runSuite } = defineSuite("RAG HTML markup removal", {
@@ -254,6 +255,72 @@ await runSuite(async () => {
           wrong.length === 0,
           `${family} converted to different text on: ${wrong.join(", ")}`,
         );
+      });
+    }
+
+    const extract = async (html: string): Promise<string> => {
+      const route = `/main-${routeCount++}`;
+      pages.set(route, html);
+      const document = await loader.load(`${origin}${route}`, {
+        extractMainContent: true,
+        timeout: scaleTimeoutMs(120_000),
+        attachmentPolicy: {
+          kind: "neurolink-attachment-policy",
+          allowedRoots: undefined,
+          allowInsecureUrls: true,
+          allowPrivateNetwork: true,
+          followRedirects: true,
+          maxBytes: undefined,
+        },
+      });
+      return document.getContent();
+    };
+
+    await test("web loader picks the same main content as before", async () => {
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["<p>no</p><MAIN id=1>a <b>b</b></Main><main>c</main>", "a b"],
+        ["<main></main>rest", ""],
+        ["<article x='>'>a</article>", "'>a"],
+        [
+          '<div class="x">n</div><div data-a=1 class="main-Content y">a</div>',
+          "a",
+        ],
+        ['<div class="a>b content">c</div>', "c"],
+        ['<div class="content" title="<div>">a</div>', '">a'],
+        ['<div id="content">a</div>', "a"],
+        [
+          '<div class="x"><div class="content">a<div>b</div>c</div></div>',
+          "ab",
+        ],
+        ["<main>open<article>b</article>", "b"],
+        ["<body>a</body>", "a"],
+        ["plain text", "plain text"],
+      ];
+      const wrong: number[] = [];
+      for (const [index, [html, expected]] of cases.entries()) {
+        if ((await extract(html)).replace(/\n/g, "") !== expected) {
+          wrong.push(index);
+        }
+      }
+      assert(
+        wrong.length === 0,
+        `different content in case ${wrong.join(", ")}`,
+      );
+    });
+
+    for (const [name, unit, size] of [
+      ["unfinished main elements", "<main>", 128],
+      ["unfinished main tags", "<main ", 64],
+      ["unfinished content blocks", '<div class="content">', 256],
+      ["a long class name", "content", 64],
+    ] as const) {
+      await test(`web loader: ${name} take time in proportion to their length`, async () => {
+        await assertLinearGrowth(size * 1024, async (length) => {
+          const body = unit.repeat(Math.ceil(length / unit.length));
+          const html =
+            unit === "content" ? `<div class="${body}">tail` : `${body}tail`;
+          return (await extract(html)).endsWith("tail");
+        });
       });
     }
   } finally {

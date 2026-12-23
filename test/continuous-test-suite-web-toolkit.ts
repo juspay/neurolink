@@ -10,6 +10,7 @@
  * Run: pnpm run build && pnpm run test:web-toolkit
  */
 
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import {
   createWebTools,
@@ -18,6 +19,7 @@ import {
 } from "../dist/index.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 import { assert, assertEqual, defineSuite } from "./helpers/harness.js";
+import { assertLinearGrowth } from "./helpers/linearGrowth.js";
 import {
   chatCompletion,
   mockOpenAICredentials,
@@ -1231,4 +1233,89 @@ await runSuite(async () => {
   await site.close();
   await site2.close();
   await vendor.close();
+
+  // --- Long pages -----------------------------------------------------------
+  // Each call must take time in proportion to the length of what it reads.
+  {
+    const repeat = (unit: string, size: number) =>
+      unit.repeat(Math.ceil(size / unit.length));
+    // A server of its own, so the fixture site keeps its robots.txt.
+    const pages = new Map<string, { type: string; body: string }>();
+    const longSite = createHttpServer((req, res) => {
+      const found = pages.get(req.url ?? "");
+      res.writeHead(found ? 200 : 404, {
+        "content-type": found?.type ?? "text/plain",
+      });
+      res.end(found?.body ?? "");
+    });
+    await new Promise<void>((resolve) =>
+      longSite.listen(0, "127.0.0.1", resolve),
+    );
+    const address = longSite.address();
+    const base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+    let served = 0;
+    const serve = (body: string, type: string): string => {
+      const path = `/long-${served++}`;
+      pages.set(path, { type, body });
+      return base + path;
+    };
+    const long = () => local({ respectRobotsTxt: false, maxChars: 2_000_000 });
+    let markdown = "";
+    WebFetcherRegistry.getInstance().register("long-markdown", () => ({
+      name: "long-markdown",
+      fetch: async (request) => ({
+        status: 200,
+        contentType: "text/markdown",
+        finalUrl: request.url,
+        markdown,
+      }),
+    }));
+    const asText = async (body: string): Promise<Loose> => {
+      markdown = body;
+      return fetchPage(
+        local({
+          fetcher: "long-markdown",
+          respectRobotsTxt: false,
+          maxChars: 2_000_000,
+        }),
+        { url: `${base}/backend`, format: "text" },
+      );
+    };
+
+    await test("webFetch: links of a long plain-text page take time in proportion to its length", async () => {
+      await assertLinearGrowth(32 * 1024, async (size) => {
+        const body = `[one](/a) ${repeat("[", size)} tail`;
+        const r = await fetchPage(long(), { url: serve(body, "text/plain") });
+        return r.markdown === body && r.links.length === 1;
+      });
+    });
+
+    for (const [name, unit] of [
+      ["unfinished links", "["],
+      ["unfinished images", "!["],
+      ["blank lines", "\n"],
+    ] as const) {
+      await test(`webFetch: text from long markdown with ${name} takes time in proportion to its length`, async () => {
+        await assertLinearGrowth(32 * 1024, async (size) => {
+          const r = await asText(`[one](/a)\n${repeat(unit, size)}tail`);
+          return r.text.startsWith("one") && r.text.endsWith("tail");
+        });
+      });
+    }
+
+    await test("webFetch: a long robots.txt line takes time in proportion to its length", async () => {
+      await assertLinearGrowth(32 * 1024, async (size) => {
+        pages.set("/robots.txt", {
+          type: "text/plain",
+          body: `${repeat("#", size)}\ra\nUser-agent: *\nDisallow: /no # why\n`,
+        });
+        const tools = local();
+        const open = await fetchPage(tools, {
+          url: serve("fine page", "text/plain"),
+        });
+        const shut = await fetchPage(tools, { url: `${base}/no` });
+        return open.markdown === "fine page" && shut.success === false;
+      });
+    });
+  }
 });

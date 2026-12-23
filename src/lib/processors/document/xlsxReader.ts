@@ -557,7 +557,8 @@ function isDateFormat(format: string | undefined): boolean {
   }
   const stripped = format
     .replace(/\\.|[_*]./g, "")
-    .replace(/\[[^\]]*]/g, "")
+    // An unclosed `[` is taken with the rest, so later ones are not rescanned.
+    .replace(/\[[^\]]*(?:]|$)/g, (part) => (part.endsWith("]") ? "" : part))
     .replace(/"[^"]*"/g, "");
   return /[ymdhMsb]+/.test(stripped);
 }

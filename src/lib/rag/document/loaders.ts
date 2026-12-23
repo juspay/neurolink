@@ -527,24 +527,115 @@ export class WebLoader implements DocumentLoader {
     // For production use, consider using a library like cheerio
 
     // Try to extract content from common containers
-    const patterns = selector
-      ? [`<${selector}[^>]*>([\\s\\S]*?)</${selector}>`]
-      : [
-          /<main[^>]*>([\s\S]*?)<\/main>/i,
-          /<article[^>]*>([\s\S]*?)<\/article>/i,
-          /<div[^>]*class="[^"]*content[^"]*"[^>]*>([\s\S]*?)<\/div>/i,
-          /<div[^>]*id="content"[^>]*>([\s\S]*?)<\/div>/i,
-          /<body[^>]*>([\s\S]*?)<\/body>/i,
-        ];
+    // An element with no end tag has none for any later start tag either, so
+    // the second branch takes the rest of the page instead of trying each one.
+    const element = (name: string): RegExp =>
+      new RegExp(
+        `<${name}[^>]*>([\\s\\S]*?)</${name}>|<${name}[\\s\\S]*$`,
+        "i",
+      );
+    const finders: Array<() => string | undefined> = [];
+    const byPattern = (pattern: RegExp) => () => {
+      const match = html.match(pattern);
+      return match?.[1] === undefined ? undefined : match[1] || match[0];
+    };
 
-    for (const pattern of patterns) {
-      const match = html.match(new RegExp(pattern, "i"));
-      if (match) {
-        return match[1] || match[0];
+    if (selector && !/^[\w-]+$/.test(selector)) {
+      // A selector that is more than a tag name is used as written.
+      const match = html.match(
+        new RegExp(`<${selector}[^>]*>([\\s\\S]*?)</${selector}>`, "i"),
+      );
+      return match ? match[1] || match[0] : html;
+    }
+
+    if (selector) {
+      finders.push(byPattern(element(selector)));
+    } else {
+      finders.push(
+        byPattern(element("main")),
+        byPattern(element("article")),
+        () => this.findContentDiv(html, "class"),
+        () => this.findContentDiv(html, "id"),
+        byPattern(element("body")),
+      );
+    }
+
+    for (const find of finders) {
+      const found = find();
+      if (found !== undefined) {
+        return found;
       }
     }
 
     return html;
+  }
+
+  /**
+   * The inside of the first `<div>` whose class contains "content", or whose id
+   * is "content", or the whole element when it is empty.
+   *
+   * A scan, not one regular expression: that retries the rest of the page from
+   * every `<div` and every "content" inside a tag.
+   */
+  private findContentDiv(
+    html: string,
+    attribute: "class" | "id",
+  ): string | undefined {
+    const opener = /<div/gi;
+    const closer = /<\/div>/gi;
+    // Found once, so a start with no end tag after it costs no search.
+    let lastClose = -1;
+    for (const found of html.matchAll(closer)) {
+      lastClose = found.index;
+    }
+    let open: RegExpExecArray | null;
+    while ((open = opener.exec(html)) !== null) {
+      const afterName = opener.lastIndex;
+      const tagEnd = html.indexOf(">", afterName);
+      if (tagEnd < 0 || tagEnd >= lastClose) {
+        return undefined;
+      }
+      // Every `<div` before this `>` sees a part of these attributes, so the
+      // first one answers for all of them.
+      opener.lastIndex = tagEnd + 1;
+      const attributes = html.slice(afterName, tagEnd);
+
+      // Where the start tag ends, for each way the attribute can be read.
+      const starts: number[] = [];
+      if (attribute === "id") {
+        if (/id="content"/i.test(attributes)) {
+          starts.push(tagEnd);
+        }
+      } else {
+        // The last `class="` wins; its value may run past this `>`.
+        for (const found of [...attributes.matchAll(/class="/gi)].reverse()) {
+          const value = afterName + found.index + found[0].length;
+          const quote = html.indexOf('"', value);
+          if (quote < 0 || !/content/i.test(html.slice(value, quote))) {
+            continue;
+          }
+          starts.push(quote < tagEnd ? tagEnd : html.indexOf(">", quote + 1));
+          if (quote < tagEnd) {
+            break;
+          }
+        }
+      }
+
+      for (const start of starts) {
+        if (start < 0 || start >= lastClose) {
+          continue;
+        }
+        closer.lastIndex = start + 1;
+        const close = closer.exec(html);
+        if (close) {
+          return (
+            html.slice(start + 1, close.index) ||
+            html.slice(open.index, closer.lastIndex)
+          );
+        }
+      }
+    }
+    return undefined;
   }
 
   /**

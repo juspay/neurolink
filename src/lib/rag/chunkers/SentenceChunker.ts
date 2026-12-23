@@ -80,12 +80,16 @@ export class SentenceChunker extends BaseChunker {
   private splitIntoSentences(content: string): string[] {
     // Simple regex-based sentence splitting
     // Handles common abbreviations and sentence endings
-    const sentencePattern = /[^.!?]*[.!?]+(?:\s|$)/g;
+    // Only the first branch is a sentence. The others take what cannot end one
+    // whole, so that no later position in it is scanned again.
+    const sentencePattern = /([^.!?]*[.!?]+(?:\s|$))|[^.!?]*[.!?]+|[^.!?]+/g;
     const sentences: string[] = [];
     let match;
 
     while ((match = sentencePattern.exec(content)) !== null) {
-      sentences.push(match[0]);
+      if (match[1] !== undefined) {
+        sentences.push(match[1]);
+      }
     }
 
     // Handle remaining content without sentence ending
