@@ -26,7 +26,13 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1165,6 +1171,221 @@ await test("no shipped observability script carries a default password", async (
   assert(
     offenders.length === 0,
     `default credentials in: ${offenders.map((f) => relative(ROOT, join(dir, f))).join(", ")}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The release plugin and the floating major tags
+//
+// These delete git tags, so they run only in throwaway repositories with
+// throwaway bare remotes under one temp directory: every git call names its
+// repository, the environment is built from scratch so no GIT_DIR can point
+// elsewhere, and the plugin's own process starts inside a second throwaway
+// repository, never in this one.
+// ---------------------------------------------------------------------------
+
+const RELEASE_PLUGIN = join(
+  ROOT,
+  "scripts",
+  "semantic-release-format-plugin.cjs",
+);
+
+function tagSandbox() {
+  const base = realpathSync(tempDir("neurolink-release-tags-"));
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: base,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(base, "no-config"),
+    GIT_CEILING_DIRECTORIES: base,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.test",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.test",
+  };
+  const attempt = (repo: string, ...args: string[]) => {
+    assert(repo.startsWith(base), "a sandbox repository left the sandbox");
+    return spawnSync("git", ["-C", repo, ...args], { env, encoding: "utf8" });
+  };
+  const git = (repo: string, ...args: string[]): string => {
+    const result = attempt(repo, ...args);
+    assert(result.status === 0, `git ${args[0]} failed in the sandbox`);
+    return result.stdout.trim();
+  };
+  const remote = join(base, "remote.git");
+  const mover = join(base, "mover");
+  git(base, "init", "--quiet", "--bare", "--initial-branch=release", remote);
+  git(base, "clone", "--quiet", remote, mover);
+  const commit = (message: string) =>
+    git(mover, "commit", "--quiet", "--allow-empty", "--message", message);
+  commit("one");
+  git(mover, "tag", "v13.0.0");
+  git(mover, "tag", "--annotate", "v13", "--message", "v13");
+  git(mover, "push", "--quiet", remote, "HEAD:release", "v13.0.0", "v13");
+  const clone = (name: string) => {
+    const repo = join(base, name);
+    git(base, "clone", "--quiet", "--branch", "release", remote, repo);
+    return repo;
+  };
+  const remoteTags = () => git(base, "ls-remote", "--tags", remote);
+  // Not `git tag --list`, whose layout follows the column.tag setting.
+  const localTags = (repo: string) =>
+    git(repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags")
+      .split("\n")
+      .filter(Boolean)
+      .sort();
+  /** Runs the plugin's verifyConditions step on `repo` from `processCwd`. */
+  const verify = (repo: string, processCwd: string, dryRun = false) => {
+    assert(
+      repo.startsWith(base) && processCwd.startsWith(base),
+      "the plugin would run outside the sandbox",
+    );
+    const script = `require(${JSON.stringify(RELEASE_PLUGIN)}).verifyConditions({}, {
+      cwd: ${JSON.stringify(repo)},
+      env: process.env,
+      options: { dryRun: ${dryRun} },
+      logger: { log() {}, error() {} },
+    }).catch(() => process.exit(1));`;
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: processCwd,
+      env,
+      encoding: "utf8",
+    });
+    return result.status;
+  };
+  return {
+    remote,
+    mover,
+    commit,
+    git,
+    attempt,
+    clone,
+    remoteTags,
+    localTags,
+    verify,
+  };
+}
+
+await test("release plugin: a major tag moved during a release no longer fails the tag push", async () => {
+  const box = tagSandbox();
+  const release = box.clone("release");
+  const elsewhere = box.clone("elsewhere");
+  // What semantic-release does first, which brings v13 back after the
+  // workflow step has deleted it.
+  box.git(release, "tag", "--delete", "v13");
+  box.git(release, "fetch", "--quiet", "--tags", box.remote);
+  assert(
+    box.localTags(release).includes("v13"),
+    "precondition: the fetch brings the major tag back",
+  );
+  // update-major-tag.yml moves v13 while the release is running.
+  box.commit("two");
+  box.git(
+    box.mover,
+    "tag",
+    "--force",
+    "--annotate",
+    "v13",
+    "--message",
+    "moved",
+  );
+  box.git(
+    box.mover,
+    "push",
+    "--quiet",
+    "--force",
+    box.remote,
+    "HEAD:release",
+    "refs/tags/v13",
+  );
+  const moved = box.git(box.mover, "rev-parse", "refs/tags/v13");
+
+  assert(
+    box.verify(release, elsewhere) === 0,
+    "the verifyConditions step failed",
+  );
+  // What semantic-release does next.
+  box.git(release, "tag", "v13.0.1");
+  const push = box.attempt(release, "push", "--tags", box.remote);
+  assert(push.status === 0, "git push --tags was refused");
+  const tags = box.remoteTags();
+  assert(
+    tags.includes("refs/tags/v13.0.1"),
+    "the new version tag was not pushed",
+  );
+  assert(
+    tags.includes(`${moved}\trefs/tags/v13\n`),
+    "the remote major tag is not where it was moved to",
+  );
+});
+
+await test("release plugin: only bare major tags are deleted, and only locally", async () => {
+  const box = tagSandbox();
+  const release = box.clone("release");
+  const elsewhere = box.clone("elsewhere");
+  const kept = [
+    "v13.0.0",
+    "v13.0.1-beta.1",
+    "v14.0",
+    "v13x",
+    "v2-legacy",
+    "vnext",
+    "V13",
+    "release-v13",
+    "13",
+  ];
+  // "V13" and "v13" share a ref file on a case-insensitive disk, so the
+  // lowercase majors are others.
+  const majors = ["v1", "v14"];
+  box.git(release, "tag", "--delete", "v13");
+  for (const tag of [...kept.filter((t) => t !== "v13.0.0"), ...majors]) {
+    box.git(release, "tag", tag);
+  }
+  // Neither a column layout for `git tag` nor a branch that shares a major
+  // tag's name may hide a tag from the deletion.
+  box.git(release, "config", "column.tag", "always");
+  box.git(release, "branch", "v14");
+  const remoteBefore = box.remoteTags();
+  const otherBefore = box.localTags(elsewhere);
+  assert(
+    box.verify(release, elsewhere) === 0,
+    "the verifyConditions step failed",
+  );
+  assert(
+    box.localTags(release).join() === [...kept].sort().join(),
+    "the tags left are not exactly the ones that are not bare majors",
+  );
+  assert(box.remoteTags() === remoteBefore, "the remote's tags changed");
+  assert(
+    box.localTags(elsewhere).join() === otherBefore.join(),
+    "the repository the process started in was touched",
+  );
+});
+
+await test("release plugin: a dry run deletes no tag", async () => {
+  const box = tagSandbox();
+  const release = box.clone("release");
+  const before = box.localTags(release);
+  assert(before.includes("v13"), "precondition: the clone has v13");
+  assert(
+    box.verify(release, release, true) === 0,
+    "the verifyConditions step failed",
+  );
+  assert(box.localTags(release).join() === before.join(), "a tag was deleted");
+});
+
+await test("release plugin: having no major tag to delete is not a failure", async () => {
+  const box = tagSandbox();
+  const release = box.clone("release");
+  box.git(release, "tag", "--delete", "v13");
+  assert(
+    box.verify(release, release) === 0,
+    "the verifyConditions step failed",
+  );
+  assert(
+    box.localTags(release).join() === "v13.0.0",
+    "the version tag changed",
   );
 });
 
