@@ -191,6 +191,8 @@ NeuroLink knows a stream was passed on when one of its parts, or its finish part
 - If a queue worker sends your requests, call the `doStream()` hook there. A `model.doStream()` from a worker can be counted for another call and end the turn early.
 - A provider rejection of a stream you did not cancel is reported as it is when you let that error through unchanged.
 
+On the providers that use the Chat Completions wire, in the first step of a `stream()` turn, a prompt change made for one request carries over to a later request of that step that does not change the prompt itself, and can stay for the steps after it. So a side request with its own prompt can change what your main request sends: make the side call on a separate `NeuroLink` instance without this middleware (none of this chain then edits that call). If you keep it in the chain, call `model.doGenerate()` instead of `doStream()`, or pass the main request's prompt as a copy on every attempt (`model.doStream({ ...params, prompt: [...params.prompt] })`). With either of those two, an edit that another middleware makes only on its first call can be lost from your main request, so make edits such as redaction on every call. On other providers a prompt change may not carry over at all, so make such edits on every call there as well.
+
 ## Complete Examples
 
 ### Example 1: Request Logging Middleware
