@@ -175,9 +175,9 @@ function errorCodeOf(reply: HttpReply): string | undefined {
 }
 
 /**
- * The code of the first error event in a streamed reply. Hono sends
- * `{ type: "error", error: { code } }`; Express, Fastify and Koa send
- * `event: error` with `{ code }` in its data.
+ * The code of the first error event in a streamed reply. Every adapter sends
+ * `{ type: "error", error: { code } }`; the untyped `event: error` with
+ * `{ code }` that Express, Fastify and Koa used to send is still accepted.
  */
 function sseErrorCodeOf(reply: HttpReply): string | undefined {
   let event = "";
@@ -1105,6 +1105,32 @@ await test("errors: a provider failure reaches the client as a fixed message and
       assert(
         /error/i.test(stream.text),
         `${framework}: the stream must report the failure as an error event`,
+      );
+      // The SDK client dispatches on `type` from the data line, so a thrown
+      // error must arrive as `{ type: "error", error: { code } }` on every
+      // adapter, not only on Hono.
+      const streamFrame = stream.text
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => {
+          try {
+            return JSON.parse(line.slice(5).trim()) as {
+              type?: unknown;
+              error?: { code?: unknown };
+              requestId?: unknown;
+            };
+          } catch {
+            return undefined;
+          }
+        })
+        .find((data) => data?.type === "error");
+      assert(
+        typeof streamFrame?.error?.code === "string",
+        `${framework}: the stream error event must be one the SDK client reads (type "error" with a code)`,
+      );
+      assert(
+        typeof streamFrame?.requestId === "string",
+        `${framework}: the stream error event carries the request id`,
       );
     } finally {
       await running.stop();

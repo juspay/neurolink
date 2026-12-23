@@ -602,10 +602,14 @@ export class KoaServerAdapter extends BaseServerAdapter {
       stream.write(`event: error\n`);
       stream.write(
         `data: ${JSON.stringify({
-          error: shaped.message,
-          code: shaped.code,
-          status: shaped.status,
+          type: "error",
+          error: {
+            code: shaped.code,
+            message: shaped.message,
+            status: shaped.status,
+          },
           requestId: serverCtx.requestId,
+          timestamp: Date.now(),
         })}\n\n`,
       );
       stream.end();
