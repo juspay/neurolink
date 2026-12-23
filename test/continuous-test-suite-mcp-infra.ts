@@ -1738,6 +1738,8 @@ async function testDroppedInstancesAreReleased(): Promise<void> {
         ],
         {
           timeout: 60_000,
+          // The server-kept child ignores SIGTERM.
+          killSignal: "SIGKILL",
           env: {
             ...process.env,
             DOTENV_CONFIG_PATH: "/dev/null",
