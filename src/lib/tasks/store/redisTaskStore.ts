@@ -52,9 +52,14 @@ export class RedisTaskStore implements TaskStore {
 
   async initialize(): Promise<void> {
     const redis = this.config.redis ?? {};
+    const host = redis.host ?? TASK_DEFAULTS.redis.host;
+    // A URL needs an IPv6 literal in brackets ("redis://[::1]:6379"); a bare
+    // one is rejected as an invalid URL. Accept the host either way.
+    const urlHost =
+      host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     const url =
       redis.url ??
-      `redis://${redis.host ?? TASK_DEFAULTS.redis.host}:${redis.port ?? TASK_DEFAULTS.redis.port}/${redis.db ?? 0}`;
+      `redis://${urlHost}:${redis.port ?? TASK_DEFAULTS.redis.port}/${redis.db ?? 0}`;
 
     this.client = createClient({
       url,

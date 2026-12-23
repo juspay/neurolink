@@ -25,6 +25,11 @@ async function loadBullMQ() {
 
 const QUEUE_NAME = "neurolink-tasks";
 
+/** "[::1]" → "::1": ioredis takes an IPv6 host without URL brackets. */
+function unbracketHost(host: string): string {
+  return host.replace(/^\[(.*)\]$/, "$1");
+}
+
 const MONTH_NAMES = [
   "", // months count from 1
   ..."jan feb mar apr may jun jul aug sep oct nov dec".split(" "),
@@ -364,7 +369,8 @@ export class BullMQBackend implements TaskBackend {
     if (redis.url) {
       const parsed = new URL(redis.url);
       const opts: Record<string, unknown> = {
-        host: parsed.hostname || "localhost",
+        // URL hostnames keep IPv6 brackets ("[::1]"); ioredis wants it bare.
+        host: unbracketHost(parsed.hostname) || "localhost",
         port: Number(parsed.port) || 6379,
         db: parsed.pathname ? Number(parsed.pathname.slice(1)) || 0 : 0,
       };
@@ -385,7 +391,7 @@ export class BullMQBackend implements TaskBackend {
     }
 
     return {
-      host: redis.host ?? TASK_DEFAULTS.redis.host,
+      host: unbracketHost(redis.host ?? TASK_DEFAULTS.redis.host),
       port: redis.port ?? TASK_DEFAULTS.redis.port,
       ...(redis.password ? { password: redis.password } : {}),
       db: redis.db ?? 0,

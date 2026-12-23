@@ -25,7 +25,9 @@
  * GROUP 5 — Tool Discovery (1 test, REQUIRES AI provider)
  *   AI discovers and uses task management tools.
  *
- * GROUP 6 — BullMQ + Redis (14 tests, REQUIRES Redis on localhost:6379)
+ * GROUP 6 — BullMQ + Redis (14 tests, REQUIRES Redis; localhost:6379 unless
+ *   NEUROLINK_TEST_REDIS_HOST / NEUROLINK_TEST_REDIS_PORT say otherwise. It
+ *   deletes neurolink keys in database 15, so prefer a throwaway server)
  *   Init/health, CRUD with Redis store, execution, continuation,
  *   maxRuns, pause/resume, concurrent tasks, cron schedule,
  *   once schedule (delayed job), shutdown cleanup.
@@ -1879,10 +1881,38 @@ async function checkAIProvider(): Promise<boolean> {
 // PREFLIGHT: Redis availability
 // ============================================================
 
+// Group 6 deletes `neurolink:*` and `bull:neurolink*` keys in this database
+// before and after it runs. Point it at a throwaway server
+// (NEUROLINK_TEST_REDIS_PORT) rather than a Redis other services share.
+const TEST_REDIS_HOST = (
+  process.env.NEUROLINK_TEST_REDIS_HOST ?? "localhost"
+).replace(/^\[(.*)\]$/, "$1");
+const TEST_REDIS_PORT = ((): number => {
+  const raw = process.env.NEUROLINK_TEST_REDIS_PORT;
+  if (raw === undefined || raw === "") {
+    return 6379;
+  }
+  const port = Number(raw);
+  // An unusable port would make checkRedis() fail and skip the whole BullMQ
+  // group, so a run that meant to cover it would pass without it.
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      "NEUROLINK_TEST_REDIS_PORT must be a port number from 1 to 65535",
+    );
+  }
+  return port;
+})();
+const TEST_REDIS_DB = 15;
+// URL clients need an IPv6 host in brackets; the BullMQ config takes it bare.
+const TEST_REDIS_URL_HOST = TEST_REDIS_HOST.includes(":")
+  ? `[${TEST_REDIS_HOST}]`
+  : TEST_REDIS_HOST;
+const TEST_REDIS_URL = `redis://${TEST_REDIS_URL_HOST}:${TEST_REDIS_PORT}/${TEST_REDIS_DB}`;
+
 async function checkRedis(): Promise<boolean> {
   try {
     const { createClient } = await import("redis");
-    const client = createClient({ url: "redis://localhost:6379/15" });
+    const client = createClient({ url: TEST_REDIS_URL });
     await client.connect();
     const pong = await client.ping();
     await client.quit();
@@ -1895,7 +1925,7 @@ async function checkRedis(): Promise<boolean> {
 async function cleanRedis(): Promise<void> {
   try {
     const { createClient } = await import("redis");
-    const client = createClient({ url: "redis://localhost:6379/15" });
+    const client = createClient({ url: TEST_REDIS_URL });
     await client.connect();
     const keys = await client.keys("neurolink:*");
     if (keys.length > 0) {
@@ -1911,7 +1941,11 @@ async function cleanRedis(): Promise<void> {
   }
 }
 
-const BULLMQ_REDIS = { host: "localhost", port: 6379, db: 15 };
+const BULLMQ_REDIS = {
+  host: TEST_REDIS_HOST,
+  port: TEST_REDIS_PORT,
+  db: TEST_REDIS_DB,
+};
 
 function createBullMQSDK(): NeuroLink {
   return new NeuroLink({
@@ -4507,7 +4541,7 @@ for (const arg of process.argv.slice(2)) {
     console.log("  Group 4: AI Execution (2 tests) -- requires AI provider");
     console.log("  Group 5: Tool Discovery (1 test) -- requires AI provider");
     console.log(
-      "  Group 6: BullMQ + Redis (14 tests) -- requires Redis on localhost:6379",
+      `  Group 6: BullMQ + Redis (14 tests) -- requires Redis on ${TEST_REDIS_HOST}:${TEST_REDIS_PORT}`,
     );
     console.log(
       "\nGroups with unavailable dependencies are auto-skipped (not failed).",
