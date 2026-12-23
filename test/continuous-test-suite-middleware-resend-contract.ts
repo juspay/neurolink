@@ -4786,4 +4786,333 @@ await test("generate(): with wire-safe names, a middleware's tools send byte-ide
   assert.deepEqual(turn.raw, SAFE_NAMES_GOLDEN, "request bodies changed");
 });
 
+// ---------------------------------------------------------------------------
+// A wrapStream that calls doStream() more than once. A side request with its
+// own prompt, started after the returned one, leaves the schema resend on the
+// returned one. A prompt change made for one request of the first step stays on
+// the next request that leaves the prompt alone, so an edit made once (a
+// redaction) is not lost.
+// ---------------------------------------------------------------------------
+
+type StreamHook = NonNullable<NeuroLinkMiddleware["wrapStream"]>;
+type HookArgs = Parameters<StreamHook>[0];
+type SideStream = Awaited<ReturnType<HookArgs["doStream"]>>;
+
+const SIDE_MARK = "judge this side question";
+const MAIN_MARK = "name the capital of France";
+
+const startSide = (args: HookArgs) =>
+  args.model.doStream({
+    ...args.params,
+    prompt: [{ role: "user", content: [{ type: "text", text: SIDE_MARK }] }],
+  });
+
+/** Reads a stream to its end; returns what it failed with, if it did. */
+const drainSide = async (side: SideStream): Promise<unknown> => {
+  const reader = side.stream.getReader();
+  try {
+    while (!(await reader.read()).done) {
+      // Only the outcome matters.
+    }
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+};
+
+const wrapping = (id: string, wrapStream: StreamHook): NeuroLinkMiddleware => ({
+  specificationVersion: "v3",
+  metadata: { id, name: id },
+  wrapStream,
+});
+
+const passesThrough = (id: string): NeuroLinkMiddleware =>
+  wrapping(id, async (args) => args.doStream());
+
+/**
+ * Refuses every request that carries a schema format; answers the others. With
+ * `toolFirst`, one without a tool result yet is answered with a tool call.
+ */
+async function sideTurn(
+  chain: NeuroLinkMiddleware[],
+  options: { schema?: boolean; toolFirst?: boolean } = {},
+): Promise<{ bodies: SentBody[]; failed: boolean }> {
+  const bodies: SentBody[] = [];
+  const server = createServer((req, res) => {
+    let data = "";
+    req.on("data", (chunk) => (data += chunk));
+    req.on("end", () => {
+      const body = JSON.parse(data) as SentBody;
+      bodies.push(body);
+      if (body.response_format !== undefined) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify((rejectsResponseFormat as { body: object }).body),
+        );
+        return;
+      }
+      const callTool =
+        options.toolFirst === true &&
+        !body.messages.some((m) => m.role === "tool");
+      const delta = callTool
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_1",
+                type: "function",
+                function: { name: "add", arguments: '{"a":2,"b":3}' },
+              },
+            ],
+          }
+        : { content: PARIS };
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(
+        [
+          { index: 0, delta, finish_reason: null },
+          {
+            index: 0,
+            delta: {},
+            finish_reason: callTool ? "tool_calls" : "stop",
+          },
+        ]
+          .map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`)
+          .join("") + "data: [DONE]\n\n",
+      );
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const sdk = new NeuroLink({ conversationMemory: { enabled: false } });
+  let failed = false;
+  try {
+    await bounded(
+      (async () =>
+        readText(
+          await sdk.stream({
+            input: { text: MAIN_MARK },
+            provider: "openai",
+            model: "gpt-4o-mini",
+            disableInternalFallback: true,
+            credentials: {
+              openai: {
+                apiKey: "mock-key",
+                baseURL: `http://127.0.0.1:${port}/v1`,
+              },
+            },
+            ...(options.schema === false ? {} : { schema: CITY }),
+            tools: { add: addTool() },
+            toolFilter: ["add"],
+            middleware: {
+              middleware: chain,
+              enabledMiddleware: chain.map((m) => m.metadata.id),
+            },
+          } as unknown as StreamOptions),
+        ))(),
+    ).catch(() => {
+      failed = true;
+    });
+    return { bodies, failed };
+  } finally {
+    await sdk.shutdown();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+}
+
+/** Which prompt a request carried, as a label safe to print. */
+const promptOf = (body: SentBody): string => {
+  const sent = JSON.stringify(body.messages);
+  const side = sent.includes(SIDE_MARK);
+  const main = sent.includes(MAIN_MARK);
+  return side && main ? "both" : side ? "side" : main ? "main" : "neither";
+};
+
+const formatOf = (body: SentBody): string =>
+  body.response_format === undefined ? "words" : "format";
+
+const SIDE_SHAPES: Record<string, StreamHook> = {
+  "side last, unread": async (args) => {
+    const main = await args.doStream();
+    await startSide(args);
+    return main;
+  },
+  "side last, read beside": async (args) => {
+    const main = await args.doStream();
+    void drainSide(await startSide(args));
+    return main;
+  },
+  "side last, cancelled": async (args) => {
+    const main = await args.doStream();
+    await (await startSide(args)).stream.cancel();
+    return main;
+  },
+};
+
+const SIDE_CHAINS: Record<
+  string,
+  (side: NeuroLinkMiddleware) => NeuroLinkMiddleware[]
+> = {
+  alone: (side) => [side],
+  "outside another layer": (side) => [side, passesThrough("s-side-inner")],
+  "inside another layer": (side) => [passesThrough("s-side-outer"), side],
+};
+
+for (const [shape, hook] of Object.entries(SIDE_SHAPES)) {
+  for (const [place, chainOf] of Object.entries(SIDE_CHAINS)) {
+    await test(`stream({ schema }) side request (${shape}, ${place}): the refused main request is the one repeated`, async () => {
+      const { bodies, failed } = await sideTurn(
+        chainOf(wrapping("s-side", hook)),
+      );
+      assert.equal(failed, false, "the turn failed");
+      assert.deepEqual(
+        bodies
+          .filter((b) => promptOf(b) !== "side")
+          .map((b) => `${promptOf(b)} ${formatOf(b)}`),
+        ["main format", "main words"],
+        "requests that are not the side one",
+      );
+    });
+  }
+}
+
+const REDACTED = "name the capital of [redacted]";
+
+const redact = (
+  prompt: HookArgs["params"]["prompt"],
+): HookArgs["params"]["prompt"] =>
+  JSON.parse(
+    JSON.stringify(prompt).replaceAll(MAIN_MARK, REDACTED),
+  ) as HookArgs["params"]["prompt"];
+
+/** Redacts on its first call only; every later call hands the params back. */
+const redactsOnce = (optedIn = false): NeuroLinkMiddleware => {
+  let calls = 0;
+  return {
+    specificationVersion: "v3",
+    metadata: {
+      id: "s-redacts-once",
+      name: "s-redacts-once",
+      ...(optedIn ? { schemaResend: "replay-transform" as const } : {}),
+    },
+    transformParams: async ({ params }) =>
+      ++calls === 1 ? { ...params, prompt: redact(params.prompt) } : params,
+  };
+};
+
+/** Reads one request of the hook's to its end, then returns a second. */
+const asksAgain = wrapping("s-calls-twice", async (args) => {
+  await drainSide(await args.doStream());
+  return args.doStream();
+});
+
+/** Sends an edited prompt through `model`, then returns the hook's request. */
+const editsForModel = wrapping("s-edits-for-model", async (args) => {
+  await drainSide(
+    await args.model.doStream({
+      ...args.params,
+      prompt: redact(args.params.prompt),
+    }),
+  );
+  return args.doStream();
+});
+
+const redactedOrNot = (body: SentBody): string => {
+  const sent = JSON.stringify(body.messages);
+  const result = body.messages.some((m) => m.role === "tool") ? " tool" : "";
+  const redacted = sent.includes(REDACTED);
+  const original = sent.includes(MAIN_MARK);
+  // A prompt holding both the edited and the original text is not redacted.
+  const kind =
+    redacted && original
+      ? "mixed"
+      : redacted
+        ? "redacted"
+        : original
+          ? "unredacted"
+          : "neither";
+  return `${kind} ${formatOf(body)}${result}`;
+};
+
+const CARRIED: Array<{
+  name: string;
+  chain: () => NeuroLinkMiddleware[];
+  options: { schema?: boolean; toolFirst?: boolean };
+  sent: string[];
+}> = [
+  {
+    name: "a first-call-only edit is on the second doStream()",
+    chain: () => [asksAgain, redactsOnce()],
+    options: { schema: false },
+    sent: ["redacted words", "redacted words"],
+  },
+  {
+    name: "a first-call-only edit is on the step after a tool call",
+    chain: () => [asksAgain, redactsOnce()],
+    options: { schema: false, toolFirst: true },
+    sent: [
+      "redacted words",
+      "redacted words",
+      "redacted words tool",
+      "redacted words tool",
+    ],
+  },
+  {
+    name: "a first-call-only edit is on the schema resend",
+    chain: () => [asksAgain, redactsOnce()],
+    options: {},
+    sent: [
+      "redacted format",
+      "redacted format",
+      "redacted words",
+      "redacted words",
+    ],
+  },
+  {
+    name: "a first-call-only edit of an opted-in layer is on the schema resend",
+    chain: () => [asksAgain, redactsOnce(true)],
+    options: {},
+    sent: [
+      "redacted format",
+      "redacted format",
+      "redacted words",
+      "redacted words",
+    ],
+  },
+  {
+    name: "an edit sent through model.doStream() is on the hook's request",
+    chain: () => [editsForModel],
+    options: { schema: false },
+    sent: ["redacted words", "redacted words"],
+  },
+];
+
+for (const { name, chain, options, sent } of CARRIED) {
+  await test(`stream() first step: ${name}`, async () => {
+    const { bodies, failed } = await sideTurn(chain(), options);
+    assert.equal(failed, false, "the turn failed");
+    assert.deepEqual(bodies.map(redactedOrNot), sent, "requests sent");
+  });
+}
+
+// Which request to repeat is read from the error that reached the turn. A side
+// request's refusal that the middleware lets out is that error.
+await test("stream({ schema }) side request whose refusal the middleware lets out: the side request is the one repeated", async () => {
+  const lets = wrapping("s-side-escapes", async (args) => {
+    const error = await drainSide(await startSide(args));
+    if (error !== undefined) {
+      throw error;
+    }
+    return args.doStream();
+  });
+  const { bodies, failed } = await sideTurn([lets]);
+  assert.equal(failed, false, "the turn failed");
+  assert.deepEqual(
+    bodies.slice(0, 2).map((b) => `${promptOf(b)} ${formatOf(b)}`),
+    ["side format", "side words"],
+    "the refused request and its resend",
+  );
+});
+
 await runSuite();
