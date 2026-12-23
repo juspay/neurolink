@@ -309,16 +309,66 @@ export async function extractFromHtml(
   };
 }
 
+// The second branch of each link pattern takes a failed `[` run whole: every
+// `[` inside it would fail at the same place, so none of them needs a try of
+// its own.
+
 /** Rough markdown → text for backends that return only markdown. */
 export function markdownToText(markdown: string): string {
-  return markdown
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_`]{1,3}([^*_`]+)[*_`]{1,3}/g, "$1")
-    .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return (
+    markdown
+      .replace(
+        /!\[([^\]]*)\]\([^)]*\)|!\[[^\]]*(?:\]\([^)]*$)?/g,
+        (match, label: string | undefined) => label ?? match,
+      )
+      .replace(
+        /\[([^\]]*)\]\([^)]*\)|\[[^\]]*(?:\]\([^)]*$)?/g,
+        (match, label: string | undefined) => label ?? match,
+      )
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/[*_`]{1,3}([^*_`]+)[*_`]{1,3}/g, "$1")
+      // The marker is optional so that a run of blank lines is consumed once.
+      .replace(/^\s*(?:([-*+])\s+)?/gm, (match, marker: string | undefined) =>
+        marker ? "" : match,
+      )
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
+}
+
+/**
+ * `[label](url "title")` links that are not images, as `[label, url]`.
+ *
+ * Written as a scan because many unfinished links can run into one long URL:
+ * where that run stops is found once and reused.
+ */
+function* markdownLinks(markdown: string): Generator<[string, string]> {
+  const opener = /(?<!!)\[([^\]]*)(\]\()?/g;
+  const stop = /[)\s]/g;
+  const tail = /(?:\s+"[^"]*")?\)/y;
+  let stopAt = -1;
+  let failedAt = -1;
+  let match: RegExpExecArray | null;
+  while ((match = opener.exec(markdown)) !== null) {
+    if (!match[2]) {
+      continue;
+    }
+    const urlStart = opener.lastIndex;
+    if (stopAt < urlStart) {
+      stop.lastIndex = urlStart;
+      stopAt = stop.exec(markdown)?.index ?? markdown.length;
+    }
+    if (stopAt === urlStart || stopAt === failedAt) {
+      continue;
+    }
+    tail.lastIndex = stopAt;
+    if (!tail.test(markdown)) {
+      failedAt = stopAt;
+      continue;
+    }
+    yield [match[1] ?? "", markdown.slice(urlStart, stopAt)];
+    opener.lastIndex = tail.lastIndex;
+  }
 }
 
 /** Links out of markdown, for backends that return no link list. */
@@ -328,16 +378,15 @@ export function linksFromMarkdown(
 ): WebPageLink[] {
   const seen = new Set<string>();
   const links: WebPageLink[] = [];
-  const pattern = /(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-  for (const match of markdown.matchAll(pattern)) {
-    const resolved = absolutize(match[2], base);
+  for (const [label, url] of markdownLinks(markdown)) {
+    const resolved = absolutize(url, base);
     if (!resolved || !/^https?:/i.test(resolved)) {
       continue;
     }
     const withoutHash = resolved.split("#")[0] ?? resolved;
     if (!seen.has(withoutHash)) {
       seen.add(withoutHash);
-      links.push({ url: withoutHash, text: collapse(match[1] ?? "") });
+      links.push({ url: withoutHash, text: collapse(label) });
     }
   }
   return links;
