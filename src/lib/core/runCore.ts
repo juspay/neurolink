@@ -15,6 +15,7 @@ import { runImage } from "./runImage.js";
 import { runSpeech } from "./runSpeech.js";
 import { runTranscribe } from "./runTranscribe.js";
 import { runVideo } from "./runVideo.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
 import type {
   GenerateResult,
   GenerateStopReason,
@@ -446,8 +447,23 @@ export async function* runNonText(
   request: RunNonTextRequest,
   execute: RunExecution,
 ): AsyncGenerator<RunRequestEvent<RunNonTextRequest["kind"]>> {
+  let release: (() => void) | undefined;
   try {
     const signal = runSignal(request);
+    // A transcription also takes `options.abortSignal`. Listen before `start`
+    // goes out: the order of two aborts is only seen by a listener in place.
+    const cancel = composeAbortSignalsScoped(
+      signal,
+      request.kind === "transcribe" ? request.options.abortSignal : undefined,
+    );
+    release = cancel.dispose;
+    // `signal` alone decides whether these checks end the run; the reason is
+    // that of whichever signal aborted first.
+    const throwIfCancelled = (): void => {
+      if (signal?.aborted) {
+        cancel.signal?.throwIfAborted();
+      }
+    };
     const { options } = request;
     const requestId =
       "requestId" in options && typeof options.requestId === "string"
@@ -459,9 +475,9 @@ export async function* runNonText(
       model: options.model ?? "",
       requestId,
     };
-    signal?.throwIfAborted();
+    throwIfCancelled();
     const result = yield* dispatchRun(request, execute);
-    signal?.throwIfAborted();
+    throwIfCancelled();
     if (!result) {
       yield { type: "finish", reason: "stop" };
       return;
@@ -471,11 +487,11 @@ export async function* runNonText(
     const details = streamDetails(metadata);
     const usage =
       "stream" in result ? await settledUsage(result, metadata) : result.usage;
-    signal?.throwIfAborted();
+    throwIfCancelled();
     if (usage) {
       yield { type: "usage", usage };
     }
-    signal?.throwIfAborted();
+    throwIfCancelled();
     const stopReason =
       details?.stopReason ?? metadata?.stopReason ?? result.stopReason;
     const rawReason = metadata?.rawFinishReason ?? result.rawFinishReason;
@@ -497,6 +513,8 @@ export async function* runNonText(
     } else {
       yield errorEvent(error);
     }
+  } finally {
+    release?.();
   }
 }
 

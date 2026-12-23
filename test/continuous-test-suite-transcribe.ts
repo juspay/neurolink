@@ -7799,6 +7799,178 @@ await test("under run(), the signal that aborts first keeps its reason when the 
   }
 });
 
+await test("under run(), an abort between the start event and the next read is ordered too", async () => {
+  // Which of the two signals abort, in what order, whether before the first
+  // read, and whose reason the run must end with.
+  const cases = [
+    { name: "abortSignal then run()", order: ["own", "run"], wins: "own" },
+    { name: "run() then abortSignal", order: ["run", "own"], wins: "run" },
+    { name: "only abortSignal", order: ["own"], wins: "own" },
+    { name: "only run()", order: ["run"], wins: "run" },
+    // Nothing was listening yet, so no order can be told: run()'s is used.
+    {
+      name: "both before the first read",
+      order: ["own", "run"],
+      wins: "run",
+      early: true,
+    },
+  ] as const;
+  for (const stream of [false, true]) {
+    for (const item of cases) {
+      await withHoldingServer(
+        () => undefined,
+        async (url, seen) => {
+          const label = `${stream ? "stream" : "non-stream"}, ${item.name}`;
+          const controllers = {
+            run: new AbortController(),
+            own: new AbortController(),
+          };
+          const reasons = {
+            run: new Error("run()"),
+            own: new Error("abortSignal"),
+          };
+          const liveRun = countAbortListeners(controllers.run.signal);
+          const liveOwn = countAbortListeners(controllers.own.signal);
+          const abort = () =>
+            item.order.forEach((who) => controllers[who].abort(reasons[who]));
+          const common = {
+            provider: "local-asr",
+            abortSignal: controllers.own.signal,
+            credentials: { stt: { endpoints: endpointsOn(url) } },
+          };
+          const events = iterate(
+            stream
+              ? nl.run({
+                  kind: "transcribe",
+                  stream: true,
+                  signal: controllers.run.signal,
+                  options: {
+                    ...common,
+                    audio: (async function* () {
+                      yield* utteranceFrames(2);
+                    })(),
+                    streaming: { mode: "chunked" },
+                  },
+                })
+              : nl.run({
+                  kind: "transcribe",
+                  stream: false,
+                  signal: controllers.run.signal,
+                  options: { ...common, audio: ONE_SECOND_WAV },
+                }),
+          );
+          const release = () =>
+            seen.forEach((r) => r.answer(200, { text: "released" }));
+          if ("early" in item) {
+            abort();
+          }
+          const first = await events.next();
+          assertEqual(first.value?.type, "start", `${label}: first event`);
+          if (!("early" in item)) {
+            abort();
+          }
+          const next = await withinMs(3000, label, events.next(), release);
+          assert(
+            next.value?.type === "error" &&
+              next.value.error === reasons[item.wins],
+            `${label}: got ${String(
+              next.value?.type === "error"
+                ? next.value.error
+                : next.value?.type,
+            )}`,
+          );
+          assert(
+            (await events.next()).done === true,
+            `${label}: the run is over`,
+          );
+          assertEqual(seen.length, 0, `${label}: no request is sent`);
+          assertEqual(liveRun(), 0, `${label}: run() listener left`);
+          assertEqual(liveOwn(), 0, `${label}: abortSignal listener left`);
+        },
+      );
+    }
+  }
+});
+
+await test("under run(), aborts after a whole-file transcript keep their order", async () => {
+  for (const order of [["own", "run"], ["own"]] as const) {
+    await withHoldingServer(
+      () => ({ json: { text: "words" } }),
+      async (url) => {
+        const controllers = {
+          run: new AbortController(),
+          own: new AbortController(),
+        };
+        const reason = new Error("abortSignal first");
+        const events = iterate(
+          nl.run({
+            kind: "transcribe",
+            stream: false,
+            signal: controllers.run.signal,
+            options: {
+              provider: "local-asr",
+              audio: ONE_SECOND_WAV,
+              abortSignal: controllers.own.signal,
+              credentials: { stt: { endpoints: endpointsOn(url) } },
+            },
+          }),
+        );
+        await events.next();
+        assertEqual((await events.next()).value?.type, "transcript", "text");
+        order.forEach((who) =>
+          controllers[who].abort(
+            who === "own" ? reason : new Error("run() second"),
+          ),
+        );
+        const last = (await events.next()).value;
+        if (order.length === 2) {
+          assert(
+            last?.type === "error" && last.error === reason,
+            `got ${String(last?.type === "error" ? last.error : last?.type)}`,
+          );
+        } else {
+          // The work was done, and run()'s signal never aborted.
+          assertEqual(last?.type, "finish", "the run still finishes");
+        }
+      },
+    );
+  }
+});
+
+await test("a run() closed at its start event leaves no abort listener", async () => {
+  const run = new AbortController();
+  const own = new AbortController();
+  const liveRun = countAbortListeners(run.signal);
+  const liveOwn = countAbortListeners(own.signal);
+  const events = iterate(
+    nl.run({
+      kind: "transcribe",
+      stream: false,
+      signal: run.signal,
+      options: {
+        provider: "local-asr",
+        audio: ONE_SECOND_WAV,
+        abortSignal: own.signal,
+      },
+    }),
+  );
+  await events.next();
+  await events.return?.(undefined);
+  assertEqual(liveRun(), 0, "run() listener left");
+  assertEqual(liveOwn(), 0, "abortSignal listener left");
+});
+
+await test("a run() request with no options ends with an error event", async () => {
+  const seen: string[] = [];
+  for await (const event of nl.run({
+    kind: "transcribe",
+    options: undefined as unknown as { audio: Buffer },
+  })) {
+    seen.push(event.type);
+  }
+  assertEqual(seen.join(), "error", "events");
+});
+
 await test("a Whistle call cancelled while its worker starts never hands it the audio", async () => {
   if (!WHISTLE_FILES_PRESENT) {
     throw new Skip("Whistle's files are not on this machine");
