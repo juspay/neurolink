@@ -81,14 +81,18 @@ export function redactCredentials(message: string, apiKey: string): string {
     : message;
   return (
     withoutKey
-      .replace(/\.?\s*Received API Key\s*=[\s\S]*$/, "")
-      .replace(/\.?\s*Received Model Group=[\s\S]*$/, "")
-      .replace(/\s*No fallback model group found[\s\S]*$/, "")
+      // The part before each marker starts only at the beginning of its run, so
+      // that the work stays linear.
+      .replace(/(?:\.\s*|(?<![.\s])\s*)Received API Key\s*=[\s\S]*$/, "")
+      .replace(/(?:\.\s*|(?<![.\s])\s*)Received Model Group=[\s\S]*$/, "")
+      .replace(/(?<!\s)\s*No fallback model group found[\s\S]*$/, "")
       // Greedy: the quoted value may itself contain ", input_type=", so only the
-      // last one is a delimiter the server wrote.
+      // last one is a delimiter the server wrote. The empty alternative ends the
+      // search at the first "input_value=", so that the work stays linear.
       .replace(
-        /input_value=[\s\S]*(?=, input_type=)/g,
-        "input_value=[redacted]",
+        /input_value=(?:([\s\S]*(?=, input_type=))|)/,
+        (match, value?: string) =>
+          value === undefined ? match : "input_value=[redacted]",
       )
       // Cut short by the server, a quoted value has no input_type after it, and
       // may run over several lines; everything after it is the value.

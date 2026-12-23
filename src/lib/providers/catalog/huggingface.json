@@ -368,7 +368,7 @@
       "message": "HuggingFace rate limit exceeded. Consider using a paid plan or try again later."
     },
     {
-      "pattern": "model.*not found|not found.*model",
+      "pattern": "model(?:(?!model).)*?not found|not found(?:(?!not found).)*?model",
       "class": "invalid-model",
       "message": "HuggingFace model '{model}' not found.\n\nSuggestions:\n1. Check model name spelling\n2. Ensure an Inference Provider serves the model (https://huggingface.co/inference/models)\n3. For tool calling, use: meta-llama/Llama-3.3-70B-Instruct, zai-org/GLM-5 or Qwen/Qwen3.5-397B-A17B"
     },

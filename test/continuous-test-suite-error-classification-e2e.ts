@@ -3679,6 +3679,318 @@ async function main(): Promise<void> {
         );
       }
     }
+
+    // --- Long error text -----------------------------------------------
+    // Each pattern on the failed-call path must start only at the beginning of
+    // a run, so that the work stays linear. Each case compares the time at two
+    // sizes, one four times the other. Linear work takes about four times as
+    // long at the larger size and quadratic work about sixteen; the check
+    // allows less than eight. A smaller time under 100 ms counts as 100 ms, so
+    // that timer noise cannot decide a case, which makes the limit 800 ms
+    // there. The sizes are large enough for quadratic work to pass that limit
+    // several times over. Each case also checks what the call returned at both
+    // sizes, so a call that skips the pattern cannot pass.
+    {
+      const { classifyProviderError } = await import("../dist/index.js");
+      const { generateErrorFingerprint, summarizeError } =
+        await import("../dist/processors/index.js");
+      const { AnthropicOAuth } = await import("../dist/auth/index.js");
+
+      const linearGrowth = async <T>(
+        name: string,
+        unit: string,
+        small: number,
+        run: (text: string) => Promise<T>,
+        expected: (result: T, text: string) => boolean,
+        suffix = "",
+      ) => {
+        const time = async (size: number) => {
+          const text = `a${unit.repeat(Math.ceil(size / unit.length))}a${suffix}`;
+          const started = performance.now();
+          const result = await run(text);
+          const ms = performance.now() - started;
+          return { ms, ok: expected(result, text) };
+        };
+        // Untimed: a first call also loads the provider it goes through.
+        await time(64);
+        const short = await time(small);
+        const long = await time(small * 4);
+        record(
+          `${name} takes time in proportion to its length`,
+          short.ok && long.ok && long.ms < Math.max(short.ms, 100) * 8,
+          `${Math.round(short.ms)} ms at ${small / 1024} KB, ${Math.round(long.ms)} ms at ${small / 256} KB` +
+            (short.ok && long.ok ? "" : ", unexpected result"),
+        );
+      };
+
+      // The error of a call that the server rejects with `message`.
+      const rejected = async (
+        message: string,
+        call: () => Promise<unknown>,
+        status = 400,
+      ): Promise<Error> => {
+        setHandler(jsonError(status, message));
+        try {
+          await call();
+        } catch (err) {
+          return err instanceof Error ? err : new Error(String(err));
+        }
+        return new Error("the call did not fail");
+      };
+
+      setEnv("OPENAI_COMPATIBLE_API_KEY", "mock");
+      setEnv("OPENAI_COMPATIBLE_BASE_URL", `${mockOrigin}/v1`);
+      setEnv("LAYA_API_KEY", "mock");
+      setEnv("LAYA_BASE_URL", mockOrigin);
+      setEnv("HUGGINGFACE_API_KEY", "test-fake-huggingface-credential");
+      setEnv("HUGGINGFACE_BASE_URL", mockOrigin);
+      setEnv("AIHUBMIX_API_KEY", "mock");
+      setEnv("AIHUBMIX_BASE_URL", mockOrigin);
+      setEnv("BYTEPLUS_MODELARK_API_KEY", "mock");
+      setEnv("BYTEPLUS_MODELARK_BASE_URL", mockOrigin);
+
+      const chat = (provider: string) => () =>
+        gen({
+          provider,
+          model: "scripted-model",
+          disableInternalFallback: true,
+        });
+      const decide = () =>
+        nl().decide({
+          provider: "laya",
+          state: "s",
+          questions: { q: { type: "boolean", instructions: "?" } },
+        });
+
+      // Provider errors: URL redaction, then each provider's own rules. The
+      // status is one the rule under test applies to.
+      for (const [name, unit, small, provider, status] of [
+        ["classifying a long error message", "x", 32, "openai-compatible", 400],
+        [
+          "checking a long error for context overflow",
+          "ValidationException ",
+          128,
+          "openai-compatible",
+          400,
+        ],
+        ["matching huggingface's rules", "model ", 96, "huggingface", 400],
+        ["matching aihubmix's model rule", "model ", 96, "aihubmix", 404],
+        [
+          "matching aihubmix's quota rule",
+          "insufficient ",
+          128,
+          "aihubmix",
+          403,
+        ],
+        [
+          "matching byteplus-modelark's rules",
+          "model or endpoint ",
+          160,
+          "byteplus-modelark",
+          400,
+        ],
+      ] as const) {
+        await linearGrowth(
+          name,
+          unit,
+          small * 1024,
+          (text) => rejected(text, chat(provider), status),
+          (error, text) =>
+            error instanceof ProviderError && error.message.includes(text),
+        );
+      }
+
+      const padding = "x".repeat(32 * 1024);
+      const redacted = await rejected(
+        `${padding} see https://user:pass@files.example.test/report?token=abc123`,
+        chat("openai-compatible"),
+      );
+      // The message holds the provider's own text, then a redacted copy of it.
+      // Ending at the path shows the copy has neither the user info nor the
+      // query token.
+      record(
+        "a URL in a long error message is still redacted",
+        redacted.message.endsWith(
+          `: ${padding} see https://files.example.test/report`,
+        ),
+      );
+      for (const [provider, status, message, expected] of [
+        ["huggingface", 400, "the model zz was not found", InvalidModelError],
+        ["huggingface", 400, "not found: model zz", InvalidModelError],
+        ["aihubmix", 404, "this model has been retired", InvalidModelError],
+        // The first words overlap the words that follow the gap.
+        [
+          "byteplus-modelark",
+          400,
+          "model or endpoint model or endpoint does not exist or you do not have access to it",
+          InvalidModelError,
+        ],
+      ] as const) {
+        const error = await rejected(message, chat(provider), status);
+        record(
+          `${provider}: "${message}" is still classified by its rule`,
+          error instanceof expected,
+          error.constructor.name,
+        );
+      }
+
+      // decide() failures: the gateway's added text and the echoed request.
+      for (const [name, unit, small, redactedTo] of [
+        ["redacting a long decide error", " ", 24, undefined],
+        [
+          "redacting a decide error that quotes input",
+          "input_value=",
+          96,
+          "input_value=[redacted]",
+        ],
+      ] as const) {
+        await linearGrowth(
+          name,
+          unit,
+          small * 1024,
+          (text) => rejected(text, decide),
+          (error, text) =>
+            error instanceof ProviderError &&
+            error.message.includes(redactedTo ?? text) &&
+            (redactedTo === undefined || !error.message.includes(unit + unit)),
+        );
+      }
+      for (const [message, kept, removed] of [
+        ["bad key. Received API Key = abc", "bad key", "Received API Key"],
+        ["limit .  Received Model Group=g", "limit", "Received Model Group"],
+        [
+          "down   No fallback model group found for g",
+          "down",
+          "No fallback model group",
+        ],
+        [
+          "bad [input_value='secret, x', input_type=str]",
+          "input_value=[redacted], input_type=str",
+          "secret",
+        ],
+      ] as const) {
+        const error = await rejected(message, decide);
+        record(
+          `a decide error still drops "${removed}"`,
+          error.message.includes(kept) && !error.message.includes(removed),
+          error.message.slice(0, 160),
+        );
+      }
+
+      // The exported classifier a model pool cools members down with.
+      for (const unit of ["token ", "exceeds ", "input "]) {
+        await linearGrowth(
+          `classifyProviderError on repeated "${unit.trim()}"`,
+          unit,
+          96 * 1024,
+          async (text) => classifyProviderError(new Error(text)),
+          (errorClass) => errorClass === "context_window",
+          // On its own line, so the gap patterns cannot reach it.
+          "\nmaximum context",
+        );
+      }
+      record(
+        "classifyProviderError still recognises a context overflow",
+        [
+          "token limit exceeded",
+          "this exceeds the context",
+          "input is too large",
+          "input inputoo large",
+        ].every(
+          (message) =>
+            classifyProviderError(new Error(message)) === "context_window",
+        ),
+      );
+
+      // The OAuth error log. `fetch` is replaced, and the proxy variables are
+      // cleared because a proxied request does not go through it.
+      const proxyNames = [
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "SOCKS_PROXY",
+      ]
+        .flatMap((name) => [name, name.toLowerCase()])
+        .map((name) => [name, process.env[name]] as const);
+      const realFetch = globalThis.fetch;
+      const realError = console.error;
+      try {
+        for (const [name] of proxyNames) {
+          delete process.env[name];
+        }
+        let stubbed = 0;
+        let logged = "";
+        // One revocation that the replaced `fetch` rejects with `body`.
+        const revoke = async (body: string) => {
+          const requestsBefore = stubbed;
+          let failed = false;
+          logged = "";
+          globalThis.fetch = async () => {
+            stubbed++;
+            return new Response(body, { status: 400 });
+          };
+          console.error = (...args: unknown[]) => {
+            logged += `${args.map((a) => JSON.stringify(a)).join(" ")}\n`;
+          };
+          try {
+            await new AnthropicOAuth().revokeToken("t");
+          } catch {
+            failed = true;
+          } finally {
+            console.error = realError;
+          }
+          return { failed, requested: stubbed === requestsBefore + 1, logged };
+        };
+        const loggedFailure = (result: Awaited<ReturnType<typeof revoke>>) =>
+          result.failed &&
+          result.requested &&
+          result.logged.includes("Token revocation failed");
+
+        await linearGrowth(
+          "redacting a long OAuth error body",
+          "x",
+          32 * 1024,
+          revoke,
+          loggedFailure,
+        );
+
+        // Assembled here so no token-shaped literal sits in the source.
+        const jwt = ["eyJhbGciOi", "eyJzdWIiOi", "c2lnbmF0dXJl"].join(".");
+        const opaque = "Ab3_".repeat(12);
+        const tokens = await revoke(`rejected ${jwt} and ${opaque} here`);
+        record(
+          "the OAuth error log still redacts a JWT and a long token",
+          loggedFailure(tokens) &&
+            tokens.logged.includes("rejected [JWT] and [TOKEN] here") &&
+            !tokens.logged.includes(jwt) &&
+            !tokens.logged.includes(opaque),
+        );
+      } finally {
+        globalThis.fetch = realFetch;
+        console.error = realError;
+        for (const [name, value] of proxyNames) {
+          if (value !== undefined) {
+            process.env[name] = value;
+          }
+        }
+      }
+
+      // Fingerprints, public through the processors entry point.
+      await linearGrowth(
+        "fingerprinting a long error message",
+        "x",
+        32 * 1024,
+        async (text) => generateErrorFingerprint(new Error(text)),
+        (fingerprint) => /^[0-9a-f]{16}$/.test(fingerprint),
+      );
+      record(
+        "an email address still does not change an error's fingerprint",
+        summarizeError("no access for a.b-c@mail.test").fingerprint ===
+          summarizeError("no access for EMAIL").fingerprint &&
+          summarizeError("no access for a@b.co-x@y.com").fingerprint ===
+            summarizeError("no access for EMAILEMAIL").fingerprint,
+      );
+    }
   } finally {
     restoreEnv();
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));

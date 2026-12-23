@@ -191,7 +191,7 @@
       "message": "ModelArk reports this account has not activated model {model} (HTTP 404 ModelNotOpen). The error-codes page (https://docs.byteplus.com/en/docs/ModelArk/error-codes) says \"Please activate the model service in the Ark Console.\""
     },
     {
-      "pattern": "model or endpoint .* does not exist or you do not have access to it",
+      "pattern": "model or endpoint (?:(?!model or endpoint (?!does not exist or you do not have access to it)).)*? does not exist or you do not have access to it",
       "class": "invalid-model",
       "message": "ModelArk reports the model or endpoint {model} does not exist or you do not have access to it (HTTP 404 InvalidEndpointOrModel.NotFound)."
     },

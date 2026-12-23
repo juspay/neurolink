@@ -101,7 +101,9 @@ export function classifyProviderError(error: unknown): ProviderErrorClass {
 
   // 3. Context window
   if (
-    /context.?length|maximum context|token.*exceed|exceeds.*context|too.?long|input.*too.?large/.test(
+    // A gap is searched only from the last start of a run of its first word,
+    // so that the work stays linear.
+    /context.?length|maximum context|token(?:(?!token).)*?exceed|exceeds(?:(?!exceeds).)*?context|too.?long|input(?:(?!input(?!oo.?large)).)*?too.?large/.test(
       lower,
     )
   ) {

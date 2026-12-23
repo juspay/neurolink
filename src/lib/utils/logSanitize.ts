@@ -471,8 +471,12 @@ export function normalizeUrlForCache(url: string): string {
  * @param text - Free-form text (typically `Error.message`) to scrub.
  */
 export function redactUrlsInText(text: string): string {
-  return text.replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>)]+/g, (match) =>
-    redactUrlForError(match),
+  // A match starts only at the beginning of a run of scheme characters, so
+  // that the work stays linear.
+  return text.replace(
+    /(^|[^a-zA-Z0-9+.-])([0-9+.-]*)([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>)]+)/g,
+    (_match, before: string, lead: string, url: string) =>
+      `${before}${lead}${redactUrlForError(url)}`,
   );
 }
 
