@@ -12,12 +12,12 @@ import type {
 } from "../types/index.js";
 import { sniffImageMimeType } from "../utils/imageDetection.js";
 import { logger } from "../utils/logger.js";
-import { redactUrlForError } from "../utils/logSanitize.js";
+import { redactUrlForError, redactUrlSecrets } from "../utils/logSanitize.js";
 import { getProviderModel } from "../utils/providerConfig.js";
 import { cleartextBaseURLProblem } from "./decide/baseUrl.js";
 import {
   isRecord,
-  redactCredentials,
+  maskCredentials,
   SystemOneDecisionProvider,
 } from "./systemOneDecision.js";
 
@@ -406,14 +406,15 @@ export class PerplexityDeciderProvider extends SystemOneDecisionProvider {
     // characters after the prefix, and the floor sits well under that but above
     // any model name: the 400 that rejects `pplx-decider-v1-27b-latest` has to
     // keep naming it.
-    const message =
-      redactCredentials(
+    const read =
+      maskCredentials(
         readPerplexityErrorMessage(payload) ?? fallback,
         this.apiKey,
       )
         .replace(/\bpplx-[A-Za-z0-9_-]{30,}/g, "[redacted]")
         .trim() || fallback;
-    const kind = perplexityErrorKind(status, message);
+    const kind = perplexityErrorKind(status, read);
+    const message = redactUrlSecrets(read);
     return {
       kind,
       message,

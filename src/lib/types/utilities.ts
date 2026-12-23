@@ -395,3 +395,30 @@ export type MarkdownHtmlElementNode = {
 export type MarkdownHtmlNode =
   | { kind: "text"; value: string }
   | MarkdownHtmlElementNode;
+
+/** A URL with something to remove: where it sits in the text, and what is left. */
+export type UrlSecretSpan = { start: number; end: number; clean: string };
+
+/** What has been read of one URL's authority, so that nothing is read twice. */
+export type UrlAuthorityScan = {
+  from: number;
+  /** The character that closes what opened before the URL. */
+  opened: string | undefined;
+  lastAt: number;
+  password: boolean;
+  /** Whether the name before the `:` is written like a host. */
+  /** Where the brackets of an IPv6 host end. */
+  ipv6End: number;
+  /** Where a port written after the name ends. */
+  portEnd: number;
+  delimited: boolean;
+  /** The next `@`, `/`, `?`, `#` or space, and the last separator before it. */
+  stop: number;
+  lastBreak: number;
+};
+
+/** What a log line shows of a value: its kind, and the pairs it is made of. */
+export type LogValueNode = {
+  shape: "error" | "array" | "map" | "set" | "object";
+  entries: [unknown, unknown][];
+};

@@ -543,6 +543,10 @@ import {
 } from "./utils/factoryProcessing.js";
 import { logger, mcpLogger } from "./utils/logger.js";
 import {
+  cleanedError,
+  cleanedEventPayload,
+  scrubErrorUrls,
+  scrubStreamErrors,
   redactUrlCredentials,
   safeDebugSerialize,
   sanitizeRecord,
@@ -1047,10 +1051,12 @@ function createTypedEmitter<TEvents extends Record<string, unknown>>(
     // manager and the task manager emit on it too).
     const emit = raw.emit.bind(raw);
     raw.emit = (event: string | symbol, ...args: unknown[]): boolean => {
-      if (args.length > 0) {
-        beforeEmit(event, args[0]);
+      if (args.length === 0) {
+        return emit(event);
       }
-      return emit(event, ...args);
+      beforeEmit(event, args[0]);
+      // No listener is handed the credentials of a URL in an error's text.
+      return emit(event, cleanedEventPayload(event, args[0]), ...args.slice(1));
     };
   }
   const emitter: unknown = raw;
@@ -6143,7 +6149,7 @@ Current user's request: ${currentInput}`;
       await withTimeout(
         Promise.resolve(
           userOnError({
-            error: err,
+            error: cleanedError(err),
             duration: Date.now() - startedAt,
             recoverable: false,
           }),
@@ -11255,7 +11261,7 @@ Current user's request: ${currentInput}`;
     const credentialPolicy = this.credentialPolicyFor(
       (options as StreamOptions).credentials,
     );
-    return runWithCredentialPolicy(credentialPolicy, () =>
+    const streamed = runWithCredentialPolicy(credentialPolicy, () =>
       this.conversationEventContext.run(eventScope, () =>
         logger.runInInstanceScope(this.logInstanceId, async () => {
           this.holdTelemetry();
@@ -11276,6 +11282,17 @@ Current user's request: ${currentInput}`;
           );
         }),
       ),
+    );
+    // Every error that leaves stream(), at the call or while it is read, is
+    // cleaned here, so that a new path cannot miss it.
+    return streamed.then(
+      (result) => {
+        scrubStreamErrors(result.stream);
+        return result;
+      },
+      (error: unknown) => {
+        throw scrubErrorUrls(error);
+      },
     );
   }
 

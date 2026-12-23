@@ -26,7 +26,7 @@ import {
 import { TimeoutError } from "./timeout.js";
 import { duckTypedStatusCode } from "./providerRetry.js";
 import { TRANSIENT_NETWORK_CODES } from "../constants/networkErrorCodes.js";
-import { redactUrlsInText } from "./logSanitize.js";
+import { redactUrlSecrets, redactUrlsInText } from "./logSanitize.js";
 
 /** Bounded walk depth for `.cause` chains — matches the precedent in
  * `proxy/proxyFetch.ts`'s `isTransientNetworkError`. Guards against
@@ -72,6 +72,17 @@ function firstString(
   return undefined;
 }
 
+// The text of an error whose message was cleaned where it was made.
+const received = new WeakMap<object, string>();
+
+/**
+ * Lets the rules match `message`, the text as it arrived, for an `error` whose
+ * own message already has the credentials in its URLs removed.
+ */
+export function rememberReceivedMessage(error: Error, message: string): void {
+  received.set(error, message);
+}
+
 function buildErrorContext(
   error: unknown,
   provider: string,
@@ -79,12 +90,15 @@ function buildErrorContext(
 ): ProviderErrorContext {
   const chain = collectCauseChain(error);
   const top = chain[0];
+  const asReceived = error instanceof Error ? received.get(error) : undefined;
   const topMessage =
-    typeof top?.message === "string"
-      ? top.message
-      : error instanceof Error
-        ? error.message
-        : "Unknown error";
+    asReceived !== undefined
+      ? asReceived
+      : typeof top?.message === "string"
+        ? top.message
+        : error instanceof Error
+          ? error.message
+          : "Unknown error";
 
   // Compose (never replace) the message: append the deepest cause's message
   // when it differs from the top, so existing rules matching the outer text
@@ -94,17 +108,16 @@ function buildErrorContext(
   // The nested message is redacted before it is composed in: an undici cause
   // carries the full request URL, so a presigned token would otherwise reach
   // a client-facing error message through this path. Only the nested text is
-  // scrubbed — the provider's own top-level message is left alone, since
-  // several providers deliberately name their base URL in it.
+  // scrubbed here: the rules read the provider's own top-level message as
+  // received, and `classifyProviderError` cleans what it quotes.
   const deepest = chain[chain.length - 1];
   const deepestMessage =
-    typeof deepest?.message === "string"
+    typeof deepest?.message === "string" && deepest.message !== topMessage
       ? redactUrlsInText(deepest.message)
       : undefined;
-  const message =
-    deepestMessage && deepestMessage !== topMessage
-      ? `${topMessage}: ${deepestMessage}`
-      : topMessage;
+  const message = deepestMessage
+    ? `${topMessage}: ${deepestMessage}`
+    : topMessage;
 
   // errorCode/errorName/statusCode: prefer the outer error's own value,
   // falling back to the first cause in the chain that has one.
@@ -127,6 +140,11 @@ function buildErrorContext(
   };
 }
 
+/** A URL with no userinfo, query or fragment stays as written. */
+function clean(text: string): string {
+  return redactUrlSecrets(text);
+}
+
 /**
  * Classify a raw provider error into a NeuroLink `ProviderError` subclass.
  * `rules` are tried in order; the first match wins. `TimeoutError` is
@@ -141,16 +159,27 @@ export function classifyProviderError(
   adjustContext?: (ctx: ProviderErrorContext) => ProviderErrorContext,
 ): Error {
   if (error instanceof TimeoutError) {
-    return new NetworkError(`Request timed out: ${error.message}`, provider);
+    return new NetworkError(
+      `Request timed out: ${clean(error.message)}`,
+      provider,
+    );
   }
   const built = buildErrorContext(error, provider, modelName);
   const ctx = adjustContext ? adjustContext(built) : built;
   const rule = rules.find((r) => r.match(ctx));
+  // The rules match the text as received. What is quoted back to the caller,
+  // and so reaches logs and spans, has the credentials in its URLs removed.
+  // Only the provider's text: a rule's own wording and help links stay.
+  const own =
+    error instanceof Error && ctx.message === received.get(error)
+      ? error.message
+      : ctx.message;
+  const said = { ...ctx, message: clean(own) };
   if (!rule) {
-    return new ProviderError(`${provider} error: ${ctx.message}`, provider);
+    return new ProviderError(`${provider} error: ${said.message}`, provider);
   }
   const message =
-    typeof rule.message === "function" ? rule.message(ctx) : rule.message;
+    typeof rule.message === "function" ? rule.message(said) : rule.message;
   return new rule.errorClass(message, provider);
 }
 

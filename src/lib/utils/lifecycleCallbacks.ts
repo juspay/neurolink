@@ -28,6 +28,7 @@
  * WeakSet does not.
  */
 
+import { cleanedError } from "./logSanitize.js";
 import type {
   LifecycleErrorPayload,
   LifecycleMiddlewareConfig,
@@ -315,7 +316,7 @@ export function fireOnErrorOnce(
     stampFired(error as object);
   }
   try {
-    const result = onError(payload);
+    const result = onError({ ...payload, error: cleanedError(payload.error) });
     Promise.resolve(result).catch(() => undefined);
   } catch {
     // Consumer callback errors must not poison the original throw.

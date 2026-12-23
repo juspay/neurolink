@@ -56,7 +56,7 @@ import {
   isAbortError,
   NeuroLinkError,
 } from "../utils/errorHandling.js";
-import { InvalidModelError, ProviderError } from "../types/index.js";
+import { BaseError, InvalidModelError, ProviderError } from "../types/index.js";
 
 /**
  * `instanceof` is not reliable here. The published bundle and the source tree
@@ -71,7 +71,13 @@ function isInvalidModelError(error: unknown): boolean {
     (error instanceof Error && error.constructor.name === "InvalidModelError")
   );
 }
-import { sanitizeErrorCause } from "../utils/logSanitize.js";
+import {
+  redactQuotedUrlSecrets,
+  sanitizeErrorCause,
+  cleanedError,
+  scrubErrorsFrom,
+  scrubErrorUrls,
+} from "../utils/logSanitize.js";
 import { createAnalytics as buildAnalytics } from "./analytics.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import {
@@ -317,6 +323,9 @@ export abstract class BaseProvider implements AIProvider {
           this.fixSchemaForOpenAIStrictMode(schema),
       },
     );
+    // Whatever a provider throws from these, at the call or while its stream
+    // is read, leaves without the credentials a URL carried.
+    scrubErrorsFrom(this, ["stream", "embed", "embedMany", "rerank"]);
   }
 
   /**
@@ -1231,23 +1240,31 @@ export abstract class BaseProvider implements AIProvider {
           // generator quietly is the correct outcome for an abandoned stream.
           return;
         }
-        if (onError && !hasLifecycleErrorFired(err)) {
+        // Classified from the text as received, then both are cleaned before
+        // either reaches the caller's own code.
+        const fire = onError && !hasLifecycleErrorFired(err);
+        if (fire) {
+          markLifecycleErrorFired(err);
+        }
+        const classified = classifyStreamError(err);
+        const reported = scrubErrorUrls(err) as Error;
+        const thrown = scrubErrorUrls(classified);
+        if (fire) {
           // Mark before firing so a higher layer that also routes through
           // fireLifecycleErrorCallback (or its own lifecycle wrapper) with
           // the same error instance won't double-fire onError. Mirrors the
           // pattern in fireLifecycleErrorCallback below.
-          markLifecycleErrorFired(err);
           await safeFire(
             () =>
               onError({
-                error: err,
+                error: reported,
                 duration: Date.now() - startTime,
                 recoverable: false,
               }),
             "onError",
           );
         }
-        throw classifyStreamError(err);
+        throw thrown;
       } finally {
         // Unconditional and safe: `teardown()` is idempotent (guarded by
         // `teardownDone`), and `cancelStream`/`releaseIterator` are
@@ -1326,7 +1343,9 @@ export abstract class BaseProvider implements AIProvider {
           // here — and the callback identity is stable across the timeout
           // boundary even if the caller mutates `lifecycle.onError` mid-call.
           const ret = onError({
-            error: err,
+            // Callers of this classify `error` afterwards, so the callback
+            // gets its own cleaned view of it.
+            error: cleanedError(err),
             duration: 0,
             recoverable: false,
           });
@@ -3737,6 +3756,20 @@ export abstract class BaseProvider implements AIProvider {
     }
 
     const formatted = this.formatProviderError(error);
+
+    // A formatter that words its own message quotes the vendor's text, URL and
+    // all. It has been classified from the original by now.
+    if (formatted !== error || !(error instanceof BaseError)) {
+      const quoted = String(error instanceof Error ? error.message : error);
+      const said = redactQuotedUrlSecrets(formatted.message, quoted);
+      if (said !== formatted.message) {
+        formatted.stack = formatted.stack?.replace(
+          formatted.message,
+          () => said,
+        );
+        formatted.message = said;
+      }
+    }
 
     // Preserve transport retry metadata across formatting. Provider
     // formatters return fresh Error instances (RateLimitError, NetworkError,

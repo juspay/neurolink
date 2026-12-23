@@ -5,7 +5,7 @@ import type {
   DecisionError,
   DecisionErrorKind,
 } from "../../types/index.js";
-import { redactCredentials } from "../systemOneDecision.js";
+import { maskCredentials, redactCredentials } from "../systemOneDecision.js";
 import { DECIDE_FORMATTERS } from "./formatters.js";
 import { readPath } from "./paths.js";
 
@@ -108,8 +108,9 @@ export function classifyDecisionError(
   // from the text a pattern sees.
   const message =
     (found?.text && redactCredentials(found.text, apiKey)) || fallback;
+  const read = (found?.text && maskCredentials(found.text, apiKey)) || fallback;
   const rule = spec.rules.find((candidate) =>
-    ruleMatches(candidate, status, message),
+    ruleMatches(candidate, status, read),
   );
   const ruleKind = rule?.kind ?? spec.default;
   const ruleRetryable = rule?.retryable ?? isRetryableByDefault(ruleKind);

@@ -16,7 +16,12 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { LogEntry, LogEventEmitter, LogLevel } from "../types/index.js";
-import { isSensitiveLogKey, sanitizeForLog } from "./logSanitize.js";
+import {
+  isSensitiveLogKey,
+  redactUrlSecrets,
+  redactUrlSecretsInData,
+  sanitizeForLog,
+} from "./logSanitize.js";
 
 /**
  * Identifies which NeuroLink instance is emitting, for the async operation
@@ -540,16 +545,17 @@ class NeuroLinkLogger {
       return;
     }
 
+    // Credentials inside a URL are removed at every level: a vendor's error
+    // text quotes the address it was asked for.
     // Central redaction: a `debug`/`info` payload is masked by key
     // (`apiKey`, `authorization`, `credentials`, …), and it and the message
     // are scrubbed of bearer/known-prefix tokens and JWTs before they are
     // stored, emitted or printed, so the next `logger.debug("…", options)`
     // cannot leak a credential into `getLogs()`, a `log-event` sink or the
-    // console. `warn`/`error` are left verbatim: they carry the diagnostics
-    // an operator is debugging with, and every credential-bearing path
-    // already redacts at source.
+    // console. `warn`/`error` are otherwise left verbatim: they carry the
+    // diagnostics an operator is debugging with.
     const redact = level === "debug" || level === "info";
-    const message = redact
+    let message = redact
       ? sanitizeForLog(rawMessage, REDACTION_STRING_CAP)
       : rawMessage;
     let data = rawData;
@@ -561,6 +567,13 @@ class NeuroLinkLogger {
         // rather than log it unredacted or throw into the caller.
         data = "[unredactable log data]";
       }
+    }
+    // Logging must not throw into the caller, whatever it was handed.
+    try {
+      message = redactUrlSecrets(message);
+      data = redactUrlSecretsInData(data, { snapshot: true });
+    } catch {
+      data = "[unredactable log data]";
     }
 
     const entry: LogEntry = {

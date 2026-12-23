@@ -130,6 +130,7 @@ import {
   messageBuilderToOpenAI,
   parseSSEStream,
   streamFailure,
+  upstreamFailure,
   stringifyToolOutput,
   stripTrailingSlash,
   v3ResponseFormatToOpenAI,
@@ -165,7 +166,6 @@ import {
   resolveStreamStructuredData,
 } from "./chatCompletionsSchemaRecovery.js";
 import { createChatCompletionsStepMiddleware } from "./chatCompletionsStepMiddleware.js";
-import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Fields added to a classified error for `wrapGenerate` only, by error. */
 const MIDDLEWARE_ONLY_FIELDS = new WeakMap<object, string[]>();
@@ -2580,15 +2580,10 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // step, as the SSE reader rejects it; checked before the choices, since a
     // placeholder choice beside the error is not an answer.
     if (json.error) {
-      throw streamFailure(
-        "OPENAI_COMPAT_STREAM_ERROR_FRAME",
-        `Upstream answered with an error body: ${String(
-          json.error.message ?? JSON.stringify(json.error),
-        ).slice(0, 500)}`,
-        {
-          upstreamError: ownedPrefix(JSON.stringify(json.error), 500),
-          partialTextLength: 0,
-        },
+      throw upstreamFailure(
+        "Upstream answered with an error body: ",
+        json.error,
+        0,
       );
     }
     const choice = json.choices?.[0];

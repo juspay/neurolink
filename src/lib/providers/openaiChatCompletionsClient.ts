@@ -56,6 +56,8 @@ import {
 import { inModelFamily } from "./rules/modelFamilies.js";
 import { toWireParams } from "./rules/requestFields.js";
 import { ownedPrefix } from "../utils/ownedString.js";
+import { rememberReceivedMessage } from "../utils/errorClassifier.js";
+import { redactUrlSecrets } from "../utils/logSanitize.js";
 
 export const stripTrailingSlash = (s: string): string => s.replace(/\/+$/, "");
 
@@ -1226,15 +1228,10 @@ export const parseSSEStream = async (
       return;
     }
     if (chunk.error) {
-      streamErr ??= streamFailure(
-        "OPENAI_COMPAT_STREAM_ERROR_FRAME",
-        `Upstream sent an error frame mid-stream: ${String(
-          chunk.error.message ?? JSON.stringify(chunk.error),
-        ).slice(0, 500)}`,
-        {
-          upstreamError: ownedPrefix(JSON.stringify(chunk.error), 500),
-          partialTextLength: result.text.length,
-        },
+      streamErr ??= upstreamFailure(
+        "Upstream sent an error frame mid-stream: ",
+        chunk.error,
+        result.text.length,
       );
       return;
     }
@@ -1391,6 +1388,32 @@ export const parseSSEStream = async (
 
   return result;
 };
+
+/**
+ * The failure for an error body an upstream sent. It quotes the upstream with
+ * the credentials in its URLs removed, cleaned before it is cut so that no cut
+ * can leave half a password. The error rules still read it as it arrived.
+ */
+export function upstreamFailure(
+  prefix: string,
+  upstream: { message?: unknown },
+  partialTextLength: number,
+): NeuroLinkError {
+  const said = String(upstream.message ?? JSON.stringify(upstream));
+  const failure = streamFailure(
+    "OPENAI_COMPAT_STREAM_ERROR_FRAME",
+    `${prefix}${redactUrlSecrets(said).slice(0, 500)}`,
+    {
+      upstreamError: ownedPrefix(
+        redactUrlSecrets(JSON.stringify(upstream)),
+        500,
+      ),
+      partialTextLength,
+    },
+  );
+  rememberReceivedMessage(failure, `${prefix}${said.slice(0, 500)}`);
+  return failure;
+}
 
 export function streamFailure(
   code: string,
