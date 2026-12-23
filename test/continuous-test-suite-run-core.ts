@@ -15348,6 +15348,181 @@ await test("stream(): a connection a wrapStream pools does not keep the finished
   );
 });
 
+// The same, with a layer that opted in to schemaResend replay outside the one
+// that opens the connection, and a provider that refuses `response_format`, so
+// the request is sent again under the replay. What the chain records and
+// replays belongs to the turn; the connection must not keep it.
+const REPLAY_CONNECTION_CHILD = `
+import { Agent, createServer, get } from "node:http";
+const distUrl = process.argv.at(-3);
+const site = process.argv.at(-2);
+const keep = process.argv.at(-1) === "keep";
+const { NeuroLink } = await import(distUrl);
+const { z } = await import("zod");
+const base = { id: "r", created: 1, model: "m" };
+const listen = async (handler) => {
+  const server = createServer(handler);
+  server.keepAliveTimeout = 30000;
+  const state = { open: 0 };
+  server.on("connection", (socket) => { state.open++; socket.on("close", () => state.open--); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return Object.assign(state, { url: "http://127.0.0.1:" + server.address().port });
+};
+const sent = [];
+const provider = await listen((request, response) => {
+  let body = "";
+  request.on("data", (d) => { body += d; });
+  request.on("end", () => {
+    const asked = JSON.parse(body);
+    const streamed = asked.stream === true;
+    const kind = streamed ? "stream" : asked.response_format ? "refused" : "resend";
+    sent.push(kind);
+    if (kind === "refused") {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "This model does not support the response_format parameter", type: "invalid_request_error" } }));
+    } else if (streamed) {
+      const chunk = (delta, finish) => "data: " + JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] }) + "\\n\\n";
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(chunk({ role: "assistant", content: "not json" }, null) + chunk({}, "stop") + "data: [DONE]\\n\\n");
+    } else {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ...base, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: '{"sum":5}' }, finish_reason: "stop" }] }));
+    }
+  });
+});
+const sidecar = await listen((request, response) => response.end("ok"));
+const agent = new Agent({ keepAlive: true });
+const released = new Set();
+const registered = new Set();
+const registry = new FinalizationRegistry((name) => { released.add(name); });
+const kept = [];
+const watch = (value, name) => { registry.register(value, name); registered.add(name); if (keep) kept.push(value); };
+let connected = false;
+let transforms = 0;
+const hook = async (place, params, model) => {
+  watch(params.prompt, place + " prompt");
+  watch(model, place + " model");
+  if (place !== site || connected) return;
+  connected = true;
+  await new Promise((resolve, reject) => {
+    get(sidecar.url, { agent }, (response) => { response.resume(); response.on("end", resolve); }).on("error", reject);
+  });
+};
+const replays = {
+  specificationVersion: "v3",
+  metadata: { id: "replays", name: "Replays", priority: 200, schemaResend: "replay-transform" },
+  transformParams: async ({ params }) => { transforms++; return { ...params, temperature: 0.25 }; },
+};
+const connects = {
+  specificationVersion: "v3",
+  metadata: { id: "connects", name: "Connects", priority: 100 },
+  wrapStream: async ({ doStream, params, model }) => {
+    await hook("stream", params, model);
+    return doStream();
+  },
+  wrapGenerate: async ({ doGenerate, params, model }) => {
+    // The second request of a schema fallback is the replayed one.
+    const resend = sent.includes("refused");
+    await hook(resend ? "resend" : "generate", params, model);
+    return doGenerate();
+  },
+};
+let data;
+await (async () => {
+  const nl = new NeuroLink({ conversationMemory: { enabled: false }, credentials: { openaiCompatible: { apiKey: "mock", baseURL: provider.url + "/v1" } } });
+  const request = { provider: "openai-compatible", model: "scripted-model-replay-sidecar", disableInternalFallback: true, disableTools: true, input: { text: "go" }, schema: z.object({ sum: z.number() }), middleware: { middleware: [replays, connects], enabledMiddleware: ["replays", "connects"] } };
+  if (site === "generate") {
+    data = (await nl.generate(request)).structuredData;
+  } else {
+    const result = await nl.stream(request);
+    for await (const c of result.stream) void c;
+    data = result.metadata?.structuredData;
+  }
+})();
+for (let k = 0; k < 40 && (released.size < registered.size || k < 8); k++) { await new Promise((r) => setTimeout(r, 25)); globalThis.gc(); }
+process.stdout.write("REPLAY " + JSON.stringify({ data, sent, transforms, registered: [...registered].sort(), released: [...released].sort(), open: sidecar.open }) + "\\n");
+process.exit(0);
+`;
+
+for (const [label, site] of [
+  ["stream(): a connection opened by the streamed step", "stream"],
+  ["stream(): a connection opened by the replayed schema resend", "resend"],
+  ["generate(): a connection opened by the first request", "generate"],
+] as const) {
+  await test(`${label} under an opted-in replay layer does not keep the finished turn in memory`, async () => {
+    // Head-only: the native loop being recorded has no such step adapter.
+    headOnly();
+    const distUrl = new URL("../dist/index.js", import.meta.url).href;
+    const { execFile } = await import("node:child_process");
+    type Replayed = {
+      data?: { sum?: number };
+      sent: string[];
+      transforms: number;
+      registered: string[];
+      released: string[];
+      open: number;
+    };
+    const runChild = (mode: "keep" | "drop") =>
+      new Promise<Replayed>((resolve, reject) => {
+        execFile(
+          process.execPath,
+          [
+            "--expose-gc",
+            "--input-type=module",
+            "-e",
+            REPLAY_CONNECTION_CHILD,
+            "--",
+            distUrl,
+            site,
+            mode,
+          ],
+          {
+            timeout: 60_000,
+            env: {
+              ...process.env,
+              DOTENV_CONFIG_PATH: "/dev/null",
+              NO_PROXY: "127.0.0.1,localhost",
+              no_proxy: "127.0.0.1,localhost",
+            },
+          },
+          (error, out) => {
+            const line = String(out)
+              .split("\n")
+              .find((l) => l.startsWith("REPLAY "));
+            if (error || !line) {
+              reject(new Error(`the ${mode} child process reported nothing`));
+              return;
+            }
+            resolve(JSON.parse(line.slice("REPLAY ".length)));
+          },
+        );
+      });
+    const control = await runChild("keep");
+    assert(
+      control.data?.sum === 5 &&
+        control.registered.length > 0 &&
+        control.released.length === 0,
+      `precondition: what the middleware kept was reported released (${JSON.stringify(control)})`,
+    );
+    const dropped = await runChild("drop");
+    // One request is refused and sent again; the opted-in layer is replayed
+    // there instead of called.
+    const resent = dropped.sent.indexOf("refused");
+    assert(
+      dropped.data?.sum === 5 &&
+        dropped.open === 1 &&
+        resent >= 0 &&
+        dropped.sent[resent + 1] === "resend" &&
+        dropped.transforms === dropped.sent.length - 1,
+      `precondition: the turn was not resent under replay with a connection left open (${JSON.stringify(dropped)})`,
+    );
+    assert(
+      dropped.released.join() === dropped.registered.join(),
+      `the pooled connection still holds the finished turn (held: ${dropped.registered.filter((name) => !dropped.released.includes(name)).join()})`,
+    );
+  });
+}
+
 const RECORDED_TEXT_CHILD = `
 import { createServer } from "node:http";
 import v8 from "node:v8";
