@@ -11,7 +11,6 @@
  * option or a model-shaped handle alone does not apply the chain.
  */
 
-import { AsyncLocalStorage } from "async_hooks";
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -63,15 +62,49 @@ export const getMiddlewareReplayRecords = (
 };
 
 /**
- * The replay in effect for one invocation of one chain: the base model that
- * chain wraps, and the records to apply, by layer id. Keyed by the base model
- * so a call that runs inside the scope through another chain (a nested turn a
- * wrapper starts, another provider) never sees records that are not its own.
+ * An async scope that carries replay records for the chain around one base
+ * model. The context holds an empty token only: a connection or a timer keeps
+ * the context it was made in, so anything held there would outlive the turn.
+ * The records sit in WeakMaps by the base model and then the token, and an
+ * entry goes when either of them does.
  */
-const replayScope = new AsyncLocalStorage<{
-  readonly base: LanguageModelV3;
-  readonly records: ReadonlyMap<string, MiddlewareReplayRecord>;
-}>();
+const createRecordScope = () => {
+  const tokens = new ScopedStorage<object>();
+  const carried = new WeakMap<
+    LanguageModelV3,
+    WeakMap<object, ReadonlyMap<string, MiddlewareReplayRecord>>
+  >();
+  return {
+    /** Run `run` in a new token that carries `records` for `base`. */
+    run: <T>(
+      base: LanguageModelV3,
+      records: ReadonlyMap<string, MiddlewareReplayRecord>,
+      run: () => T,
+    ): T => {
+      const token = {};
+      const below =
+        carried.get(base) ??
+        new WeakMap<object, ReadonlyMap<string, MiddlewareReplayRecord>>();
+      carried.set(base, below.set(token, records));
+      return tokens.run(token, run);
+    },
+    /** What the innermost token carries, if it was made for `base`. */
+    get: (
+      base: LanguageModelV3,
+    ): ReadonlyMap<string, MiddlewareReplayRecord> | undefined => {
+      const token = tokens.getStore();
+      return token && carried.get(base)?.get(token);
+    },
+  };
+};
+
+/**
+ * The replay in effect for one invocation of one chain: the records to apply,
+ * by layer id. Keyed by the base model so a call that runs inside the scope
+ * through another chain (a nested turn a wrapper starts, another provider)
+ * never sees records that are not its own.
+ */
+const replayScope = createRecordScope();
 
 /**
  * Run `run` with `records` replayed by the chain that wraps `base`: an
@@ -83,7 +116,7 @@ export const runWithMiddlewareReplay = <T>(
   records: ReadonlyMap<string, MiddlewareReplayRecord> | undefined,
   run: () => T,
 ): T =>
-  records && records.size > 0 ? replayScope.run({ base, records }, run) : run();
+  records && records.size > 0 ? replayScope.run(base, records, run) : run();
 
 /**
  * The records of the opted-in layers an invocation has passed through, by
@@ -93,10 +126,7 @@ export const runWithMiddlewareReplay = <T>(
  * actually went out, not whatever a later invocation attached to the same
  * error object.
  */
-const recordScope = new AsyncLocalStorage<{
-  readonly base: LanguageModelV3;
-  readonly records: ReadonlyMap<string, MiddlewareReplayRecord>;
-}>();
+const recordScope = createRecordScope();
 
 /**
  * The records of the invocation now calling `base`, or undefined when no
@@ -105,10 +135,8 @@ const recordScope = new AsyncLocalStorage<{
 export const getSentMiddlewareReplayRecords = (
   base: LanguageModelV3,
 ): ReadonlyMap<string, MiddlewareReplayRecord> | undefined => {
-  const store = recordScope.getStore();
-  return store?.base === base && store.records.size > 0
-    ? store.records
-    : undefined;
+  const records = recordScope.get(base);
+  return records && records.size > 0 ? records : undefined;
 };
 
 /** The id of a layer that opted in and has a `transformParams` to record. */
@@ -944,11 +972,8 @@ const doWrap = (
     transformed: LanguageModelV3CallOptions;
     record: MiddlewareReplayRecord | undefined;
   }> => {
-    const replay = layerId === undefined ? undefined : replayScope.getStore();
     const recorded =
-      layerId !== undefined && replay?.base === base
-        ? replay.records.get(layerId)
-        : undefined;
+      layerId === undefined ? undefined : replayScope.get(base)?.get(layerId);
     const replayed = recorded && replayOrUndefined(params, recorded);
     if (recorded && replayed) {
       return { transformed: replayed, record: recorded };
@@ -987,14 +1012,13 @@ const doWrap = (
       }
       // Inner layers and the request this invocation sends see this layer's
       // record beside the outer ones of the same chain.
-      const outer = recordScope.getStore();
-      const records = new Map(outer?.base === base ? outer.records : []);
+      const records = new Map(recordScope.get(base));
       if (record) {
         records.set(layerId, record);
       } else {
         records.delete(layerId);
       }
-      return await recordScope.run({ base, records }, call);
+      return await recordScope.run(base, records, call);
     } catch (error) {
       attachReplayRecord(error, startedAt, record);
       throw error;
