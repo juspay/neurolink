@@ -29,8 +29,11 @@ import { logger } from "../utils/logger.js";
 import { ScopedStorage } from "../utils/scopedStorage.js";
 import {
   applyReplayToolEdits,
+  awaitStartingStreams,
   getSentMiddlewareReplayRecords,
+  noteStreamCall,
   runWithMiddlewareReplay,
+  startingStreamCalls,
   unsentToolEdits,
   wrapsReplayLayer,
 } from "../middleware/wrapLanguageModel.js";
@@ -76,7 +79,8 @@ const streamTokenOfPart = (
 const chunksToV3Stream = (
   source: AsyncIterable<OpenAICompatStreamChunk>,
   completion: Promise<LanguageModelV3StreamPart>,
-  cancel: () => void,
+  // May return what to do once the cancel has settled.
+  cancel: () => (() => void) | undefined,
   tag: (part: LanguageModelV3StreamPart) => LanguageModelV3StreamPart,
 ): ReadableStream<LanguageModelV3StreamPart> => {
   const iterator = source[Symbol.asyncIterator]();
@@ -112,10 +116,12 @@ const chunksToV3Stream = (
       }
     },
     async cancel() {
-      if (!settled) {
-        cancel();
+      const afterwards = settled ? undefined : cancel();
+      try {
+        await iterator.return?.();
+      } finally {
+        afterwards?.();
       }
-      await iterator.return?.();
     },
   });
 };
@@ -562,6 +568,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
   let activeStep:
     | {
         prompt: LanguageModelV3CallOptions["prompt"];
+        // Stream calls of the chain still starting when this step began.
+        startedBefore?: ReadonlySet<object>;
         // Original wire messages for this step's tool-result parts.
         toolOrigins: WeakMap<object, Record<string, unknown>>;
         // The prompt as handed to the middleware, serialized, so an edit
@@ -709,6 +717,26 @@ export function createChatCompletionsStepMiddleware(ctx: {
       }
     }
     return step.toWire;
+  };
+  // Ends the turn when a step's middleware has cancelled every stream it
+  // started and is not starting another: nothing is left to pass on, and it
+  // may never settle. A retry it makes right after cancel() is registered
+  // first, and so is a call of this step that has not reached the next layer.
+  const endWhenNoStreamLeft = (step: NonNullable<typeof activeStep>): void => {
+    const check = (): void => {
+      const earlier = step.startedBefore ?? new Set<object>();
+      if (awaitStartingStreams(stepBaseModel, earlier, later)) {
+        return;
+      }
+      const runs = step.streamRuns ?? [];
+      if (step === activeStep && runs.every((run) => run.cancelled)) {
+        closeConsumer();
+      }
+    };
+    const later = (): void => {
+      setTimeout(check, 0);
+    };
+    later();
   };
   // What one step's model call sends, from the parameters the middleware
   // chain handed down: the step's own conversation unless the middleware
@@ -1271,6 +1299,7 @@ export function createChatCompletionsStepMiddleware(ctx: {
       return reply;
     },
     doStream: async (params) => {
+      noteStreamCall(stepBaseModel);
       // As in doGenerate: the request carries its invocation's records.
       const replayRecords = getSentMiddlewareReplayRecords(stepBaseModel);
       const {
@@ -1322,10 +1351,15 @@ export function createChatCompletionsStepMiddleware(ctx: {
       };
       const streamToken = Object.freeze({});
       (step.runOfToken ??= new Map()).set(streamToken, streamRun);
-      const markSettled = () => {
-        streamRun.settled = true;
-      };
-      ran.then(markSettled, markSettled);
+      ran.then(
+        () => {
+          streamRun.settled = true;
+        },
+        (error: unknown) => {
+          streamRun.settled = true;
+          streamRun.failed = { error };
+        },
+      );
       (step.streamRuns ??= []).push(streamRun);
       const completion: Promise<LanguageModelV3StreamPart> = ran.then(
         (result) => {
@@ -1359,11 +1393,23 @@ export function createChatCompletionsStepMiddleware(ctx: {
       );
       // The step can reject before the middleware pulls its terminal event.
       void completion.catch(() => undefined);
+      // Cancelling a stream whose parts reached the step ends the turn, as a
+      // reader that stops does. One that fed nothing may be an extra stream:
+      // only its request stops, and the step settles what was passed on.
+      const cancelStream = (): (() => void) | undefined => {
+        if (streamRun.fed || options.stepWire === "generate") {
+          closeConsumer();
+          return undefined;
+        }
+        streamRun.cancelled = true;
+        cancel.abort(new Error("the step's middleware cancelled it"));
+        return () => endWhenNoStreamLeft(step);
+      };
       return {
         stream: chunksToV3Stream(
           stepChannel.iterable,
           completion,
-          () => closeConsumer(),
+          cancelStream,
           (part) => Object.assign(part, { [STREAM_RUN_OF_PART]: streamToken }),
         ),
       };
@@ -1511,6 +1557,8 @@ export function createChatCompletionsStepMiddleware(ctx: {
         ),
         fromWire,
         run,
+        // A call left over from an earlier step is not waited for.
+        startedBefore: startingStreamCalls(stepBaseModel),
       };
       answeredByMiddlewareBeforeStep = lastStepAnsweredByMiddleware;
       rewriteBeforeStep = lastStepRewrite;
@@ -1597,6 +1645,35 @@ export function createChatCompletionsStepMiddleware(ctx: {
           }
         }
       };
+      // Ends the turn over a cancelled stream, before anything more reaches
+      // the caller or any provider result of the step is used.
+      const endTurn = (): void => {
+        closeConsumer();
+        throwIfAbortedBilled();
+      };
+      // The stream the finish part came from (it names it even when copied).
+      const finishRunOf = (): OpenAICompatStreamRun | undefined => {
+        if (options.stepWire === "generate" || !shortCircuitFinish) {
+          return undefined;
+        }
+        const token = streamTokenOfPart(shortCircuitFinish);
+        return (
+          step.finishRuns?.get(shortCircuitFinish) ??
+          (token ? step.runOfToken?.get(token) : undefined)
+        );
+      };
+      // Once the middleware cancelled a stream, another one is passed on only
+      // if a part or the finish of it reached the step: the ones for which
+      // that is so. Undefined when nothing was cancelled.
+      const passedOnAfterCancel = (
+        runs: OpenAICompatStreamRun[],
+        named: OpenAICompatStreamRun | undefined,
+      ): OpenAICompatStreamRun[] | undefined =>
+        runs.some((run) => run.cancelled)
+          ? runs.filter(
+              (run) => !run.cancelled && (fedSources.has(run) || run === named),
+            )
+          : undefined;
       const endStep = (): void => {
         activeStep = undefined;
         endedStepPrompts.add(prompt);
@@ -1681,10 +1758,20 @@ export function createChatCompletionsStepMiddleware(ctx: {
               const run = step.runOfToken?.get(token);
               if (run) {
                 fedSources.add(run);
+                run.fed = true;
+                if (run.cancelled) {
+                  endTurn();
+                }
               }
             },
             abortSignal,
           )) {
+            // Nothing is left to pass on: what arrives is the middleware's
+            // own answer to a stream it cancelled.
+            const runs = step.streamRuns ?? [];
+            if (runs.length > 0 && runs.every((run) => run.cancelled)) {
+              endTurn();
+            }
             shortCircuitText += chunk.content;
             generatedReasoning += chunk.reasoning ?? "";
             pushChunk(chunk);
@@ -1695,9 +1782,20 @@ export function createChatCompletionsStepMiddleware(ctx: {
         // inner call made during that wait is refused, not sent as a request
         // the cancellation below never sees.
         endStep();
+        // An error after a cancel, with no other stream known to be passed
+        // on: the turn ends as that cancel would have ended it. The rejection
+        // of a stream the middleware did not cancel stands as it is, so the
+        // schema re-ask and the caller get what the provider said.
+        const runs = step.streamRuns ?? [];
+        const lost =
+          passedOnAfterCancel(runs, finishRunOf())?.length === 0 &&
+          !runs.some((run) => !run.cancelled && run.failed?.error === error);
         await cancelDiscarded(step.streamRuns);
         step.runOfToken = undefined;
         billInspections(error);
+        if (lost) {
+          endTurn();
+        }
         // A request the provider rejected (a format it refuses) after the
         // middleware edited its prompt in place: the loop's resend starts
         // from that edit, so text the edit removed is not sent by a middleware
@@ -1728,32 +1826,32 @@ export function createChatCompletionsStepMiddleware(ctx: {
       // a provider answer.
       let providerAnswered = true;
       // The inner stream the middleware passed on: the one its finish part
-      // came from (the part names it even when copied), else the only one
-      // whose parts reached the step, else the one started last (a middleware
-      // that answered itself: the provider's result, and a rejection of it,
-      // still stand, as before).
+      // came from, else the only one whose parts reached the step, else the
+      // one started last (a middleware that answered itself: the provider's
+      // result, and a rejection of it, still stand, as before). After a
+      // cancel only a stream known to be passed on counts.
       const startedRuns = step.streamRuns ?? [];
       const lastStarted = startedRuns.at(-1);
+      const named = finishRunOf();
+      const known = passedOnAfterCancel(startedRuns, named);
       step.streamRuns = undefined;
-      const fedRuns = startedRuns.filter((run) => fedSources.has(run));
-      const named =
-        options.stepWire !== "generate" && shortCircuitFinish
-          ? (step.finishRuns?.get(shortCircuitFinish) ??
-            (() => {
-              const token = streamTokenOfPart(shortCircuitFinish);
-              return token ? step.runOfToken?.get(token) : undefined;
-            })())
-          : undefined;
       // Every token is resolved: a part kept from here on names no run.
       step.runOfToken = undefined;
+      if (known?.length === 0) {
+        endTurn();
+      }
+      const fedRuns = startedRuns.filter((run) => fedSources.has(run));
+      const candidates = known ?? startedRuns;
       const passedOn: OpenAICompatStreamRun | undefined =
         options.stepWire === "generate"
           ? undefined
-          : named && startedRuns.includes(named)
+          : named && candidates.includes(named)
             ? named
-            : fedRuns.length === 1
-              ? fedRuns[0]
-              : lastStarted;
+            : known
+              ? known.at(-1)
+              : fedRuns.length === 1
+                ? fedRuns[0]
+                : lastStarted;
       const passedOnRun = passedOn?.ran;
       const providerSettled =
         options.stepWire === "generate"

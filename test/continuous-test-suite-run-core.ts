@@ -15231,6 +15231,123 @@ await test("stream(): a pooled keep-alive connection does not keep a finished st
   );
 });
 
+// A middleware that opted in to nothing opens a pooled connection of its own
+// inside wrapStream. The connection keeps the context it was opened in, so
+// whatever the middleware chain stores there outlives the turn.
+const MIDDLEWARE_CONNECTION_CHILD = `
+import { Agent, createServer, get } from "node:http";
+const distUrl = process.argv.at(-2);
+const keep = process.argv.at(-1) === "keep";
+const { NeuroLink } = await import(distUrl);
+const chunk = (delta, finish) => "data: " + JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] }) + "\\n\\n";
+const listen = async (handler) => {
+  const server = createServer(handler);
+  server.keepAliveTimeout = 30000;
+  const state = { open: 0 };
+  server.on("connection", (socket) => { state.open++; socket.on("close", () => state.open--); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return Object.assign(state, { url: "http://127.0.0.1:" + server.address().port });
+};
+const provider = await listen((request, response) => {
+  request.resume();
+  request.on("end", () => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(chunk({ role: "assistant", content: "pooled answer" }, null) + chunk({}, "stop") + "data: [DONE]\\n\\n");
+  });
+});
+const sidecar = await listen((request, response) => response.end("ok"));
+const agent = new Agent({ keepAlive: true });
+const released = [];
+let registered = 0;
+const registry = new FinalizationRegistry((name) => { released.push(name); });
+const watch = (value, name) => { registry.register(value, name); registered++; if (keep) kept.push(value); };
+const kept = [];
+const middleware = {
+  specificationVersion: "v3",
+  metadata: { id: "keeps-a-connection", name: "Keeps a connection" },
+  wrapStream: async ({ doStream, params, model }) => {
+    watch(params.prompt, "prompt");
+    watch(model, "model");
+    await new Promise((resolve, reject) => {
+      get(sidecar.url, { agent }, (response) => { response.resume(); response.on("end", resolve); }).on("error", reject);
+    });
+    return doStream();
+  },
+};
+let text = "";
+await (async () => {
+  const nl = new NeuroLink({ conversationMemory: { enabled: false }, credentials: { openaiCompatible: { apiKey: "mock", baseURL: provider.url + "/v1" } } });
+  const result = await nl.stream({ provider: "openai-compatible", model: "scripted-model-sidecar", disableInternalFallback: true, disableTools: true, input: { text: "go" }, middleware: { middleware: [middleware], enabledMiddleware: ["keeps-a-connection"] } });
+  for await (const c of result.stream) text += c?.content ?? "";
+})();
+for (let k = 0; k < 40 && (released.length < registered || k < 8); k++) { await new Promise((r) => setTimeout(r, 25)); globalThis.gc(); }
+process.stdout.write("POOLED " + JSON.stringify({ text, registered, released: released.sort(), open: sidecar.open }) + "\\n");
+process.exit(0);
+`;
+
+await test("stream(): a connection a wrapStream pools does not keep the finished turn in memory", async () => {
+  // Head-only: the native loop being recorded has no such step adapter.
+  headOnly();
+  const distUrl = new URL("../dist/index.js", import.meta.url).href;
+  const { execFile } = await import("node:child_process");
+  type Pooled = {
+    text: string;
+    registered: number;
+    released: string[];
+    open: number;
+  };
+  const runChild = (mode: "keep" | "drop") =>
+    new Promise<Pooled>((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          "--expose-gc",
+          "--input-type=module",
+          "-e",
+          MIDDLEWARE_CONNECTION_CHILD,
+          "--",
+          distUrl,
+          mode,
+        ],
+        {
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            DOTENV_CONFIG_PATH: "/dev/null",
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        },
+        (error, out) => {
+          const line = String(out)
+            .split("\n")
+            .find((l) => l.startsWith("POOLED "));
+          if (error || !line) {
+            reject(new Error(`the ${mode} child process reported nothing`));
+            return;
+          }
+          resolve(JSON.parse(line.slice("POOLED ".length)));
+        },
+      );
+    });
+  const control = await runChild("keep");
+  assert(
+    control.text === "pooled answer" &&
+      control.registered === 2 &&
+      control.released.length === 0,
+    `precondition: what the middleware kept was reported released (${JSON.stringify(control)})`,
+  );
+  const dropped = await runChild("drop");
+  assert(
+    dropped.text === "pooled answer" && dropped.open === 1,
+    `precondition: the turn left no pooled connection open (${JSON.stringify(dropped)})`,
+  );
+  assert(
+    dropped.released.join() === "model,prompt",
+    `the pooled connection still holds the finished turn (released: ${dropped.released.join() || "nothing"})`,
+  );
+});
+
 const RECORDED_TEXT_CHILD = `
 import { createServer } from "node:http";
 import v8 from "node:v8";
