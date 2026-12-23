@@ -486,6 +486,7 @@ const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 function runGate(
   stubBody: string | null,
   projectFiles: Record<string, string>,
+  pnpmStubBody?: string,
 ) {
   if (process.platform === "win32") {
     throw new Skip("the stub gitleaks is a POSIX shell script");
@@ -499,6 +500,11 @@ function runGate(
       stub,
       `#!/bin/sh\nprintf '%s\\n' "$@" > "$STUB_ARGV_FILE"\n${stubBody}\n`,
     );
+    chmodSync(stub, 0o755);
+  }
+  if (pnpmStubBody !== undefined) {
+    const stub = join(bin, "pnpm");
+    writeFileSync(stub, `#!/bin/sh\n${pnpmStubBody}\n`);
     chmodSync(stub, 0o755);
   }
   for (const [name, text] of Object.entries(projectFiles)) {
@@ -597,6 +603,67 @@ await test("gate: gitleaks being absent falls back to basic detection rather tha
   assert(
     !gate.output.includes("did not run to completion"),
     "an absent gitleaks is not a started-and-failed scan",
+  );
+});
+
+/** A `pnpm` that answers each audit with the advisories given for its tree. */
+function auditStub(prod: string[], dev: string[] | null): string {
+  const report = (modules: string[]) =>
+    JSON.stringify({
+      advisories: Object.fromEntries(
+        modules.map((name, id) => [
+          id,
+          {
+            id,
+            severity: "high",
+            module_name: name,
+            title: "stub advisory",
+            github_advisory_id: "GHSA-2222-3333-4444",
+            patched_versions: ">=99.0.0",
+            findings: [{ paths: [`.>${name}`] }],
+          },
+        ]),
+      ),
+    });
+  return [
+    'case "$*" in',
+    `"audit --prod --json") printf '%s' '${report(prod)}' ;;`,
+    dev === null
+      ? '"audit --dev --json") exit 1 ;;'
+      : `"audit --dev --json") printf '%s' '${report(dev)}' ;;`,
+    "esac",
+  ].join("\n");
+}
+
+await test("gate: an advisory for the vendored turndown fails the dependencies check", async () => {
+  const gate = runGate("echo '[]'", {}, auditStub([], ["turndown"]));
+  assert(
+    gate.output.includes("FAIL dependencies: failed") &&
+      gate.output.includes("advisory GHSA-2222-3333-4444 in turndown"),
+    "turndown ships as a copy, so its advisory must block although it is a dev dependency",
+  );
+});
+
+await test("gate: an advisory for any other dev dependency does not fail the dependencies check", async () => {
+  const gate = runGate("echo '[]'", {}, auditStub([], ["some-build-tool"]));
+  assert(
+    gate.output.includes("PASS dependencies: passed"),
+    "a dev-only tree never reaches a consumer",
+  );
+});
+
+await test("gate: a production advisory still fails, and so does a dev audit with no report", async () => {
+  const production = runGate("echo '[]'", {}, auditStub(["left-pad"], []));
+  assert(
+    production.output.includes("FAIL dependencies: failed") &&
+      production.output.includes("in left-pad"),
+    "the production audit is gated as before",
+  );
+  const silent = runGate("echo '[]'", {}, auditStub([], null));
+  assert(
+    silent.output.includes("FAIL dependencies: failed") &&
+      silent.output.includes("pnpm audit --dev --json produced no output"),
+    "a scan of the vendored package that did not run must not read as passed",
   );
 });
 

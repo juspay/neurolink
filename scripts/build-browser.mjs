@@ -30,7 +30,7 @@ const npmStubs = [
   'standardwebhooks',
   // The web toolkit's HTML/XML parsers (createWebTools). The toolkit fetches
   // through the Node-only SSRF-pinned downloader, so it has no browser path.
-  'linkedom','@mozilla/readability','turndown','fast-xml-parser',
+  'linkedom','@mozilla/readability','fast-xml-parser',
 ];
 
 // OTel packages
@@ -407,6 +407,8 @@ const catchAllPlugin = {
 
     build.onResolve({ filter: /.*/ }, (args) => {
       const p = args.path;
+      // Our copy of turndown is imported by path, so it is not in npmStubs.
+      if (p.endsWith('/vendor/turndown.cjs')) {return { path: 'turndown', namespace: 'npm-stub' };}
       if (p.startsWith('.') || p.startsWith('/')) {return undefined;}
       if (isNodeBuiltin(p)) {return { path: p, namespace: 'node-stub' };}
       if (isOtel(p)) {return { path: p, namespace: 'otel-stub' };}

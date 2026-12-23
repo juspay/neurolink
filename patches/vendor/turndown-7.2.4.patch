@@ -1,0 +1,100 @@
+--- a/lib/turndown.cjs.js
++++ b/lib/turndown.cjs.js
+@@ -222,7 +222,7 @@
+   replacement: function (content) {
+     if (!content) return '';
+     content = content.replace(/\r?\n|\r/g, ' ');
+-    var extraSpace = /^`|^ .*?[^ ].* $|`$/.test(content) ? ' ' : '';
++    var extraSpace = needsSpace(content) ? ' ' : '';
+     var delimiter = '`';
+     var matches = content.match(/`+/gm) || [];
+     while (matches.indexOf(delimiter) !== -1) delimiter = delimiter + '`';
+@@ -239,6 +239,15 @@
+     return src ? '![' + alt + ']' + '(' + src + titlePart + ')' : '';
+   }
+ };
++// Same answer as /^`|^ .*?[^ ].* $|`$/.test(content)
++function needsSpace(content) {
++  if (content[0] === '`' || content[content.length - 1] === '`') return true;
++  if (content.length < 3 || content[0] !== ' ' || content[content.length - 1] !== ' ') return false;
++  var inner = content.slice(1, -1);
++  // "." does not match these two, so only the one non-space may be such a character
++  var breaks = inner.match(/[\u2028\u2029]/g);
++  return breaks ? breaks.length === 1 : /[^ ]/.test(inner);
++}
+ function cleanAttribute(attribute) {
+   return attribute ? attribute.replace(/(\n+\s*)+/g, '\n') : '';
+ }
+@@ -537,16 +546,20 @@
+   };
+ }
+ function edgeWhitespace(string) {
+-  var m = string.match(/^(([ \t\r\n]*)(\s*))(?:(?=\S)[\s\S]*\S)?((\s*?)([ \t\r\n]*))$/);
++  var leading = string.slice(0, string.length - string.trimStart().length);
++  // empty for whitespace-only strings, which count as leading
++  var trailing = leading.length === string.length ? '' : string.slice(string.trimEnd().length);
++  var start = 0;
++  while (start < leading.length && ' \t\r\n'.indexOf(leading[start]) >= 0) start++;
++  var end = trailing.length;
++  while (end > 0 && ' \t\r\n'.indexOf(trailing[end - 1]) >= 0) end--;
+   return {
+-    leading: m[1],
+-    // whole string for whitespace-only strings
+-    leadingAscii: m[2],
+-    leadingNonAscii: m[3],
+-    trailing: m[4],
+-    // empty for whitespace-only strings
+-    trailingNonAscii: m[5],
+-    trailingAscii: m[6]
++    leading: leading,
++    leadingAscii: leading.slice(0, start),
++    leadingNonAscii: leading.slice(start),
++    trailing: trailing,
++    trailingNonAscii: trailing.slice(0, end),
++    trailingAscii: trailing.slice(end)
+   };
+ }
+ function isFlankedByWhitespace(side, node, options) {
+@@ -696,7 +709,11 @@
+ 
+ function process(parentNode) {
+   var self = this;
+-  return reduce.call(parentNode.childNodes, function (output, node) {
++  // body never ends in a newline; newlines counts those that follow it.
++  // The output so far is only ever appended to, never read.
++  var body = '';
++  var newlines = 0;
++  reduce.call(parentNode.childNodes, function (_, node) {
+     node = new Node(node, self.options);
+     var replacement = '';
+     if (node.nodeType === 3) {
+@@ -704,8 +721,18 @@
+     } else if (node.nodeType === 1) {
+       replacement = replacementForNode.call(self, node);
+     }
+-    return join(output, replacement);
+-  }, '');
++    // the same result as join(output, replacement)
++    var rest = trimLeadingNewlines(replacement);
++    var separator = Math.min(2, Math.max(newlines, replacement.length - rest.length));
++    if (!rest) {
++      newlines = separator;
++      return;
++    }
++    var trimmed = trimTrailingNewlines(rest);
++    body += '\n\n'.substring(0, separator) + trimmed;
++    newlines = rest.length - trimmed.length;
++  }, null);
++  return body + repeat('\n', newlines);
+ }
+ 
+ /**
+@@ -723,7 +750,7 @@
+       output = join(output, rule.append(self.options));
+     }
+   });
+-  return output.replace(/^[\t\r\n]+/, '').replace(/[\t\r\n\s]+$/, '');
++  return output.replace(/^[\t\r\n]+/, '').trimEnd();
+ }
+ 
+ /**

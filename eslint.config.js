@@ -1235,6 +1235,8 @@ export default [
       ".claude/worktrees/**",
       // Vendored Whistle engine (emscripten output) and model, pinned from Hugging Face.
       "models/whistle/**",
+      // Generated from the published turndown by scripts/vendor-turndown.ts.
+      "src/lib/web/vendor/turndown.cjs",
       "docs/cli-recordings/**",
       "docs/visual-content/**",
       "neurolink-demo/**",

@@ -351,6 +351,10 @@ jobs:
           echo "🔍 Verifying no banned packages leaked into production dependencies..."
           pnpm run check:deps
 
+      - name: 📦 Check the vendored turndown copy
+        if: matrix.group == 'validate'
+        run: pnpm run check:vendor
+
   # Everything `test` checks against the built package. It used to be the
   # `types` group of test-shards; it is its own job so that lint and validate
   # start at once instead of waiting for the build they never read.
