@@ -33,6 +33,7 @@
     "scripts/check-shipped-types.ts",
     "scripts/env-validation.ts",
     "scripts/security-check.ts",
+    "scripts/vendor-turndown.ts",
     "scripts/lib/gitleaksRun.ts",
     "scripts/lib/secretPlaceholder.ts",
     "tools/verify-provider-onboarding.ts",

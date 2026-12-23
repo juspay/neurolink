@@ -89,7 +89,8 @@ const LAZY_PACKAGES = [
   // only when a page is converted.
   "linkedom",
   "@mozilla/readability",
-  "turndown",
+  // The parser under src/lib/web/vendor/turndown.cjs.
+  "@mixmark-io/domino",
 ];
 
 /** Source text of the module-URL to package-name detector every probe below

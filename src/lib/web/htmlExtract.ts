@@ -26,6 +26,15 @@ const CHROME_REMOVE =
 /** Main content must have at least this much text to be chosen over Readability. */
 const MIN_MAIN_TEXT = 40;
 
+/** `text.replace(/\n+$/, "\n")`, in time proportional to the text. */
+function endWithOneNewline(text: string): string {
+  let end = text.length;
+  while (text[end - 1] === "\n") {
+    end--;
+  }
+  return end < text.length ? text.slice(0, end + 1) : text;
+}
+
 const BLOCK_TAGS = new Set([
   "ADDRESS",
   "ARTICLE",
@@ -227,7 +236,7 @@ export async function extractFromHtml(
 ): Promise<WebExtractedPage> {
   const [{ parseHTML }, turndownModule] = await Promise.all([
     import("linkedom"),
-    import("turndown"),
+    import("./vendor/turndown.cjs"),
   ]);
   const TurndownService = turndownModule.default;
   const { document: doc } = parseHTML(html);
@@ -271,20 +280,28 @@ export async function extractFromHtml(
   turndown.remove(["script", "style", "noscript"]);
   // Turndown pads list markers to four columns ("-   item"); emit the
   // compact CommonMark form ("- item", "1. item") instead.
+  // Each item's place in its list, worked out once per list.
+  const positions = new WeakMap<Element, number>();
   turndown.addRule("compactListItem", {
     filter: "li",
     replacement(content, node) {
-      const parent = node.parentNode as Element | null;
+      const item = node as Element;
+      const parent = item.parentNode as Element | null;
       let prefix = "- ";
       if (parent && parent.nodeName === "OL") {
         const start = Number(parent.getAttribute("start") ?? "1") || 1;
-        prefix = `${start + Array.from(parent.children).indexOf(node as Element)}. `;
+        if (!positions.has(item)) {
+          Array.from(parent.children).forEach((child, index) =>
+            positions.set(child, index),
+          );
+        }
+        prefix = `${start + (positions.get(item) ?? 0)}. `;
       }
-      const body = content
-        .replace(/^\n+/, "")
-        .replace(/\n+$/, "\n")
-        .replace(/\n(?!$)/g, `\n${" ".repeat(prefix.length)}`);
-      const trailer = node.nextSibling && !body.endsWith("\n") ? "\n" : "";
+      const body = endWithOneNewline(content.replace(/^\n+/, "")).replace(
+        /\n(?!$)/g,
+        `\n${" ".repeat(prefix.length)}`,
+      );
+      const trailer = item.nextSibling && !body.endsWith("\n") ? "\n" : "";
       return prefix + body + trailer;
     },
   });

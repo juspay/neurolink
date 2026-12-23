@@ -50,6 +50,17 @@ const vendor = await startWebVendorMock();
 const O = site.origin;
 const O2 = site2.origin;
 
+/** A page with the kinds of blank space real pages have. */
+const ORDINARY_HTML = [
+  "<ul>\n  <li>one\n    <ol start='3'>\n      <li><p>deep<br>two lines</p></li>\n    </ol>\n  </li>\n</ul>",
+  "<table>\n <tr><th>Name</th><th>Value</th></tr>\n <tr><td>a&nbsp;&nbsp;b</td><td>x&#8203;y</td></tr>\n</table>",
+  "<pre><code class='language-js'>if (x) {\n\n\n    return  1;\n}</code></pre>",
+  "<p>spaced&nbsp;&nbsp;&nbsp;&nbsp;out <b> bold </b><i></i> <span>&nbsp;</span> end<br><br><br>after</p>",
+  "<blockquote>\n  <p>quoted</p>\n</blockquote>",
+].join("\n");
+const ORDINARY_MARKDOWN =
+  "word word word word word word word word word word word word word word word word word word word word\n\n- one\n  3. deep  \n     two lines\n\nName\n\nValue\n\na\u00a0\u00a0b\n\nx\u200by\n\n```js\nif (x) {\n\n    return  1;\n}\n```\n\nspaced\u00a0\u00a0\u00a0\u00a0out **bold** \u00a0 end  \n  \n  \nafter\n\n> quoted";
+
 const local = (extra: Record<string, unknown> = {}) =>
   createWebTools({ allowPrivateNetwork: true, timeoutMs: 10_000, ...extra });
 
@@ -180,6 +191,139 @@ await runSuite(async () => {
     );
     assert(r.markdown.includes("no main element"), "article text missing");
   });
+
+  // --- Large pages --------------------------------------------------------
+  // For these shapes of large page, four times the input must take less than
+  // eight times as long to convert to markdown.
+  {
+    const nbsp = String.fromCharCode(0xa0);
+    const pages = new Map<string, string>();
+    const site = createHttpServer((req, res) => {
+      const page = pages.get(req.url ?? "");
+      res.writeHead(page ? 200 : 404, { "content-type": "text/html" });
+      res.end(page ?? "");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    site.unref();
+    const address = site.address();
+    const base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+    let served = 0;
+    const markdownOf = async (body: string): Promise<string> => {
+      const path = `/large-${served++}`;
+      pages.set(
+        path,
+        `<html><body><main><p>${"word ".repeat(20)}</p>${body}</main></body></html>`,
+      );
+      const r = await fetchPage(
+        local({ respectRobotsTxt: false, maxChars: 2_000_000 }),
+        { url: base + path },
+      );
+      return r.markdown;
+    };
+
+    /** `count` copies of `item`, the last one marked. */
+    const rows = (item: (text: string) => string, count: number): string =>
+      `${item("x").repeat(count - 1)}${item("last")}`;
+    const fill = (item: (text: string) => string, length: number): string =>
+      rows(item, Math.ceil(length / item("x").length));
+
+    for (const [name, size, wrap] of [
+      ["paragraphs", 256, (n: number) => fill((t) => `<p>${t}</p>`, n)],
+      [
+        "bullet list items",
+        256,
+        (n: number) => `<ul>${fill((t) => `<li>${t}</li>`, n)}</ul>`,
+      ],
+      [
+        "numbered list items",
+        64,
+        (n: number) => `<ol>${fill((t) => `<li>${t}</li>`, n)}</ol>`,
+      ],
+      [
+        "inline elements side by side",
+        256,
+        (n: number) => `<p>${fill((t) => `<b>${t}</b>`, n)}</p>`,
+      ],
+      [
+        "table cells",
+        256,
+        (n: number) =>
+          `<table><tr>${fill((t) => `<td>${t}</td>`, n)}</tr></table>`,
+      ],
+      [
+        "blank lines in a code block",
+        32,
+        (n: number) => `<pre><code>first${"\n".repeat(n)}last</code></pre>`,
+      ],
+      [
+        "blank lines split by empty elements",
+        32,
+        (n: number) =>
+          `<pre><code>first${`${"\n".repeat(50)}<b></b>`.repeat(Math.ceil(n / 57))}last</code></pre>`,
+      ],
+      [
+        "non-breaking spaces in a paragraph",
+        32,
+        (n: number) => `<p>first${nbsp.repeat(n)}last</p>`,
+      ],
+      [
+        "line break elements",
+        32,
+        (n: number) => `<p>first${"<br>".repeat(Math.ceil(n / 4))}last</p>`,
+      ],
+      [
+        "a long word in inline code after a line break",
+        32,
+        (n: number) => `<p><code><br>${"a".repeat(n)}last</code></p>`,
+      ],
+    ] as const) {
+      await test(`webFetch: ${name}: 4x the input takes under 8x the time`, async () => {
+        const measure = () =>
+          assertLinearGrowth(size * 1024, async (length) => {
+            const markdown = await markdownOf(wrap(length));
+            return markdown.includes("last");
+          });
+        // Measured again after a failure: a busy machine can stall one run,
+        // while quadratic work is over the limit both times.
+        await measure().catch(measure);
+      });
+    }
+
+    await test("webFetch: a long blank run is kept whole", async () => {
+      const gap = async (body: string): Promise<number> => {
+        const markdown = await markdownOf(body);
+        const found = /first(\s*)last/.exec(markdown);
+        return found?.[1]?.length ?? -1;
+      };
+      const run = " ".repeat(5000);
+      assertEqual(await gap(`<pre><code>first${run}last</code></pre>`), 5000);
+      assertEqual(await gap(`<p>first${nbsp.repeat(5000)}last</p>`), 5000);
+    });
+
+    await test("webFetch: a long numbered list keeps its numbers", async () => {
+      const items = fill((t) => `<li>${t}</li>`, 20_000);
+      const markdown = await markdownOf(`<ol start="7">${items}</ol>`);
+      const count = Math.ceil(20_000 / "<li>x</li>".length);
+      assert(markdown.includes("\n7. x\n8. x\n"), "the list starts wrongly");
+      assert(
+        markdown.endsWith(`\n${count + 6}. last`),
+        "the last number is wrong",
+      );
+    });
+
+    await test("webFetch: deeply nested elements still convert", async () => {
+      const depth = 500;
+      const markdown = await markdownOf(
+        `${"<div>".repeat(depth)}deep${"</div>".repeat(depth)}`,
+      );
+      assert(markdown.includes("deep"), "the nested text is missing");
+    });
+
+    await test("webFetch: ordinary blank space converts as before", async () => {
+      const markdown = await markdownOf(ORDINARY_HTML);
+      assertEqual(markdown, ORDINARY_MARKDOWN);
+    });
+  }
 
   await test("webFetch: follows a redirect and reports the final URL", async () => {
     const r: Loose = await fetchPage(local(), { url: `${O}/old` });

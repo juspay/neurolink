@@ -89,6 +89,13 @@ type AcceptedRiskEntry = {
 
 const ACCEPTED_RISK_ADVISORIES: readonly AcceptedRiskEntry[] = [];
 
+/**
+ * Dev dependencies whose code the published package carries as a copy, so
+ * `pnpm audit --prod` does not see it. turndown: src/lib/web/vendor/, held to
+ * the installed version by `pnpm run check:vendor`.
+ */
+const VENDORED_PACKAGES: readonly string[] = ["turndown"];
+
 /** GitHub advisory ids use a fixed alphabet; a typo here would accept nothing and warn forever. */
 const GHSA_ID_PATTERN =
   /^GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}$/;
@@ -575,107 +582,25 @@ class SecurityValidator {
   // exists, all checked on every run. A new advisory IS a hard failure until a
   // human reviews it. That is the gate's job.
   //
-  // `--prod` excludes dev-only trees, so this only evaluates advisories that
-  // can reach a real consumer of the published package.
+  // `--prod` excludes dev-only trees, so the first run only evaluates
+  // advisories that can reach a real consumer through a dependency. Code we
+  // ship as a copy is a dev dependency here, so a second run looks at the dev
+  // tree and keeps the advisories for VENDORED_PACKAGES alone.
   async checkDependencyVulnerabilities(): Promise<void> {
     this.log("Scanning dependencies for vulnerabilities...", "blue");
 
-    let output: string;
-    try {
-      // pnpm audit exits non-zero whenever advisories are found — that is
-      // expected and not itself a tool failure, so capture stdout on both
-      // the success and the error path rather than treating a throw as
-      // "the scan could not run".
-      output = execSync("pnpm audit --prod --json", {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        // `pnpm audit` talks to the registry, so this is the one call in this
-        // file that can hang on something outside the machine. It matters more
-        // than it looks: CI runs `pnpm run validate:security` DIRECTLY (ci.yml,
-        // "🔒 Security Validation"), not through build-validations.ts, so the
-        // process-group bound added there does not cover this path at all.
-        // Unbounded, an unreachable registry hangs the job to its own limit.
-        //
-        // 1s measured locally against a 120s ceiling. SIGKILL because execSync's
-        // timeout otherwise sends SIGTERM and keeps waiting.
-        timeout: SCANNER_TIMEOUT_MS,
-        killSignal: "SIGKILL",
-      });
-    } catch (pnpmError: unknown) {
-      const execErr = pnpmError as {
-        stdout?: string;
-        code?: string;
-        signal?: string;
-      };
-      // `pnpm audit` exits non-zero when it FINDS advisories, so landing here is
-      // the normal path and `stdout` carries the real report. A timeout lands
-      // here too, and the branches below already fail closed on the empty and
-      // unparseable output it leaves. What they cannot do is SAY it was a
-      // timeout — they would report "produced no output", which sends whoever
-      // reads it looking for a broken pnpm rather than a slow registry.
-      if (execErr.code === "ETIMEDOUT" || execErr.signal === "SIGKILL") {
-        this.addIssue(
-          "error",
-          "dependencies",
-          `pnpm audit exceeded ${SCANNER_TIMEOUT_MS / 1000}s and was killed — the vulnerability scan did not complete, so its result cannot be trusted (registry unreachable or slow?)`,
-        );
-        this.results.dependencies.status = "failed";
-        return;
-      }
-      output = execErr.stdout || "";
-    }
-
-    // Fail CLOSED. Every branch below means "the scan did not produce a report
-    // I can reason about" — not "there is nothing wrong". Reporting those as a
-    // warning let the check pass while knowing nothing, which is the same
-    // failure shape as the single-boolean implementation this replaced: a
-    // security gate that is green because it did not look.
-    if (!output.trim()) {
-      this.addIssue(
-        "error",
-        "dependencies",
-        "pnpm audit produced no output — the vulnerability scan did not run, so its result cannot be trusted",
-      );
-      this.results.dependencies.status = "failed";
+    const production = this.auditAdvisories("pnpm audit --prod --json");
+    if (!production) {
       return;
     }
-
-    let audit: PnpmAuditJson;
-    try {
-      audit = JSON.parse(output) as PnpmAuditJson;
-    } catch (parseError: unknown) {
-      const message =
-        parseError instanceof Error
-          ? parseError.message
-          : String(parseError);
-      this.addIssue(
-        "error",
-        "dependencies",
-        `Could not parse pnpm audit output as JSON — the scan produced no usable report: ${message}`,
-      );
-      this.results.dependencies.status = "failed";
+    const development = this.auditAdvisories("pnpm audit --dev --json");
+    if (!development) {
       return;
     }
-
-    // `{ "advisories": {} }` is a legitimate clean report. A response with no
-    // `advisories` key at all is not — that is what a retired or erroring audit
-    // endpoint returns, and defaulting it to {} would read as "zero
-    // vulnerabilities" when the truth is "no answer".
-    const rawAdvisories = audit.advisories;
-    if (
-      rawAdvisories === undefined ||
-      rawAdvisories === null ||
-      typeof rawAdvisories !== "object" ||
-      Array.isArray(rawAdvisories)
-    ) {
-      this.addIssue(
-        "error",
-        "dependencies",
-        "pnpm audit returned a report with no object-valued 'advisories' field — treating this as a failed scan rather than a clean one",
-      );
-      this.results.dependencies.status = "failed";
-      return;
-    }
+    const advisories = [
+      ...production,
+      ...development.filter((a) => VENDORED_PACKAGES.includes(a.module_name)),
+    ];
 
     // The table is checked on EVERY run, not only when an advisory matches
     // it. An expired acceptance or a malformed id is a defect in the gate
@@ -692,7 +617,6 @@ class SecurityValidator {
       );
     }
 
-    const advisories = Object.values(rawAdvisories);
     // Only moderate+ advisories require an explicit accept — this mirrors
     // the previous --audit-level=moderate threshold. Low/info advisories are
     // still surfaced for visibility but do not block the build on their own.
@@ -823,11 +747,116 @@ class SecurityValidator {
       this.log("No known vulnerabilities found", "green");
     } else {
       this.log(
-        `All ${actionable.length} open production advisories are explicitly accepted risk`,
+        `All ${actionable.length} open advisories in shipped code are explicitly accepted risk`,
         "green",
       );
     }
     this.results.dependencies.status = "passed";
+  }
+
+  /**
+   * The advisories one `pnpm audit` run reports, or undefined after recording
+   * why that run cannot be trusted.
+   */
+  auditAdvisories(command: string): PnpmAdvisory[] | undefined {
+    let output: string;
+    try {
+      // pnpm audit exits non-zero whenever advisories are found — that is
+      // expected and not itself a tool failure, so capture stdout on both
+      // the success and the error path rather than treating a throw as
+      // "the scan could not run".
+      output = execSync(command, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        // `pnpm audit` talks to the registry, so this is the one call in this
+        // file that can hang on something outside the machine. It matters more
+        // than it looks: CI runs `pnpm run validate:security` DIRECTLY (ci.yml,
+        // "🔒 Security Validation"), not through build-validations.ts, so the
+        // process-group bound added there does not cover this path at all.
+        // Unbounded, an unreachable registry hangs the job to its own limit.
+        //
+        // 1s measured locally against a 120s ceiling. SIGKILL because execSync's
+        // timeout otherwise sends SIGTERM and keeps waiting.
+        timeout: SCANNER_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      });
+    } catch (pnpmError: unknown) {
+      const execErr = pnpmError as {
+        stdout?: string;
+        code?: string;
+        signal?: string;
+      };
+      // `pnpm audit` exits non-zero when it FINDS advisories, so landing here is
+      // the normal path and `stdout` carries the real report. A timeout lands
+      // here too, and the branches below already fail closed on the empty and
+      // unparseable output it leaves. What they cannot do is SAY it was a
+      // timeout — they would report "produced no output", which sends whoever
+      // reads it looking for a broken pnpm rather than a slow registry.
+      if (execErr.code === "ETIMEDOUT" || execErr.signal === "SIGKILL") {
+        this.addIssue(
+          "error",
+          "dependencies",
+          `${command} exceeded ${SCANNER_TIMEOUT_MS / 1000}s and was killed — the vulnerability scan did not complete, so its result cannot be trusted (registry unreachable or slow?)`,
+        );
+        this.results.dependencies.status = "failed";
+        return undefined;
+      }
+      output = execErr.stdout || "";
+    }
+
+    // Fail CLOSED. Every branch below means "the scan did not produce a report
+    // I can reason about" — not "there is nothing wrong". Reporting those as a
+    // warning let the check pass while knowing nothing, which is the same
+    // failure shape as the single-boolean implementation this replaced: a
+    // security gate that is green because it did not look.
+    if (!output.trim()) {
+      this.addIssue(
+        "error",
+        "dependencies",
+        `${command} produced no output — the vulnerability scan did not run, so its result cannot be trusted`,
+      );
+      this.results.dependencies.status = "failed";
+      return undefined;
+    }
+
+    let audit: PnpmAuditJson;
+    try {
+      audit = JSON.parse(output) as PnpmAuditJson;
+    } catch (parseError: unknown) {
+      const message =
+        parseError instanceof Error
+          ? parseError.message
+          : String(parseError);
+      this.addIssue(
+        "error",
+        "dependencies",
+        `Could not parse ${command} output as JSON — the scan produced no usable report: ${message}`,
+      );
+      this.results.dependencies.status = "failed";
+      return undefined;
+    }
+
+    // `{ "advisories": {} }` is a legitimate clean report. A response with no
+    // `advisories` key at all is not — that is what a retired or erroring audit
+    // endpoint returns, and defaulting it to {} would read as "zero
+    // vulnerabilities" when the truth is "no answer".
+    const rawAdvisories = audit.advisories;
+    if (
+      rawAdvisories === undefined ||
+      rawAdvisories === null ||
+      typeof rawAdvisories !== "object" ||
+      Array.isArray(rawAdvisories)
+    ) {
+      this.addIssue(
+        "error",
+        "dependencies",
+        `${command} returned a report with no object-valued 'advisories' field — treating this as a failed scan rather than a clean one`,
+      );
+      this.results.dependencies.status = "failed";
+      return undefined;
+    }
+
+    return Object.values(rawAdvisories);
   }
 
   /**
@@ -847,7 +876,7 @@ class SecurityValidator {
     }
     const cell = (text: string): string =>
       text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
-    const lines: string[] = ["## Dependency advisories (`pnpm audit --prod`)", ""];
+    const lines: string[] = ["## Dependency advisories (shipped code)", ""];
     if (unaccepted.length > 0) {
       lines.push(`### Unaccepted — ${unaccepted.length} (build fails)`, "");
       lines.push("| Advisory | Package | Severity | Why it is not accepted |");
