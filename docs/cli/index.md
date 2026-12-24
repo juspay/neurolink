@@ -66,7 +66,7 @@ neurolink generate "Pure text" --disable-tools
 # MCP server management
 neurolink mcp discover
 neurolink mcp list
-neurolink mcp install <server>
+neurolink mcp install <server>   # current run only, not saved
 ```
 
 </TabItem>

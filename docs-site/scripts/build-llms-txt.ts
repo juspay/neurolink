@@ -512,7 +512,7 @@ function buildSummaryLlmsTxt(
   lines.push("");
   lines.push("NeuroLink is an enterprise AI development platform that provides:");
   lines.push(`- Unified access to ${providers.length}+ AI providers through a single consistent API`);
-  lines.push("- 58+ MCP (Model Context Protocol) tools and integrations");
+  lines.push("- MCP (Model Context Protocol): connect any MCP server from code or a .mcp-config.json file");
   lines.push("- TypeScript SDK and professional CLI");
   lines.push("- Production-ready features: Redis memory, failover, telemetry");
   lines.push("- Multimodal support: text, images, PDFs, CSV, audio, video");

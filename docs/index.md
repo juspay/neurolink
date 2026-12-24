@@ -1,7 +1,7 @@
 <div align="center">
   <h1>🧠 NeuroLink</h1>
   <p><strong>The Pipe Layer of an AI Nervous System</strong></p>
-  <p>Provider Neurons Across Major AI Vendors | 3 Inference Types (generate · stream · decide) | Voice (TTS/STT/Realtime) | 58+ MCP Servers | HITL Security | Redis Persistence</p>
+  <p>Provider Neurons Across Major AI Vendors | 3 Inference Types (generate · stream · decide) | Voice (TTS/STT/Realtime) | Any MCP Server | HITL Security | Redis Persistence</p>
 </div>
 
 <div align="center">
@@ -239,7 +239,7 @@ This table highlights the most commonly used providers. NeuroLink also ships Dee
 | `calculateMath`      | Mathematical operations  | ✅                      | [Tool Reference](sdk/custom-tools.md) |
 | `websearchGrounding` | Google Vertex web search | ⚠️ Requires credentials | [Tool Reference](sdk/custom-tools.md) |
 
-**58+ External MCP Servers** supported (GitHub, PostgreSQL, Google Drive, Slack, and more):
+**External MCP servers:** connect any MCP server from code or a `.mcp-config.json` file:
 
 ```typescript
 // stdio transport - local MCP servers via command execution
@@ -541,7 +541,7 @@ neurolink > Now implement the first suggestion
 [AI remembers previous context and implements suggestion]
 
 neurolink > /mcp discover
-✓ Discovered 58 MCP servers:
+✓ Discovered MCP servers:
    GitHub: create_issue, list_repos, create_pr...
    PostgreSQL: query, insert, update...
    [full list]
@@ -649,7 +649,7 @@ Full command and API breakdown lives in [`docs/cli/commands.md`](cli/commands.md
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | **Provider unification** | Provider neurons behind one API, with automatic fallback, cost-aware routing, `providerFallback` policy, `modelChain` config. |
 | **Multimodal pipeline**  | Stream images + CSV data + PDF documents across providers with local/remote assets. Auto-detection for mixed file types.      |
-| **Voice pipeline**       | TTS (6 providers) + STT (4 providers) + realtime APIs (OpenAI Realtime, Gemini Live).                                         |
+| **Voice pipeline**       | TTS (7 providers) + STT (6 providers) + realtime APIs (OpenAI Realtime, Gemini Live).                                         |
 | **Quality & governance** | Auto-evaluation engine (14 scorers), guardrails middleware, HITL workflows, audit logging.                                    |
 | **Memory & context**     | Per-user condensed memory (S3/Redis/SQLite), Redis session export, 5-stage context compaction.                                |
 | **CLI tooling**          | Loop sessions, setup wizard, config validation, Redis auto-detect, JSON output, TTS/STT flags.                                |
@@ -676,7 +676,7 @@ Full command and API breakdown lives in [`docs/cli/commands.md`](cli/commands.md
 
 - [Enterprise HITL Guide](features/enterprise-hitl.md) - Approval workflows for high-stakes operations
 - [Interactive CLI Guide](features/interactive-cli.md) - AI development environment
-- [MCP Tools Showcase](features/mcp-tools-showcase.md) - 58+ external MCP servers & 6 built-in tools
+- [MCP Tools Showcase](features/mcp-tools-showcase.md) - Connect any MCP server, plus 6 built-in tools
 
 **Provider Intelligence:**
 

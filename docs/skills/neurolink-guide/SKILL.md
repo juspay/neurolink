@@ -75,7 +75,7 @@ for await (const chunk of stream.stream) {
 | -------------------- | ---------------------------------------------------------------- |
 | **Provider Support** | OpenAI, Anthropic, Vertex, Bedrock, Azure, Mistral, Ollama, etc. |
 | **Multimodal**       | Images, PDFs, CSV, Excel, Word, 50+ file types                   |
-| **MCP Tools**        | 58+ tools via Model Context Protocol                             |
+| **MCP Tools**        | Any MCP server, from code or config                              |
 | **RAG**              | Built-in chunking, embedding, vector search                      |
 | **Memory**           | Conversation history with Redis support                          |
 | **Streaming**        | Real-time token streaming                                        |

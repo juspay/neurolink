@@ -67,7 +67,7 @@ neurolink config init              # Interactive setup
 # MCP tools
 neurolink mcp discover             # Find available servers
 neurolink mcp list                 # List installed servers
-neurolink mcp install <server>     # Install MCP server
+neurolink mcp install <server>     # Register for this run only (not saved)
 
 # Claude proxy + local telemetry
 neurolink proxy setup

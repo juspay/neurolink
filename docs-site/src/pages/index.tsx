@@ -57,7 +57,7 @@ const QUICK_LINKS = [
   },
   {
     title: "MCP Tools",
-    description: "58+ connectable external tool servers",
+    description: "Connect any MCP server from code or a .mcp-config.json file",
     href: "/docs/features/mcp-tools-showcase",
     icon: "🔧",
   },
@@ -103,7 +103,7 @@ const FEATURES = [
   },
   {
     title: "MCP Integration",
-    description: "Connect to 58+ external servers, 4 transports",
+    description: "Connect any MCP server, 4 transports",
     href: "/docs/mcp/overview",
   },
 ];
@@ -130,7 +130,7 @@ const FAQ_ITEMS = [
   {
     question: "How is NeuroLink different from LangChain or Vercel AI SDK?",
     answer:
-      "NeuroLink focuses on provider unification with zero lock-in. Unlike LangChain, it uses a lightweight factory architecture without heavy abstractions. Compared to Vercel AI SDK, NeuroLink adds built-in MCP integration with 58+ tool servers, RAG pipelines, workflow orchestration, multimodal support for 50+ file types, and a full-featured CLI.",
+      "NeuroLink focuses on provider unification with zero lock-in. Unlike LangChain, it uses a lightweight factory architecture without heavy abstractions. Compared to Vercel AI SDK, NeuroLink adds built-in MCP integration for any MCP server, RAG pipelines, workflow orchestration, multimodal support for 50+ file types, and a full-featured CLI.",
   },
   {
     question: "Is NeuroLink free to use?",
@@ -145,7 +145,7 @@ const FAQ_ITEMS = [
   {
     question: "Does NeuroLink support MCP (Model Context Protocol)?",
     answer:
-      "Yes. NeuroLink has full MCP integration with 58+ external tool servers including GitHub, PostgreSQL, Google Drive, Slack, and more. It supports all four transport protocols: stdio for local servers, HTTP/Streamable HTTP for remote servers, SSE, and WebSocket.",
+      "Yes. You can connect any MCP server from code or a .mcp-config.json file. NeuroLink supports all four transport protocols: stdio for local servers, HTTP/Streamable HTTP for remote servers, SSE, and WebSocket.",
   },
   {
     question: "Can I use NeuroLink in production?",

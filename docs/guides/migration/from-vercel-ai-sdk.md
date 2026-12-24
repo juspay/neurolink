@@ -8,7 +8,7 @@ While Vercel AI SDK is excellent for Next.js applications, NeuroLink offers broa
 | ----------------------- | ------------------------------ | ---------------------------------------- |
 | **Multi-Provider**      | Separate packages per provider | Supported providers in a single package  |
 | **Framework Support**   | Optimized for Next.js          | Next.js, SvelteKit, Express, any Node.js |
-| **Tool Integration**    | Function calling only          | MCP (58+ servers) + function calling     |
+| **Tool Integration**    | Function calling only          | MCP (any server) + function calling      |
 | **Enterprise Features** | Basic                          | HITL, Redis memory, middleware, failover |
 | **Memory/State**        | useChat hook (client-side)     | Redis-backed server-side memory          |
 | **Production Ready**    | Good for prototypes            | In production use at Juspay              |
@@ -27,7 +27,7 @@ While Vercel AI SDK is excellent for Next.js applications, NeuroLink offers broa
 | `streamText()`                       | `stream()`              | Built-in streaming                    |
 | `useChat()`                          | Custom hook + API route | Server-side memory more robust        |
 | `CoreMessage`                        | `ChatMessage`           | Type compatible                       |
-| `tool()` function                    | MCP Tools               | More powerful, 58+ servers            |
+| `tool()` function                    | MCP Tools               | More powerful, any MCP server         |
 | Provider packages (`@ai-sdk/openai`) | `provider` parameter    | Single package                        |
 | `generateObject()`                   | `generate({ schema })`  | Zod schema validation                 |
 | Edge Runtime                         | Node.js runtime         | Compatible with Edge via adapters     |
@@ -231,8 +231,7 @@ const result2 = await neurolink.generate({
 
 **Benefits:**
 
-- MCP servers provide 58+ pre-built integrations
-- No manual tool registration needed
+- Connect any MCP server from code or a `.mcp-config.json` file- No manual tool registration needed
 - Tools work with providers that support tool-calling
 
 ---

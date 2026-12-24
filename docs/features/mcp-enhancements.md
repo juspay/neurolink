@@ -2582,7 +2582,7 @@ neurolink mcp annotate --list
 
 ### `neurolink mcp install <server>`
 
-Install a well-known MCP server from the built-in registry.
+Register a well-known MCP server for the current run only. Nothing is saved; to keep a server, add it to `.mcp-config.json`.
 
 ```bash
 neurolink mcp install postgres
@@ -2592,7 +2592,7 @@ neurolink mcp install brave-search
 
 ### `neurolink mcp add <name> <command>`
 
-Add a custom MCP server by name and command.
+Register a custom MCP server by name and command, for the current run only.
 
 ```bash
 neurolink mcp add my-server "npx -y @my-org/my-mcp-server"

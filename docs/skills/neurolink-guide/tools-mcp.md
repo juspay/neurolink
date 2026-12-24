@@ -1,6 +1,6 @@
 # NeuroLink MCP Tools Integration
 
-NeuroLink integrates with the Model Context Protocol (MCP) for tool calling, supporting 58+ external servers.
+NeuroLink integrates with the Model Context Protocol (MCP) for tool calling, and can connect any MCP server from code or a `.mcp-config.json` file.
 
 ## Built-in Tools
 

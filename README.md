@@ -840,7 +840,7 @@ NeuroLink is a comprehensive AI development platform. Every feature below is shi
 | `calculateMath`      | Mathematical operations  | ✅                      | [Tool Reference](docs/sdk/custom-tools.md) |
 | `websearchGrounding` | Google Vertex web search | ⚠️ Requires credentials | [Tool Reference](docs/sdk/custom-tools.md) |
 
-**External MCP servers** — connect any MCP-compliant server via `neurolink mcp add`; 9 popular servers (GitHub, PostgreSQL, SQLite, Filesystem, Git, Brave Search, Puppeteer, Memory, Bitbucket) ship with ready-made configs:
+**External MCP servers** — connect any MCP-compliant server from code with `addExternalMCPServer`, or from a `.mcp-config.json` file (the SDK reads it only when `mcp.configPath` or `mcp.trustProjectConfig` is set):
 
 ```typescript
 // stdio transport - local MCP servers via command execution

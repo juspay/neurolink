@@ -71,7 +71,7 @@ Step-by-step tutorials for building real-world AI applications with NeuroLink.
 ### For Advanced Developers
 
 1. **[RAG System Tutorial](rag.md)** - Build advanced retrieval-augmented generation
-2. **[MCP Server Catalog](../guides/mcp/server-catalog.md)** - Integrate 58+ MCP servers
+2. **[MCP Server Catalog](../guides/mcp/server-catalog.md)** - Integrate MCP servers
 3. **[Code Patterns](../guides/examples/code-patterns.md)** - Master production patterns
 
 ---
