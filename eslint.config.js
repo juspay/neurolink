@@ -376,9 +376,9 @@ export default [
             "src/cli/commands/auth.ts:3403:anthropic",
             "src/cli/commands/auth.ts:3528:anthropic",
             // Proxy account keys, quota storage and subscription account types.
-            "src/cli/commands/proxy.ts:2845:anthropic",
-            "src/cli/commands/proxy.ts:2914:anthropic",
-            "src/cli/commands/proxy.ts:6824:anthropic",
+            "src/cli/commands/proxy.ts:2846:anthropic",
+            "src/cli/commands/proxy.ts:2915:anthropic",
+            "src/cli/commands/proxy.ts:6860:anthropic",
             "src/lib/proxy/codexAccountUsage.ts:79:vertex",
             "src/lib/server/routes/claudeProxyRoutes.ts:425:vertex",
             "src/lib/server/routes/claudeProxyRoutes.ts:1834:anthropic",

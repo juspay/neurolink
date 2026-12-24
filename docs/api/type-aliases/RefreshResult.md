@@ -16,6 +16,14 @@
 
 ---
 
+### rejectedGrant?
+
+> `optional` **rejectedGrant?**: `string`
+
+Explicit grant rejection from the token endpoint, never inferred from status alone.
+
+---
+
 ### error?
 
 > `optional` **error?**: `string`

@@ -282,3 +282,49 @@ export function isProxyUpdateOwnerCurrent(options: {
     options.runtimeUpdaterPid === options.updaterPid
   );
 }
+
+/** A timed-out launchctl can still complete the kickstart. Verify it once, without a second restart. */
+export async function verifySupervisorKickstart(options: {
+  version: string;
+  previousPid: number;
+  kickstart: () => void;
+  onTimeout: () => Promise<void>;
+  observe: () => Promise<{
+    workerIdentity?: ProxyServingWorkerIdentity;
+    supervisorVersion?: string;
+    supervisorPid?: number;
+  }>;
+  sleep: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<boolean> {
+  try {
+    options.kickstart();
+  } catch (error) {
+    if (
+      !(error instanceof Error && "code" in error && error.code === "ETIMEDOUT")
+    ) {
+      throw error;
+    }
+    await options.onTimeout();
+  }
+
+  const now = options.now ?? Date.now;
+  const deadline = now() + 120_000;
+  while (now() < deadline) {
+    await options.sleep(2_000);
+    const { workerIdentity, supervisorVersion, supervisorPid } =
+      await options.observe();
+    if (
+      workerIdentity?.version === options.version &&
+      workerIdentity.generation !== null &&
+      supervisorVersion === options.version &&
+      supervisorPid !== undefined &&
+      Number.isSafeInteger(supervisorPid) &&
+      supervisorPid > 0 &&
+      supervisorPid !== options.previousPid
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

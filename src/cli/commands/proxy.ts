@@ -174,6 +174,7 @@ import {
   parseProxyRuntimeActivity,
   isProxyUpdateOwnerCurrent,
   shouldRefreshStaleSupervisor,
+  verifySupervisorKickstart,
   waitForProxyUpdateWindow,
 } from "../../lib/proxy/updateCoordinator.js";
 import {
@@ -3287,7 +3288,7 @@ function recordBackgroundRefreshFailure(key: string): void {
   });
 }
 
-async function refreshProxyTokensInBackground(
+export async function refreshProxyTokensInBackground(
   accountAllowlist?: AccountAllowlist,
 ): Promise<void> {
   const {
@@ -3298,6 +3299,8 @@ async function refreshProxyTokensInBackground(
   } = await import("../../lib/proxy/tokenRefresh.js");
   const { tokenStore } = await import("../../lib/auth/tokenStore.js");
 
+  const { captureAuthCooldown } =
+    await import("../../lib/server/routes/claudeProxyRoutes.js");
   let storedAnthropicAccountCount: number | undefined;
   try {
     const allKeys = await tokenStore.listProviders();
@@ -3328,13 +3331,31 @@ async function refreshProxyTokensInBackground(
         if (!canAttemptBackgroundRefresh(key, tokens.refreshToken)) {
           continue;
         }
+        const recover = await captureAuthCooldown(key);
         const result = await refreshToken(account);
         if (result.success) {
-          await persistTokens({ providerKey: key }, account);
+          const saved = await persistTokens(
+            { providerKey: key },
+            account,
+            tokens,
+            recover,
+          );
+          if (!saved) {
+            recordBackgroundRefreshFailure(key);
+            continue;
+          }
           backgroundRefreshFailures.delete(key);
           logger.debug(`[proxy] background token refresh succeeded for ${key}`);
         } else if (isPermanentRefreshFailure(result)) {
-          await tokenStore.markDisabled(key, "refresh_invalid");
+          if (
+            !(await tokenStore.markDisabledIfCurrent(
+              key,
+              tokens,
+              "refresh_invalid",
+            ))
+          ) {
+            continue;
+          }
           backgroundRefreshFailures.delete(key);
           logger.warn(
             `[proxy] background refresh credential rejected for ${key}; disabled until explicit login`,
@@ -3386,9 +3407,14 @@ async function refreshProxyTokensInBackground(
       return;
     }
     if (canAttemptBackgroundRefresh(legacyKey, account.refreshToken)) {
+      const recover = await captureAuthCooldown(legacyKey);
       const result = await refreshToken(account);
       if (result.success) {
-        await persistTokens(credPath, account);
+        if (!(await persistTokens(credPath, account))) {
+          recordBackgroundRefreshFailure(legacyKey);
+          return;
+        }
+        await recover();
         backgroundRefreshFailures.delete(legacyKey);
         backgroundRejectedRefreshTokens.delete(legacyKey);
         logger.debug("[proxy] background token refresh succeeded");
@@ -6411,15 +6437,38 @@ export const proxyGuardCommand: CommandModule<object, ProxyGuardArgs> = {
             }
             const uid = process.getuid?.() ?? 501;
             try {
-              execFileSync(
-                "launchctl",
-                ["kickstart", "-k", `gui/${uid}/${PLIST_LABEL}`],
-                { timeout: 10_000, stdio: "pipe" },
-              );
-              // The drained worker belongs to the replaced service. The new
-              // supervisor starts with admission open.
-              drainActive = false;
+              healthy = await verifySupervisorKickstart({
+                version: result.latestVersion,
+                previousPid: beforeRefresh.supervisorPid ?? parentPid,
+                kickstart: () => {
+                  execFileSync(
+                    "launchctl",
+                    ["kickstart", "-k", `gui/${uid}/${PLIST_LABEL}`],
+                    { timeout: 10_000, stdio: "pipe" },
+                  );
+                  drainActive = false;
+                },
+                onTimeout: async () => {
+                  logger.always(
+                    "[updater] launchctl timed out; checking the serving supervisor before retrying",
+                  );
+                  // Do not leave the old listener fenced while waiting for launchd.
+                  if (
+                    drainActive &&
+                    isCurrentUpdateAttemptOwner() &&
+                    (await resumeProxyUpdateDrain(host, port))
+                  ) {
+                    drainActive = false;
+                  }
+                },
+                observe: () => fetchProxyRuntimeVersions(host, port, true),
+                sleep,
+              });
             } catch (refreshError) {
+              if (!isCurrentUpdateAttemptOwner()) {
+                updateRestartInProgress = false;
+                return;
+              }
               const message =
                 refreshError instanceof Error
                   ? refreshError.message
@@ -6442,24 +6491,11 @@ export const proxyGuardCommand: CommandModule<object, ProxyGuardArgs> = {
               return;
             }
 
-            const refreshStartedAt = Date.now();
-            const previousSupervisorPid =
-              beforeRefresh.supervisorPid ?? parentPid;
-            healthy = false;
-            while (Date.now() - refreshStartedAt < 120_000) {
-              await sleep(2_000);
-              const versions = await fetchProxyRuntimeVersions(host, port);
-              if (
-                versions.workerVersion === result.latestVersion &&
-                versions.supervisorVersion === result.latestVersion &&
-                versions.supervisorPid !== undefined &&
-                versions.supervisorPid !== previousSupervisorPid
-              ) {
-                healthy = true;
-                break;
-              }
-            }
             if (!healthy) {
+              if (!isCurrentUpdateAttemptOwner()) {
+                updateRestartInProgress = false;
+                return;
+              }
               const message = `supervisor did not report v${result.latestVersion} with a new process within 120000ms`;
               logger.always(`[updater] WARNING: ${message}`);
               persistUpdaterState("record supervisor refresh failure", () =>
