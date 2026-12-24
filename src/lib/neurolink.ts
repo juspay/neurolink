@@ -9734,6 +9734,7 @@ Current user's request: ${currentInput}`;
         1 + Math.floor((budgetResult.estimatedInputTokens - 1) / 100_000) * 0.5;
       const scaledMs = Math.round(60_000 * Math.min(scale, 4));
       options.timeout = scaledMs;
+      options.automaticTimeoutMs = scaledMs;
       logger.info("[TokenBudget] Scaled timeout for large context", {
         requestId,
         estimatedTokens: budgetResult.estimatedInputTokens,
@@ -15415,6 +15416,16 @@ Current user's request: ${currentInput}`;
       });
     } catch {
       /* non-blocking */
+    }
+
+    // As in generate(): the caller's `timeout` lapsed, so a fallback would
+    // only spend the same budget again on a second request.
+    if (
+      options.timeout !== undefined &&
+      error instanceof Error &&
+      error.name === "TimeoutError"
+    ) {
+      throw error;
     }
 
     const originalPrompt = options.input.text;

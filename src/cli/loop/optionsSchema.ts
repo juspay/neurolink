@@ -40,6 +40,7 @@ export const textGenerationOptionsSchema: Record<
     | "fileRegistry" // Internal: set by SDK, not by CLI
     | "attachmentPolicy" // Internal: set by SDK, not by CLI
     | "abortSignal" // Runtime object, not CLI-settable
+    | "automaticTimeoutMs" // Internal: set by generate(), not by CLI
     | "toolFilter" // Array type, not simple CLI option
     | "excludeTools" // Array type, not simple CLI option
     | "toolChoice" // Complex type, not suitable for simple CLI input

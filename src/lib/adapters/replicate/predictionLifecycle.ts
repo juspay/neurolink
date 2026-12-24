@@ -38,6 +38,17 @@ const REQUEST_TIMEOUT_MS = 90_000;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 5 * 60_000;
 
+function callerAbortError(originalError?: Error): NeuroLinkError {
+  return new NeuroLinkError({
+    code: ERROR_CODES.OPERATION_ABORTED,
+    message: "Replicate prediction aborted by caller",
+    category: ErrorCategory.ABORT,
+    severity: ErrorSeverity.LOW,
+    retriable: false,
+    originalError,
+  });
+}
+
 /**
  * Submit a Replicate prediction. Uses `Prefer: wait=60` so quick
  * predictions complete in the initial POST and skip polling entirely.
@@ -46,6 +57,7 @@ export async function createPrediction(
   auth: ReplicateAuth,
   input: ReplicateCreatePredictionInput,
   sleep?: (delayMs: number) => Promise<void>,
+  abortSignal?: AbortSignal,
 ): Promise<ReplicatePrediction> {
   const baseUrl = auth.baseUrl ?? "https://api.replicate.com";
   const [modelPath, version] = input.model.split(":", 2);
@@ -72,6 +84,8 @@ export async function createPrediction(
         () => controller.abort(),
         REQUEST_TIMEOUT_MS,
       );
+      const onCallerAbort = (): void => controller.abort();
+      abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
 
       try {
         const response = await fetch(endpoint, {
@@ -103,6 +117,9 @@ export async function createPrediction(
           throw error;
         }
         if (error instanceof Error && error.name === "AbortError") {
+          if (abortSignal?.aborted) {
+            throw callerAbortError(error);
+          }
           throw new NeuroLinkError({
             code: ERROR_CODES.OPERATION_ABORTED,
             message: `Replicate predictions submit timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
@@ -114,12 +131,14 @@ export async function createPrediction(
         }
         throw error;
       } finally {
+        abortSignal?.removeEventListener("abort", onCallerAbort);
         clearTimeout(timeoutId);
       }
     },
     undefined,
     "Replicate prediction submission",
     sleep,
+    abortSignal,
   );
 }
 
@@ -139,13 +158,7 @@ export async function pollPrediction(
 
   while (Date.now() - startTime < totalTimeout) {
     if (options.abortSignal?.aborted) {
-      throw new NeuroLinkError({
-        code: ERROR_CODES.OPERATION_ABORTED,
-        message: "Replicate poll aborted by caller",
-        category: ErrorCategory.ABORT,
-        severity: ErrorSeverity.LOW,
-        retriable: false,
-      });
+      throw callerAbortError();
     }
 
     const controller = new AbortController();
@@ -156,13 +169,32 @@ export async function pollPrediction(
       once: true,
     });
 
-    let response: Response;
+    // The abort listener stays attached until the body has been read: a
+    // server can send the headers and then stall.
+    let pred: ReplicatePrediction;
     try {
-      response = await fetch(`${baseUrl}/v1/predictions/${predictionId}`, {
-        method: "GET",
-        headers: { Authorization: `Token ${auth.apiToken}` },
-        signal: controller.signal,
-      });
+      const response = await fetch(
+        `${baseUrl}/v1/predictions/${predictionId}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Token ${auth.apiToken}` },
+          signal: controller.signal,
+        },
+      );
+
+      if (!response.ok) {
+        const raw = await response.text();
+        throw new NeuroLinkError({
+          code: ERROR_CODES.PROVIDER_NOT_AVAILABLE,
+          message: `Replicate poll failed: ${response.status} — ${sanitizeForLog(raw, 500)}`,
+          category: ErrorCategory.NETWORK,
+          severity: ErrorSeverity.HIGH,
+          retriable: response.status >= 500 || response.status === 429,
+          retryAfterMs: parseRetryAfterMs(response.headers),
+        });
+      }
+
+      pred = (await response.json()) as ReplicatePrediction;
     } catch (err: unknown) {
       if (err instanceof NeuroLinkError) {
         throw err;
@@ -170,14 +202,7 @@ export async function pollPrediction(
       if (err instanceof Error && err.name === "AbortError") {
         // Distinguish caller abort from internal timeout abort.
         if (options.abortSignal?.aborted) {
-          throw new NeuroLinkError({
-            code: ERROR_CODES.OPERATION_ABORTED,
-            message: "Replicate poll aborted by caller",
-            category: ErrorCategory.ABORT,
-            severity: ErrorSeverity.LOW,
-            retriable: false,
-            originalError: err,
-          });
+          throw callerAbortError(err);
         }
         throw new NeuroLinkError({
           code: ERROR_CODES.OPERATION_ABORTED,
@@ -193,20 +218,6 @@ export async function pollPrediction(
       options.abortSignal?.removeEventListener("abort", onCallerAbort);
       clearTimeout(timeoutId);
     }
-
-    if (!response.ok) {
-      const raw = await response.text();
-      throw new NeuroLinkError({
-        code: ERROR_CODES.PROVIDER_NOT_AVAILABLE,
-        message: `Replicate poll failed: ${response.status} — ${sanitizeForLog(raw, 500)}`,
-        category: ErrorCategory.NETWORK,
-        severity: ErrorSeverity.HIGH,
-        retriable: response.status >= 500 || response.status === 429,
-        retryAfterMs: parseRetryAfterMs(response.headers),
-      });
-    }
-
-    const pred = (await response.json()) as ReplicatePrediction;
 
     if (pred.status === "succeeded") {
       return pred;
@@ -227,15 +238,7 @@ export async function pollPrediction(
     await new Promise<void>((resolve, reject) => {
       const onAbort = (): void => {
         clearTimeout(timer);
-        reject(
-          new NeuroLinkError({
-            code: ERROR_CODES.OPERATION_ABORTED,
-            message: "Replicate poll aborted by caller",
-            category: ErrorCategory.ABORT,
-            severity: ErrorSeverity.LOW,
-            retriable: false,
-          }),
-        );
+        reject(callerAbortError());
       };
       const timer = setTimeout(() => {
         // Remove the abort listener when the timer fires normally so stale
@@ -267,7 +270,12 @@ export async function predict(
   input: ReplicateCreatePredictionInput,
   options: ReplicatePollOptions = {},
 ): Promise<ReplicatePrediction> {
-  const submitted = await createPrediction(auth, input);
+  const submitted = await createPrediction(
+    auth,
+    input,
+    undefined,
+    options.abortSignal,
+  );
   if (submitted.status === "succeeded") {
     return submitted;
   }

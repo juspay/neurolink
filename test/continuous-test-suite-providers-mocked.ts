@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import dnsPromises from "node:dns/promises";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1352,6 +1353,430 @@ async function runReplicateLLMSection(): Promise<void> {
       false,
       err instanceof Error ? err.message : String(err),
     );
+  }
+}
+
+// ───────────────────────────────────────────────────────────────────────
+// Section: Replicate timeout and abort (loopback server, real fetch)
+// ───────────────────────────────────────────────────────────────────────
+
+type ReplicateStub =
+  | "no-status"
+  | "not-json"
+  | "processing"
+  | "stalled-body"
+  | "stalled-submit"
+  | "failing-submit";
+
+async function runReplicateCancellationSection(): Promise<void> {
+  console.log("\n=== LLM replicate (timeout and abort) ===");
+  const { NeuroLink, ProviderFactory } = await import("../dist/index.js");
+
+  // Replicate has no tools, so stream()'s fake-streaming fallback (which only
+  // tool-capable providers take) is reached through a subclass of it.
+  const toolCapable = "replicate-with-tools";
+  const replicate = await ProviderFactory.createProvider(
+    "replicate",
+    "meta/meta-llama-3-70b-instruct",
+    undefined,
+    undefined,
+    { replicate: { apiKey: "test-fake-replicate-credential" } },
+  );
+  const Replicate = replicate.constructor as new (
+    ...args: unknown[]
+  ) => typeof replicate;
+  class ToolCapableReplicate extends (Replicate as new (
+    ...args: unknown[]
+  ) => object) {
+    supportsTools(): boolean {
+      return true;
+    }
+  }
+  ProviderFactory.registerProvider(
+    toolCapable,
+    async (model, _name, sdk, region) =>
+      new ToolCapableReplicate(model, sdk, region, {
+        apiKey: "test-fake-replicate-credential",
+        baseURL: toolCapableBaseUrl,
+      }) as typeof replicate,
+    "meta/meta-llama-3-70b-instruct",
+  );
+  let toolCapableBaseUrl = "";
+
+  // The status poll repeats every 2s, so the timeout lets at least one poll
+  // through and the quiet window afterwards spans more than two intervals.
+  const timeoutMs = 3000;
+  const guardMs = 15_000;
+  const quietMs = 5000;
+  // How long after its timeout or abort a call may take to reject.
+  const lateMs = 6000;
+
+  type Case = {
+    name: string;
+    stub: ReplicateStub;
+    method: "generate" | "stream";
+    end: "timeout" | "abort" | "bad-body";
+    model?: string;
+    tools?: boolean;
+  };
+  const cases: Case[] = [
+    {
+      name: "no status",
+      stub: "no-status",
+      method: "generate",
+      end: "timeout",
+    },
+    { name: "no status", stub: "no-status", method: "stream", end: "timeout" },
+    { name: "no status", stub: "no-status", method: "generate", end: "abort" },
+    { name: "no status", stub: "no-status", method: "stream", end: "abort" },
+    { name: "non-JSON", stub: "not-json", method: "generate", end: "bad-body" },
+    {
+      name: "never done",
+      stub: "processing",
+      method: "generate",
+      end: "timeout",
+    },
+    { name: "never done", stub: "processing", method: "stream", end: "abort" },
+    {
+      name: "stalled poll body",
+      stub: "stalled-body",
+      method: "generate",
+      end: "timeout",
+    },
+    {
+      name: "stalled poll body",
+      stub: "stalled-body",
+      method: "generate",
+      end: "abort",
+    },
+    {
+      name: "stalled submit",
+      stub: "stalled-submit",
+      method: "generate",
+      end: "timeout",
+    },
+    {
+      name: "stalled submit",
+      stub: "stalled-submit",
+      method: "stream",
+      end: "abort",
+    },
+    {
+      name: "submit retry",
+      stub: "failing-submit",
+      method: "generate",
+      end: "abort",
+    },
+    {
+      name: "submit retry",
+      stub: "failing-submit",
+      method: "stream",
+      end: "abort",
+    },
+    {
+      name: "tool-capable provider",
+      stub: "processing",
+      method: "stream",
+      end: "timeout",
+      tools: true,
+    },
+    {
+      name: "image model",
+      stub: "processing",
+      method: "generate",
+      end: "timeout",
+      model: "black-forest-labs/flux-schnell",
+    },
+    {
+      name: "image model",
+      stub: "processing",
+      method: "generate",
+      end: "abort",
+      model: "black-forest-labs/flux-schnell",
+    },
+  ];
+
+  const runCase = async (c: Case): Promise<void> => {
+    const label = `LLM replicate: ${c.method}() ${c.end}, ${c.name}`;
+    const seen: string[] = [];
+    const controller = new AbortController();
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
+    let abortedAt: number | undefined;
+    const server = createServer((req, res) => {
+      seen.push(req.method ?? "");
+      const isSubmit = req.method === "POST";
+      // Abort once the request under test is in flight or has been answered.
+      const duringSubmit =
+        c.stub === "stalled-submit" || c.stub === "failing-submit";
+      if (c.end === "abort" && isSubmit === duringSubmit) {
+        abortTimer ??= setTimeout(() => {
+          abortedAt = Date.now();
+          controller.abort();
+        }, 500);
+      }
+      req.resume();
+      if (isSubmit && c.stub === "stalled-submit") {
+        return;
+      }
+      if (isSubmit && c.stub === "failing-submit") {
+        // The abort lands in the wait before the second submit.
+        res.writeHead(500, { "retry-after": "2" });
+        res.end("unavailable");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if (isSubmit) {
+        res.end(JSON.stringify({ id: "pred-mock", status: "starting" }));
+      } else if (c.stub === "stalled-body") {
+        res.write("{");
+      } else if (c.stub === "not-json") {
+        res.end("<html>unexpected</html>");
+      } else if (c.stub === "processing") {
+        res.end(JSON.stringify({ id: "pred-mock", status: "processing" }));
+      } else {
+        res.end(JSON.stringify({ unexpected: true }));
+      }
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+
+    let guard: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("loopback server has no port");
+      }
+      const nl = new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          replicate: {
+            apiKey: "test-fake-replicate-credential",
+            baseURL: `http://127.0.0.1:${address.port}`,
+          },
+        },
+      });
+      if (c.tools) {
+        toolCapableBaseUrl = `http://127.0.0.1:${address.port}`;
+      }
+      let streamErrors = 0;
+      nl.getEventEmitter().on("stream:error", () => {
+        streamErrors += 1;
+      });
+      const options = {
+        provider: c.tools ? toolCapable : "replicate",
+        model: c.model ?? "meta/meta-llama-3-70b-instruct",
+        input: { text: "ping" },
+        disableTools: !c.tools,
+        // An abort case keeps a long timeout, so only the signal can end it.
+        timeout: c.end === "timeout" ? timeoutMs : 60_000,
+        abortSignal: controller.signal,
+      };
+      const call = async (): Promise<void> => {
+        if (c.method === "generate") {
+          await nl.generate(options);
+          return;
+        }
+        const result = await nl.stream(options);
+        for await (const _chunk of result.stream) {
+          // drain
+        }
+      };
+
+      const startedAt = Date.now();
+      const outcome = await Promise.race([
+        call().then(
+          () => ({ settled: "resolved", error: undefined }),
+          (error: unknown) => ({ settled: "rejected", error }),
+        ),
+        new Promise<{ settled: string; error: unknown }>((resolve) => {
+          guard = setTimeout(
+            () => resolve({ settled: "still pending", error: undefined }),
+            guardMs,
+          );
+        }),
+      ]);
+      const endedAt = Date.now();
+      const elapsed = endedAt - startedAt;
+      // Measured from the moment the call should have ended.
+      const dueAt =
+        c.end === "timeout"
+          ? startedAt + timeoutMs
+          : c.end === "abort"
+            ? abortedAt
+            : startedAt;
+      const delay = dueAt === undefined ? Infinity : endedAt - dueAt;
+      const atRejection = seen.length;
+      await new Promise((resolve) => setTimeout(resolve, quietMs));
+
+      const name = outcome.error instanceof Error ? outcome.error.name : "";
+      const message =
+        outcome.error instanceof Error ? outcome.error.message : "";
+      // generate() wraps every provider error and keeps it as the cause.
+      const cause =
+        outcome.error instanceof Error ? outcome.error.cause : undefined;
+      const causeName = cause instanceof Error ? cause.name : "";
+      const rightError =
+        c.end === "timeout"
+          ? // generate() keeps the timeout as the cause; stream() throws it.
+            c.method === "generate"
+            ? causeName === "TimeoutError"
+            : name === "TimeoutError"
+          : c.end === "abort"
+            ? name === "AbortError" || /abort/i.test(message)
+            : /JSON/i.test(message);
+      const late = seen.length - atRejection;
+      // One submit per call: a second would be a second billed prediction.
+      const submits = seen.filter((method) => method === "POST").length;
+      record(
+        results,
+        label,
+        outcome.settled === "rejected" &&
+          rightError &&
+          delay <= lateMs &&
+          late === 0 &&
+          submits === 1 &&
+          // A stream() that times out is reported once, like any failure.
+          (c.method !== "stream" || c.end !== "timeout" || streamErrors === 1),
+        `${outcome.settled} after ${elapsed}ms, delay=${delay}ms, errorName=${name || "none"}, submits=${submits}, requests=${atRejection}, requestsAfter=${late}, streamErrors=${streamErrors}`,
+      );
+    } catch (err) {
+      record(
+        results,
+        label,
+        false,
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      clearTimeout(guard);
+      clearTimeout(abortTimer);
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+
+  await Promise.all(cases.map(runCase));
+  await runAutomaticTimeoutCases();
+}
+
+/**
+ * Over 100,000 input tokens generate() picks a timeout when the caller gave
+ * none: 90s for this input. The global timer is shortened for that one delay,
+ * so the cases run without waiting for it, and one at a time.
+ */
+async function runAutomaticTimeoutCases(): Promise<void> {
+  const { NeuroLink } = await import("../dist/index.js");
+  const automaticMs = 90_000;
+  const shortenedMs = 1500;
+  const largeInput = "word ".repeat(120_000);
+
+  const cases = [
+    {
+      label: "LLM replicate: automatic timeout does not end a prediction",
+      provider: "replicate",
+      model: "meta/meta-llama-3-70b-instruct",
+      timeout: undefined,
+    },
+    {
+      label: "LLM replicate: explicit timeout still ends a large request",
+      provider: "replicate",
+      model: "meta/meta-llama-3-70b-instruct",
+      timeout: 3000,
+    },
+    {
+      label: "automatic timeout: still applies to another provider",
+      provider: "openai",
+      model: "gpt-4.1",
+      timeout: undefined,
+    },
+  ];
+
+  for (const c of cases) {
+    let submits = 0;
+    let polls = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      if (req.method === "POST") {
+        submits += 1;
+        if (c.provider !== "replicate") {
+          return; // never answers
+        }
+      } else {
+        polls += 1;
+      }
+      // The second poll comes 2s after the first: past the shortened value.
+      const done = c.timeout === undefined && polls >= 2;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "pred-mock",
+          status: done ? "succeeded" : "processing",
+          output: done ? ["slow-pong"] : undefined,
+        }),
+      );
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = Object.assign(
+      (handler: (...args: unknown[]) => void, ms?: number) =>
+        realSetTimeout(handler, ms === automaticMs ? shortenedMs : ms),
+      realSetTimeout,
+    ) as typeof setTimeout;
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("loopback server has no port");
+      }
+      const baseURL = `http://127.0.0.1:${address.port}`;
+      const apiKey = "test-fake-credential";
+      const nl = new NeuroLink({
+        conversationMemory: { enabled: false },
+        credentials: {
+          replicate: { apiKey, baseURL },
+          openai: { apiKey, baseURL },
+        },
+      });
+      let content = "";
+      let failure = "";
+      try {
+        const result = await nl.generate({
+          provider: c.provider,
+          model: c.model,
+          input: { text: largeInput },
+          ...(c.timeout !== undefined && { timeout: c.timeout }),
+        });
+        content = result.content;
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+      }
+
+      const ok =
+        c.provider !== "replicate"
+          ? failure.includes(`timed out after ${automaticMs}`)
+          : c.timeout === undefined
+            ? content === "slow-pong" && submits === 1
+            : failure.includes(`timed out after ${c.timeout}`) && submits === 1;
+      record(
+        results,
+        c.label,
+        ok,
+        `submits=${submits}, polls=${polls}, succeeded=${content === "slow-pong"}, timedOutAfter=${/timed out after (\d+)/.exec(failure)?.[1] ?? "none"}`,
+      );
+    } catch (err) {
+      record(
+        results,
+        c.label,
+        false,
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }
 }
 
@@ -19968,6 +20393,10 @@ async function main(): Promise<void> {
     "--embeddings-only": [runEmbeddingsSection],
     "--catalog-per-model-tools-only": [runCatalogPerModelToolsSection],
     "--decide-only": [runDecideSection],
+    "--replicate-only": [
+      runReplicateLLMSection,
+      runReplicateCancellationSection,
+    ],
   };
   for (const [flag, sections] of Object.entries(FOCUSED_RUNS)) {
     if (!process.argv.includes(flag)) {
@@ -19992,6 +20421,7 @@ async function main(): Promise<void> {
     await runCatalogPerModelToolsSection();
     await runLiteLLMSSESection();
     await runReplicateLLMSection();
+    await runReplicateCancellationSection();
     await runEmbeddingsSection();
     await runImageGenSection();
     await runImageDnsRebindingSection();
