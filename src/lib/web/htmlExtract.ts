@@ -12,6 +12,7 @@ import type {
   WebPageMetadata,
 } from "../types/index.js";
 import { isDeeplyNested, textOfDeeplyNested } from "./htmlDepth.js";
+import { keepPageTextLiteral } from "./markdownLiteral.js";
 
 /** Elements that never carry page content. */
 const ALWAYS_REMOVE =
@@ -389,6 +390,7 @@ export async function extractFromHtml(
     emDelimiter: "_",
   });
   turndown.remove(["script", "style", "noscript"]);
+  const convert = keepPageTextLiteral(turndown);
   // Turndown pads list markers to four columns ("-   item"); emit the
   // compact CommonMark form ("- item", "1. item") instead.
   // Each item's place in its list, worked out once per list.
@@ -400,13 +402,19 @@ export async function extractFromHtml(
       const parent = item.parentNode as Element | null;
       let prefix = "- ";
       if (parent && parent.nodeName === "OL") {
-        const start = Number(parent.getAttribute("start") ?? "1") || 1;
+        // Markdown takes up to nine digits as a list number.
+        const given = Number(parent.getAttribute("start") ?? "1");
+        const start =
+          Number.isInteger(given) && given > 0 && given <= 999_999_999
+            ? given
+            : 1;
         if (!positions.has(item)) {
           Array.from(parent.children).forEach((child, index) =>
             positions.set(child, index),
           );
         }
-        prefix = `${start + (positions.get(item) ?? 0)}. `;
+        const number = start + (positions.get(item) ?? 0);
+        prefix = `${Math.min(number, 999_999_999)}. `;
       }
       const body = endWithOneNewline(content.replace(/^\n+/, "")).replace(
         /\n(?!$)/g,
@@ -423,10 +431,7 @@ export async function extractFromHtml(
     text = textOfDeeplyNested(main);
     markdown = textOfDeeplyNested(main, literalMarkdown);
   } else if (main) {
-    markdown = turndown
-      .turndown(main.innerHTML)
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
+    markdown = convert(main.innerHTML).trim();
     text = toPlainText(main);
   }
 
