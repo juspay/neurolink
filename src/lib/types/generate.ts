@@ -1541,6 +1541,12 @@ export type TextGenerationOptions = {
    */
   enabledToolNames?: string[];
   timeout?: number | string; // Optional timeout (e.g., 30000, '30s', '2m', '1h')
+  /**
+   * The value generate() itself put in `timeout` for a large context. While
+   * the two are equal, the caller gave no timeout.
+   * @internal
+   */
+  automaticTimeoutMs?: number;
   /** Wall-clock cap for the whole agentic turn (ms). See GenerateOptions.turnTimeoutMs. */
   turnTimeoutMs?: number;
   /** Max time with no progress before the turn ends as "stalled" (ms). See GenerateOptions.stallTimeoutMs. */
