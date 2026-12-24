@@ -39,10 +39,7 @@
       const containerRect = carousel.getBoundingClientRect();
       for (let i = 0; i < cards.length; i++) {
         const cardRect = cards[i].getBoundingClientRect();
-        if (
-          Math.abs(cardRect.left - containerRect.left) <
-          cardRect.width / 2
-        ) {
+        if (Math.abs(cardRect.left - containerRect.left) < cardRect.width / 2) {
           activeIdx = i;
           break;
         }
@@ -77,7 +74,7 @@
     {
       id: "dispatch",
       label: "3. Provider Dispatch",
-      tag: "13 Stream Sources",
+      tag: "90+ LLM Providers",
       desc: "ProviderRegistry routes to the correct neuron. Switch providers with one line — the rest of the flow is unchanged.",
       code: `const link = new NeuroLink({ defaultProvider: 'anthropic' });
 // Switch instantly — same flow, different neuron:
@@ -96,7 +93,7 @@ for await (const token of link.stream({ prompt })) {
     {
       id: "tools",
       label: "5. Tool Interception",
-      tag: "58+ MCP Servers",
+      tag: "Any MCP Server",
       desc: "When the model calls a tool, the stream pauses, the MCP tool executes, the result injects, and the stream continues.",
       code: `await link.addExternalMCPServer('github', {
   transport: 'stdio',

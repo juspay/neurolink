@@ -15,7 +15,7 @@
     {
       question: "How does NeuroLink compare to LangChain or Vercel AI SDK?",
       answer:
-        "NeuroLink is a single TypeScript package that includes providers, RAG (10 chunking strategies, an in-memory vector store with a pluggable interface for external stores), MCP integration with 58+ servers, multi-agent workflows, voice processing, and observability. LangChain requires multiple packages (LangChain + LangGraph + LangSmith) and is Python-first. Vercel AI SDK focuses on provider abstraction but lacks native RAG, agents, voice, and workflow support.",
+        "NeuroLink is a single TypeScript package that includes providers, RAG (10 chunking strategies, an in-memory vector store with a pluggable interface for external stores), MCP integration that connects any MCP server, multi-agent workflows, voice processing, and observability. LangChain requires multiple packages (LangChain + LangGraph + LangSmith) and is Python-first. Vercel AI SDK focuses on provider abstraction but lacks native RAG, agents, voice, and workflow support.",
     },
     {
       question: "What AI providers does NeuroLink support?",
@@ -25,12 +25,12 @@
     {
       question: "Where did NeuroLink come from?",
       answer:
-        "NeuroLink was extracted from production systems at Juspay, a fintech company. The SDK represents 193K+ lines of TypeScript across 447 source files with a comprehensive test suite.",
+        "NeuroLink was extracted from production systems at Juspay, a fintech company. The SDK represents 500K+ lines of TypeScript across 1,200+ source files, with 300+ end-to-end test suites.",
     },
     {
       question: "What is MCP and how does NeuroLink use it?",
       answer:
-        "MCP (Model Context Protocol) is an open standard for connecting AI models to external tools and data sources. NeuroLink integrates with 58+ MCP servers (GitHub, Slack, databases, file systems) across 4 transport types (stdio, HTTP, SSE, WebSocket). It also includes unique MCP enhancements like ToolRouter, ToolCache, and RequestBatcher that no competitor offers.",
+        "MCP (Model Context Protocol) is an open standard for connecting AI models to external tools and data sources. With NeuroLink you can connect any MCP server from code or a .mcp-config.json file, over 4 transport types (stdio, HTTP, SSE, WebSocket). It also includes unique MCP enhancements like ToolRouter, ToolCache, and RequestBatcher that no competitor offers.",
     },
     {
       question: "Can I use NeuroLink with local/self-hosted models?",

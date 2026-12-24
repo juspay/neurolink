@@ -11,9 +11,9 @@
     },
     {
       icon: "code",
-      title: "193K+ Lines of TypeScript",
+      title: "500K+ Lines of TypeScript",
       description:
-        "447 source files. 269 tests. Deep investment in a comprehensive, type-safe SDK.",
+        "1,200+ source files. 300+ end-to-end test suites. Deep investment in a comprehensive, type-safe SDK.",
       accent: "var(--color-nl-saffron)",
     },
     {

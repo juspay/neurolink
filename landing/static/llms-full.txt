@@ -127,11 +127,11 @@ const result = await neurolink.generate({
   }
 });
 
-### Chunking Strategies (9)
-character, recursive, sentence, token, markdown, html, json, latex, semantic
+### Chunking Strategies (10)
+character, recursive, sentence, token, markdown, html, json, latex, semantic, semantic-markdown
 
-### Vector Stores (22)
-In-memory, Pinecone, Weaviate, Qdrant, Chroma, Milvus, and 16 more
+### Vector Stores (4)
+In-memory, Pinecone, pgvector, Chroma, plus an interface for your own store
 
 ### Rerankers (5)
 simple, llm, batch, cross-encoder, cohere
@@ -141,8 +141,7 @@ BM25 lexical + vector similarity with reciprocal rank fusion or linear combinati
 
 ## MCP Integration
 
-58+ external servers supported:
-GitHub, Slack, PostgreSQL, Redis, Google Drive, Google Maps, Brave Search, Puppeteer, Filesystem, SQLite, Memory, Fetch, Sequential Thinking, and 45+ more
+Connect any MCP server from code or a .mcp-config.json file.
 
 4 transport types: stdio, HTTP/Streamable HTTP, SSE, WebSocket
 
@@ -168,7 +167,7 @@ AgentNetwork manages lifecycle, routing, and shared context.
 
 ## Voice Processing
 
-8 TTS providers, 6 STT providers
+7 TTS providers, 6 STT providers
 Speech-to-speech pipeline via Gemini Live integration
 
 ## Observability

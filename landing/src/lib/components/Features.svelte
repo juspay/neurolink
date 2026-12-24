@@ -74,7 +74,7 @@
         "notion",
         "linear",
         "stripe",
-        "58+ servers",
+        "any mcp server",
         "···",
       ],
     },
@@ -151,7 +151,7 @@
   <div class="max-w-[960px] mx-auto px-6 mb-16">
     <p class="label-eyebrow mb-4">STREAMS</p>
     <h2 class="headline-section font-display">
-      Thirteen sources.<br />One stream.
+      Many sources.<br />One stream.
     </h2>
     <p class="body-text max-w-lg mt-5">
       Every type of AI intelligence flows through the same stream layer. Pick
