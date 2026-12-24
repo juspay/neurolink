@@ -2,9 +2,9 @@
   import { onMount } from "svelte";
 
   const stats = [
-    { value: 21, suffix: "+", label: "Stream Sources" },
+    { value: 90, suffix: "+", label: "LLM Providers" },
     { value: 100, suffix: "+", label: "Active Neurons" },
-    { value: 58, suffix: "+", label: "Synapse Tools" },
+    { value: 4, suffix: "", label: "MCP Transports" },
     { value: 50, suffix: "+", label: "Knowledge Formats" },
   ];
 
