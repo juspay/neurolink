@@ -79,3 +79,9 @@ With `correction.format`: the text as it should be typed. `text` is unchanged by
 > `optional` **passes?**: [`STTPassReport`](STTPassReport.md)[]
 
 With `correction.format`: what the formatting pass did and what it cost.
+
+### rereads?
+
+> `optional` **rereads?**: [`STTReread`](STTReread.md)[]
+
+With `chunking: "utterances"`: audio sent to an engine a second time. Absent when there was none.

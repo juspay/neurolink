@@ -22767,8 +22767,25 @@ Current user's request: ${currentInput}`;
           questions: o.questions as DecisionCallerOptions["questions"],
           ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
           ...(o.signal ? { signal: o.signal } : {}),
+          ...(o.provider ? { provider: o.provider } : {}),
+          ...(o.model ? { model: o.model } : {}),
           ...credentials,
         });
+        if (result) {
+          // A decision is paid for like a text call: say what it used. A
+          // listener's error must not cost the answer.
+          try {
+            this.emitter.emit("stt:decision", {
+              provider: result.provider,
+              model: result.model,
+              usage: result.usage,
+            });
+          } catch (error) {
+            logger.warn("[NeuroLink] an stt:decision listener threw", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         return result ? { answers: result.answers } : null;
       },
       rewrite: async (o) => {
