@@ -12,8 +12,7 @@
     "fallbacks": [
       "openai/gpt-oss-120b",
       "openai/gpt-oss-20b",
-      "qwen/qwen3.8-27b",
-      "groq/compound"
+      "qwen/qwen3.8-27b"
     ],
     "defaultContextWindow": 128000,
     "defaultMaxOutputTokens": 4096,
@@ -43,22 +42,22 @@
         "enumMember": "QWEN_3_6_27B",
         "contextWindow": 131072,
         "vision": false,
-        "status": "production",
-        "description": "Qwen 3.6 27B"
+        "status": "retired",
+        "description": "Retired 2026-09-14 on Groq free/developer tiers; superseded by qwen/qwen3.8-27b"
       },
       "groq/compound": {
         "enumMember": "COMPOUND",
         "contextWindow": 131072,
         "vision": false,
-        "status": "production",
-        "description": "Groq Compound — agentic system with built-in tool use"
+        "status": "retired",
+        "description": "Decommissioned 2026-09-21 on Groq"
       },
       "groq/compound-mini": {
         "enumMember": "COMPOUND_MINI",
         "contextWindow": 131072,
         "vision": false,
-        "status": "production",
-        "description": "Groq Compound Mini — lighter agentic system"
+        "status": "retired",
+        "description": "Decommissioned 2026-09-21 on Groq"
       },
       "allam-2-7b": {
         "enumMember": "ALLAM_2_7B",
@@ -69,14 +68,20 @@
       },
       "llama-3.3-70b-versatile": {
         "contextWindow": 131072,
-        "pricingPerMTok": { "input": 0.59, "output": 0.79 },
+        "pricingPerMTok": {
+          "input": 0.59,
+          "output": 0.79
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq returns 404 'does not exist'"
       },
       "llama-3.1-8b-instant": {
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.05, "output": 0.08 },
+        "pricingPerMTok": {
+          "input": 0.05,
+          "output": 0.08
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq returns 404 'does not exist'"
@@ -84,14 +89,20 @@
       "gemma2-9b-it": {
         "enumMember": "GEMMA_2_9B_IT",
         "contextWindow": 8192,
-        "pricingPerMTok": { "input": 0.2, "output": 0.2 },
+        "pricingPerMTok": {
+          "input": 0.2,
+          "output": 0.2
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq reports 'decommissioned'"
       },
       "mixtral-8x7b-32768": {
         "contextWindow": 32768,
-        "pricingPerMTok": { "input": 0.24, "output": 0.24 },
+        "pricingPerMTok": {
+          "input": 0.24,
+          "output": 0.24
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq reports 'decommissioned'"
@@ -104,14 +115,20 @@
       },
       "llama-3.2-90b-vision-preview": {
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.9, "output": 0.9 },
+        "pricingPerMTok": {
+          "input": 0.9,
+          "output": 0.9
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq reports 'decommissioned'"
       },
       "llama-3.2-11b-vision-preview": {
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.18, "output": 0.18 },
+        "pricingPerMTok": {
+          "input": 0.18,
+          "output": 0.18
+        },
         "vision": false,
         "status": "retired",
         "description": "Retired 2026-08 — Groq reports 'decommissioned'"
@@ -121,8 +138,7 @@
     "topModels": [
       "openai/gpt-oss-120b",
       "openai/gpt-oss-20b",
-      "qwen/qwen3.8-27b",
-      "groq/compound"
+      "qwen/qwen3.8-27b"
     ]
   },
   "capabilities": {
@@ -164,8 +180,8 @@
   },
   "evidence": {
     "rosterVerified": {
-      "date": "2026-08-30",
-      "method": "GET /models against the live account, cross-checked with a real chat call per id"
+      "date": "2026-12-24",
+      "method": "Cross-checked nightly check:models run 51570971270 against Groq deprecations (https://console.groq.com/docs/deprecations); API access not live-verified locally"
     },
     "liveMatrix": {
       "date": "2026-08-30",
