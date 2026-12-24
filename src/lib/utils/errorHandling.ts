@@ -6,6 +6,7 @@ import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { MAX_TIMER_MS } from "../constants/timeouts.js";
 import type { StructuredError } from "../types/index.js";
 import { logger } from "./logger.js";
+import { cleanedError, readErrorText } from "./logSanitize.js";
 import { CircuitBreakerOpenError } from "../types/index.js";
 import { HITLError } from "../hitl/hitlErrors.js";
 
@@ -140,8 +141,10 @@ export class NeuroLinkError extends Error {
 
     // Preserve original error stack if provided
     if (options.originalError) {
-      this.stack = options.originalError.stack;
-      this.context.originalMessage = options.originalError.message;
+      // A cleaned copy: the error itself may still be held by who threw it.
+      const original = cleanedError(options.originalError);
+      this.stack = readErrorText(original, "stack");
+      this.context.originalMessage = readErrorText(original, "message");
     }
   }
 
@@ -160,6 +163,19 @@ export class NeuroLinkError extends Error {
       toolName: this.toolName,
       serverId: this.serverId,
     };
+  }
+}
+
+/** The message of the error a new one is made from, as the new one quotes it. */
+function quotedMessage(original: Error): string | undefined {
+  return readErrorText(cleanedError(original), "message");
+}
+
+function isHitlError(error: unknown): boolean {
+  try {
+    return error instanceof HITLError;
+  } catch {
+    return false;
   }
 }
 
@@ -195,12 +211,12 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.TOOL_EXECUTION_FAILED,
-      message: `Tool '${toolName}' execution failed: ${originalError.message}`,
+      message: `Tool '${toolName}' execution failed: ${quotedMessage(originalError)}`,
       category: ErrorCategory.EXECUTION,
       severity: ErrorSeverity.HIGH,
       // A human's answer (or a withdrawn card) is final: retrying would raise
       // a second card for a call that was already decided.
-      retriable: !(originalError instanceof HITLError),
+      retriable: !isHitlError(originalError),
       originalError,
       toolName,
       serverId,
@@ -262,7 +278,7 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.INVALID_PARAMETERS,
-      message: `Invalid parameters for tool '${toolName}': ${validationError.message}`,
+      message: `Invalid parameters for tool '${toolName}': ${quotedMessage(validationError)}`,
       category: ErrorCategory.VALIDATION,
       severity: ErrorSeverity.MEDIUM,
       retriable: false,
@@ -282,7 +298,7 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.NETWORK_ERROR,
-      message: `Network error in tool '${toolName}': ${originalError.message}`,
+      message: `Network error in tool '${toolName}': ${quotedMessage(originalError)}`,
       category: ErrorCategory.NETWORK,
       severity: ErrorSeverity.HIGH,
       retriable: true,
@@ -324,7 +340,9 @@ export class ErrorFactory {
   static aborted(originalError?: Error): NeuroLinkError {
     const err = new NeuroLinkError({
       code: ERROR_CODES.OPERATION_ABORTED,
-      message: originalError?.message || "The operation was aborted",
+      message:
+        (originalError && quotedMessage(originalError)) ||
+        "The operation was aborted",
       category: ErrorCategory.ABORT,
       severity: ErrorSeverity.LOW,
       retriable: false,
@@ -1218,7 +1236,7 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.EVALUATION_EXECUTION_FAILED,
-      message: `Evaluation ${operation} failed: ${originalError.message}`,
+      message: `Evaluation ${operation} failed: ${quotedMessage(originalError)}`,
       category: ErrorCategory.EXECUTION,
       severity: ErrorSeverity.HIGH,
       retriable: false,
@@ -1265,7 +1283,7 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.FILE_PROCESSING_FAILED,
-      message: `Failed to process file "${filename}": ${originalError.message}`,
+      message: `Failed to process file "${filename}": ${quotedMessage(originalError)}`,
       category: ErrorCategory.EXECUTION,
       severity: ErrorSeverity.HIGH,
       retriable: false,
@@ -1285,7 +1303,7 @@ export class ErrorFactory {
   ): NeuroLinkError {
     return new NeuroLinkError({
       code: ERROR_CODES.CSV_PROCESSING_FAILED,
-      message: `Failed to process CSV file "${filename}": ${originalError.message}`,
+      message: `Failed to process CSV file "${filename}": ${quotedMessage(originalError)}`,
       category: ErrorCategory.EXECUTION,
       severity: ErrorSeverity.HIGH,
       retriable: false,

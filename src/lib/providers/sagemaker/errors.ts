@@ -17,6 +17,10 @@ import {
   RETRYABLE_ERROR_CONDITIONS,
   ERROR_KEYWORDS,
 } from "./error-constants.js";
+import {
+  cleanedError,
+  redactUrlSecretsInData,
+} from "../../utils/logSanitize.js";
 
 /**
  * Custom error class for SageMaker-specific errors
@@ -44,9 +48,12 @@ export class SageMakerError extends Error {
     this.name = "SageMakerError";
     this.code = options.code ?? "UNKNOWN_ERROR";
     this.statusCode = options.statusCode;
-    this.cause = options.cause;
+    this.cause = cleanedError(options.cause);
     this.endpoint = options.endpoint;
-    this.requestId = options.requestId;
+    // The server names the request, in a header it writes as it likes.
+    this.requestId = redactUrlSecretsInData(options.requestId) as
+      | string
+      | undefined;
     this.retryable = options.retryable ?? false;
 
     // Capture stack trace if available
