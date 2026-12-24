@@ -1627,7 +1627,11 @@ export type ProxyQuotaCooldownUpdate =
       coolingUntil: number;
       coolingReason: AccountCoolingReason;
     }
-  | { kind: "cleared"; coolingUntil: number }
+  | {
+      kind: "cleared";
+      coolingUntil: number;
+      coolingReason?: AccountCoolingReason;
+    }
   | null;
 
 export type TransientRateLimitRetryBudget = {
@@ -1829,6 +1833,8 @@ export type RefreshableAccount = {
 
 export type RefreshResult = {
   success: boolean;
+  /** Explicit grant rejection from the token endpoint, never inferred from status alone. */
+  rejectedGrant?: string;
   error?: string;
   status?: number;
 };
@@ -2125,6 +2131,8 @@ export type PersistedAccountCooldown = {
   coolingUntil: number;
   reason: AccountCoolingReason;
   updatedAt: number;
+  /** The shorter restriction in the other domain (auth or rate limits). */
+  otherCooldown?: Omit<PersistedAccountCooldown, "otherCooldown">;
 };
 
 /** Normalized Anthropic account keys eligible for proxy routing. */
@@ -2143,6 +2151,7 @@ export type RuntimeAccountState = {
   coolingUntil?: number;
   /** Why the account is cooling (set alongside coolingUntil). */
   coolingReason?: AccountCoolingReason;
+  otherCooldown?: PersistedAccountCooldown["otherCooldown"];
   /** Latest quota snapshot parsed from Anthropic `anthropic-ratelimit-unified-*`
    *  headers on ANY response (success or 429). Drives proactive, reset-aware
    *  selection so we don't have to eat a 429 to discover an account is spent. */
