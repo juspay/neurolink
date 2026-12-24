@@ -871,11 +871,8 @@ No MCP servers found
 **Solution**:
 
 ```bash
-# Install MCP servers first
-npx @juspay/neurolink mcp install filesystem
-npx @juspay/neurolink mcp install github
-
-# Verify in .mcp-config.json or configure manually
+# Add your servers to the "mcpServers" object in .mcp-config.json.
+# `mcp install` registers a server for the current run only; it is not saved.
 ```
 
 ### Debug Mode

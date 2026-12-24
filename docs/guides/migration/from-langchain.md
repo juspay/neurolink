@@ -10,7 +10,7 @@ NeuroLink offers a simpler, more production-ready alternative to LangChain with 
 | **API Complexity**      | Complex chains, agents, memory abstractions | Single unified `generate()` API                    |
 | **Provider Support**    | Requires separate packages                  | Supported providers built in, one package          |
 | **Enterprise Features** | Limited                                     | HITL workflows, Redis memory, middleware, failover |
-| **MCP Integration**     | None                                        | Native 58+ MCP servers with zero config            |
+| **MCP Integration**     | None                                        | Any MCP server, from code or a config file         |
 | **Bundle Size**         | Large (many dependencies)                   | Optimized, tree-shakeable                          |
 | **Production Ready**    | Community-driven                            | In production use at Juspay                        |
 
@@ -22,17 +22,17 @@ NeuroLink offers a simpler, more production-ready alternative to LangChain with 
 
 Understanding how LangChain concepts map to NeuroLink:
 
-| LangChain Concept                   | NeuroLink Equivalent        | Notes                            |
-| ----------------------------------- | --------------------------- | -------------------------------- |
-| `ChatOpenAI`, `ChatAnthropic`, etc. | `provider` parameter        | Single unified interface         |
-| `LLMChain`                          | `generate()` method         | No chain abstraction needed      |
-| `ConversationChain`                 | `conversationMemory` config | Built-in conversation tracking   |
-| `Agent` + `Tools`                   | MCP Tools                   | Native tool support, 58+ servers |
-| `Memory` (BufferMemory, etc.)       | `conversationMemory`        | Redis or in-memory               |
-| `Callbacks`                         | Middleware system           | More powerful, composable        |
-| `VectorStoreRetriever`              | Custom tools + external MCP | Use MCP for RAG integrations     |
-| `OutputParser`                      | `structuredOutput`          | Zod schema validation            |
-| `PromptTemplate`                    | Template literals / utils   | Use native JS/TS patterns        |
+| LangChain Concept                   | NeuroLink Equivalent        | Notes                               |
+| ----------------------------------- | --------------------------- | ----------------------------------- |
+| `ChatOpenAI`, `ChatAnthropic`, etc. | `provider` parameter        | Single unified interface            |
+| `LLMChain`                          | `generate()` method         | No chain abstraction needed         |
+| `ConversationChain`                 | `conversationMemory` config | Built-in conversation tracking      |
+| `Agent` + `Tools`                   | MCP Tools                   | Native tool support, any MCP server |
+| `Memory` (BufferMemory, etc.)       | `conversationMemory`        | Redis or in-memory                  |
+| `Callbacks`                         | Middleware system           | More powerful, composable           |
+| `VectorStoreRetriever`              | Custom tools + external MCP | Use MCP for RAG integrations        |
+| `OutputParser`                      | `structuredOutput`          | Zod schema validation               |
+| `PromptTemplate`                    | Template literals / utils   | Use native JS/TS patterns           |
 
 ---
 
@@ -241,8 +241,7 @@ const result2 = await neurolink.generate({
 **Benefits:**
 
 - 6 core tools work out-of-the-box (no setup)
-- 58+ MCP servers available
-- No complex agent configuration
+- Connect any MCP server from code or a `.mcp-config.json` file- No complex agent configuration
 - AI automatically chooses tools
 
 ---
