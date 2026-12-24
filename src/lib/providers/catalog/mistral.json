@@ -187,6 +187,32 @@
         "status": "production",
         "description": "Mistral Small 4 (June 2026)"
       },
+      "mistral-5-nano": {
+        "enumMember": "MISTRAL_5_NANO",
+        "contextWindow": 1000000,
+        "vision": true,
+        "status": "production",
+        "description": "Mistral 5 Nano (public preview, December 2026)"
+      },
+      "mistral-5-flash": {
+        "enumMember": "MISTRAL_5_FLASH",
+        "contextWindow": 1000000,
+        "vision": true,
+        "status": "production",
+        "description": "Mistral 5 Flash (public preview, December 2026)"
+      },
+      "voxtral-mini-transcribe-3-1": {
+        "enumMember": "VOXTRAL_MINI_TRANSCRIBE_3_1",
+        "vision": false,
+        "status": "production",
+        "description": "Voxtral Mini Transcribe 3.1 (speech to text)"
+      },
+      "voxtral-small-transcribe-3-1": {
+        "enumMember": "VOXTRAL_SMALL_TRANSCRIBE_3_1",
+        "vision": false,
+        "status": "production",
+        "description": "Voxtral Small Transcribe 3.1 (speech to text)"
+      },
       "mistral-small-creative": {
         "vision": false,
         "status": "retired",

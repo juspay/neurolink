@@ -67,6 +67,8 @@
     },
     "anthropic": {
       "_default": 200000,
+      "claude-opus-5-6": 1000000,
+      "claude-sonnet-5-6": 1000000,
       "claude-opus-5-5": 1000000,
       "claude-sonnet-5-5": 1000000,
       "claude-fable-5-1": 1000000,
@@ -92,6 +94,7 @@
     },
     "openai": {
       "_default": 128000,
+      "gpt-6.3-astra": 1050000,
       "gpt-6-astra": 1050000,
       "gpt-6-sol": 1050000,
       "gpt-6-luna": 1050000,
@@ -179,6 +182,8 @@
       "gemini-3.5-flash-lite": 1048576,
       "gemini-3.1-flash-lite": 1048576,
       "gemini-robotics-er-2-preview": 131072,
+      "claude-opus-5-6": 1000000,
+      "claude-sonnet-5-6": 1000000,
       "claude-opus-5-5": 1000000,
       "claude-sonnet-5-5": 1000000,
       "claude-fable-5-1": 1000000,
@@ -214,6 +219,8 @@
     },
     "bedrock": {
       "_default": 200000,
+      "anthropic.claude-opus-5-6": 1000000,
+      "anthropic.claude-sonnet-5-6": 1000000,
       "anthropic.claude-opus-5-5": 1000000,
       "anthropic.claude-sonnet-5-5": 1000000,
       "anthropic.claude-fable-5-1": 1000000,
@@ -296,6 +303,7 @@
       "_default": "Image-gen — context is prompt length only; ~2000 char limit"
     },
     "anthropic": {
+      "claude-opus-5-6": "Claude 5.6 (Dec 2026) — 1M context window, confirmed on platform.claude.com/docs/en/models/overview",
       "claude-opus-5-5": "Claude 5.5 / 5.1 (Sep 2026) — 1M context window, confirmed on platform.claude.com/docs/en/about-claude/models/overview",
       "claude-sonnet-5": "Claude 5 (mid 2026) — 1M context window",
       "claude-opus-4-8": "Claude 4.7 / 4.8 — 1M context window (platform.claude.com/docs/en/models)",
@@ -305,6 +313,7 @@
       "claude-3-7-sonnet-20250219": "Claude 3.x"
     },
     "openai": {
+      "gpt-6.3-astra": "GPT-6.3 Astra (Dec 2026) — 1.05M context, per developers.openai.com/api/docs/models/gpt-6.3-astra",
       "gpt-6-astra": "GPT-6 family (Sep 2026) — 1.05M context, per developers.openai.com/api/docs/models",
       "gpt-5.4": "GPT-5.4 family — 1.05M context",
       "gpt-5.3-codex": "GPT-5.x family — 400K context",
@@ -380,6 +389,7 @@
         "default": 4096
       },
       "OPENAI": {
+        "gpt-6.3-astra": 128000,
         "gpt-6-astra": 128000,
         "gpt-6-sol": 128000,
         "gpt-6-luna": 128000,
@@ -500,6 +510,8 @@
         "default": 2048
       },
       "MISTRAL": {
+        "mistral-5-nano": 256000,
+        "mistral-5-flash": 256000,
         "mistral-small-latest": 4096,
         "mistral-medium-latest": 4096,
         "mistral-large-latest": 8192,

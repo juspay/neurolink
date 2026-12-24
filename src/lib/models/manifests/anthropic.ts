@@ -39,6 +39,30 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
       samplingParams: false, // matches SAMPLING_PARAM_REJECTING_FAMILIES /opus[-_.]?5(?![0-9])/i
     },
+    "claude-opus-5-6": {
+      aliases: ["opus-5.6"],
+      displayName: "Claude Opus 5.6",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      // Priced by PRICING.anthropic, as the 5.5 rows are.
+      vision: true,
+      functionCalling: true,
+      reasoning: true,
+      jsonMode: true,
+      samplingParams: false,
+    },
+    "claude-sonnet-5-6": {
+      aliases: ["sonnet-5.6"],
+      displayName: "Claude Sonnet 5.6",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      // Priced by PRICING.anthropic, as the 5.5 rows are.
+      vision: true,
+      functionCalling: true,
+      reasoning: true,
+      jsonMode: true,
+      samplingParams: false,
+    },
     "claude-sonnet-5-5": {
       aliases: ["sonnet-5.5", "claude-sonnet"],
       displayName: "Claude Sonnet 5.5",

@@ -10,6 +10,12 @@ Supported Models for OpenAI
 
 ## Enumeration Members
 
+### GPT_6_3_ASTRA
+
+> **GPT_6_3_ASTRA**: `"gpt-6.3-astra"`
+
+---
+
 ### GPT_6_ASTRA
 
 > **GPT_6_ASTRA**: `"gpt-6-astra"`
