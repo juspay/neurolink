@@ -132,6 +132,22 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       cacheCreation: 12.5 / 1_000_000,
       cacheCreation1h: 20.0 / 1_000_000,
     },
+    "claude-opus-5-6": {
+      input: 4.0 / 1_000_000,
+      output: 20.0 / 1_000_000,
+      cacheRead: 0.2 / 1_000_000,
+      cacheCreation: 5.0 / 1_000_000,
+      // 1h TTL rate from the model page on platform.claude.com, read 2026-12-24.
+      cacheCreation1h: 8.0 / 1_000_000,
+    },
+    "claude-sonnet-5-6": {
+      input: 2.0 / 1_000_000,
+      output: 10.0 / 1_000_000,
+      cacheRead: 0.1 / 1_000_000,
+      cacheCreation: 2.5 / 1_000_000,
+      // 1h TTL rate from the model page on platform.claude.com, read 2026-12-24.
+      cacheCreation1h: 4.0 / 1_000_000,
+    },
     "claude-opus-5-5": {
       input: 4.0 / 1_000_000,
       output: 20.0 / 1_000_000,
@@ -361,6 +377,22 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
       cacheCreation: 12.5 / 1_000_000,
       cacheCreation1h: 20.0 / 1_000_000,
     },
+    "claude-opus-5-6": {
+      input: 4.0 / 1_000_000,
+      output: 20.0 / 1_000_000,
+      cacheRead: 0.2 / 1_000_000,
+      cacheCreation: 5.0 / 1_000_000,
+      // 1h TTL rate from the model page on platform.claude.com, read 2026-12-24.
+      cacheCreation1h: 8.0 / 1_000_000,
+    },
+    "claude-sonnet-5-6": {
+      input: 2.0 / 1_000_000,
+      output: 10.0 / 1_000_000,
+      cacheRead: 0.1 / 1_000_000,
+      cacheCreation: 2.5 / 1_000_000,
+      // 1h TTL rate from the model page on platform.claude.com, read 2026-12-24.
+      cacheCreation1h: 4.0 / 1_000_000,
+    },
     "claude-opus-5-5": {
       input: 4.0 / 1_000_000,
       output: 20.0 / 1_000_000,
@@ -445,6 +477,14 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
   },
   // OpenAI — updated March 2026
   openai: {
+    // Short-context Standard rates; requests over 272K input tokens bill
+    // higher (developers.openai.com/api/docs/models/gpt-6.3-astra).
+    "gpt-6.3-astra": {
+      input: 8.0 / 1_000_000,
+      output: 40.0 / 1_000_000,
+      cacheRead: 0.4 / 1_000_000,
+      cacheCreation: 10.0 / 1_000_000,
+    },
     // GPT-5.6 family (Sol/Terra/Luna). Rates reflect OpenAI's 2026-07-30 cut,
     // which reduced Luna by 80% and Terra by 20%; Sol was unchanged. Many
     // third-party tables still carry the pre-cut numbers.
@@ -730,6 +770,26 @@ const PRICING: Record<string, Record<string, ModelPricingRates>> = {
   },
   // Mistral AI
   mistral: {
+    "mistral-5-nano": {
+      input: 0.105 / 1_000_000,
+      output: 0.3 / 1_000_000,
+      cacheRead: 0.0125 / 1_000_000,
+    },
+    "mistral-5-0-nano": {
+      input: 0.105 / 1_000_000,
+      output: 0.3 / 1_000_000,
+      cacheRead: 0.0125 / 1_000_000,
+    },
+    "mistral-5-flash": {
+      input: 0.21 / 1_000_000,
+      output: 0.6 / 1_000_000,
+      cacheRead: 0.025 / 1_000_000,
+    },
+    "mistral-5-0-flash": {
+      input: 0.21 / 1_000_000,
+      output: 0.6 / 1_000_000,
+      cacheRead: 0.025 / 1_000_000,
+    },
     "mistral-large": { input: 2.0 / 1_000_000, output: 6.0 / 1_000_000 },
     "mistral-medium": { input: 2.7 / 1_000_000, output: 8.1 / 1_000_000 },
     "mistral-small": { input: 0.2 / 1_000_000, output: 0.6 / 1_000_000 },
@@ -1116,7 +1176,11 @@ function findRates(
         (a, b) => b.length - a.length,
       );
       // model is a prefix of a known key (e.g. "claude-sonnet-4-5" matches "claude-sonnet-4-5-20250929")
-      const reverseKey = sortedKeys.find((k) => k.startsWith(model));
+      // A "." after the prefix is another version ("gpt-6" is not
+      // "gpt-6.3-astra"), so it does not count.
+      const reverseKey = sortedKeys.find(
+        (k) => k.startsWith(model) && k[model.length] !== ".",
+      );
       if (reverseKey) {
         return providerPricing[reverseKey];
       }

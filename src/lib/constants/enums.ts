@@ -381,6 +381,9 @@ export enum BedrockModels {
  * Supported Models for OpenAI
  */
 export enum OpenAIModels {
+  // GPT-6.3 (December 2026), per developers.openai.com/api/docs/models
+  GPT_6_3_ASTRA = "gpt-6.3-astra",
+
   // GPT-6 Series (Released September 2026) - current flagship family, per
   // developers.openai.com/api/docs/models
   GPT_6_ASTRA = "gpt-6-astra",
@@ -541,7 +544,11 @@ export enum AzureOpenAIModels {
  * Supported Models for Google Vertex AI
  */
 export enum VertexModels {
-  // Claude 5.5 Series (Latest - September 2026)
+  // Claude 5.6 Series (December 2026)
+  CLAUDE_OPUS_5_6 = "claude-opus-5-6",
+  CLAUDE_SONNET_5_6 = "claude-sonnet-5-6",
+
+  // Claude 5.5 Series (September 2026)
   CLAUDE_SONNET_5_5 = "claude-sonnet-5-5",
 
   // Claude 4.6 Series (February 2026)
@@ -719,6 +726,11 @@ export enum AnthropicModels {
   CLAUDE_OPUS_5 = "claude-opus-5",
   CLAUDE_SONNET_5 = "claude-sonnet-5",
   CLAUDE_FABLE_5 = "claude-fable-5",
+
+  // Claude 5.6 Series (December 2026) — confirmed on
+  // platform.claude.com/docs/en/models/overview
+  CLAUDE_OPUS_5_6 = "claude-opus-5-6",
+  CLAUDE_SONNET_5_6 = "claude-sonnet-5-6",
 
   // Claude 5.5 / 5.1 Series (September 2026) — confirmed on
   // platform.claude.com/docs/en/about-claude/models/overview
@@ -1909,6 +1921,10 @@ export enum MistralModels {
   MISTRAL_EMBED = "mistral-embed",
   MISTRAL_MODERATION_LATEST = "mistral-moderation-latest",
   MISTRAL_SMALL_4 = "mistral-small-2603",
+  MISTRAL_5_NANO = "mistral-5-nano",
+  MISTRAL_5_FLASH = "mistral-5-flash",
+  VOXTRAL_MINI_TRANSCRIBE_3_1 = "voxtral-mini-transcribe-3-1",
+  VOXTRAL_SMALL_TRANSCRIBE_3_1 = "voxtral-small-transcribe-3-1",
   MISTRAL_SMALL_CREATIVE = "mistral-small-creative",
 }
 
