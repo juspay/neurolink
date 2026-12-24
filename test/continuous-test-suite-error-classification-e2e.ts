@@ -8,6 +8,7 @@ import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import { z } from "zod";
@@ -4756,6 +4757,7 @@ async function main(): Promise<void> {
       }
       const carried: (Error & {
         isRetryable?: boolean;
+        retryable?: boolean;
         retryAfterMs?: number;
       })[] = [];
       const stubbed = globalThis.fetch;
@@ -4765,7 +4767,7 @@ async function main(): Promise<void> {
             new Kept(`lost at ${signedUrl}`, {
               cause: new Error(`under ${signedUrl}`),
             }),
-            { isRetryable: false, retryAfterMs: 7 },
+            { isRetryable: false, retryable: true, retryAfterMs: 7 },
           ),
         );
       };
@@ -4788,6 +4790,7 @@ async function main(): Promise<void> {
       record(
         "a plain error keeps the cause and the retry hints, cleaned",
         standIn?.isRetryable === false &&
+          standIn.retryable === true &&
           standIn.retryAfterMs === 7 &&
           String((standIn.cause as Error | undefined)?.message).includes(
             "proxy.example.test",
@@ -5305,6 +5308,1500 @@ async function main(): Promise<void> {
           );
         }
       }
+
+      // The raw error a provider keeps next to the one it words itself.
+      const reported = `refused at ${signedUrl} now`;
+      const exposes = (value: unknown) =>
+        /fake-user|fake-password|fake-query-token/.test(
+          inspect(value, { depth: 6 }),
+        );
+      const attached = await startReplyServer(() => ({
+        status: 400,
+        headers: { "x-amzn-errortype": "ValidationException" },
+        body: JSON.stringify({ message: reported, detail: reported }),
+      }));
+      // Every setting the SageMaker provider reads besides what is passed to
+      // it, so that nothing set on the machine decides these cases.
+      const sagemakerSettings = [
+        "AWS_REGION",
+        "AWS_MAX_ATTEMPTS",
+        "AWS_RETRY_MODE",
+        "AWS_SESSION_TOKEN",
+        "AWS_USE_DUALSTACK_ENDPOINT",
+        "AWS_USE_FIPS_ENDPOINT",
+        "SAGEMAKER_ACCEPT",
+        "SAGEMAKER_CONTENT_TYPE",
+        "SAGEMAKER_CUSTOM_ATTRIBUTES",
+        "SAGEMAKER_DEFAULT_ENDPOINT",
+        "SAGEMAKER_ENDPOINT",
+        "SAGEMAKER_ENDPOINT_NAME",
+        "SAGEMAKER_INPUT_FORMAT",
+        "SAGEMAKER_MAX_RETRIES",
+        "SAGEMAKER_MAX_TOKENS",
+        "SAGEMAKER_MODEL",
+        "SAGEMAKER_MODEL_NAME",
+        "SAGEMAKER_MODEL_TYPE",
+        "SAGEMAKER_OUTPUT_FORMAT",
+        "SAGEMAKER_REGION",
+        "SAGEMAKER_STOP_SEQUENCES",
+        "SAGEMAKER_TEMPERATURE",
+        "SAGEMAKER_TIMEOUT",
+        "SAGEMAKER_TOP_P",
+      ];
+      for (const name of sagemakerSettings) {
+        setEnv(name, undefined);
+      }
+      const providerCalls = {
+        replicate: {
+          model: "meta/llama",
+          credentials: {
+            replicate: { apiKey: "r8_mock", baseURL: attached.origin },
+          },
+        },
+        sagemaker: {
+          model: "my-endpoint",
+          credentials: {
+            sagemaker: {
+              accessKeyId: "AKIDMOCKMOCKMOCK",
+              secretAccessKey: "mock-secret",
+              region: "us-east-1",
+              endpoint: attached.origin,
+            },
+          },
+        },
+      };
+      for (const [provider, { model, credentials }] of Object.entries(
+        providerCalls,
+      )) {
+        for (const method of ["generate()", "a provider's generate()"]) {
+          const failed = await thrownBy(async () => {
+            if (method === "generate()") {
+              await nl().generate({
+                input: { text: "ping" },
+                provider,
+                model,
+                credentials,
+                disableTools: true,
+              });
+              return;
+            }
+            const created = await AIProviderFactory.createProvider(
+              provider,
+              model,
+              false,
+              undefined,
+              undefined,
+              credentials,
+            );
+            await created.generate({
+              input: { text: "ping" },
+              disableTools: true,
+            });
+          });
+          // generate() wraps what Replicate throws once more.
+          const inner = (
+            provider === "replicate" && method === "generate()"
+              ? failed?.cause
+              : failed
+          ) as
+            | (Error & {
+                context?: { originalMessage?: string };
+                code?: string;
+              })
+            | undefined;
+          const raw = inner?.cause as
+            | (Error & { $fault?: string; detail?: string })
+            | undefined;
+          const kept =
+            provider === "replicate"
+              ? inner?.constructor.name === "NeuroLinkError" &&
+                inner.context?.originalMessage?.includes(
+                  "proxy.example.test",
+                ) === true
+              : raw?.name === "ValidationException" &&
+                raw.$fault !== undefined &&
+                raw.detail?.includes("proxy.example.test") === true;
+          record(
+            `${provider} ${method} keeps the raw error without a URL's credentials`,
+            kept && !exposes(failed),
+            failed ? shape(failed) : "nothing was thrown",
+          );
+        }
+      }
+      await attached.close();
+
+      // A reply that is not JSON is kept in hidden fields of the SDK's error.
+      const page = await startReplyServer(() => ({
+        status: 500,
+        headers: { "content-type": "text/html" },
+        body: `<a>${reported}</a>`,
+      }));
+      type SdkReply = {
+        $responseBodyText?: string;
+        $response?: {
+          statusCode?: number;
+          headers?: Record<string, string>;
+          body?: unknown;
+        };
+        $metadata?: { httpStatusCode?: number };
+        cause?: unknown;
+      };
+      const sdkReply = (error: unknown): SdkReply | undefined => {
+        let next = error as SdkReply | undefined;
+        while (next && next.$response === undefined) {
+          next = next.cause as SdkReply | undefined;
+        }
+        return next;
+      };
+      const { sagemaker } = providerCalls;
+      for (const method of ["generate()", "a provider's generate()"]) {
+        const credentials = {
+          sagemaker: {
+            ...sagemaker.credentials.sagemaker,
+            endpoint: page.origin,
+          },
+        };
+        const failed = await thrownBy(async () => {
+          if (method === "generate()") {
+            await nl().generate({
+              input: { text: "ping" },
+              provider: "sagemaker",
+              model: sagemaker.model,
+              credentials,
+              disableTools: true,
+            });
+            return;
+          }
+          const created = await AIProviderFactory.createProvider(
+            "sagemaker",
+            sagemaker.model,
+            false,
+            undefined,
+            undefined,
+            credentials,
+          );
+          await created.generate({
+            input: { text: "ping" },
+            disableTools: true,
+          });
+        });
+        const raw = sdkReply(failed);
+        record(
+          `sagemaker ${method} keeps a reply that is not JSON without a URL's credentials`,
+          raw?.$responseBodyText?.includes("proxy.example.test") === true &&
+            raw.$response?.statusCode === 500 &&
+            raw.$metadata?.httpStatusCode === 500 &&
+            !exposes([raw.$responseBodyText, raw.$response.body]),
+          failed ? shape(failed) : "nothing was thrown",
+        );
+      }
+      await page.close();
+
+      // A server can put an address in the header that names the request.
+      const named = await startReplyServer(() => ({
+        status: 400,
+        headers: {
+          "x-amzn-errortype": "ValidationException",
+          "x-amzn-requestid": signedUrl,
+        },
+        body: JSON.stringify({ message: "refused" }),
+      }));
+      const identified = (await thrownBy(async () => {
+        const created = await AIProviderFactory.createProvider(
+          "sagemaker",
+          sagemaker.model,
+          false,
+          undefined,
+          undefined,
+          {
+            sagemaker: {
+              ...sagemaker.credentials.sagemaker,
+              endpoint: named.origin,
+            },
+          },
+        );
+        await created.generate({ input: { text: "ping" }, disableTools: true });
+      })) as (Error & { requestId?: string; cause?: SdkReply }) | undefined;
+      record(
+        "a SageMaker request id loses a URL's credentials",
+        identified?.requestId?.includes("proxy.example.test") === true &&
+          !exposes([identified.requestId, identified.cause]),
+        identified ? shape(identified) : "nothing was thrown",
+      );
+      await named.close();
+
+      const { createErrorFactory, createRequestBatcher, MCPToolRegistry } =
+        await import("../dist/index.js");
+      const source = new TypeError(reported);
+      const made = createErrorFactory("Mock", { FAILED: "MOCK-001" }).create(
+        "FAILED",
+        "it failed",
+        { cause: source },
+      );
+      record(
+        "a feature error's cause loses a URL's credentials, the original none",
+        made.cause instanceof TypeError &&
+          made.cause !== source &&
+          made.cause.message.includes("proxy.example.test") &&
+          !exposes(made) &&
+          source.message === reported,
+        shape(made),
+      );
+
+      const causeOf = (body: unknown, header: string) => {
+        const source = Object.defineProperties(new Error("it failed"), {
+          $responseBodyText: { value: header },
+          $response: {
+            value: { statusCode: 502, headers: { location: header }, body },
+          },
+        });
+        const made = createErrorFactory("Mock", { FAILED: "MOCK-001" }).create(
+          "FAILED",
+          "it failed",
+          { cause: source },
+        );
+        return { source, cause: made.cause as Error & SdkReply };
+      };
+      for (const [kind, body] of [
+        ["text", reported],
+        ["parsed", { message: reported }],
+        ["bytes", Buffer.from(reported)],
+        ["a stream", Readable.from([reported])],
+      ] as const) {
+        const { source, cause } = causeOf(body, reported);
+        const before = (source as SdkReply).$response;
+        record(
+          `the reply in a hidden field is cleaned or dropped, its body ${kind}`,
+          cause !== source &&
+            cause.$responseBodyText?.includes("proxy.example.test") === true &&
+            cause.$response?.statusCode === 502 &&
+            cause.$response !== before &&
+            (kind === "text" || kind === "parsed"
+              ? inspect(cause.$response.body).includes("proxy.example.test")
+              : cause.$response.body === undefined) &&
+            !exposes([cause.$responseBodyText, cause.$response]) &&
+            before?.body === body &&
+            before.headers?.location === reported &&
+            !(body instanceof Readable && body.readableDidRead),
+          shape(cause),
+        );
+      }
+      const plain = causeOf("no address here", "none");
+      record(
+        "a hidden reply that shows no address is passed on as it is",
+        plain.cause === plain.source,
+        shape(plain.cause),
+      );
+
+      // A byte body is not read, so it is never handed on.
+      for (const [kind, text] of [
+        ["holds an address", reported],
+        ["shows none", "no address here"],
+      ]) {
+        const { source, cause } = causeOf(Buffer.from(text), "none");
+        record(
+          `a hidden byte body that ${kind} is left out`,
+          cause !== source &&
+            cause.$response?.body === undefined &&
+            cause.$response?.statusCode === 502 &&
+            Buffer.isBuffer((source as SdkReply).$response?.body),
+          shape(cause),
+        );
+      }
+
+      const causeKept = (source: Error) =>
+        createErrorFactory("Mock", { FAILED: "MOCK-001" }).create(
+          "FAILED",
+          "it failed",
+          { cause: source },
+        ).cause as Error & { originalError?: Error };
+      const holding = Object.assign(new Error("it failed"), {
+        originalError: new Error(reported),
+      });
+      const nested = causeKept(holding);
+      record(
+        "the error a cause holds as originalError is cleaned in the copy",
+        nested !== holding &&
+          nested.originalError?.message.includes("proxy.example.test") ===
+            true &&
+          !exposes(nested) &&
+          holding.originalError.message === reported,
+        shape(nested),
+      );
+      const lookalike = Object.assign(
+        new Error("it failed", { cause: new Error(reported) }),
+        { name: "SageMakerError" },
+      );
+      const looked = causeKept(lookalike);
+      record(
+        "the cause of an error named SageMakerError is cleaned in the copy",
+        looked !== lookalike && !exposes(looked),
+        shape(looked),
+      );
+
+      const rows: string[] = new Array(600_000).fill("row");
+      const long = Object.assign(new Error("it failed"), { rows });
+      const passed = causeKept(long);
+      record(
+        "a long list that shows no address leaves the cause as it is",
+        passed === long,
+        shape(passed),
+      );
+
+      const batcher = createRequestBatcher({ maxBatchSize: 1, maxWaitMs: 10 });
+      batcher.setExecutor(async () => {
+        throw reported;
+      });
+      const batched = (await thrownBy(async () => {
+        await batcher.add("mocktool", {});
+      })) as (Error & { context?: { originalMessage?: string } }) | undefined;
+      record(
+        "a tool error says nothing of a URL's credentials in its own message",
+        batched?.message.includes("proxy.example.test") === true &&
+          !exposes([batched.message, batched.stack, batched.context]),
+        batched ? shape(batched) : "nothing was thrown",
+      );
+
+      // A field read through a getter and a setter that share one variable.
+      let shared = reported;
+      const accessed = Object.defineProperty(new Error("it failed"), "detail", {
+        get: () => shared,
+        set: (value: string) => {
+          shared = value;
+        },
+        enumerable: true,
+        configurable: true,
+      });
+      const read = causeKept(accessed) as Error & { detail?: string };
+      const cleaned = read.detail;
+      read.detail = "written to the copy";
+      record(
+        "a cause's own accessor is copied as a value, the original none",
+        shared === reported &&
+          cleaned?.includes("proxy.example.test") === true &&
+          !exposes(cleaned),
+        shape(read),
+      );
+      let listed = reported;
+      class Listed extends Error {
+        get errors(): string {
+          return listed;
+        }
+        set errors(value: string) {
+          listed = value;
+        }
+      }
+      const inherited = causeKept(new Listed("it failed")) as Error & {
+        errors?: string;
+      };
+      record(
+        "a setter on a cause's class is not run on the copy",
+        listed === reported &&
+          inherited instanceof Listed &&
+          inherited.errors?.includes("proxy.example.test") === true &&
+          !exposes(inherited.errors),
+        shape(inherited),
+      );
+
+      // Many references to one object are read once, not once each.
+      let descriptorReads = 0;
+      const manyFields = new Proxy(
+        Object.fromEntries(
+          Array.from({ length: 2000 }, (_, n) => [`k${n}`, "v"]),
+        ),
+        {
+          getOwnPropertyDescriptor(target, key) {
+            descriptorReads++;
+            return Reflect.getOwnPropertyDescriptor(target, key);
+          },
+        },
+      );
+      causeKept(
+        Object.assign(new Error("it failed"), {
+          rows: new Array(200).fill(manyFields),
+        }),
+      );
+      record(
+        "an object a cause refers to many times is read once",
+        descriptorReads < 20_000,
+        `${descriptorReads} descriptor reads`,
+      );
+
+      // What cannot be inspected is left out, and the error is still made.
+      const revoked = () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      };
+      const hidden = (key: string, value: unknown) => (source: Error) => {
+        Object.defineProperty(source, key, { value });
+      };
+      for (const [kind, place] of [
+        ["reply", hidden("$response", revoked())],
+        [
+          "reply's headers",
+          hidden("$response", { statusCode: 500, headers: revoked() }),
+        ],
+        ["reply text", hidden("$responseBodyText", revoked())],
+        [
+          "field",
+          (source: Error) => Object.assign(source, { detail: revoked() }),
+        ],
+        [
+          "cause",
+          (source: Error) => Object.assign(source, { cause: revoked() }),
+        ],
+      ] as const) {
+        for (const message of ["it failed", reported]) {
+          const source = new TypeError(message);
+          place(source);
+          let built: Error | undefined;
+          let failure = "";
+          try {
+            built = causeKept(source);
+          } catch (error) {
+            failure = shape(error as Error);
+          }
+          record(
+            `a cause whose ${kind} cannot be inspected still makes the error${message === reported ? ", cleaned" : ""}`,
+            built instanceof TypeError && !exposes(built.message),
+            failure || (built ? shape(built) : "nothing was built"),
+          );
+        }
+      }
+
+      // Proxies that refuse to be inspected, around an error with an address.
+      const refusing = (
+        trap: "get" | "getPrototypeOf" | "getOwnPropertyDescriptor",
+      ) =>
+        new Proxy(new Error(reported), {
+          [trap]() {
+            throw new Error("refused");
+          },
+        });
+      for (const [kind, make] of [
+        [
+          "nested one hides its descriptors",
+          () =>
+            new Error("m", {
+              cause: refusing("getOwnPropertyDescriptor"),
+            }),
+        ],
+        ["one hides its class", () => refusing("getPrototypeOf")],
+        ["one cannot be read", () => refusing("get")],
+        [
+          "nested one cannot be read",
+          () => new Error("m", { cause: refusing("get") }),
+        ],
+        ["one is revoked", () => revoked() as Error],
+      ] as const) {
+        const source = make();
+        let passedOn: Error | undefined;
+        let failure = "";
+        try {
+          passedOn = causeKept(source);
+        } catch (error) {
+          failure = shape(error as Error);
+        }
+        record(
+          `a cause is made safe where ${kind}`,
+          passedOn !== undefined &&
+            passedOn !== source &&
+            typeof passedOn.message === "string" &&
+            !exposes(passedOn),
+          failure ||
+            (passedOn && passedOn !== source
+              ? shape(passedOn)
+              : "passed on as it was"),
+        );
+      }
+
+      // A call cancelled before it starts quotes the signal's reason.
+      const registry = new MCPToolRegistry();
+      await registry.registerTool(
+        "mocktool",
+        { name: "mocktool", description: "A tool", serverId: "direct" },
+        { execute: async () => "done" },
+      );
+      for (const [kind, reason, says] of [
+        ["holds an address", new Error(reported), "proxy.example.test"],
+        ["cannot be read", refusing("get"), "[unreadable]"],
+      ] as const) {
+        const controller = new AbortController();
+        controller.abort(reason);
+        const stopped = (await registry.executeTool(
+          "mocktool",
+          {},
+          { abortSignal: controller.signal },
+        )) as { success?: boolean; error?: string };
+        record(
+          `an abort says nothing of credentials where its reason ${kind}`,
+          stopped.success === false &&
+            stopped.error?.includes(says) === true &&
+            !exposes(stopped),
+          `success ${stopped.success}, ${stopped.error?.length} characters`,
+        );
+      }
+
+      // A message that says something else once it has been inspected.
+      let exposed = 0;
+      for (let clean = 1; clean <= 12; clean++) {
+        let reads = 0;
+        const changing = Object.defineProperties(new Error(), {
+          message: { get: () => (++reads > clean ? reported : "safe") },
+          stack: { value: "Error: safe" },
+        });
+        const controller = new AbortController();
+        controller.abort(changing);
+        const stopped = await registry.executeTool(
+          "mocktool",
+          {},
+          { abortSignal: controller.signal },
+        );
+        exposed += exposes(stopped) ? 1 : 0;
+      }
+      record(
+        "what an error factory quotes is cleaned as it is quoted",
+        exposed === 0,
+        `${exposed} of 12 results showed it`,
+      );
+
+      // A list too long to be read through is not expanded first.
+      let slotReads = 0;
+      const sparse = new Proxy(new Array(6_000_000), {
+        get(target, key) {
+          if (typeof key === "string" && /^\d+$/.test(key)) {
+            slotReads++;
+          }
+          return Reflect.get(target, key);
+        },
+      });
+      const holder = causeKept(
+        Object.assign(new Error("it failed"), { rows: sparse }),
+      ) as Error & { rows?: unknown };
+      record(
+        "a list past the reading limit is left out without being read",
+        slotReads < 1000 && typeof holder.rows === "string",
+        `${slotReads} slot reads, ${typeof holder.rows}`,
+      );
+
+      // The hidden reply of an error further down.
+      const replying = (body: unknown, header: string) =>
+        Object.defineProperties(new Error("it failed"), {
+          $response: {
+            value: { statusCode: 502, headers: { location: header }, body },
+          },
+        }) as Error & SdkReply;
+      for (const [kind, body, header] of [
+        ["address", reported, reported],
+        ["byte body", Buffer.from(reported), "none"],
+      ] as const) {
+        for (const [place, wrap, find] of [
+          [
+            "its cause",
+            (inner: Error) => new Error("wrapper", { cause: inner }),
+            (outer: Error) => outer.cause,
+          ],
+          [
+            "its list of errors",
+            (inner: Error) => new AggregateError([inner], "wrapper"),
+            (outer: Error) => (outer as AggregateError).errors[0],
+          ],
+          [
+            "an object in a field",
+            (inner: Error) =>
+              Object.assign(new Error("wrapper"), { details: { inner } }),
+            (outer: Error) =>
+              (outer as Error & { details: { inner: unknown } }).details.inner,
+          ],
+          [
+            "a cause that leads back",
+            (inner: Error) => {
+              const outer = new Error("wrapper", { cause: inner });
+              inner.cause = outer;
+              return outer;
+            },
+            (outer: Error) => outer.cause,
+          ],
+        ] as const) {
+          const inner = replying(body, header);
+          const passedOn = causeKept(wrap(inner));
+          const found = find(passedOn) as Error & SdkReply;
+          record(
+            `a hidden reply with a ${kind} is cleaned under ${place}`,
+            found !== inner &&
+              !exposes([found.$response]) &&
+              found.$response?.body !== body &&
+              inner.$response?.headers?.location === header,
+            shape(passedOn),
+          );
+        }
+      }
+      const untouched = new Error("wrapper", {
+        cause: replying("", "none"),
+      });
+      record(
+        "a wrapper whose hidden reply shows nothing is passed on as it is",
+        causeKept(untouched) === untouched,
+        "the cause was copied",
+      );
+
+      // A cleaned reply keeps what it says about the request, wherever its
+      // error is found and whichever kind of copy the error gets.
+      class Guarded extends Error {
+        #seen = 0;
+        seen() {
+          return this.#seen;
+        }
+      }
+      const keeping = (source: Error, body: unknown) =>
+        Object.defineProperties(source, {
+          $responseBodyText: { value: reported },
+          $response: {
+            value: {
+              statusCode: 502,
+              headers: { location: reported, source },
+              body,
+            },
+          },
+        }) as Error & SdkReply;
+      for (const [kind, source, wrap, find] of [
+        [
+          "an object in a field",
+          new Error("it failed"),
+          (inner: Error) =>
+            Object.assign(new Error("wrapper"), { details: { inner } }),
+          (outer: Error) =>
+            (outer as Error & { details: { inner: unknown } }).details.inner,
+        ],
+        [
+          "a class with private fields",
+          new Guarded("it failed"),
+          (inner: Error) => inner,
+          (outer: Error) => outer,
+        ],
+      ] as const) {
+        const inner = keeping(source, Buffer.from(reported));
+        const found = find(causeKept(wrap(inner))) as Error & SdkReply;
+        record(
+          `a cleaned reply keeps its status and headers under ${kind}`,
+          found !== inner &&
+            found.$response?.statusCode === 502 &&
+            found.$response.headers?.location?.includes(
+              "proxy.example.test",
+            ) === true &&
+            found.$responseBodyText?.includes("proxy.example.test") === true &&
+            found.$response.body === undefined &&
+            !exposes([found.$responseBodyText, found.$response]) &&
+            inner.$response?.headers?.location === reported,
+          shape(found),
+        );
+      }
+
+      // Whatever is kept of a hidden reply is a plain copy of values read once.
+      const getter = (target: object, key: string, get: () => unknown) =>
+        Object.defineProperty(target, key, { get, configurable: true });
+      class Answer {
+        statusCode = 502;
+        get headers() {
+          return { location: reported };
+        }
+      }
+      class Pairs {
+        *[Symbol.iterator]() {
+          yield ["location", reported];
+        }
+      }
+      let timesRead = 0;
+      // Only plain objects and lists of values, none of them an original.
+      const isPlainCopy = (kept: unknown, originals: unknown[]) => {
+        const seen = new Set<unknown>();
+        const pending = [kept];
+        while (pending.length > 0) {
+          const value = pending.pop();
+          if (typeof value !== "object" || value === null || seen.has(value)) {
+            continue;
+          }
+          seen.add(value);
+          // An error in the reply is kept too, as a cleaned copy.
+          if (value instanceof Error && !originals.includes(value)) {
+            pending.push((value as Error & { $response?: unknown }).$response);
+            continue;
+          }
+          const proto = Object.getPrototypeOf(value);
+          if (
+            originals.includes(value) ||
+            (proto !== Object.prototype && proto !== Array.prototype)
+          ) {
+            return false;
+          }
+          for (const field of Object.values(
+            Object.getOwnPropertyDescriptors(value),
+          )) {
+            if (!("value" in field)) {
+              return false;
+            }
+            pending.push(field.value);
+          }
+        }
+        return true;
+      };
+      for (const [shapeName, build] of [
+        [
+          "headers behind its own getter",
+          () =>
+            getter({ statusCode: 502 }, "headers", () => ({
+              location: reported,
+            })),
+        ],
+        ["headers behind a getter of its class", () => new Answer()],
+        [
+          "a header behind a getter",
+          () => ({
+            statusCode: 502,
+            headers: getter({}, "location", () => reported),
+          }),
+        ],
+        [
+          "headers as Headers",
+          () => ({
+            statusCode: 502,
+            headers: new Headers({ location: reported }),
+          }),
+        ],
+        [
+          "headers as a Map",
+          () => ({
+            statusCode: 502,
+            headers: new Map([["location", reported]]),
+          }),
+        ],
+        [
+          "headers as a list of pairs",
+          () => ({ statusCode: 502, headers: new Pairs() }),
+        ],
+        [
+          "a header that changes when read again",
+          () => ({
+            statusCode: 502,
+            headers: getter({}, "location", () =>
+              ++timesRead > 1 ? reported : "https://proxy.example.test/first",
+            ),
+          }),
+        ],
+        [
+          "a field that cannot be read",
+          () =>
+            getter(
+              { statusCode: 502, headers: { location: reported } },
+              "trailer",
+              () => {
+                throw new Error("refused");
+              },
+            ),
+        ],
+        [
+          "headers and a field that lead back",
+          (source: Error) => {
+            const headers: Record<string, unknown> = { location: reported };
+            headers.self = headers;
+            const reply: Record<string, unknown> = {
+              statusCode: 502,
+              headers,
+              source,
+            };
+            reply.reply = reply;
+            return reply;
+          },
+        ],
+      ] as const) {
+        const source = new Error("it failed");
+        const reply = build(source);
+        Object.defineProperty(source, "$response", { value: reply });
+        const passedOn = causeKept(source) as Error & SdkReply;
+        const kept = passedOn.$response;
+        const readings = [1, 2, 3].map(
+          () => kept?.headers?.location ?? "no location",
+        );
+        record(
+          `a hidden reply is kept as cleaned values with ${shapeName}`,
+          passedOn !== source &&
+            kept !== reply &&
+            kept?.statusCode === 502 &&
+            readings.every(
+              (text) =>
+                text === readings[0] &&
+                text.includes("proxy.example.test") &&
+                !exposes(text),
+            ) &&
+            !exposes(kept) &&
+            isPlainCopy(kept, [source, reply]),
+          `${shape(passedOn)}, status ${kept?.statusCode}`,
+        );
+      }
+      const { logger: replyLog } = await import("../dist/utils/logger.js");
+      for (const [heldName, message] of [
+        ["with a URL secret", reported],
+        ["that shows nothing", "refused at https://proxy.example.test/a"],
+      ] as const) {
+        const held = new RangeError(message);
+        const source = Object.defineProperty(
+          new Error("it failed"),
+          "$response",
+          {
+            value: {
+              statusCode: 502,
+              headers: { location: reported },
+              reason: held,
+              list: [held],
+            },
+          },
+        );
+        type Held = {
+          $response?: { reason?: Error; list?: Error[]; statusCode?: number };
+        };
+        const keptHeld = (found: unknown): boolean => {
+          const reply = (found as Held | undefined)?.$response;
+          return (
+            reply?.statusCode === 502 &&
+            [reply.reason, reply.list?.[0]].every(
+              (error) =>
+                error?.message?.includes("proxy.example.test") === true,
+            ) &&
+            !exposes(reply)
+          );
+        };
+        record(
+          `a cause keeps the error ${heldName} in its hidden reply, cleaned`,
+          keptHeld(causeKept(source)),
+          shape(causeKept(source)),
+        );
+        const consoleError = console.error;
+        console.error = () => {};
+        try {
+          replyLog.error("held", source);
+        } finally {
+          console.error = consoleError;
+        }
+        record(
+          `a logged error keeps the error ${heldName} in its hidden reply`,
+          keptHeld(replyLog.getLogs().at(-1)?.data),
+          "the nested error was not kept",
+        );
+      }
+      type Found = Error & {
+        $response: Record<string, unknown>;
+      };
+      const hiding = (reply: unknown, error = new Error("it failed")) =>
+        Object.defineProperty(error, "$response", { value: reply });
+      const secretError = () => new RangeError(reported);
+      const logged = (value: unknown): unknown => {
+        const consoleError = console.error;
+        console.error = () => {};
+        try {
+          replyLog.error("held", value);
+        } finally {
+          console.error = consoleError;
+        }
+        return replyLog.getLogs().at(-1)?.data;
+      };
+      for (const [place, build] of [
+        ["its body", (error: Error) => ({ body: error })],
+        ["its data", (error: Error) => ({ data: error })],
+        ["a header", (error: Error) => ({ headers: { location: error } })],
+        ["a list", (error: Error) => ({ list: [error] })],
+        ["a map", (error: Error) => ({ map: new Map([["key", error]]) })],
+        ["a set", (error: Error) => ({ set: new Set([error]) })],
+      ] as const) {
+        for (const [path, clean] of [
+          ["a cause", causeKept],
+          ["a logged error", logged],
+        ] as const) {
+          const source = hiding(build(secretError()));
+          const found = clean(source) as Found;
+          record(
+            `${path} cleans an error held by ${place} of a hidden reply`,
+            found !== (source as unknown) &&
+              inspect(found.$response, { depth: 6 }).includes(
+                "proxy.example.test",
+              ) &&
+              !exposes(found.$response),
+            "the error was passed on as it was",
+          );
+        }
+      }
+      for (const [path, clean] of [
+        ["a cause", causeKept],
+        ["a logged error", logged],
+      ] as const) {
+        const twice = secretError();
+        const source = hiding({ first: twice, second: twice });
+        (
+          source as Error & { $response: Record<string, unknown> }
+        ).$response.own = source;
+        const { $response } = clean(source) as Found;
+        record(
+          `${path} holding itself and one error twice gives both the cleaned copy`,
+          $response.first instanceof Error &&
+            $response.first.name === "RangeError" &&
+            $response.first.message.includes("refused at") &&
+            $response.first.message.includes("proxy.example.test") &&
+            $response.second === $response.first &&
+            $response.first !== twice &&
+            !exposes($response),
+          "the places differ",
+        );
+      }
+      // The lists are copied first, so nothing is left for the errors.
+      const late = secretError();
+      const overfull = () => {
+        const lists = Object.fromEntries(
+          Array.from({ length: 6 }, (_, i) => [
+            `list${i}`,
+            new Array<number>(100_000).fill(0),
+          ]),
+        );
+        return hiding(
+          { one: { late }, two: { late }, ...lists },
+          new Error("it failed", { cause: late }),
+        );
+      };
+      const full = causeKept(overfull()) as Error & Found;
+      const places = [full.$response.one, full.$response.two] as {
+        late?: unknown;
+      }[];
+      record(
+        "a cause marks, at both places, an error past the size limit",
+        places.every((held) => held.late === "[not logged: too large]") &&
+          !exposes(full),
+        `${typeof places[0]?.late}, ${typeof places[1]?.late}`,
+      );
+      record(
+        "a logged error past the size limit shows nothing unread",
+        ((value) => typeof value === "object" && !exposes(value))(
+          logged(overfull()),
+        ),
+        "an unread part was passed on",
+      );
+      class Refused extends Error {
+        readonly code = "REFUSED";
+        readonly status = 502;
+      }
+      const trapped = (handler: ProxyHandler<Error>) =>
+        new Proxy(secretError(), handler);
+      const fail = () => {
+        throw new Error("no");
+      };
+      const gone = Proxy.revocable(secretError(), {});
+      gone.revoke();
+      for (const [kind, hostile] of [
+        ["a revoked proxy", gone.proxy],
+        ["no prototype to give", trapped({ getPrototypeOf: fail })],
+        ["keys it will not list", trapped({ ownKeys: fail })],
+        ["keys it will not look up", trapped({ has: fail })],
+        ["fields it will not read", trapped({ get: fail })],
+      ] as const) {
+        const source = hiding(
+          { reason: hostile, list: [hostile], url: signedUrl },
+          new Refused(reported),
+        );
+        const found = causeKept(source) as Found;
+        const held = [
+          found.$response.reason,
+          (found.$response.list as unknown[])[0],
+        ];
+        record(
+          `a hidden reply marks an error with ${kind}, and the rest stays`,
+          found instanceof Refused &&
+            found.code === "REFUSED" &&
+            found.status === 502 &&
+            held.every((value) =>
+              inspect(value, { depth: 3 }).includes("[unreadable]"),
+            ) &&
+            !exposes(found.$response),
+          shape(found as Error),
+        );
+      }
+      class Body {
+        readonly at = signedUrl;
+      }
+      const sharedBody = { body: new Body(), url: signedUrl };
+      const pair = logged([
+        hiding({ nested: sharedBody }),
+        hiding(sharedBody),
+      ]) as Found[];
+      record(
+        "a value that is also a whole hidden reply is cleaned at both places",
+        !exposes(pair) &&
+          [pair[0]?.$response, pair[1]?.$response].every((reply) =>
+            inspect(reply, { depth: 4 }).includes("proxy.example.test"),
+          ),
+        "the places differ",
+      );
+      for (const [kind, build] of [
+        ["a class instance", () => new Body()],
+        ["a Map", () => new Map([["at", signedUrl]])],
+        ["a Set", () => new Set([signedUrl])],
+        ["a Headers", () => new Headers({ location: signedUrl })],
+        ["a URL", () => new URL(signedUrl)],
+        ["a URLSearchParams", () => new URLSearchParams({ at: signedUrl })],
+        ["a String object", () => new String(signedUrl)],
+        ["a Blob", () => new Blob([signedUrl])],
+      ] as const) {
+        for (const [path, clean] of [
+          ["a cause", causeKept],
+          ["a logged error", logged],
+        ] as const) {
+          const body = build();
+          const source = hiding({ statusCode: 502, body });
+          const found = clean(source) as Found;
+          record(
+            `${path} does not pass on ${kind} as the body of a hidden reply`,
+            found !== (source as unknown) &&
+              found.$response.body !== body &&
+              found.$response.statusCode === 502 &&
+              (body instanceof Blob
+                ? found.$response.body === undefined
+                : inspect(found.$response.body, { depth: 4 }).includes(
+                    "proxy.example.test",
+                  )) &&
+              !exposes(found.$response),
+            "the body was passed on as it was",
+          );
+        }
+      }
+      for (const [kind, stream] of [
+        ["a Node stream", { pipe: () => {} }],
+        ["a web stream", new ReadableStream()],
+        [
+          "an async iterable",
+          {
+            [Symbol.asyncIterator]: () => {
+              throw new Error("the stream was read");
+            },
+          },
+        ],
+      ] as const) {
+        const quiet = hiding({ statusCode: 502, body: stream });
+        record(
+          `a hidden reply with ${kind} and nothing to clean is passed on`,
+          causeKept(quiet) === quiet,
+          "the cause was copied",
+        );
+        const found = causeKept(
+          hiding({ statusCode: 502, body: stream, url: signedUrl }),
+        ) as Found;
+        record(
+          `a cleaned copy of a hidden reply leaves out ${kind}`,
+          found.$response.body === undefined &&
+            found.$response.statusCode === 502 &&
+            !exposes(found.$response),
+          "the stream was kept",
+        );
+      }
+
+      const { redactUrlSecretsInData } =
+        await import("../dist/utils/logSanitize.js");
+      // A kind read as one text or value, with fields of its own withField it.
+      const site = "https://proxy.example.test/a";
+      const withField = <T extends object>(one: T): T =>
+        Object.assign(one, { at: signedUrl });
+      // A URL is given as what it prints; the others keep their fields.
+      const showsSite = (value: unknown): boolean => {
+        const text =
+          typeof value === "string" ? value : (value as { at?: unknown })?.at;
+        return typeof text === "string" && text.includes("proxy.example.test");
+      };
+      for (const [kind, build] of [
+        ["a String object", () => withField(new String("plain"))],
+        ["a URL", () => withField(new URL(site))],
+        ["a Date", () => withField(new Date(0))],
+        ["a RegExp", () => withField(/plain/)],
+        ["a Number object", () => withField(new Number(1))],
+        ["a Boolean object", () => withField(new Boolean(true))],
+        ["a Buffer", () => withField(Buffer.from("plain"))],
+        ["an empty typed array", () => withField(new Uint8Array(0))],
+        ["a DataView", () => withField(new DataView(new ArrayBuffer(2)))],
+        ["an ArrayBuffer", () => withField(new ArrayBuffer(2))],
+        ["a function", () => withField(() => {})],
+      ] as const) {
+        const held: object = build();
+        const found = redactUrlSecretsInData({ held }) as { held: unknown };
+        record(
+          `${kind} with a field of its own is cleaned in data`,
+          found.held !== held && showsSite(found.held) && !exposes(found.held),
+          "passed on as it was",
+        );
+        const carrying = causeKept(
+          Object.assign(new Error("it failed"), { held: build() }),
+        ) as Error & { held?: unknown };
+        record(
+          `${kind} with a field of its own is cleaned on an error`,
+          showsSite(carrying.held) && !exposes(carrying.held),
+          "passed on as it was",
+        );
+        const source = hiding({ statusCode: 502, held: build() });
+        const replied = causeKept(source) as Found;
+        record(
+          `${kind} with a field of its own is cleaned in a hidden reply`,
+          replied !== (source as unknown) &&
+            replied.$response.statusCode === 502 &&
+            !exposes(replied.$response),
+          "passed on as it was",
+        );
+      }
+      const signedText = redactUrlSecretsInData({
+        held: withField(new String(signedUrl)),
+      }) as { held: { value?: string; at?: string } };
+      record(
+        "a String object with a field keeps its own text, cleaned",
+        signedText.held.value?.includes("proxy.example.test") === true &&
+          signedText.held.at?.includes("proxy.example.test") === true &&
+          !exposes(signedText),
+        "text or field missing",
+      );
+      const bare = {
+        text: new String("plain"),
+        url: new URL(site),
+        date: new Date(0),
+        bytes: Buffer.from("plain"),
+        large: Buffer.alloc(1_000_000),
+        call: () => {},
+      };
+      record(
+        "kinds with no fields of their own are passed on as they are",
+        redactUrlSecretsInData(bare) === bare,
+        "copied",
+      );
+      const alike = Object.fromEntries(
+        Array.from({ length: 16_000 }, (_, i) => [`${site}?n=${i}`, i]),
+      );
+      const started = performance.now();
+      const renamed = (causeKept(hiding({ alike })) as Found).$response
+        .alike as Record<string, number>;
+      record(
+        "many reply keys that clean alike each keep their value",
+        Object.keys(renamed).length === 16_000 &&
+          renamed[site] === 0 &&
+          renamed[`${site} (16000)`] === 15_999 &&
+          performance.now() - started < 20_000,
+        `${Object.keys(renamed).length} keys`,
+      );
+      const listing = Array.from({ length: 200 }, () =>
+        Object.assign(secretError(), {
+          errors: new Array<unknown>(10_000),
+        }),
+      );
+      const shortened = redactUrlSecretsInData(listing) as (Error & {
+        errors: unknown;
+      })[];
+      record(
+        "errors with long empty lists keep their texts, the lists a limit",
+        shortened.length === 200 &&
+          shortened.every((error) => error.message.includes("refused at")) &&
+          shortened.filter((error) => Array.isArray(error.errors)).length ===
+            50 &&
+          shortened.filter(
+            (error) => error.errors === "[not logged: too large]",
+          ).length === 150 &&
+          // One by one: a printed list shows only its first hundred.
+          shortened.every((error) => !exposes([error.message, error.stack])),
+        "a text is missing or a list was read past the limit",
+      );
+
+      // Beside something to clean, only what itself holds something is replaced.
+      for (const [kind, make] of [
+        ["a function", () => () => "called"],
+        ["a String object", () => new String("plain")],
+        ["a URL", () => new URL(site)],
+        ["a Date", () => new Date(0)],
+        ["a RegExp", () => /plain/],
+        ["a Number object", () => new Number(1)],
+        ["a Boolean object", () => new Boolean(true)],
+        ["a Buffer", () => Buffer.from("plain")],
+      ] as const) {
+        const cycle: Record<string, unknown> = { note: "plain" };
+        const harmless: object = Object.assign(make(), { note: cycle });
+        cycle.back = harmless;
+        const signed: object = Object.assign(make(), {
+          note: { at: signedUrl },
+        });
+        const found = redactUrlSecretsInData({
+          harmless,
+          signed,
+          inner: { harmless, signed },
+          url: signedUrl,
+        }) as {
+          harmless: unknown;
+          signed: unknown;
+          inner: { harmless: unknown; signed: unknown };
+        };
+        record(
+          `${kind} with a harmless field stays itself beside a signed URL`,
+          found.harmless === harmless &&
+            found.inner.harmless === harmless &&
+            (typeof harmless !== "function" ||
+              (found.harmless as () => string)() === "called") &&
+            !exposes(found),
+          "replaced",
+        );
+        record(
+          `${kind} with a signed URL in a field is replaced by a cleaned copy`,
+          [found.signed, found.inner.signed].every(
+            (value) =>
+              value !== signed &&
+              inspect(value, { depth: 4 }).includes("proxy.example.test") &&
+              !exposes(value),
+          ),
+          "passed on as it was",
+        );
+      }
+      const cleanCall = Object.assign(() => "called", { note: "plain" });
+      const thrown = causeKept(
+        Object.assign(new Error(reported), { cb: cleanCall }),
+      ) as Error & { cb?: unknown };
+      record(
+        "a function with a harmless field stays on an error that is cleaned",
+        thrown.cb === cleanCall && !exposes(thrown),
+        "replaced",
+      );
+      let functions: object = Object.assign(() => {}, { at: signedUrl });
+      for (let i = 0; i < 20_000; i++) {
+        functions = Object.assign(() => {}, { next: functions });
+      }
+      const begun = performance.now();
+      const unwound = redactUrlSecretsInData({ functions }) as {
+        functions: unknown;
+      };
+      record(
+        "a long chain of functions is cleaned in little time",
+        unwound.functions !== functions && performance.now() - begun < 10_000,
+        "slow or passed on",
+      );
+
+      const longText = new String("x".repeat(20_000_000));
+      const longData = { long: longText };
+      record(
+        "a very long String object with nothing to clean is passed on",
+        redactUrlSecretsInData(longData) === longData &&
+          (
+            redactUrlSecretsInData({
+              long: longText,
+              url: signedUrl,
+            }) as typeof longData
+          ).long !== undefined,
+        "replaced",
+      );
+      const wideBytes = Object.assign(Buffer.alloc(2_000_000), {
+        at: signedUrl,
+      });
+      const asked = performance.now();
+      const narrowed = redactUrlSecretsInData({ wide: wideBytes }) as {
+        wide: unknown;
+      };
+      record(
+        "very long bytes with a field are marked rather than passed on",
+        narrowed.wide === "[not logged: too large]" &&
+          !exposes(narrowed) &&
+          performance.now() - asked < 1_000,
+        "passed on, or slow",
+      );
+
+      const bytes = new ArrayBuffer(1024);
+      const slice = ArrayBuffer.prototype.slice;
+      let duplicated = 0;
+      ArrayBuffer.prototype.slice = function (this: ArrayBuffer, ...range) {
+        duplicated += this === bytes ? 1 : 0;
+        return slice.apply(this, range);
+      };
+      try {
+        causeKept(hiding({ body: bytes }));
+      } finally {
+        ArrayBuffer.prototype.slice = slice;
+      }
+      record(
+        "bytes with no fields in a hidden reply are not duplicated",
+        duplicated === 0,
+        `${duplicated} times`,
+      );
+
+      for (const [kind, make] of [
+        ["a function", () => () => "called"],
+        ["a URL", () => new URL(site)],
+        ["a Date", () => new Date(0)],
+        ["a Buffer", () => Buffer.from("plain")],
+      ] as const) {
+        let answer = "plain";
+        const live = Object.defineProperty(make() as object, "at", {
+          enumerable: true,
+          get: () => answer,
+        });
+        const kept = [
+          redactUrlSecretsInData({ live, url: signedUrl }, { snapshot: true }),
+          redactUrlSecretsInData({ live }, { snapshot: true }),
+        ];
+        answer = signedUrl;
+        record(
+          `a getter added to ${kind} is not left in a kept payload`,
+          // Read the field itself: a printed getter does not show its value.
+          kept.every(
+            (entry) => (entry as { live: { at: unknown } }).live.at === "plain",
+          ),
+          "read again later",
+        );
+      }
+
+      // Past the limit, what failed is still said.
+      const replyFields = (count: number) =>
+        Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [`f${i}`, i]),
+        );
+      const failing = (count: number) =>
+        hiding(
+          { body: replyFields(count) },
+          Object.assign(new Error(reported), {
+            code: "REFUSED",
+            status: 502,
+            requestId: "request-1",
+          }),
+        );
+      type Said = Error & {
+        code?: string;
+        status?: number;
+        requestId?: string;
+      };
+      const says = (error: unknown): boolean => {
+        const found = error as Said | undefined;
+        return (
+          typeof found?.message === "string" &&
+          found.message.includes("proxy.example.test") &&
+          found.message.includes("refused at") &&
+          !exposes([found.message, found.stack]) &&
+          found.code === "REFUSED" &&
+          found.status === 502 &&
+          found.requestId === "request-1"
+        );
+      };
+      const inList = (found: unknown) => {
+        const list = found as Said[];
+        return (
+          list.length === 3 && says(list[0]) && says(list[1]) && says(list[2])
+        );
+      };
+      for (const [name, passes] of [
+        [
+          "a cause keeps its text past the size limit",
+          () => says(causeKept(failing(600_000))),
+        ],
+        [
+          "an error around a cause past the size limit keeps both texts",
+          () => {
+            const found = causeKept(
+              new Error(`outer ${reported}`, { cause: failing(600_000) }),
+            );
+            return (
+              found.message.includes("outer refused at") &&
+              !exposes(found.message) &&
+              says(found.cause)
+            );
+          },
+        ],
+        [
+          "errors gathered in one keep their texts past the size limit",
+          () => {
+            const found = causeKept(
+              new AggregateError(
+                [failing(260_000), failing(260_000), failing(260_000)],
+                "many",
+              ),
+            ) as AggregateError;
+            return found.message === "many" && inList(found.errors);
+          },
+        ],
+        [
+          "a cleaned value keeps an error's text past the size limit",
+          () => says(redactUrlSecretsInData(failing(600_000))),
+        ],
+        [
+          "cleaned values keep their errors' texts, the last one too",
+          () =>
+            inList(
+              redactUrlSecretsInData([
+                failing(1),
+                failing(260_000),
+                failing(600_000),
+              ]),
+            ),
+        ],
+      ] as const) {
+        record(name, passes(), "a text or a fact is missing");
+      }
+
+      let reads = 0;
+      const counted = <T extends object>(target: T): T =>
+        Object.defineProperty(target, "counted", {
+          get: () => ++reads,
+          enumerable: true,
+        });
+      const headers = counted({ location: "https://proxy.example.test/a" });
+      const replyChain = () => {
+        let error: Error | undefined;
+        for (let i = 0; i < 100; i++) {
+          error = hiding(
+            { headers },
+            new Error("it failed", error && { cause: error }),
+          );
+        }
+        return error as Error;
+      };
+      for (const [name, build] of [
+        [
+          "one error repeated in a hidden reply",
+          () =>
+            hiding({
+              list: new Array<Error>(100).fill(counted(secretError())),
+            }),
+        ],
+        [
+          "errors sharing one object in a hidden reply",
+          () =>
+            hiding({
+              list: Array.from({ length: 100 }, () =>
+                Object.assign(secretError(), { headers }),
+              ),
+            }),
+        ],
+        ["causes whose hidden replies share one object", replyChain],
+      ] as const) {
+        for (const [path, clean] of [
+          ["a cause", causeKept],
+          ["a logged error", logged],
+        ] as const) {
+          const source = build();
+          reads = 0;
+          clean(source);
+          record(
+            `${path} with ${name} reads it a few times at most`,
+            reads >= 1 && reads <= 4,
+            `${reads} reads`,
+          );
+        }
+      }
+      const quietReply = Object.defineProperty(
+        new Error("it failed"),
+        "$response",
+        {
+          value: {
+            statusCode: 502,
+            headers: new Headers({ location: "https://proxy.example.test/a" }),
+          },
+        },
+      );
+      record(
+        "a hidden reply with Headers that show nothing is passed on as it is",
+        causeKept(quietReply) === quietReply,
+        "the cause was copied",
+      );
 
       // Fingerprints, public through the processors entry point.
       await linearGrowth(

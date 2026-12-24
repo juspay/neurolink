@@ -19,7 +19,7 @@
  */
 
 import { createHash } from "crypto";
-import { types } from "util";
+import { inspect, types } from "util";
 import { basename, resolve as resolvePath } from "path";
 import { ownedPrefix } from "./ownedString.js";
 import type {
@@ -820,12 +820,41 @@ export function redactUrlSecrets(text: string): string {
 // How much of one value is read. Past it nothing is passed on unread.
 const MAX_LOG_VALUES = 500_000;
 const NOT_READ = "[not logged: too large]";
+const UNREADABLE = "[unreadable]";
+// How much of an error is read to tell whether there is anything to remove.
+const MAX_ERROR_VALUES = 10_000_000;
 // Errors keep these as own properties that `Object.keys` does not list.
 const ERROR_KEYS = ["message", "stack", "cause", "errors"];
+// What says what failed and what to do about it. Where one of these is a plain
+// value, or an error, or the list of them, the limit on values does not apply.
+const ERROR_FACTS = new Set([
+  ...ERROR_KEYS,
+  "name",
+  "code",
+  "status",
+  "statusCode",
+  "requestId",
+  "errno",
+  "syscall",
+  "type",
+  "errorType",
+  "isRetryable",
+  "retryable",
+  "retriable",
+  "retryAfterMs",
+]);
 
 /** Also an error made in another realm, such as a `vm` context. */
 function isErrorObject(value: unknown): value is Error {
-  return value instanceof Error || types.isNativeError(value);
+  if (types.isNativeError(value)) {
+    return true;
+  }
+  try {
+    return value instanceof Error;
+  } catch {
+    // A revoked proxy does not answer what it is.
+    return false;
+  }
 }
 
 /** A property as read, or a placeholder where reading it throws. */
@@ -833,7 +862,76 @@ function readLogProperty(source: object, key: string): unknown {
   try {
     return (source as Record<string, unknown>)[key];
   } catch {
-    return "[unreadable]";
+    return UNREADABLE;
+  }
+}
+
+/**
+ * `source[key]` as text, for a value a caller supplied: undefined where it has
+ * none, and a placeholder where reading or printing it throws.
+ */
+export function readErrorText(
+  source: unknown,
+  key: "name" | "message" | "stack",
+): string | undefined {
+  const value = readLogProperty(source as object, key);
+  try {
+    // Cleaned as it is read: a getter may answer differently each time.
+    return value === undefined ? undefined : redactUrlSecrets(String(value));
+  } catch {
+    return UNREADABLE;
+  }
+}
+
+/** Whether reading what an error says does not throw. */
+function answers(error: Error): boolean {
+  try {
+    for (const key of ERROR_KEYS.concat("name")) {
+      Reflect.get(error, key);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An object that does not say what it is or which keys it has. */
+function isOpaque(value: unknown): boolean {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(value);
+    Reflect.ownKeys(value);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** An error to pass on in place of one that cannot be inspected. */
+function standInError(original: unknown): Error {
+  const text = (key: string): string => {
+    const value = readLogProperty(original as object, key);
+    return typeof value === "string" ? redactUrlSecrets(value) : UNREADABLE;
+  };
+  const error = new Error(text("message"));
+  const name = text("name");
+  if (name !== UNREADABLE) {
+    error.name = name;
+  }
+  error.stack = `${error.name}: ${error.message}`;
+  return error;
+}
+
+function isEnumerable(source: object, key: string): boolean {
+  try {
+    return Object.prototype.propertyIsEnumerable.call(source, key);
+  } catch {
+    return false;
   }
 }
 
@@ -845,13 +943,207 @@ function toJsonView(value: object): unknown {
   try {
     return toJSON.call(value);
   } catch {
-    return "[unreadable]";
+    return UNREADABLE;
   }
 }
 
-/** A URL object, as the text a log line shows for it. */
+/** Whether a typed array has fields beside its items, told without listing. */
+function hasAddedFields(value: object): boolean {
+  const shown = inspect(value, {
+    depth: 0,
+    maxArrayLength: 0,
+    customInspect: false,
+    breakLength: Infinity,
+  });
+  return !/[)\]] \[(?: \.\.\. \d+ more items? )?\]$/.test(shown);
+}
+
+// Telling which fields a String object or a typed array has lists each of its
+// characters or items too, so past this many that is not done.
+const MAX_LISTED = 1_000_000;
+
+/** A typed array with fields beside its items that is too long to list. */
+function hasUnlistedFields(value: unknown): boolean {
+  return (
+    types.isTypedArray(value) &&
+    value.length > MAX_LISTED &&
+    hasAddedFields(value)
+  );
+}
+
+/**
+ * For a value that is read as one text or value (a URL, a String, Number,
+ * Boolean, Date or RegExp object, bytes, a function) and has fields of its own
+ * as well: that text or value, then the fields. Undefined for any other, and
+ * for a String object past MAX_LISTED, which is read as its text. A typed array
+ * past it gives the marker in place of its fields.
+ */
+function withAddedFields(value: unknown): [string, unknown][] | undefined {
+  let one: unknown;
+  let names: string[];
+  if (types.isTypedArray(value)) {
+    if (!hasAddedFields(value)) {
+      return undefined;
+    }
+    if (value.length > MAX_LISTED) {
+      return [["value", NOT_READ]];
+    }
+    // The same bytes, without the fields.
+    one = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    names = Object.keys(value).slice(value.length);
+  } else {
+    if (types.isStringObject(value)) {
+      one = String.prototype.valueOf.call(value);
+      if ((one as string).length > MAX_LISTED) {
+        return undefined;
+      }
+      // The first keys are the positions of its characters.
+      names = Object.keys(value).slice((one as string).length);
+    } else if (value instanceof URL) {
+      one = value.href;
+      names = Object.keys(value);
+    } else if (
+      typeof value === "function" ||
+      types.isNumberObject(value) ||
+      types.isBooleanObject(value) ||
+      types.isDate(value) ||
+      types.isRegExp(value) ||
+      types.isDataView(value) ||
+      types.isAnyArrayBuffer(value)
+    ) {
+      names = Object.keys(value as object);
+      if (types.isRegExp(value)) {
+        one = RegExp.prototype.toString.call(value);
+      } else if (types.isDate(value)) {
+        one = new Date(Date.prototype.getTime.call(value));
+      } else if (types.isNumberObject(value)) {
+        one = Number.prototype.valueOf.call(value);
+      } else if (types.isBooleanObject(value)) {
+        one = Boolean.prototype.valueOf.call(value);
+      } else if (types.isDataView(value)) {
+        one = new DataView(value.buffer, value.byteOffset, value.byteLength);
+      } else if (types.isAnyArrayBuffer(value) && names.length > 0) {
+        one = value.slice(0);
+      }
+    } else {
+      return undefined;
+    }
+  }
+  if (names.length === 0) {
+    return undefined;
+  }
+  const fields = names.map((name): [string, unknown] => [
+    name,
+    readLogProperty(value as object, name),
+  ]);
+  return one === undefined ? fields : [["value", one], ...fields];
+}
+
+/**
+ * What to look at under `node` to tell whether it needs cleaning, or undefined
+ * where it is taken to need it: a getter may answer otherwise the next time.
+ */
+function partsToCheck(
+  node: object,
+  run: ReturnType<typeof newCleanUp>,
+): unknown[] | undefined {
+  if (hasUnlistedFields(node)) {
+    return undefined;
+  }
+  const fields = withAddedFields(node);
+  if (!fields && typeof node === "function") {
+    return [];
+  }
+  const proto = fields ? undefined : Object.getPrototypeOf(node);
+  const isPlain =
+    Array.isArray(node) || proto === Object.prototype || proto === null;
+  if (
+    !fields &&
+    (!isPlain || typeof readLogProperty(node, "toJSON") === "function")
+  ) {
+    return mayHoldUrlSecret(node, { anew: true }, run) ? undefined : [];
+  }
+  if (
+    (Array.isArray(node) && node.length >= MAX_LOG_VALUES) ||
+    readsAnew(node)
+  ) {
+    return undefined;
+  }
+  return (fields ?? Object.entries(node)).flat();
+}
+
+/**
+ * Whether `root`, or anything under it, needs cleaning. Each value is looked
+ * at once in a clean-up, however many lead to it, and through cycles.
+ */
+function needsCleaning(
+  root: object,
+  run: ReturnType<typeof newCleanUp>,
+): boolean {
+  const holders = new Map<unknown, unknown[]>([[root, []]]);
+  const found = new Set<unknown>();
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const node = pending.pop() as object;
+    const known = run.dirty.get(node);
+    if (known !== undefined) {
+      if (known) {
+        found.add(node);
+      }
+      continue;
+    }
+    let parts: unknown[] | undefined;
+    try {
+      parts = partsToCheck(node, run);
+    } catch {
+      parts = undefined;
+    }
+    if (!parts) {
+      found.add(node);
+      continue;
+    }
+    for (const part of parts) {
+      if (typeof part === "string") {
+        if (redactUrlSecrets(part) !== part) {
+          found.add(node);
+        }
+      } else if (
+        part !== null &&
+        (typeof part === "object" || typeof part === "function")
+      ) {
+        const above = holders.get(part);
+        if (above) {
+          above.push(node);
+        } else {
+          holders.set(part, [node]);
+          pending.push(part);
+        }
+      }
+    }
+  }
+  // What holds something to clean needs it too. A set is read as it grows.
+  for (const node of found) {
+    for (const holder of holders.get(node) ?? []) {
+      found.add(holder);
+    }
+  }
+  for (const node of holders.keys()) {
+    run.dirty.set(node, found.has(node));
+  }
+  return found.has(root);
+}
+
+/**
+ * A URL or String object with no fields of its own, as the text a log line
+ * shows for it.
+ */
 function logText(value: unknown): unknown {
-  return value instanceof URL ? value.href : value;
+  if (value instanceof URL) {
+    return Object.keys(value).length === 0 ? value.href : value;
+  }
+  return value instanceof String && !withAddedFields(value)
+    ? value.valueOf()
+    : value;
 }
 
 /** A list too long to read through. */
@@ -868,6 +1160,10 @@ function isTooLong(value: unknown): boolean {
  * alone. With `asPrinted`, an object that has `toJSON` is read as its result.
  */
 function logNode(value: unknown, asPrinted: boolean): LogValueNode | undefined {
+  const fields = withAddedFields(value);
+  if (fields) {
+    return { shape: "object", entries: fields };
+  }
   if (value === null || typeof value !== "object") {
     return undefined;
   }
@@ -921,6 +1217,18 @@ function logNode(value: unknown, asPrinted: boolean): LogValueNode | undefined {
   };
 }
 
+/** What `logNode` shows of an error, without listing its other fields. */
+function factNode(error: Error): LogValueNode {
+  return {
+    shape: "error",
+    entries: [...ERROR_FACTS]
+      .filter((key) =>
+        ERROR_KEYS.includes(key) ? key in error : isEnumerable(error, key),
+      )
+      .map((key) => [key, readLogProperty(error, key)]),
+  };
+}
+
 /**
  * Whether reading `value` again may give something else: it has a `toJSON` or a
  * getter of its own.
@@ -928,34 +1236,113 @@ function logNode(value: unknown, asPrinted: boolean): LogValueNode | undefined {
 function readsAnew(value: unknown): boolean {
   if (
     value === null ||
-    typeof value !== "object" ||
-    value instanceof Date ||
-    value instanceof URL ||
-    ArrayBuffer.isView(value)
+    (typeof value !== "object" && typeof value !== "function")
   ) {
     return false;
   }
   try {
+    // For these, `toJSON` gives the same each time; an added getter does not.
+    const fixedJson =
+      typeof value === "function" ||
+      value instanceof Date ||
+      value instanceof URL ||
+      ArrayBuffer.isView(value);
     return (
-      typeof readLogProperty(value, "toJSON") === "function" ||
-      Object.values(Object.getOwnPropertyDescriptors(value)).some(
-        (field) => field.get !== undefined && field.enumerable,
-      )
+      (!fixedJson && typeof readLogProperty(value, "toJSON") === "function") ||
+      hasGetter(value)
     );
   } catch {
     return true;
   }
 }
 
+/** Whether an enumerable field of `value` is a getter. */
+function hasGetter(value: object): boolean {
+  let keys: PropertyKey[];
+  // The items of a typed array are not fields, and can be very many.
+  if (types.isTypedArray(value)) {
+    keys = hasAddedFields(value)
+      ? [
+          ...Object.keys(value).slice(value.length),
+          ...Object.getOwnPropertySymbols(value),
+        ]
+      : [];
+  } else {
+    keys = Reflect.ownKeys(value);
+  }
+  return keys.some((key) => {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    return field?.get !== undefined && field.enumerable === true;
+  });
+}
+
+/** How many entries reading `value` through would make at once. */
+function entryCount(value: unknown): number {
+  if (Array.isArray(value)) {
+    return value.length;
+  }
+  return value instanceof Map || value instanceof Set ? value.size : 0;
+}
+
+/**
+ * What one clean-up of an error or a value has copied, shared by all its parts:
+ * an object met again gets the copy already made of it, and the limits on the
+ * values copied are for all of them together.
+ */
+function newCleanUp() {
+  return {
+    // How many values have been copied, against MAX_LOG_VALUES: from errors
+    // and data, and apart from them from hidden replies, so that a large reply
+    // takes nothing from the rest.
+    read: 0,
+    replyRead: 0,
+    // How many errors have been copied, against MAX_ERRORS.
+    errors: 0,
+    // How many places the `errors` lists hold, against MAX_LOG_VALUES: these
+    // are apart, so that other fields take nothing from a list of errors.
+    listed: 0,
+    // Whether a copy of a hidden reply differs from what it was made from.
+    changed: false,
+    data: new Map<unknown, object>(),
+    // Whether a value, or anything under it, needs cleaning.
+    dirty: new Map<unknown, boolean>(),
+    // Hidden replies and the objects inside them.
+    replies: new Map<object, unknown>(),
+    // Where an error stood in a reply: the copy, its key and the error.
+    places: [] as [object, string, Error][],
+  };
+}
+
 /**
  * Whether `data` shows a URL secret, or is too large to be sure. With
- * `anew`, also whether a later reading of it may show something else.
+ * `anew`, also whether a later reading of it may show something else. With
+ * `whole`, long lists are read through, and only what has no end is too large:
+ * more than ten million values, or objects that make new values when read.
  */
-function mayHoldUrlSecret(data: unknown, anew = false): boolean {
+function mayHoldUrlSecret(
+  data: unknown,
+  options: { anew?: boolean; whole?: boolean } = {},
+  run = newCleanUp(),
+): boolean {
+  try {
+    return showsUrlSecret(data, options, run);
+  } catch {
+    // What cannot be inspected cannot be told to be clean.
+    return true;
+  }
+}
+
+function showsUrlSecret(
+  data: unknown,
+  { anew = false, whole = false }: { anew?: boolean; whole?: boolean },
+  run: ReturnType<typeof newCleanUp>,
+): boolean {
+  const limit = whole ? MAX_ERROR_VALUES : MAX_LOG_VALUES;
+  let made = 0;
   const seen = new Set<unknown>();
   const pending = [data];
   for (let read = 0; pending.length > 0; read++) {
-    if (read >= MAX_LOG_VALUES) {
+    if (read >= limit) {
       return true;
     }
     const value = logText(pending.pop());
@@ -963,10 +1350,29 @@ function mayHoldUrlSecret(data: unknown, anew = false): boolean {
       if (redactUrlSecrets(value) !== value) {
         return true;
       }
-    } else if (isTooLong(value) || (anew && readsAnew(value))) {
-      return true;
     } else if (!seen.has(value)) {
       seen.add(value);
+      // Each entry is read as a key and an item, so a longer collection is
+      // past the limit, and is not expanded to find that out.
+      if (entryCount(value) * 2 > limit - read - pending.length) {
+        return true;
+      }
+      if (hasUnlistedFields(value)) {
+        return true;
+      }
+      if (isErrorObject(value)) {
+        // What an error will not say cannot be told to be clean.
+        if (!answers(value) || cleanedReply(value, run).changed) {
+          return true;
+        }
+      }
+      if (
+        whole
+          ? readsAnew(value) && ++made > MAX_LOG_VALUES
+          : isTooLong(value) || (anew && readsAnew(value))
+      ) {
+        return true;
+      }
       // Its own fields, which a sink can read, and what `toJSON` prints.
       const printsApart =
         value !== null &&
@@ -1012,28 +1418,77 @@ export function redactUrlSecretsInData(
   data: unknown,
   { snapshot = false } = {},
 ): unknown {
-  if (!mayHoldUrlSecret(data, snapshot)) {
-    return data;
+  return cleanData(data, newCleanUp(), snapshot);
+}
+
+/** `redactUrlSecretsInData`, as a part of the clean-up `run`. */
+function cleanData(
+  data: unknown,
+  run: ReturnType<typeof newCleanUp>,
+  snapshot = false,
+): unknown {
+  // A text on its own, as a message is, does not count against the limit.
+  if (typeof data === "string") {
+    return redactUrlSecrets(data);
   }
+  const made = run.data.get(data);
+  if (made) {
+    return made;
+  }
+  return mayHoldUrlSecret(data, { anew: snapshot }, run)
+    ? copyData(data, run)
+    : data;
+}
+
+/** A cleaned copy of `data`, whether or not it shows a URL secret. */
+function copyData(data: unknown, run: ReturnType<typeof newCleanUp>): unknown {
   // Without recursion, so that no depth of nesting overflows the stack.
-  const copies = new Map<unknown, object>();
   const pending: [object, object, LogValueNode][] = [];
-  let read = 0;
-  const copyOf = (original: unknown): unknown => {
-    if (read++ >= MAX_LOG_VALUES || isTooLong(original)) {
+  const copyOf = (original: unknown, isFact = false): unknown => {
+    try {
+      return inspectedCopyOf(original, isFact);
+    } catch {
+      return UNREADABLE;
+    }
+  };
+  const inspectedCopyOf = (original: unknown, isFact: boolean): unknown => {
+    const isError = isErrorObject(original);
+    // Errors have a limit of their own, and facts about them need none.
+    if (!isError && !isFact && run.read++ >= MAX_LOG_VALUES) {
+      return NOT_READ;
+    }
+    if (isTooLong(original)) {
       return NOT_READ;
     }
     const value = logText(original);
     if (typeof value === "string") {
       return redactUrlSecrets(value);
     }
-    const known = copies.get(value);
+    const known = run.data.get(value);
     if (known) {
       return known;
+    }
+    // Counted before the list is read through.
+    if (isFact && isList(value)) {
+      run.listed += value.length;
+      if (run.listed > MAX_LOG_VALUES) {
+        return NOT_READ;
+      }
+    }
+    // What cannot be checked is not passed on.
+    if (hasUnlistedFields(value)) {
+      return NOT_READ;
+    }
+    // One thing with fields of its own stays itself unless it has to be
+    // cleaned; then its fields are kept, and `toJSON` is not asked.
+    const hasFields = withAddedFields(value) !== undefined;
+    if (hasFields && !needsCleaning(value as object, run)) {
+      return value;
     }
     // What `toJSON` prints, asked for once.
     let shown = value;
     if (
+      !hasFields &&
       value !== null &&
       typeof value === "object" &&
       !isErrorObject(value) &&
@@ -1045,12 +1500,19 @@ export function redactUrlSecretsInData(
         return redactUrlSecrets(shown);
       }
     }
-    const node = logNode(shown, false);
+    if (isError && ++run.errors > MAX_ERRORS) {
+      return NOT_READ;
+    }
+    // Past the limit an error is read for its facts only.
+    const node =
+      isError && run.read >= MAX_LOG_VALUES
+        ? factNode(value as Error)
+        : logNode(shown, false);
     if (!node) {
       return shown;
     }
     const copy = emptyCopy(node);
-    copies.set(value, copy);
+    run.data.set(value, copy);
     pending.push([value as object, copy, node]);
     return copy;
   };
@@ -1083,8 +1545,21 @@ export function redactUrlSecretsInData(
       }
       return name;
     };
+    // Set past the limit: of what follows, only errors and facts are copied.
+    let cut = false;
     for (const [key, item] of entries) {
-      const full = read >= MAX_LOG_VALUES;
+      const isFact =
+        node.shape === "error" &&
+        ERROR_FACTS.has(String(key)) &&
+        (item === null ||
+          typeof item !== "object" ||
+          (key === "errors" && isList(item) && item.length <= MAX_ERRORS));
+      if (!isFact && !isErrorObject(item)) {
+        if (cut) {
+          continue;
+        }
+        cut = run.read >= MAX_LOG_VALUES;
+      }
       // A `toJSON` left on a copy would be asked again by whoever prints it.
       if (key === "toJSON" && typeof item === "function") {
         continue;
@@ -1103,17 +1578,19 @@ export function redactUrlSecretsInData(
       } else {
         const name = free(String(key), (next) => Object.hasOwn(copy, next));
         Object.defineProperty(copy, name, {
-          value: copyOf(item),
+          value: copyOf(item, isFact),
           enumerable:
-            node.shape !== "error" ||
-            Object.prototype.propertyIsEnumerable.call(source, String(key)),
+            node.shape !== "error" || isEnumerable(source, String(key)),
           writable: true,
           configurable: true,
         });
       }
-      if (full) {
-        break;
-      }
+    }
+    // In place of the hidden reply, a cleaned copy of it.
+    if (node.shape === "error") {
+      const reply = cleanedReply(source as Error, run);
+      fillPlaces(run, copyOf);
+      setReply(copy, reply.fields);
     }
   }
   return result;
@@ -1138,39 +1615,52 @@ export function redactQuotedUrlSecrets(text: string, quoted: string): string {
   );
 }
 
-// An error's own fields that hold what was thrown, as it was: callers read them.
-const KEPT_ERROR_KEYS = new Set(["originalError"]);
-
 // Past this many causes of causes, or errors in all, the rest is not read.
 const MAX_CAUSE_DEPTH = 100;
 const MAX_ERRORS = 10_000;
 
+/** `Array.isArray`, for a value that may not answer. */
+function isList(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Cleans the fields of `error`, handing the errors inside to `inner`. Returns
- * false where a field that had to change could not be written.
+ * false where a field that had to change could not be written. In a copy no
+ * setter is run: one on the class may write to what the original reads.
  */
 function cleanErrorFields(
   error: Error,
   inner: (nested: Error) => unknown,
+  run: ReturnType<typeof newCleanUp>,
+  { isCopy = false } = {},
 ): boolean {
   let written = true;
-  const keys = new Set([
-    ...ERROR_KEYS.filter((key) => key in error),
-    ...Object.keys(error),
-  ]);
+  let keys: Set<string>;
+  try {
+    keys = new Set([
+      ...ERROR_KEYS.filter((key) => key in error),
+      ...Object.keys(error),
+    ]);
+  } catch {
+    return false;
+  }
   const clean = (value: unknown): unknown =>
-    isErrorObject(value) ? inner(value) : redactUrlSecretsInData(value);
+    isErrorObject(value) ? inner(value) : cleanData(value, run);
   for (const key of keys) {
-    if (
-      KEPT_ERROR_KEYS.has(key) ||
-      (key === "cause" && error.name === "SageMakerError")
-    ) {
-      continue;
-    }
     const value = readLogProperty(error, key);
     try {
       let next: unknown;
-      if (Array.isArray(value) && value.some(isErrorObject)) {
+      // A longer list is left to the bounded reading below.
+      if (
+        isList(value) &&
+        value.length < MAX_LOG_VALUES &&
+        value.some(isErrorObject)
+      ) {
         const items = value.map(clean);
         next = items.every((item, i) => item === value[i]) ? value : items;
       } else {
@@ -1179,7 +1669,7 @@ function cleanErrorFields(
       // A getter that no setter changes is covered by a property of its own.
       if (next !== value) {
         const stored = () => readLogProperty(error, key) === next;
-        if (!Reflect.set(error, key, next) || !stored()) {
+        if (isCopy || !Reflect.set(error, key, next) || !stored()) {
           Reflect.defineProperty(error, key, {
             value: next,
             writable: true,
@@ -1222,11 +1712,16 @@ function copyError(error: Error): Error | undefined {
     Object.setPrototypeOf(copy, Object.getPrototypeOf(error));
     const fields: PropertyDescriptorMap =
       Object.getOwnPropertyDescriptors(error);
-    for (const field of Object.values(fields)) {
-      field.configurable = true;
-      if ("value" in field) {
-        field.writable = true;
-      }
+    // An accessor is copied as the value it gives now: its getter and setter
+    // may share a variable with the original, which is only read.
+    for (const key of Reflect.ownKeys(fields) as string[]) {
+      const field = fields[key];
+      fields[key] = {
+        value: "value" in field ? field.value : readLogProperty(error, key),
+        enumerable: field.enumerable,
+        configurable: true,
+        writable: true,
+      };
     }
     Object.defineProperties(copy, fields);
     for (const key of ["name", "message", "stack"]) {
@@ -1252,7 +1747,11 @@ function copyError(error: Error): Error | undefined {
  * that leads back to it. Its cause is cleaned by `inner`.
  * A `DOMException` stays one.
  */
-function plainError(error: Error, inner: (cause: Error) => Error): Error {
+function plainError(
+  error: Error,
+  run: ReturnType<typeof newCleanUp>,
+  inner: (cause: Error) => Error,
+): Error {
   const text = (key: string): string | undefined => {
     const value = readLogProperty(error, key);
     return typeof value === "string" ? redactUrlSecrets(value) : undefined;
@@ -1268,9 +1767,7 @@ function plainError(error: Error, inner: (cause: Error) => Error): Error {
   if ("cause" in error) {
     const cause = readLogProperty(error, "cause");
     Object.defineProperty(plain, "cause", {
-      value: isErrorObject(cause)
-        ? inner(cause)
-        : redactUrlSecretsInData(cause),
+      value: isErrorObject(cause) ? inner(cause) : cleanData(cause, run),
       writable: true,
       configurable: true,
     });
@@ -1278,7 +1775,7 @@ function plainError(error: Error, inner: (cause: Error) => Error): Error {
   if (!domException) {
     Object.defineProperty(plain, "name", { value: name, writable: true });
   }
-  const carried = ["isRetryable", "retriable", "retryAfterMs"];
+  const carried = ["isRetryable", "retryable", "retriable", "retryAfterMs"];
   // A `DOMException` has its `code` from its name.
   carried.push(...(domException ? [] : ["code", "status", "statusCode"]));
   for (const key of carried) {
@@ -1295,18 +1792,356 @@ function plainError(error: Error, inner: (cause: Error) => Error): Error {
   return plain;
 }
 
+// Left out of a reply copy, as a value that cannot be copied safely is.
+const LEFT_OUT = Symbol("left out");
+
+/** The names of the getters that the class of `value` gives it. */
+function classGetters(value: object): string[] {
+  const names: string[] = [];
+  for (
+    let proto = Object.getPrototypeOf(value);
+    proto && proto !== Object.prototype;
+    proto = Object.getPrototypeOf(proto)
+  ) {
+    for (const [name, field] of Object.entries(
+      Object.getOwnPropertyDescriptors(proto),
+    )) {
+      if (field.get) {
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
+/** Up to `limit` items of an iterable, and undefined for one that is used up. */
+function itemsOf(
+  value: Iterable<unknown>,
+  limit: number,
+): unknown[] | undefined {
+  const iterator = value[Symbol.iterator]();
+  // An iterator is its own iterable, and reading it would use it up.
+  const itself: unknown = iterator;
+  if (itself === value) {
+    return undefined;
+  }
+  const items: unknown[] = [];
+  for (let next = iterator.next(); !next.done; next = iterator.next()) {
+    if (items.length >= limit) {
+      return undefined;
+    }
+    items.push(next.value);
+  }
+  return items;
+}
+
+/**
+ * A plain, cleaned copy of `data`, a part of a hidden reply, made of values
+ * read once: strings, numbers, lists and plain objects. Headers, maps and
+ * lists of pairs become plain objects. What cannot be copied safely, such as
+ * bytes or a stream, is left out. A stream is not read. `changed` is set where the copy may differ
+ * from a later reading of `data`: a URL secret, a getter, bytes, or something
+ * that could not be read. An error in it is not copied here: its place in the
+ * copy is noted in `run`, for `fillPlaces` to put a cleaned one there.
+ */
+function copyReply(
+  data: unknown,
+  run: ReturnType<typeof newCleanUp>,
+  state: { changed: boolean },
+): unknown {
+  // Without recursion, so that no depth of nesting overflows the stack.
+  const pending: [object, [unknown, unknown][], boolean][] = [];
+  const dropped = () => {
+    state.changed = true;
+    return LEFT_OUT;
+  };
+  const clean = (text: string): string => {
+    const next = redactUrlSecrets(text);
+    state.changed ||= next !== text;
+    return next;
+  };
+  const tooLong = () => {
+    state.changed = true;
+    return NOT_READ;
+  };
+  // For a value read as one thing that has fields of its own as well.
+  const copyFields = (source: object, fields: [string, unknown][]): unknown => {
+    let copy = run.replies.get(source);
+    if (copy === undefined) {
+      copy = {};
+      run.replies.set(source, copy);
+      pending.push([copy as object, fields, false]);
+    }
+    return copy;
+  };
+  const copyOf = (value: unknown): unknown => {
+    try {
+      return inspectedCopyOf(value);
+    } catch {
+      state.changed = true;
+      return UNREADABLE;
+    }
+  };
+  const inspectedCopyOf = (original: unknown): unknown => {
+    if (run.replyRead++ >= MAX_LOG_VALUES) {
+      return tooLong();
+    }
+    let value: unknown = original;
+    let fields: [string, unknown][] | undefined;
+    if (
+      original !== null &&
+      typeof original === "object" &&
+      types.isProxy(original)
+    ) {
+      state.changed = true;
+    } else {
+      value = logText(original);
+      fields = withAddedFields(value);
+      // With nothing to clean, its fields make no difference to the copy.
+      if (fields && !needsCleaning(value as object, run)) {
+        if (value instanceof URL || value instanceof String) {
+          value = fields[0][1];
+        }
+        fields = undefined;
+      }
+    }
+    if (typeof value === "string") {
+      return clean(value);
+    }
+    if (value === null || typeof value !== "object") {
+      if (fields) {
+        return copyFields(value as object, fields);
+      }
+      return typeof value === "function" || typeof value === "symbol"
+        ? LEFT_OUT
+        : value;
+    }
+    const known = run.replies.get(value);
+    if (known !== undefined) {
+      state.changed ||= run.changed;
+      return known;
+    }
+    if (isErrorObject(value)) {
+      state.changed = true;
+      return value;
+    }
+    if (ArrayBuffer.isView(value) || types.isAnyArrayBuffer(value)) {
+      return dropped();
+    }
+    if (fields) {
+      return copyFields(value, fields);
+    }
+    if (value instanceof Date) {
+      return new Date(value.getTime());
+    }
+    if (value instanceof Blob) {
+      return dropped();
+    }
+    const parts = value as Record<string, unknown> & Iterable<unknown>;
+    // A stream is not read: that would use it up.
+    if (
+      typeof parts.pipe === "function" ||
+      typeof parts.getReader === "function" ||
+      typeof (value as Partial<AsyncIterable<unknown>>)[
+        Symbol.asyncIterator
+      ] === "function"
+    ) {
+      return LEFT_OUT;
+    }
+    if (typeof parts.toJSON === "function") {
+      state.changed = true;
+      const view = copyOf(toJsonView(value));
+      run.replies.set(value, view);
+      return view;
+    }
+    if (typeof parts.then === "function") {
+      return dropped();
+    }
+    if (entryCount(value) > MAX_LOG_VALUES - run.replyRead) {
+      return tooLong();
+    }
+    const isArray = Array.isArray(value);
+    let entries: [unknown, unknown][] | undefined;
+    let list = isArray || value instanceof Set;
+    if (!isArray && typeof parts[Symbol.iterator] === "function") {
+      const items = itemsOf(parts, MAX_LOG_VALUES - run.replyRead);
+      if (!items) {
+        return dropped();
+      }
+      const pairs =
+        !list &&
+        items.every(
+          (item) =>
+            Array.isArray(item) &&
+            item.length === 2 &&
+            typeof item[0] === "string",
+        );
+      list = !pairs;
+      entries = pairs
+        ? (items as [unknown, unknown][])
+        : items.map((item, i) => [i, item]);
+    }
+    if (!entries) {
+      const fields = Object.getOwnPropertyDescriptors(value) as Record<
+        string,
+        PropertyDescriptor
+      >;
+      const names = isArray
+        ? Object.keys(value)
+        : [...new Set([...Object.keys(fields), ...classGetters(value)])];
+      entries = [];
+      for (const name of names) {
+        const field = Object.hasOwn(fields, name) ? fields[name] : undefined;
+        let item: unknown = field?.value;
+        if (!field || !("value" in field)) {
+          state.changed = true;
+          try {
+            item = Reflect.get(value, name);
+          } catch {
+            continue;
+          }
+        }
+        entries.push([name, item]);
+      }
+    }
+    const copy: object = list ? new Array(isArray ? parts.length : 0) : {};
+    run.replies.set(value, copy);
+    pending.push([copy, entries, list]);
+    return copy;
+  };
+  const result = copyOf(data);
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [copy, entries, list] = next;
+    // The next number to try for each cleaned key.
+    const numbers = new Map<string, number>();
+    for (const [key, item] of entries) {
+      const full = run.replyRead >= MAX_LOG_VALUES;
+      const cleaned = copyOf(item);
+      if (cleaned !== LEFT_OUT) {
+        let name = list ? String(key) : clean(String(key));
+        if (!list && Object.hasOwn(copy, name)) {
+          const base = name;
+          let n = numbers.get(base) ?? 2;
+          while (Object.hasOwn(copy, name)) {
+            name = `${base} (${n++})`;
+          }
+          numbers.set(base, n);
+        }
+        const held = isErrorObject(cleaned);
+        if (held) {
+          run.places.push([copy, name, cleaned]);
+        }
+        Object.defineProperty(copy, name, {
+          value: held ? NOT_READ : cleaned,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      if (full) {
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * The AWS SDK keeps the reply an error was made from in the hidden fields
+ * `$responseBodyText` and `$response`, which a listing of keys does not show.
+ * These are cleaned copies of the ones `error` has; a value of undefined says
+ * that the field is left out. `changed` is as in `copyReply`.
+ */
+function cleanedReply(
+  error: Error,
+  run: ReturnType<typeof newCleanUp>,
+): {
+  fields: [string, unknown][];
+  changed: boolean;
+} {
+  const fields: [string, unknown][] = [];
+  const state = { changed: false };
+  for (const name of ["$responseBodyText", "$response"]) {
+    try {
+      const field = Object.getOwnPropertyDescriptor(error, name);
+      if (!field) {
+        continue;
+      }
+      state.changed ||= !("value" in field);
+      const copy = copyReply(Reflect.get(error, name), run, state);
+      const entry: [string, unknown] = [
+        name,
+        copy === LEFT_OUT ? undefined : copy,
+      ];
+      if (isErrorObject(copy)) {
+        run.places.push([entry, "1", copy]);
+        entry[1] = NOT_READ;
+      }
+      fields.push(entry);
+    } catch {
+      state.changed = true;
+      fields.push([name, undefined]);
+    }
+  }
+  run.changed ||= state.changed;
+  return { fields, changed: state.changed };
+}
+
+/**
+ * Puts, where an error stood in a reply copy, what `clean` makes of it. It is
+ * apart from the copying, so that the copy of the error holding the reply can
+ * be noted first, and a cycle end there.
+ */
+function fillPlaces(
+  run: ReturnType<typeof newCleanUp>,
+  clean: (error: Error) => unknown,
+): void {
+  for (let next = run.places.pop(); next; next = run.places.pop()) {
+    const [copy, key, held] = next;
+    let value: unknown;
+    try {
+      value = clean(held);
+    } catch {
+      value = UNREADABLE;
+    }
+    Reflect.defineProperty(copy, key, { value });
+  }
+}
+
+/** Gives `copy` the cleaned reply fields, without the ones left out. */
+function setReply(copy: object, fields: [string, unknown][]): void {
+  for (const [key, value] of fields) {
+    if (value === undefined) {
+      Reflect.deleteProperty(copy, key);
+    } else {
+      Reflect.defineProperty(copy, key, { value });
+    }
+  }
+}
+
 /**
  * `error` for code that runs before the error itself can be cleaned: a cleaned
  * copy of its class, so the original is only read. Where no copy of the class
  * can be made it is a plain error, which `instanceof` does not tell apart. It
- * is the same object when it shows no URL secret.
+ * is the same object when it shows no URL secret, and never one that cannot be
+ * inspected: a plain error stands in for that. A copy has its own, cleaned,
+ * version of the reply the AWS SDK keeps in hidden fields.
  */
 export function cleanedError<T>(
   error: T,
   copies = new Map<Error, Error>(),
   depth = 0,
+  run = newCleanUp(),
 ): T {
-  if (!isErrorObject(error) || !mayHoldUrlSecret(error)) {
+  if (!isErrorObject(error)) {
+    return isOpaque(error) ? (standInError(error) as T) : error;
+  }
+  const reply = cleanedReply(error, run);
+  if (
+    !reply.changed &&
+    answers(error) &&
+    !mayHoldUrlSecret(error, { whole: true }, run)
+  ) {
     return error;
   }
   const known = copies.get(error);
@@ -1316,22 +2151,34 @@ export function cleanedError<T>(
   if (depth > MAX_CAUSE_DEPTH || copies.size >= MAX_ERRORS) {
     return new Error(NOT_READ) as T;
   }
+  // An error in the reply is cleaned apart, which a cycle does not trouble.
+  fillPlaces(run, (held) => copyData(held, run));
   const copy = copyError(error);
   if (copy) {
+    setReply(copy, reply.fields);
     copies.set(error, copy);
     if (
-      cleanErrorFields(copy, (nested) =>
-        cleanedError(nested, copies, depth + 1),
+      cleanErrorFields(
+        copy,
+        (nested) => cleanedError(nested, copies, depth + 1, run),
+        run,
+        { isCopy: true },
       )
     ) {
       return copy as T;
     }
   }
   // Noted before its cause is read, which may lead back to it.
-  const plain = plainError(error, (cause) => {
-    copies.set(error, new Error(NOT_READ));
-    return cleanedError(cause, copies, depth + 1);
-  });
+  let plain: Error;
+  try {
+    plain = plainError(error, run, (cause) => {
+      copies.set(error, new Error(NOT_READ));
+      return cleanedError(cause, copies, depth + 1, run);
+    });
+  } catch {
+    plain = standInError(error);
+  }
+  setReply(plain, reply.fields);
   copies.set(error, plain);
   return plain as T;
 }
@@ -1346,6 +2193,7 @@ export function scrubErrorUrls(
   error: unknown,
   seen = new Map<Error, unknown>(),
   depth = 0,
+  run = newCleanUp(),
 ): unknown {
   if (!isErrorObject(error)) {
     return error;
@@ -1357,11 +2205,11 @@ export function scrubErrorUrls(
     return new Error(NOT_READ);
   }
   seen.set(error, error);
-  const inner = (nested: Error) => scrubErrorUrls(nested, seen, depth + 1);
-  if (cleanErrorFields(error, inner)) {
+  const inner = (nested: Error) => scrubErrorUrls(nested, seen, depth + 1, run);
+  if (cleanErrorFields(error, inner, run)) {
     return error;
   }
-  const copy = cleanedError(error);
+  const copy = cleanedError(error, undefined, 0, run);
   seen.set(error, copy);
   return copy;
 }
