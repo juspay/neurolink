@@ -15,32 +15,66 @@
     }
   },
   "models": {
-    "default": "openai/gpt-oss-120b",
-    "fallbackModelName": "Qwen/Qwen3.5-9B",
-    "fallbacks": ["openai/gpt-oss-120b", "Qwen/Qwen3.5-9B"],
+    "default": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "fallbackModelName": "MiniMaxAI/MiniMax-M3.1-Flash",
+    "fallbacks": [
+      "deepseek-ai/DeepSeek-V4.1-Flash",
+      "MiniMaxAI/MiniMax-M3.1-Flash"
+    ],
     "defaultContextWindow": 128000,
     "defaultMaxOutputTokens": 4096,
     "catalog": {
+      "deepseek-ai/DeepSeek-V4.1-Flash": {
+        "enumMember": "DEEPSEEK_V4_1_FLASH",
+        "contextWindow": 1000000,
+        "pricingPerMTok": {
+          "input": 0.3,
+          "output": 1.2
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Serverless DeepSeek V4.1 Flash"
+      },
+      "MiniMaxAI/MiniMax-M3.1-Flash": {
+        "enumMember": "MINIMAX_M3_1_FLASH",
+        "contextWindow": 1048576,
+        "pricingPerMTok": {
+          "input": 0.15,
+          "output": 0.6
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Serverless MiniMax M3.1 Flash"
+      },
       "openai/gpt-oss-120b": {
         "enumMember": "GPT_OSS_120B",
         "contextWindow": 131072,
-        "pricingPerMTok": { "input": 0.15, "output": 0.6 },
+        "pricingPerMTok": {
+          "input": 0.15,
+          "output": 0.6
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Serverless GPT-OSS 120B"
       },
       "Qwen/Qwen3.5-9B": {
         "enumMember": "QWEN_3_5_9B",
         "contextWindow": 262144,
-        "pricingPerMTok": { "input": 0.17, "output": 0.25 },
+        "pricingPerMTok": {
+          "input": 0.17,
+          "output": 0.25
+        },
         "vision": true,
-        "status": "production",
+        "status": "retired",
         "description": "Serverless Qwen 3.5 9B"
       },
       "meta-llama/Llama-3.3-70B-Instruct-Turbo": {
         "enumMember": "LLAMA_3_3_70B_INSTRUCT_TURBO",
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.88, "output": 0.88 },
+        "pricingPerMTok": {
+          "input": 0.88,
+          "output": 0.88
+        },
         "vision": false,
         "status": "retired",
         "description": "No longer available on Together AI serverless"
@@ -48,90 +82,117 @@
       "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo": {
         "enumMember": "LLAMA_3_1_405B_INSTRUCT_TURBO",
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 3.5, "output": 3.5 },
+        "pricingPerMTok": {
+          "input": 3.5,
+          "output": 3.5
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Flagship 405B"
       },
       "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo": {
         "enumMember": "LLAMA_3_1_70B_INSTRUCT_TURBO",
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.88, "output": 0.88 },
+        "pricingPerMTok": {
+          "input": 0.88,
+          "output": 0.88
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Llama 3.1 70B Instruct Turbo"
       },
       "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo": {
         "enumMember": "LLAMA_3_1_8B_INSTRUCT_TURBO",
         "contextWindow": 128000,
-        "pricingPerMTok": { "input": 0.18, "output": 0.18 },
+        "pricingPerMTok": {
+          "input": 0.18,
+          "output": 0.18
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Llama 3.1 8B Instruct Turbo — fastest"
       },
       "mistralai/Mixtral-8x22B-Instruct-v0.1": {
         "enumMember": "MIXTRAL_8X22B_INSTRUCT",
         "contextWindow": 65536,
-        "pricingPerMTok": { "input": 1.2, "output": 1.2 },
+        "pricingPerMTok": {
+          "input": 1.2,
+          "output": 1.2
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Mistral 8x22B MoE"
       },
       "mistralai/Mixtral-8x7B-Instruct-v0.1": {
         "enumMember": "MIXTRAL_8X7B_INSTRUCT",
         "contextWindow": 32768,
-        "pricingPerMTok": { "input": 0.6, "output": 0.6 },
+        "pricingPerMTok": {
+          "input": 0.6,
+          "output": 0.6
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Mixtral 8x7B Instruct"
       },
       "Qwen/Qwen2.5-72B-Instruct-Turbo": {
         "enumMember": "QWEN_2_5_72B_INSTRUCT_TURBO",
         "contextWindow": 32768,
-        "pricingPerMTok": { "input": 1.2, "output": 1.2 },
+        "pricingPerMTok": {
+          "input": 1.2,
+          "output": 1.2
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Qwen 2.5 72B Turbo"
       },
       "Qwen/Qwen2.5-Coder-32B-Instruct": {
         "enumMember": "QWEN_2_5_CODER_32B",
         "contextWindow": 32768,
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Qwen 2.5 Coder 32B Instruct"
       },
       "deepseek-ai/DeepSeek-R1": {
         "enumMember": "DEEPSEEK_R1",
         "contextWindow": 64000,
-        "pricingPerMTok": { "input": 7.0, "output": 7.0 },
+        "pricingPerMTok": {
+          "input": 7,
+          "output": 7
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "DeepSeek R1 reasoning"
       },
       "deepseek-ai/DeepSeek-V3": {
         "enumMember": "DEEPSEEK_V3",
         "contextWindow": 64000,
-        "pricingPerMTok": { "input": 1.25, "output": 1.25 },
+        "pricingPerMTok": {
+          "input": 1.25,
+          "output": 1.25
+        },
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "DeepSeek V3"
       },
       "google/gemma-2-27b-it": {
         "enumMember": "GEMMA_2_27B_IT",
         "contextWindow": 8192,
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "Google Gemma 2 27B IT"
       },
       "microsoft/WizardLM-2-8x22B": {
         "enumMember": "WIZARDLM_2_8X22B",
         "contextWindow": 65536,
         "vision": false,
-        "status": "production",
+        "status": "retired",
         "description": "WizardLM 2 8x22B"
       }
     },
-    "topModels": ["openai/gpt-oss-120b", "Qwen/Qwen3.5-9B"]
+    "topModels": [
+      "deepseek-ai/DeepSeek-V4.1-Flash",
+      "MiniMaxAI/MiniMax-M3.1-Flash"
+    ]
   },
   "capabilities": {
     "text": true,
@@ -164,8 +225,8 @@
   },
   "evidence": {
     "rosterVerified": {
-      "date": "2026-11-17",
-      "method": "Together AI serverless model catalog: https://docs.together.ai/docs/serverless/models; API access not live-verified"
+      "date": "2026-12-24",
+      "method": "Together AI serverless model catalog: https://docs.together.ai/docs/serverless-models; API access not live-verified"
     },
     "liveMatrix": null,
     "addedInPR": "https://github.com/juspay/neurolink/pull/1587"
