@@ -38,7 +38,7 @@
         "Consumer analysis and operations hub. Routes order data and payment context through the signal layer to surface risk signals and recommendations.",
       gateway: "Consumer control · Operations intelligence",
       accentColor: "var(--color-nl-saffron)",
-      docsUrl: "/docs/connectors/automatic",
+      docsUrl: "https://docs.neurolink.ink/docs/connectors/automatic/",
     },
     {
       name: "Tara",
@@ -46,7 +46,7 @@
         "Self-evolving AI assistant. Receives Slack events, uses MCP tools to answer from code and docs, and improves itself through task loops.",
       gateway: "Engineering assistance · Self-improvement",
       accentColor: "var(--color-nl-saffron)",
-      docsUrl: "/docs/connectors/tara",
+      docsUrl: "https://docs.neurolink.ink/docs/connectors/tara/",
     },
     {
       name: "Yama",
@@ -54,7 +54,7 @@
         "Code review judge. Streams PR diffs through the signal layer, applies rule-driven analysis, and enforces quality gates before merge.",
       gateway: "Code quality · Automated governance",
       accentColor: "var(--color-nl-paprika)",
-      docsUrl: "/docs/connectors/yama",
+      docsUrl: "https://docs.neurolink.ink/docs/connectors/yama/",
     },
   ];
 </script>
