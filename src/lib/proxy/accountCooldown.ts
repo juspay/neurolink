@@ -157,6 +157,7 @@ export async function saveAccountCooldown(
 export async function clearAccountCooldown(
   accountKey: string,
   expectedCoolingUntil?: number,
+  expectedReason?: AccountCoolingReason,
 ): Promise<void> {
   await mutationMutex.runExclusive(async () => {
     await ensureAccountCooldownsLoaded();
@@ -166,7 +167,7 @@ export async function clearAccountCooldown(
     const onDisk = await readCooldownsFromDisk(memoryCache);
     memoryCache = onDisk;
     const current = onDisk[accountKey];
-    if (!current) {
+    if (!current || (expectedReason && current.reason !== expectedReason)) {
       return;
     }
     if (

@@ -5451,34 +5451,34 @@ async function loadClaudeProxyAccounts(args: {
         continue;
       }
 
+      const expiredAccount = {
+        key,
+        label,
+        token: accessToken,
+        refreshToken: refreshTok,
+        expiresAt,
+        persistTarget: { providerKey: key },
+        type: "oauth",
+      } as const;
       if (!refreshTok) {
         logger.always(
           `[proxy] skipping account=${label} (expired, no refresh token)`,
         );
         await disableAccountUntilReauth(
-          { key, label, token: accessToken, type: "oauth" },
+          expiredAccount,
           existingState,
           "missing_refresh_token",
         );
         continue;
       }
 
-      const tempAccount = {
-        token: accessToken,
-        refreshToken: refreshTok,
-        expiresAt,
-        label,
-      };
-      const refreshed = await refreshTokenFromLatest(tempAccount, {
-        providerKey: key,
-      });
+      const tempAccount = { ...expiredAccount };
+      const refreshed = await refreshTokenFromLatest(
+        tempAccount,
+        expiredAccount.persistTarget,
+      );
       if (!refreshed.success) {
-        const account = {
-          key,
-          label,
-          token: accessToken,
-          type: "oauth",
-        } as const;
+        const account = expiredAccount;
         if (isPermanentRefreshFailure(refreshed)) {
           logger.always(
             `[proxy] skipping account=${label} (refresh token rejected: ${refreshed.error?.slice(0, 200) ?? "unknown"})`,
@@ -12817,6 +12817,26 @@ async function coolAccountAfterTransientRefreshFailure(
   return effectiveCoolingUntil;
 }
 
+/** Capture the auth block before the network call so a later refusal survives. */
+export async function captureAuthCooldown(
+  key: string,
+): Promise<() => Promise<void>> {
+  const state = getOrCreateRuntimeState(key);
+  const memoryUntil =
+    state.coolingReason === "auth" ? state.coolingUntil : undefined;
+  const disk = (await loadAccountCooldowns())[key];
+  return async () => {
+    if (state.coolingReason === "auth" && state.coolingUntil === memoryUntil) {
+      state.consecutiveRefreshFailures = 0;
+      state.coolingUntil = undefined;
+      state.coolingReason = undefined;
+    }
+    if (disk?.reason === "auth") {
+      await clearAccountCooldown(key, disk.coolingUntil, "auth");
+    }
+  };
+}
+
 async function clearAuthCooldownAfterRefresh(
   account: Pick<ProxyPassthroughAccount, "key">,
   state: RuntimeAccountState,
@@ -12828,9 +12848,11 @@ async function clearAuthCooldownAfterRefresh(
   const previousCoolingUntil = state.coolingUntil;
   state.coolingUntil = undefined;
   state.coolingReason = undefined;
-  await clearAccountCooldown(account.key, previousCoolingUntil).catch(() => {
-    // Best-effort cleanup; an expired auth cooldown is harmless on next boot.
-  });
+  await clearAccountCooldown(account.key, previousCoolingUntil, "auth").catch(
+    () => {
+      // Best-effort cleanup; an expired auth cooldown is harmless on next boot.
+    },
+  );
 }
 
 function formatReauthMessage(labels: string | string[]): string {

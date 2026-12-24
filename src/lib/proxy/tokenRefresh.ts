@@ -68,12 +68,38 @@ export function needsInlineRefresh(account: RefreshableAccount): boolean {
   return expiresWithin(account, INLINE_REFRESH_BUFFER_MS);
 }
 
-function isRefreshCredentialRejection(status: number | undefined): boolean {
-  return status === 400 || status === 401 || status === 403 || status === 404;
+const REJECTED_GRANTS = new Set([
+  "invalid_grant",
+  "refresh_token_expired",
+  "refresh_token_reused",
+  "refresh_token_invalidated",
+]);
+
+/** Parse before truncating the diagnostic. A gateway error alone is not evidence of revocation. */
+function rejectedGrant(status: number, raw: string): string | undefined {
+  if (status < 400 || status >= 500) {
+    return undefined;
+  }
+  try {
+    const body: unknown = JSON.parse(raw);
+    if (!body || typeof body !== "object" || !("error" in body)) {
+      return undefined;
+    }
+    const error = body.error;
+    const code =
+      error && typeof error === "object" && "type" in error
+        ? error.type
+        : error;
+    return typeof code === "string" && REJECTED_GRANTS.has(code)
+      ? code
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function isPermanentRefreshFailure(result: RefreshResult): boolean {
-  return isRefreshCredentialRejection(result.status);
+  return !result.success && result.rejectedGrant !== undefined;
 }
 
 async function performTokenRefresh(
@@ -100,7 +126,6 @@ async function performTokenRefresh(
   };
 
   const urls = [ANTHROPIC_TOKEN_URL, ANTHROPIC_TOKEN_URL_FALLBACK];
-  let terminalFailure: RefreshResult | undefined;
 
   for (const url of urls) {
     try {
@@ -113,26 +138,29 @@ async function performTokenRefresh(
 
       if (!resp.ok) {
         const errorBody = await resp.text();
+        const rejection = rejectedGrant(resp.status, errorBody);
+        const diagnostic = rejection ?? redactRefreshErrorBody(errorBody);
         logger.warn(
           `[token-refresh] failed for ${account.label} at ${redactUrlForError(url)}`,
           {
             status: resp.status,
-            error: redactRefreshErrorBody(errorBody),
+            error: diagnostic,
           },
         );
         const failure = {
           success: false,
-          error: errorBody,
+          rejectedGrant: rejection,
+          error: diagnostic,
           status: resp.status,
         } satisfies RefreshResult;
-        if (isRefreshCredentialRejection(resp.status)) {
-          terminalFailure = failure;
+        if (isPermanentRefreshFailure(failure)) {
+          return failure;
         }
         // If primary URL returned a non-ok status, try fallback.
         if (url === ANTHROPIC_TOKEN_URL) {
           continue;
         }
-        return terminalFailure ?? failure;
+        return failure;
       }
 
       const data = (await resp.json()) as {
@@ -161,17 +189,11 @@ async function performTokenRefresh(
       if (url === ANTHROPIC_TOKEN_URL) {
         continue;
       }
-      return terminalFailure ?? { success: false, error: String(e) };
+      return { success: false, error: String(e) };
     }
   }
 
-  // Should not reach here, but guard against empty urls array
-  return (
-    terminalFailure ?? {
-      success: false,
-      error: "No refresh URLs available",
-    }
-  );
+  return { success: false, error: "No refresh URLs available" };
 }
 
 /**
@@ -318,20 +340,20 @@ export function clearRefreshStateForTests(): void {
 export async function persistTokens(
   target: TokenPersistTarget,
   account: RefreshableAccount,
-): Promise<void> {
+  expected?: StoredOAuthTokens,
+): Promise<boolean> {
   if (typeof target !== "string" && "providerKey" in target) {
-    await persistTokenStoreAccount(target.providerKey, account);
-    return;
+    return persistTokenStoreAccount(target.providerKey, account, expected);
   }
 
   const credPath = typeof target === "string" ? target : target.credPath;
-  await persistLegacyCredentials(credPath, account);
+  return persistLegacyCredentials(credPath, account);
 }
 
 async function persistLegacyCredentials(
   credPath: string,
   account: RefreshableAccount,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const fs = await import("fs/promises");
     const existing = JSON.parse(await fs.readFile(credPath, "utf8"));
@@ -343,17 +365,20 @@ async function persistLegacyCredentials(
     };
     existing.updatedAt = Date.now();
     await writeJsonSnapshotAtomically(credPath, existing, 0o600);
+    return true;
   } catch (err) {
     logger.warn("[token-refresh] Failed to persist legacy credentials", {
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
 async function persistTokenStoreAccount(
   providerKey: string,
   account: RefreshableAccount,
-): Promise<void> {
+  expected?: StoredOAuthTokens,
+): Promise<boolean> {
   try {
     const existing = await withTimeout(
       tokenStore.peekTokens(providerKey),
@@ -368,14 +393,33 @@ async function persistTokenStoreAccount(
       tokenType: existing?.tokenType ?? "Bearer",
       ...(existing?.scope ? { scope: existing.scope } : {}),
     };
+    if (expected) {
+      // A newer login or manual disable must win over a slow background request.
+      return await withTimeout(
+        tokenStore.saveTokensIf(providerKey, merged, (providers) => {
+          const entry = providers[providerKey];
+          return (
+            !!entry &&
+            !entry.disabled &&
+            entry.tokens.accessToken === expected.accessToken &&
+            entry.tokens.refreshToken === expected.refreshToken &&
+            entry.tokens.expiresAt === expected.expiresAt
+          );
+        }),
+        PEEK_TOKENS_TIMEOUT_MS,
+        "[token-refresh] conditional save timed out",
+      );
+    }
     await withTimeout(
       tokenStore.saveTokens(providerKey, merged),
       PEEK_TOKENS_TIMEOUT_MS,
       "[token-refresh] saveTokens timed out",
     );
+    return true;
   } catch (err) {
     logger.warn("[token-refresh] Failed to persist TokenStore credentials", {
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }

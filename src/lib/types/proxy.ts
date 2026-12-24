@@ -1829,6 +1829,8 @@ export type RefreshableAccount = {
 
 export type RefreshResult = {
   success: boolean;
+  /** Explicit grant rejection from the token endpoint, never inferred from status alone. */
+  rejectedGrant?: string;
   error?: string;
   status?: number;
 };
