@@ -703,6 +703,7 @@
     "vertexVideo": ["vertex"],
     "defaultVeoModel": ["vertex"],
     "perplexityAttribution": ["perplexity"],
+    "trustedRouterAttribution": ["trustedrouter"],
     "proxyMessages": ["anthropic"],
     "proxyVertex": ["vertex"],
     "proxyCodex": ["codex"],

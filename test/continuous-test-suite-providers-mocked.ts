@@ -399,6 +399,11 @@ async function runOpenAICompatProvider(spec: OpenAICompatSpec): Promise<void> {
             "Perplexity integration attribution",
           );
         }
+        expectEq(
+          call.headers["x-title"],
+          spec.provider === "trustedrouter" ? "NeuroLink" : undefined,
+          "X-Title goes to TrustedRouter only",
+        );
         const body = call.bodyJson as { model: string; messages: unknown[] };
         expect(typeof body === "object", "body is JSON object");
         expectEq(body.model, spec.model, "body.model");

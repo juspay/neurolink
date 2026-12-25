@@ -146,6 +146,12 @@ Providers that return embeddings or images, never text.
 
 ---
 
+### trustedRouterAttribution?
+
+> `optional` **trustedRouterAttribution?**: `string`[]
+
+---
+
 ### proxyMessages?
 
 > `optional` **proxyMessages?**: `string`[]

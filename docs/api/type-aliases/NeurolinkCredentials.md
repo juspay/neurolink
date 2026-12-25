@@ -1492,6 +1492,20 @@ Wins over `resourceName` and over `AZURE_OPENAI_ENDPOINT`.
 
 ---
 
+### trustedrouter?
+
+> `optional` **trustedrouter?**: `object`
+
+#### apiKey?
+
+> `optional` **apiKey?**: `string`
+
+#### baseURL?
+
+> `optional` **baseURL?**: `string`
+
+---
+
 ### umansAi?
 
 > `optional` **umansAi?**: `object`

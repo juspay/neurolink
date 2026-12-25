@@ -1,0 +1,273 @@
+{
+  "$schema": "./provider-catalog.schema.json",
+  "id": "trustedrouter",
+  "displayName": "TrustedRouter",
+  "enumTypeName": "TrustedRouterModels",
+  "aliases": [],
+  "tier": 2,
+  "wire": {
+    "baseURL": "https://api.trustedrouter.com/v1"
+  },
+  "models": {
+    "default": "deepseek/deepseek-v4-flash",
+    "fallbacks": ["google/gemini-3.8-flash", "z-ai/glm-5.3-flash"],
+    "defaultContextWindow": 1048576,
+    "defaultMaxOutputTokens": 393216,
+    "catalog": {
+      "deepseek/deepseek-v4-flash": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 393216,
+        "pricingPerMTok": {
+          "input": 0.09495,
+          "output": 0.1899,
+          "cachedInput": 0.01899
+        },
+        "vision": false,
+        "status": "production",
+        "description": "DeepSeek V4 Flash: default. Public roster, 2026-12-25."
+      },
+      "deepseek/deepseek-v4-pro": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 393216,
+        "pricingPerMTok": {
+          "input": 0.2954,
+          "output": 1.266,
+          "cachedInput": 0.04642
+        },
+        "vision": false,
+        "status": "production",
+        "description": "DeepSeek V4 Pro. Public roster, 2026-12-25."
+      },
+      "anthropic/claude-opus-5.6": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "pricingPerMTok": {
+          "input": 4.22,
+          "output": 21.1,
+          "cachedInput": 0.211
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Claude Opus 5.6. Public roster, 2026-12-25."
+      },
+      "anthropic/claude-sonnet-5.6": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "pricingPerMTok": {
+          "input": 2.11,
+          "output": 10.55,
+          "cachedInput": 0.1055
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Claude Sonnet 5.6. Public roster, 2026-12-25."
+      },
+      "anthropic/claude-haiku-5.5": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "vision": true,
+        "status": "production",
+        "description": "Claude Haiku 5.5. Public roster, 2026-12-25. Price depends on prompt size, so none is recorded."
+      },
+      "openai/gpt-6.3-astra": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "vision": true,
+        "status": "production",
+        "description": "GPT-6.3 Astra. Public roster, 2026-12-25. Price depends on prompt size, so none is recorded."
+      },
+      "openai/gpt-6.2-sol": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "vision": true,
+        "status": "production",
+        "description": "GPT-6.2 Sol. Public roster, 2026-12-25. Price depends on prompt size, so none is recorded."
+      },
+      "openai/gpt-6-luna": {
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "vision": true,
+        "status": "production",
+        "description": "GPT-6 Luna. Public roster, 2026-12-25. Price depends on prompt size, so none is recorded."
+      },
+      "google/gemini-4-neon": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 65536,
+        "pricingPerMTok": {
+          "input": 3.165,
+          "output": 15.825,
+          "cachedInput": 0.15825
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Gemini 4 Neon. Public roster, 2026-12-25."
+      },
+      "google/gemini-3.8-flash": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 65536,
+        "pricingPerMTok": {
+          "input": 0.79125,
+          "output": 3.95625,
+          "cachedInput": 0.079125
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Gemini 3.8 Flash: fallback from a second model family. Public roster, 2026-12-25."
+      },
+      "x-ai/grok-4.7": {
+        "contextWindow": 500000,
+        "vision": true,
+        "status": "production",
+        "description": "Grok 4.7. Public roster, 2026-12-25. No max output recorded: the roster figure is 90% of the context window. Price depends on prompt size, so none is recorded."
+      },
+      "qwen/qwen3.8-max": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 131072,
+        "pricingPerMTok": {
+          "input": 1.477,
+          "output": 4.431,
+          "cachedInput": 0.184625
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Qwen3.8 Max. Public roster, 2026-12-25."
+      },
+      "qwen/qwen3.8-flash": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 131072,
+        "pricingPerMTok": {
+          "input": 0.119215,
+          "output": 0.40301,
+          "cachedInput": 0.014876
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Qwen3.8 Flash. Public roster, 2026-12-25."
+      },
+      "moonshotai/kimi-k3.1-pro": {
+        "contextWindow": 1048576,
+        "pricingPerMTok": {
+          "input": 0.199395,
+          "output": 4.1567,
+          "cachedInput": 0.1899
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Kimi K3.1 Pro. Public roster, 2026-12-25. No max output recorded: the roster figure is 90% of the context window."
+      },
+      "z-ai/glm-5.4": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 131072,
+        "pricingPerMTok": {
+          "input": 0.7385,
+          "output": 2.321,
+          "cachedInput": 0.13715
+        },
+        "vision": true,
+        "status": "production",
+        "description": "GLM 5.4. Public roster, 2026-12-25."
+      },
+      "z-ai/glm-5.3-flash": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 131072,
+        "pricingPerMTok": {
+          "input": 0.026375,
+          "output": 0.07385,
+          "cachedInput": 0.026375
+        },
+        "vision": true,
+        "status": "production",
+        "description": "GLM 5.3 Flash: fallback from a third model family. Public roster, 2026-12-25."
+      },
+      "mistralai/mistral-large-4": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 262144,
+        "pricingPerMTok": {
+          "input": 0.7385,
+          "output": 2.2155,
+          "cachedInput": 0.07385
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Mistral Large 4. Public roster, 2026-12-25."
+      },
+      "meta/muse-spark-1.3": {
+        "contextWindow": 1048576,
+        "pricingPerMTok": {
+          "input": 1.31875,
+          "output": 4.48375,
+          "cachedInput": 0.15825
+        },
+        "vision": true,
+        "status": "production",
+        "description": "Muse Spark 1.3. Public roster, 2026-12-25. No max output recorded: the roster figure is 90% of the context window."
+      },
+      "minimax/minimax-m4": {
+        "contextWindow": 1048576,
+        "maxOutputTokens": 262144,
+        "pricingPerMTok": {
+          "input": 0.844,
+          "output": 3.2705,
+          "cachedInput": 0.05275
+        },
+        "vision": true,
+        "status": "production",
+        "description": "MiniMax M4. Public roster, 2026-12-25."
+      }
+    },
+    "visionModel": "google/gemini-3.8-flash",
+    "topModels": [
+      "deepseek/deepseek-v4-flash",
+      "anthropic/claude-opus-5.6",
+      "anthropic/claude-sonnet-5.6",
+      "openai/gpt-6.2-sol",
+      "google/gemini-4-neon",
+      "google/gemini-3.8-flash",
+      "x-ai/grok-4.7",
+      "z-ai/glm-5.4"
+    ]
+  },
+  "capabilities": {
+    "text": true,
+    "streaming": true,
+    "tools": true,
+    "toolsWithStreaming": false,
+    "structuredOutput": true,
+    "structuredOutputWithTools": false,
+    "embeddings": false,
+    "thinking": false
+  },
+  "errorRules": [
+    {
+      "status": 401,
+      "class": "authentication",
+      "message": "Invalid TrustedRouter API key (HTTP 401). Check {apiKeyEnvVar}; create a key at {setupUrl}"
+    }
+  ],
+  "setup": {
+    "url": "https://trustedrouter.com/console/api-keys?utm_source=neurolink",
+    "apiKeyFormat": "^sk-tr-.+$",
+    "billingPolicy": "free-tier",
+    "instructions": [
+      "1. Visit: https://trustedrouter.com/console/api-keys?utm_source=neurolink and sign in",
+      "2. New accounts get a small starter credit without a card; after that, usage is billed from prepaid credits",
+      "3. Create an API key (keys start with sk-tr-)",
+      "4. Set {apiKeyEnvVar} in your .env file",
+      "5. Any other chat model id from https://api.trustedrouter.com/v1/models also works as the model name"
+    ]
+  },
+  "evidence": {
+    "rosterVerified": {
+      "date": "2026-12-25",
+      "status": 200,
+      "method": "unauthenticated GET https://api.trustedrouter.com/v1/models: 1023 models; the roster is public, no key used"
+    },
+    "authProbe": {
+      "date": "2026-12-25",
+      "status": 401,
+      "method": "unauthenticated GET https://api.trustedrouter.com/v1/key: 401 unauthorized (/v1/models is public and returns 200 without a key)"
+    },
+    "liveMatrix": null,
+    "addedInPR": "PENDING_PR"
+  }
+}

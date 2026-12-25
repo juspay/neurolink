@@ -43,6 +43,8 @@ import {
 
 const PERPLEXITY_API_HOST = "api.perplexity.ai";
 const PERPLEXITY_INTEGRATION = "neurolink";
+const TRUSTEDROUTER_API_HOST = "api.trustedrouter.com";
+const TRUSTEDROUTER_APP_TITLE = "NeuroLink";
 
 /**
  * Collapse OpenAI's `content` union down to the plain string that
@@ -316,6 +318,16 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
       new URL(this.config.baseURL).hostname === PERPLEXITY_API_HOST
     ) {
       headers["X-Pplx-Integration"] = PERPLEXITY_INTEGRATION;
+    }
+    // Same for TrustedRouter: a fixed app title, on its own API host only.
+    if (
+      matchesProviderTrait(
+        this.entry.providerName,
+        "trustedRouterAttribution",
+      ) &&
+      new URL(this.config.baseURL).hostname === TRUSTEDROUTER_API_HOST
+    ) {
+      headers["X-Title"] = TRUSTEDROUTER_APP_TITLE;
     }
     return headers;
   }

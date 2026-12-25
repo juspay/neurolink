@@ -367,6 +367,7 @@ export type NeurolinkCredentials = {
   thinkingMachines?: { apiKey?: string; baseURL?: string };
   tinfoil?: { apiKey?: string; baseURL?: string };
   together?: { apiKey?: string; baseURL?: string };
+  trustedrouter?: { apiKey?: string; baseURL?: string };
   umansAi?: { apiKey?: string; baseURL?: string };
   upstage?: { apiKey?: string; baseURL?: string };
   veniceAi?: { apiKey?: string; baseURL?: string };
