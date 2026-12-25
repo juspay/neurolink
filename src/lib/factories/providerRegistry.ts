@@ -11,28 +11,12 @@ import type {
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import type { NeuroLink } from "../neurolink.js";
-import {
-  AIProviderName,
-  OpenAIModels,
-  VertexModels,
-  LiteLLMModels,
-  NvidiaNimModels,
-  OpenRouterModels,
-  CohereModels,
-  VoyageModels,
-  JinaModels,
-  StabilityModels,
-  IdeogramModels,
-  RecraftModels,
-  TypeSafeModels,
-  PerplexityDeciderModels,
-  CloudflareClefModels,
-  ReplicateModels,
-} from "../constants/enums.js";
+import { AIProviderName, NvidiaNimModels } from "../constants/enums.js";
 import { PROVIDER_DESCRIPTORS_BY_NAME } from "./providerDescriptors.js";
 import {
   getDefaultGeminiModel,
   getDefaultModel,
+  getRegistryDefaultModel,
 } from "../providers/rules/fallbackModel.js";
 import { OPENAI_COMPAT_CATALOG } from "../providers/openaiCompatCatalog.js";
 import type { OpenAICompatCredentials } from "../types/index.js";
@@ -92,6 +76,18 @@ export function registerDecideCatalogProviders(
       PROVIDER_DESCRIPTORS_BY_NAME.get(entry.id as AIProviderName),
     );
   }
+}
+
+/**
+ * The model a registration passes when neither the call nor the environment
+ * names one: `registryDefaultModel` in the provider's rules file, else its
+ * descriptor's `defaultModel`.
+ */
+function registryDefaultModel(name: AIProviderName): string | undefined {
+  return (
+    getRegistryDefaultModel(name) ??
+    PROVIDER_DESCRIPTORS_BY_NAME.get(name)?.defaultModel
+  );
 }
 
 /**
@@ -184,7 +180,7 @@ export class ProviderRegistry {
       ProviderFactory.registerProvider(
         AIProviderName.OPENAI,
         chatFactory("openai"),
-        OpenAIModels.GPT_4O_MINI,
+        registryDefaultModel(AIProviderName.OPENAI),
         ["gpt", "chatgpt"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OPENAI),
       );
@@ -248,7 +244,7 @@ export class ProviderRegistry {
           process.env.AZURE_OPENAI_MODEL ||
           process.env.AZURE_OPENAI_DEPLOYMENT ||
           process.env.AZURE_OPENAI_DEPLOYMENT_ID ||
-          "gpt-4o-mini",
+          registryDefaultModel(AIProviderName.AZURE),
         ["azure", "azureOpenai"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.AZURE),
       );
@@ -274,7 +270,7 @@ export class ProviderRegistry {
             vertexCreds,
           );
         },
-        VertexModels.CLAUDE_4_6_SONNET,
+        registryDefaultModel(AIProviderName.VERTEX),
         ["vertex", "googleVertex"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.VERTEX),
       );
@@ -328,7 +324,8 @@ export class ProviderRegistry {
       ProviderFactory.registerProvider(
         AIProviderName.LITELLM,
         chatFactory("litellm"),
-        process.env.LITELLM_MODEL || LiteLLMModels.OPENAI_GPT_4O_MINI,
+        process.env.LITELLM_MODEL ||
+          registryDefaultModel(AIProviderName.LITELLM),
         ["litellm"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.LITELLM),
       );
@@ -346,12 +343,10 @@ export class ProviderRegistry {
       ProviderFactory.registerProvider(
         AIProviderName.OPENROUTER,
         chatFactory("openrouter"),
-        // OpenRouter retired `anthropic/claude-3-5-sonnet` in late 2025 — see
-        // the OpenRouter profile and src/lib/utils/modelChoices.ts
-        // for the rationale. Keep the three defaults aligned at the new
-        // model (claude-sonnet-4.5) so the registry doesn't override the
-        // provider's getDefault.
-        process.env.OPENROUTER_MODEL || OpenRouterModels.CLAUDE_SONNET_4_5,
+        // openrouter.json `registryDefaultModel`: what a factory-built
+        // provider is given, ahead of the profile's own default.
+        process.env.OPENROUTER_MODEL ||
+          registryDefaultModel(AIProviderName.OPENROUTER),
         ["openrouter", "or"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.OPENROUTER),
       );
@@ -380,7 +375,8 @@ export class ProviderRegistry {
             sagemakerCreds,
           );
         },
-        process.env.SAGEMAKER_MODEL || "sagemaker-model",
+        process.env.SAGEMAKER_MODEL ||
+          registryDefaultModel(AIProviderName.SAGEMAKER),
         ["sagemaker", "aws-sagemaker"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.SAGEMAKER),
       );
@@ -422,7 +418,7 @@ export class ProviderRegistry {
       ProviderFactory.registerProvider(
         AIProviderName.COHERE,
         chatFactory("cohere"),
-        process.env.COHERE_MODEL || CohereModels.COMMAND_R_PLUS,
+        process.env.COHERE_MODEL || registryDefaultModel(AIProviderName.COHERE),
         ["cohere"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.COHERE),
       );
@@ -441,7 +437,7 @@ export class ProviderRegistry {
           const { VoyageProvider } = await import("../providers/voyage.js");
           return new VoyageProvider(modelName, sdk, undefined, voyageCreds);
         },
-        process.env.VOYAGE_MODEL || VoyageModels.VOYAGE_3_5,
+        process.env.VOYAGE_MODEL || registryDefaultModel(AIProviderName.VOYAGE),
         ["voyage", "voyage-ai"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.VOYAGE),
       );
@@ -460,7 +456,7 @@ export class ProviderRegistry {
           const { JinaProvider } = await import("../providers/jina.js");
           return new JinaProvider(modelName, sdk, undefined, jinaCreds);
         },
-        process.env.JINA_MODEL || JinaModels.JINA_EMBEDDINGS_V3,
+        process.env.JINA_MODEL || registryDefaultModel(AIProviderName.JINA),
         ["jina", "jina-ai"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.JINA),
       );
@@ -486,7 +482,8 @@ export class ProviderRegistry {
             stabilityCreds,
           );
         },
-        process.env.STABILITY_MODEL || StabilityModels.STABLE_IMAGE_ULTRA,
+        process.env.STABILITY_MODEL ||
+          registryDefaultModel(AIProviderName.STABILITY),
         ["stability", "stability-ai", "sd"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.STABILITY),
       );
@@ -505,7 +502,8 @@ export class ProviderRegistry {
           const { IdeogramProvider } = await import("../providers/ideogram.js");
           return new IdeogramProvider(modelName, sdk, undefined, ideogramCreds);
         },
-        process.env.IDEOGRAM_MODEL || IdeogramModels.IDEOGRAM_V3,
+        process.env.IDEOGRAM_MODEL ||
+          registryDefaultModel(AIProviderName.IDEOGRAM),
         ["ideogram"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.IDEOGRAM),
       );
@@ -532,7 +530,8 @@ export class ProviderRegistry {
             replicateCreds,
           );
         },
-        process.env.REPLICATE_MODEL || ReplicateModels.LLAMA_3_70B_INSTRUCT,
+        process.env.REPLICATE_MODEL ||
+          registryDefaultModel(AIProviderName.REPLICATE),
         ["replicate"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.REPLICATE),
       );
@@ -551,7 +550,8 @@ export class ProviderRegistry {
           const { RecraftProvider } = await import("../providers/recraft.js");
           return new RecraftProvider(modelName, sdk, undefined, recraftCreds);
         },
-        process.env.RECRAFT_MODEL || RecraftModels.RECRAFT_V3,
+        process.env.RECRAFT_MODEL ||
+          registryDefaultModel(AIProviderName.RECRAFT),
         ["recraft"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.RECRAFT),
       );
@@ -572,7 +572,8 @@ export class ProviderRegistry {
           const { TypeSafeProvider } = await import("../providers/typesafe.js");
           return new TypeSafeProvider(modelName, sdk, undefined, typesafeCreds);
         },
-        process.env.TYPESAFE_MODEL || TypeSafeModels.JEV_LATEST,
+        process.env.TYPESAFE_MODEL ||
+          registryDefaultModel(AIProviderName.TYPESAFE),
         ["jev", "typesafe-ai"],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.TYPESAFE),
       );
@@ -602,7 +603,7 @@ export class ProviderRegistry {
           );
         },
         process.env.PERPLEXITY_DECIDER_MODEL ||
-          PerplexityDeciderModels.PPLX_DECIDER_V1_27B,
+          registryDefaultModel(AIProviderName.PERPLEXITY_DECIDER),
         [],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.PERPLEXITY_DECIDER),
       );
@@ -631,7 +632,8 @@ export class ProviderRegistry {
             cloudflareClefCreds,
           );
         },
-        process.env.CLOUDFLARE_CLEF_MODEL || CloudflareClefModels.CLEF,
+        process.env.CLOUDFLARE_CLEF_MODEL ||
+          registryDefaultModel(AIProviderName.CLOUDFLARE_CLEF),
         [],
         PROVIDER_DESCRIPTORS_BY_NAME.get(AIProviderName.CLOUDFLARE_CLEF),
       );

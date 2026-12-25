@@ -7,6 +7,13 @@
 import { DEFAULT_MODEL_ALIASES } from "../types/index.js";
 import { logger } from "../utils/logger.js";
 import {
+  aliasesOfRegistryModel,
+  assertRegistryAliasFacts,
+  getAliasPrecedence,
+  getExtraAliases,
+} from "../providers/rules/modelFacts.js";
+import { getProviderRules } from "../providers/rules/registry.js";
+import {
   AIProviderName,
   OpenAIModels,
   AzureOpenAIModels,
@@ -82,7 +89,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["gpt4o", "gpt-4-omni", "openai-flagship"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.GPT_4O),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-05-13",
@@ -127,7 +134,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gpt4o-mini", "gpt-4-mini", "fastest", "cheap"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_4O_MINI,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-07-18",
@@ -174,7 +184,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["gpt5", "gpt-5-flagship", "openai-latest"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.GPT_5),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-08-07",
@@ -219,7 +229,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gpt5-mini", "gpt-5-fast"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_5_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-08-07",
@@ -266,7 +279,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: ["o3-reasoning", "o3-thinking"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.O3),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-01-31",
@@ -312,7 +325,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 7,
     },
-    aliases: ["o3-mini-reasoning"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.O3_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-01-31",
@@ -358,7 +374,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: ["gpt5-nano", "gpt-5-cheapest"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_5_NANO,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-08-07",
@@ -405,7 +424,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["gpt52", "gpt-5.2-thinking", "openai-latest-reasoning"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_5_2,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-11",
@@ -451,7 +473,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["gpt52-chat", "gpt-5.2-instant", "gpt52-fast"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_5_2_CHAT_LATEST,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-11",
@@ -497,7 +522,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["gpt52-pro", "gpt-5.2-professional", "openai-science"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_5_2_PRO,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-11",
@@ -543,7 +571,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gpt-4.1", "gpt41", "million-context"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_4_1,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-14",
@@ -588,7 +619,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gpt-4.1-mini", "gpt41-mini"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_4_1_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-14",
@@ -633,7 +667,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: ["gpt-4.1-nano", "gpt41-nano"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_4_1_NANO,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-14",
@@ -680,7 +717,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 7,
     },
-    aliases: ["o3-pro", "o3-professional"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.O3_PRO),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-16",
@@ -726,7 +763,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 7,
     },
-    aliases: ["o4-mini", "o4-fast"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.O4_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-16",
@@ -772,7 +812,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 7,
     },
-    aliases: ["o1-full", "o1-premium"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.O1),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-09-12",
@@ -817,7 +857,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 5,
       summarization: 6,
     },
-    aliases: ["o1-preview"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.O1_PREVIEW,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-09-12",
@@ -862,7 +905,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 5,
       summarization: 6,
     },
-    aliases: ["o1-mini", "o1-budget"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.O1_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-09-12",
@@ -908,7 +954,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["gpt4", "gpt-4-base"],
+    aliases: aliasesOfRegistryModel(AIProviderName.OPENAI, OpenAIModels.GPT_4),
     deprecated: true,
     isLocal: false,
     releaseDate: "2023-03-14",
@@ -953,7 +999,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["gpt4-turbo", "gpt-4-turbo-preview"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_4_TURBO,
+    ),
     deprecated: true,
     isLocal: false,
     releaseDate: "2024-04-09",
@@ -998,7 +1047,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 7,
     },
-    aliases: ["gpt35", "gpt-3.5", "chatgpt"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_3_5_TURBO,
+    ),
     deprecated: true,
     isLocal: false,
     releaseDate: "2023-03-01",
@@ -1045,7 +1097,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["gemini-pro", "google-flagship", "best-analysis"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.GOOGLE_AI,
+      GoogleAIModels.GEMINI_2_5_PRO,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-12-11",
@@ -1091,7 +1146,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["gemini-flash", "google-fast", "best-value"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.GOOGLE_AI,
+      GoogleAIModels.GEMINI_3_8_FLASH,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     // The date it was added here; Google publishes no release date for it.
@@ -1137,7 +1195,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: [],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.GOOGLE_AI,
+      GoogleAIModels.GEMINI_2_5_FLASH,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-12-11",
@@ -1187,14 +1248,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: [
-      "claude-4.5-opus",
-      // "claude-opus-latest" now belongs to CLAUDE_OPUS_5. An alias declared
-      // on two entries silently resolves to whichever appears later in this
-      // object, so a "latest" pointer must live on exactly one model.
-      "opus-4.5",
-      "anthropic-flagship",
-    ],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_OPUS_4_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-11-24",
@@ -1239,7 +1296,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["opus-5", "claude-opus-latest"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_OPUS_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-07-24",
@@ -1280,7 +1340,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["sonnet-5"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_SONNET_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-06-30",
@@ -1323,7 +1386,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["sonnet-5.5", "claude-sonnet-latest"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_SONNET_5_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-09-28",
@@ -1368,7 +1434,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: [],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OPENAI,
+      OpenAIModels.GPT_6_3_ASTRA,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-12-11",
@@ -1409,7 +1478,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["opus-5.6"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_OPUS_5_6,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-12-21",
@@ -1450,7 +1522,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["sonnet-5.6"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_SONNET_5_6,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-12-21",
@@ -1491,7 +1566,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["fable-5"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_FABLE_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-06-09",
@@ -1532,7 +1610,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["opus-4.8"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_OPUS_4_8,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-05-28",
@@ -1573,7 +1654,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["opus-4.7"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_OPUS_4_7,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2026-04-16",
@@ -1621,7 +1705,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
     },
     // "claude-sonnet-latest" now belongs to CLAUDE_SONNET_5_5 — see the note
     // on CLAUDE_OPUS_4_5's aliases.
-    aliases: ["claude-4.5-sonnet", "sonnet-4.5"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_SONNET_4_5,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-09-29",
@@ -1666,7 +1753,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["claude-4.5-haiku", "claude-haiku-latest", "haiku-4.5"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_4_5_HAIKU,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-10-15",
@@ -1712,12 +1802,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: [
-      "claude-3.5-sonnet",
-      "claude-sonnet",
-      "best-coding",
-      "claude-latest",
-    ],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_3_5_SONNET,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-10-22",
@@ -1762,7 +1850,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["claude-3.5-haiku", "claude-haiku", "claude-fast"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.ANTHROPIC,
+      AnthropicModels.CLAUDE_3_5_HAIKU,
+    ),
     deprecated: false,
     isLocal: false, // Cloud-based model
     releaseDate: "2024-10-22",
@@ -1809,7 +1900,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 8,
     },
-    aliases: ["mistral-large", "mistral-flagship"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.MISTRAL,
+      MistralModels.MISTRAL_LARGE_LATEST,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -1855,7 +1949,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 7,
     },
-    aliases: ["mistral-small", "mistral-cheap"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.MISTRAL,
+      MistralModels.MISTRAL_SMALL_LATEST,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-02-26",
@@ -1901,7 +1998,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 5,
       summarization: 6,
     },
-    aliases: ["codestral", "mistral-code"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.MISTRAL,
+      MistralModels.CODESTRAL_LATEST,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-05-29",
@@ -1946,7 +2046,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: ["pixtral", "mistral-vision"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.MISTRAL,
+      MistralModels.PIXTRAL_LARGE,
+    ),
     // Retired by Mistral on 2026-05-31. Kept so exact-id and alias lookups
     // still resolve for existing callers; `deprecated` removes it from
     // `models list` and the recommendation paths.
@@ -1995,7 +2098,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["llama4", "llama4-local"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.LLAMA4_LATEST,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2025-04-01",
@@ -2039,7 +2145,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["llama3.3", "llama3.3-local"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.LLAMA3_3_LATEST,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2024-12-01",
@@ -2083,7 +2192,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 6,
     },
-    aliases: ["llama3.2", "llama", "local", "offline"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.LLAMA3_2_LATEST,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2024-09-25",
@@ -2128,7 +2240,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 7,
     },
-    aliases: ["deepseek-r1", "deepseek-reasoning", "local-reasoning"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.DEEPSEEK_R1_70B,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2025-01-20",
@@ -2172,7 +2287,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 8,
     },
-    aliases: ["qwen3", "qwen3-72b-local"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.QWEN3_72B,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2025-04-01",
@@ -2216,7 +2334,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 8,
     },
-    aliases: ["mistral-large-local"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.OLLAMA,
+      OllamaModels.MISTRAL_LARGE_LATEST,
+    ),
     deprecated: false,
     isLocal: true,
     releaseDate: "2024-02-26",
@@ -2263,7 +2384,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["nova-premier", "aws-flagship"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.BEDROCK,
+      BedrockModels.NOVA_PREMIER,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-01-01",
@@ -2308,7 +2432,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["nova-pro", "aws-balanced"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.BEDROCK,
+      BedrockModels.NOVA_PRO,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-12-03",
@@ -2354,7 +2481,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 9,
     },
-    aliases: ["nova-lite", "aws-lite", "aws-cheap"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.BEDROCK,
+      BedrockModels.NOVA_LITE,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2024-12-03",
@@ -2400,7 +2530,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["bedrock-claude-4.5-opus", "bedrock-claude-flagship"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.BEDROCK,
+      BedrockModels.CLAUDE_4_5_OPUS,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-11-24",
@@ -2445,7 +2578,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 8,
       summarization: 8,
     },
-    aliases: ["bedrock-llama4", "bedrock-llama-maverick"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.BEDROCK,
+      BedrockModels.LLAMA_4_MAVERICK_17B,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-04-01",
@@ -2492,7 +2628,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["azure-gpt-5.1", "gpt51-azure", "azure-flagship"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_1,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -2537,7 +2676,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["azure-gpt-5.1-chat", "gpt51-chat-azure"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_1_CHAT,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -2583,7 +2725,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: ["azure-gpt-5.1-codex", "gpt51-codex-azure", "azure-code"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_1_CODEX,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -2629,7 +2774,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 6,
       summarization: 7,
     },
-    aliases: ["azure-gpt-5.1-codex-mini", "gpt51-codex-mini-azure"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_1_CODEX_MINI,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -2675,11 +2823,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 7,
       summarization: 8,
     },
-    aliases: [
-      "azure-gpt-5.1-codex-max",
-      "gpt51-codex-max-azure",
-      "azure-enterprise",
-    ],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_1_CODEX_MAX,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-12-01",
@@ -2725,7 +2872,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["azure-gpt-5-pro", "gpt5-pro-azure"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_PRO,
+    ),
     deprecated: false,
     isLocal: false,
     releaseDate: "2025-08-07",
@@ -2770,7 +2920,10 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
       translation: 9,
       summarization: 9,
     },
-    aliases: ["azure-gpt-5-turbo", "gpt5-turbo-azure"],
+    aliases: aliasesOfRegistryModel(
+      AIProviderName.AZURE,
+      AzureOpenAIModels.GPT_5_TURBO,
+    ),
     // Azure OpenAI has never published a "gpt-5-turbo"; the id cannot be
     // deployed. Flagged so it stops being offered as a live choice.
     deprecated: true,
@@ -2911,6 +3064,12 @@ export const MODEL_REGISTRY: Record<string, ModelInfo> = {
   ...buildManifestDerivedEntries(),
 };
 
+assertRegistryAliasFacts(
+  getProviderRules("models"),
+  MODEL_REGISTRY,
+  DEFAULT_MODEL_ALIASES,
+);
+
 /**
  * Model aliases registry for quick resolution
  */
@@ -2923,12 +3082,15 @@ Object.values(MODEL_REGISTRY).forEach((model) => {
   });
 });
 
+// An alias two models list goes to the one models.json names.
+Object.assign(MODEL_ALIASES, getAliasPrecedence());
+
 // Pull canonical alias recommendations from core/types
 Object.entries(DEFAULT_MODEL_ALIASES).forEach(([k, v]) => {
   MODEL_ALIASES[k.toLowerCase().replace(/_/g, "-")] = v;
 });
 
-MODEL_ALIASES.local = OllamaModels.LLAMA3_2_LATEST;
+Object.assign(MODEL_ALIASES, getExtraAliases());
 
 /**
  * Use case to model mappings

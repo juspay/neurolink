@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "vertex",
+  "factoryDefaultModel": "gemini-3.8-flash",
+  "factoryDefaultModelNote": "What createProvider passes when neither the call nor VERTEX_MODEL names a model. The registered default (the descriptor's defaultModel) is a Claude model and is not used on that path. gemini-2.5-flash has a scheduled Vertex retirement date of 2026-10-20.",
   "errors": {
     "statusFrom": "top-level",
     "useDefaults": false,

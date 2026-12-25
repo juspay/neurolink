@@ -80,6 +80,7 @@ import { bedrockTracer } from "./constants.js";
 import { loadBedrockControl } from "./utils.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
+import { getDefaultModel } from "../rules/fallbackModel.js";
 
 const BEDROCK_ERROR_RULES = getProviderErrorRules("bedrock");
 
@@ -308,7 +309,7 @@ export class AmazonBedrockProvider extends BaseProvider {
   }
 
   public getDefaultModel(): string {
-    return process.env.BEDROCK_MODEL || "anthropic.claude-sonnet-4-6";
+    return process.env.BEDROCK_MODEL || getDefaultModel("bedrock");
   }
 
   /**

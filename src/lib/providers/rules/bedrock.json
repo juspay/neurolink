@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "bedrock",
+  "defaultModel": "anthropic.claude-sonnet-4-6",
+  "defaultModelNote": "The model used when neither the call nor BEDROCK_MODEL or BEDROCK_MODEL_ID names one.",
   "errors": {
     "useDefaults": false,
     "rules": [
