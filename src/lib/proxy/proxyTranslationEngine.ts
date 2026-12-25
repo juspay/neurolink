@@ -44,6 +44,8 @@ import {
   registerProxyResponseObserver,
 } from "./proxyActivity.js";
 import { getProxyUpstreamFailure } from "./proxyFailureDetails.js";
+import { jsonSchema } from "../utils/tool.js";
+import { normalizeJsonSchemaObject } from "../utils/schemaConversion.js";
 import { createProxyImageVetter } from "./proxyImageInput.js";
 import { sanitizeForLog } from "../utils/logSanitize.js";
 import { createProxyRouteBodyCapture } from "./proxyRouteBodyCapture.js";
@@ -264,7 +266,9 @@ export function buildTranslationOptions(
   parsed: ParsedClaudeRequest | ParsedOpenAIRequest | ParsedGeminiRequest,
   overrides: { provider?: string; model?: string } = {},
 ): Record<string, unknown> {
-  const historyMessages = parsed.conversationMessages.slice(0, -1);
+  const toolHistory = (parsed as Partial<ParsedOpenAIRequest>).toolHistory;
+  const historyMessages =
+    toolHistory ?? parsed.conversationMessages.slice(0, -1);
   const toolNames = Object.keys(parsed.tools);
 
   // Claude-specific fields: topK and thinkingConfig
@@ -316,10 +320,39 @@ export function buildTranslationOptions(
     ...(historyMessages.length > 0
       ? { conversationMessages: historyMessages }
       : {}),
+    ...(toolHistory ? { replayToolSteps: "full" as const } : {}),
+    // Read by the Chat Completions body builder; other providers ignore it.
+    ...(toolChoiceParsed.wireFields
+      ? { extraBody: toolChoiceParsed.wireFields }
+      : {}),
+    ...structuredOutputOptions(overrides.provider, toolChoiceParsed.wireFields),
     disableInternalFallback: true,
     skipToolPromptInjection: true,
     maxSteps: 1,
   };
+}
+
+/**
+ * The asked-for JSON, as a schema option, for a target that has its own
+ * structured output and does not read the Chat Completions field.
+ */
+function structuredOutputOptions(
+  provider: string | undefined,
+  wireFields: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const format = wireFields?.response_format as
+    | { json_schema?: { schema?: Record<string, unknown> } }
+    | undefined;
+  if (
+    !format ||
+    !matchesProviderTrait(provider, "nativeResponseSchema", { aliases: true })
+  ) {
+    return {};
+  }
+  const schema = format.json_schema?.schema;
+  return schema
+    ? { schema: jsonSchema(normalizeJsonSchemaObject(schema)) }
+    : { output: { format: "json" } };
 }
 
 // ---------------------------------------------------------------------------
@@ -338,13 +371,17 @@ function createClaudeSerializerAdapter(model: string): StreamSerializerAdapter {
   };
 }
 
-function createOpenAISerializerAdapter(model: string): StreamSerializerAdapter {
+function createOpenAISerializerAdapter(
+  model: string,
+  includeUsage: boolean,
+): StreamSerializerAdapter {
   const inner = new OpenAIStreamSerializer(model);
   return {
     start: () => inner.start(),
     pushDelta: (text) => inner.pushDelta(text),
     pushToolUse: (id, name, input) => inner.pushToolUse(id, name, input),
-    finish: (finishReason, usage) => inner.finish(finishReason, usage),
+    finish: (finishReason, usage) =>
+      inner.finish(finishReason, includeUsage ? usage : undefined),
     emitError: (message) => inner.emitError(message),
   };
 }
@@ -355,6 +392,27 @@ function generateToolId(format: ProxyFormat): string {
 
 function defaultFinishReason(format: ProxyFormat): string {
   return format === "claude" ? "end_turn" : "stop";
+}
+
+function speaksOpenAI(format: ProxyFormat): boolean {
+  return format !== "claude" && format !== "gemini";
+}
+
+/**
+ * The reply's finish reason. A step that only asked for tools can finish as
+ * "stop" or at the step cap, so calls to run take that reason's place.
+ */
+function finishReasonFor(
+  format: ProxyFormat,
+  finishReason: string | undefined,
+  toolCalls: number,
+): string {
+  const reason = finishReason ?? defaultFinishReason(format);
+  return speaksOpenAI(format) &&
+    toolCalls > 0 &&
+    !["length", "content-filter", "content_filter"].includes(reason)
+    ? "tool-calls"
+    : reason;
 }
 
 /** Preserve unknown usage as absent; zero is only reported when observed. */
@@ -642,6 +700,26 @@ function createTranslationRequest(args: {
   };
 }
 
+/** The turn's token counts from analytics; undefined when none were reported. */
+async function settledUsage(
+  result: StreamResult,
+): Promise<StreamResult["usage"]> {
+  if (!result.analytics) {
+    return undefined;
+  }
+  try {
+    const analytics = await withTimeout(
+      Promise.resolve(result.analytics),
+      1000,
+      "Translation usage timed out",
+    );
+    const usage = analytics?.tokenUsage;
+    return usage && usage.total > 0 ? usage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** An attempt deadline covers setup AND stream consumption and aborts the SDK. */
 async function* runTranslationAttempts(args: {
   ctx: ServerContext;
@@ -819,7 +897,14 @@ async function* runTranslationAttempts(args: {
         toolCalls: result.toolCalls,
         finishReason: result.finishReason,
       });
-      if (!hasText && !result.toolCalls?.length) {
+      // The engines report usage through analytics, settled by the drain.
+      result.usage ??= await settledUsage(result);
+      // A filtered reply is an answer, with or without text.
+      const filtered =
+        speaksOpenAI(args.format) &&
+        (result.finishReason === "content-filter" ||
+          result.finishReason === "content_filter");
+      if (!hasText && !result.toolCalls?.length && !filtered) {
         throw new Error(
           `Translated provider ${attempt.label} returned no content or tool calls`,
         );
@@ -1046,7 +1131,10 @@ export async function handleTranslatedStreamRequest(args: {
       ? createClaudeSerializerAdapter(requestModel)
       : format === "gemini"
         ? createGeminiSerializerAdapter(requestModel)
-        : createOpenAISerializerAdapter(requestModel);
+        : createOpenAISerializerAdapter(
+            requestModel,
+            (args.parsed as Partial<ParsedOpenAIRequest>).includeUsage === true,
+          );
   let visible = false;
   const source = runTranslationAttempts({ ...args, request });
   let primed: Awaited<ReturnType<typeof source.next>> | undefined;
@@ -1119,16 +1207,18 @@ export async function handleTranslatedStreamRequest(args: {
           yield* serializer.pushDelta(item.text);
         }
         if (item.result) {
-          for (const tool of item.result.toolCalls ?? []) {
+          const calls = item.result.toolCalls ?? [];
+          for (const tool of calls) {
             visible = true;
             yield* serializer.pushToolUse(
               tool.toolCallId || generateToolId(format),
               tool.toolName || "unknown",
-              extractToolArgs(tool),
+              (speaksOpenAI(format) && tool.rawArguments) ||
+                extractToolArgs(tool),
             );
           }
           yield* serializer.finish(
-            item.result.finishReason ?? defaultFinishReason(format),
+            finishReasonFor(format, item.result.finishReason, calls.length),
             extractUsageFromStreamResult(item.result.usage),
           );
         }
@@ -1306,7 +1396,11 @@ export async function handleTranslatedJsonRequest(args: {
     const internal: InternalResult = {
       content,
       model: result?.model,
-      finishReason: result?.finishReason ?? defaultFinishReason(args.format),
+      finishReason: finishReasonFor(
+        args.format,
+        result?.finishReason,
+        result?.toolCalls?.length ?? 0,
+      ),
       usage,
       toolCalls: result?.toolCalls as InternalResult["toolCalls"],
     };

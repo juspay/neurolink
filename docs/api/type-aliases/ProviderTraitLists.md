@@ -152,6 +152,12 @@ Providers that return embeddings or images, never text.
 
 ---
 
+### nativeResponseSchema?
+
+> `optional` **nativeResponseSchema?**: `string`[]
+
+---
+
 ### proxyVertex?
 
 > `optional` **proxyVertex?**: `string`[]

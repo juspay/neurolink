@@ -107,3 +107,29 @@
 #### jsonSchema?
 
 > `optional` **jsonSchema?**: `unknown`
+
+---
+
+### toolHistory?
+
+> `optional` **toolHistory?**: [`ChatMessage`](ChatMessage.md)[]
+
+The history as SDK rows, tool calls and results included. Set only when
+the request carries a tool turn; it then replaces `conversationMessages`
+in the SDK call, and `prompt` is empty when a tool result ends the request.
+
+---
+
+### wireFields?
+
+> `optional` **wireFields?**: `Record`\<`string`, `unknown`\>
+
+Fields with no SDK option, added to a Chat Completions body as written.
+
+---
+
+### includeUsage?
+
+> `optional` **includeUsage?**: `boolean`
+
+`stream_options.include_usage`: the caller asked for usage in the stream.

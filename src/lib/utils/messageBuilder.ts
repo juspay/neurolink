@@ -2,6 +2,7 @@ import { constants as fsConstants, existsSync, statSync } from "fs";
 import { open as openAsync, stat as statAsync } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import pLimit from "p-limit";
+import { endsWithToolResult } from "./parameterValidation.js";
 import {
   downloadAttachment,
   getAttachmentPolicy,
@@ -620,7 +621,11 @@ const normalizeToolRowOrder = <TRow extends ToolHistoryRow>(
     const batch = rows.slice(i, j);
     const previous = out[out.length - 1];
     const next = rows[j];
-    if (isGenuineUserTurn(next) && !isGenuineUserTurn(previous)) {
+    if (
+      isGenuineUserTurn(next) &&
+      !isGenuineUserTurn(previous) &&
+      !batch.some((row) => row.metadata?.fromWire)
+    ) {
       out.push(next, ...batch);
       i = j + 1;
       continue;
@@ -2604,6 +2609,15 @@ export async function buildMultimodalModelMessages(
       });
     }
 
+    if (
+      endsWithToolResult({
+        conversationMessages: options.conversationHistory,
+        replayToolSteps: replayMode,
+      })
+    ) {
+      rejoinImagesWithTheirTurn(messages);
+    }
+
     const reqId = (options.context as Record<string, unknown> | undefined)
       ?.requestId as string | undefined;
     logMessageComposition(messages, reqId);
@@ -2616,6 +2630,39 @@ export async function buildMultimodalModelMessages(
       imageCount: inp.images?.length || 0,
     });
     throw error;
+  }
+}
+
+/**
+ * A request that ends with a tool result has no new user turn, so the images
+ * it carries belong to the last user turn of its history. Move them back there
+ * instead of sending an extra, empty user turn after the result.
+ */
+function rejoinImagesWithTheirTurn(
+  messages: Array<MultimodalChatMessage | ModelMessage>,
+): void {
+  const current = messages.at(-1);
+  if (current?.role !== "user" || !Array.isArray(current.content)) {
+    return;
+  }
+  for (let i = messages.length - 2; i >= 0; i--) {
+    const turn = messages[i];
+    if (turn.role !== "user" || typeof turn.content !== "string") {
+      continue;
+    }
+    const text =
+      turn.content === "[image]"
+        ? []
+        : [{ type: "text" as const, text: turn.content }];
+    const media = (current.content as MessageContent[]).filter(
+      (part) => part.type !== "text" || !!part.text?.trim(),
+    );
+    messages[i] = {
+      role: "user",
+      content: [...text, ...media] as MessageContent[],
+    };
+    messages.pop();
+    return;
   }
 }
 

@@ -1,3 +1,4 @@
+import type { ChatMessage } from "./conversation.js";
 import type {
   ProxyTokenBudgetLease,
   ProxyTokenBudgetSnapshot,
@@ -316,6 +317,8 @@ export type InternalResult = {
     toolCallId: string;
     toolName: string;
     args: Record<string, unknown>;
+    /** The model's arguments text, sent to an OpenAI caller unchanged. */
+    rawArguments?: string;
   }>;
 };
 
@@ -4238,6 +4241,14 @@ export type OpenAICompletionRequest = {
     json_schema?: unknown;
   };
   stream_options?: { include_usage?: boolean };
+  seed?: number | null;
+  user?: string;
+  presence_penalty?: number | null;
+  frequency_penalty?: number | null;
+  logit_bias?: Record<string, number> | null;
+  logprobs?: boolean | null;
+  top_logprobs?: number | null;
+  parallel_tool_calls?: boolean;
 };
 
 /** OpenAI usage counters. */
@@ -4357,6 +4368,16 @@ export type ParsedOpenAIRequest = {
   toolChoiceName?: string;
   stopSequences?: string[];
   responseFormat?: { type: string; jsonSchema?: unknown };
+  /**
+   * The history as SDK rows, tool calls and results included. Set only when
+   * the request carries a tool turn; it then replaces `conversationMessages`
+   * in the SDK call, and `prompt` is empty when a tool result ends the request.
+   */
+  toolHistory?: ChatMessage[];
+  /** Fields with no SDK option, added to a Chat Completions body as written. */
+  wireFields?: Record<string, unknown>;
+  /** `stream_options.include_usage`: the caller asked for usage in the stream. */
+  includeUsage?: boolean;
 };
 
 // =============================================================================

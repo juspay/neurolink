@@ -36,6 +36,16 @@ Last message ID that this summary covers
 
 ---
 
+### fromWire?
+
+> `optional` **fromWire?**: `boolean`
+
+A tool row taken from a caller's wire request. Replay keeps it where it
+is and, with `replayToolSteps: "full"`, as a tool turn even when the
+request declares no tools.
+
+---
+
 ### truncated?
 
 > `optional` **truncated?**: `boolean`

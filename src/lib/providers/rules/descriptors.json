@@ -704,6 +704,7 @@
     "defaultVeoModel": ["vertex"],
     "perplexityAttribution": ["perplexity"],
     "proxyMessages": ["anthropic"],
+    "nativeResponseSchema": ["google-ai", "vertex"],
     "proxyVertex": ["vertex"],
     "proxyCodex": ["codex"],
     "proxyOmitThinking": ["litellm"],

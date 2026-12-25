@@ -280,6 +280,7 @@
     "test:proxy-usage": "pnpm exec tsx test/continuous-test-suite-proxy-usage-2049.ts",
     "test:proxy-restart": "pnpm exec tsx test/continuous-test-suite-proxy-restart.ts",
     "test:proxy-image-input": "pnpm exec tsx test/continuous-test-suite-proxy-image-input.ts",
+    "test:openai-chat-route": "pnpm exec tsx test/continuous-test-suite-openai-chat-route.ts",
     "test:proxy-codex-policy-refusal": "pnpm exec tsx test/continuous-test-suite-proxy-codex-policy-refusal.ts",
     "test:codex": "pnpm exec tsx test/continuous-test-suite-codex.ts",
     "test:bugfixes": "pnpm exec tsx test/continuous-test-suite-bugfixes.ts",

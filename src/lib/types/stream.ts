@@ -111,6 +111,8 @@ export type StreamToolCall = {
   parameters?: UnknownRecord; // Parameters passed to the tool (NeuroLink format)
   args?: UnknownRecord; // Arguments passed to the tool (AI SDK format)
   id?: string; // Optional unique identifier for the call
+  /** The model's arguments text, on a call to a tool the caller runs. */
+  rawArguments?: string;
 };
 
 /**

@@ -45,3 +45,11 @@ Type for tool execution calls (AI SDK compatible)
 ### id?
 
 > `optional` **id?**: `string`
+
+---
+
+### rawArguments?
+
+> `optional` **rawArguments?**: `string`
+
+The model's arguments text, on a call to a tool the caller runs.
