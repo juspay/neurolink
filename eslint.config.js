@@ -635,6 +635,11 @@ export default [
             // not whether the file itself is well-formed; the behaviour checks
             // in the same suite still go through AIProviderFactory.
             "test/continuous-test-suite-provider-rules.ts",
+            // The Responses API translator is a pure table from one documented
+            // wire shape to another, not yet on any send path and exported
+            // from no package entry point; fixed inputs are the only way to
+            // reach it. Its header states the exception.
+            "test/continuous-test-suite-openai-responses-translator.ts",
             // The recorder's record is read through an internal function that
             // no package entry point exports, and what is asserted is a fixed
             // table of transformParams inputs and outputs against the exact

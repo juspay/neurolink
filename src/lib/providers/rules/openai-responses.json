@@ -1,0 +1,21 @@
+{
+  "$schema": "./provider-rules.schema.json",
+  "id": "openai-responses",
+  "finishReasons": {
+    "incompleteReason": {
+      "map": {
+        "max_output_tokens": "length",
+        "content_filter": "content_filter"
+      },
+      "default": "length"
+    }
+  },
+  "usage": {
+    "input": "input_tokens",
+    "output": "output_tokens",
+    "total": "total_tokens",
+    "cacheRead": "input_tokens_details.cached_tokens",
+    "reasoning": "output_tokens_details.reasoning_tokens",
+    "reasoningInOutput": true
+  }
+}

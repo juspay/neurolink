@@ -121,6 +121,14 @@ Whether the request that produced this reply declared any tool.
 
 ---
 
+### responsesTurn?
+
+> `optional` **responsesTurn?**: [`OpenAIResponsesTurn`](OpenAIResponsesTurn.md)
+
+Responses API only: what the next request must send back for this turn.
+
+---
+
 ### sentOverrides?
 
 > `optional` **sentOverrides?**: [`OpenAICompatSentOverrides`](OpenAICompatSentOverrides.md)

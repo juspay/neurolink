@@ -1854,6 +1854,24 @@ await test("OpenAI Chat Completions request fields come from openai-chat.json", 
   }
 });
 
+await test("chatToolsNeedReasoningOff matches dated snapshot ids", () => {
+  // The provider strips any "vendor/" prefix before asking, so the family
+  // itself is matched against the bare id.
+  for (const [model, expected] of [
+    ["gpt-5.6-sol-2026-11-05", true],
+    ["gpt-5.6-2026-11-05", true],
+    ["gpt-6-sol-2026-11-05", true],
+    ["gpt-6.1-terra-2026-11-05", true],
+    ["gpt-6-astra-2026-11-05", false],
+    ["gpt-6-sol-preview", false],
+  ] as const) {
+    assert(
+      inModelFamily("chatToolsNeedReasoningOff", model) === expected,
+      `${model}: expected chatToolsNeedReasoningOff to be ${expected}`,
+    );
+  }
+});
+
 // Chat Completions refuses function tools on these models unless reasoning is
 // switched off: "function tools conflict with the default 'reasoning_effort'"
 // (400, probed live against api.openai.com on 2026-12-25).
@@ -1868,6 +1886,9 @@ for (const call of ["generate", "stream"] as const) {
       ["gpt-6-sol", true, "none"],
       ["gpt-6-luna", true, "none"],
       ["gpt-6.1-terra", true, "none"],
+      // Dated and provider-prefixed ids are the same model.
+      ["gpt-6-sol-2026-11-05", true, "none"],
+      ["openai/gpt-6-sol", true, "none"],
       // No tools: the model keeps its default reasoning.
       ["gpt-6-sol", false, undefined],
       // These take tools as they are.
