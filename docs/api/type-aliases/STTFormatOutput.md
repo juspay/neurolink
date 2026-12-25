@@ -27,3 +27,11 @@ What the formatting pass produced; `formatted` is always usable.
 ### report
 
 > **report**: [`STTPassReport`](STTPassReport.md)
+
+---
+
+### rewritten?
+
+> `optional` **rewritten?**: [`STTCorrectionOutput`](STTCorrectionOutput.md)
+
+The corrections that ran in this pass (`STTFormatInput.rewriteInstead`, `correctBlock`); `text` is `formatted.text`.

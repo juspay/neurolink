@@ -171,6 +171,31 @@ itself has shown one; and an endpoint that declares
 
 ---
 
+### languageHistory?
+
+> `optional` **languageHistory?**: `string`
+
+With `languagePreferences`: the language this stream's speaker has been
+confidently heard speaking lately, sent as a `history` form field to an
+endpoint that declares `languagePreferences`. The engine uses it only to
+settle an utterance it is unsure about; a confident reading of another
+language still wins. `streaming.languageHistory` fills it in per
+utterance. Ignored when `language` is pinned.
+
+---
+
+### languageCandidates?
+
+> `optional` **languageCandidates?**: readonly `string`[]
+
+With `languagePreferences`: the only languages identification may choose,
+sent as a `candidates` form field to an endpoint that declares
+`languagePreferences`. For a speaker whose own languages are established,
+so a short piece is never read in a language they do not speak. Every
+other engine ignores it, as does a call that pins `language`.
+
+---
+
 ### abortSignal?
 
 > `optional` **abortSignal?**: `AbortSignal`

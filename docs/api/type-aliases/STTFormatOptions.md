@@ -59,6 +59,22 @@ which call no text model.
 
 ---
 
+### replacesRewrite?
+
+> `optional` **replacesRewrite?**: `boolean`
+
+Leave the rewrite to the meaning pass, which fixes spelling, punctuation
+and fillers in the same call, so one text is not paid for (or waited on)
+twice. `text` is then the formatted text, as it would have been the
+rewritten one. The rewrite still runs where only it helps (script to
+romanise, a second opinion to reconcile, `rewrite.mode: "always"`), and
+it runs after all, on each block between spoken breaks, when the meaning
+pass fails or is refused. As the rewrite's stand-in the meaning pass goes
+with it: with `rewrite: false` neither it nor the `document` pass runs. A
+transcript corrected segment by segment keeps its rewrite. Default false.
+
+---
+
 ### provider?
 
 > `optional` **provider?**: `string`

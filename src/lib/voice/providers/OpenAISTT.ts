@@ -11,6 +11,7 @@ import { logger } from "../../utils/logger.js";
 import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import {
+  languageCandidatesField,
   languagePreferencesField,
   topLanguagePreference,
 } from "../languagePreferences.js";
@@ -84,6 +85,45 @@ function clampTimeoutMs(requested: unknown, fallback: number): number {
   return Math.floor(requested);
 }
 
+/** A 16-bit PCM WAV whose samples are all zero. Anything else (other formats, any non-zero sample) is false. */
+function isDigitalSilenceWav(buffer: Buffer): boolean {
+  if (
+    buffer.length < 44 ||
+    buffer.toString("ascii", 0, 4) !== "RIFF" ||
+    buffer.toString("ascii", 8, 12) !== "WAVE"
+  ) {
+    return false;
+  }
+  let at = 12;
+  let bitsPerSample = 0;
+  let format = 0;
+  while (at + 8 <= buffer.length) {
+    const id = buffer.toString("ascii", at, at + 4);
+    const size = buffer.readUInt32LE(at + 4);
+    const body = at + 8;
+    if (id === "fmt " && body + 16 <= buffer.length) {
+      format = buffer.readUInt16LE(body);
+      bitsPerSample = buffer.readUInt16LE(body + 14);
+    } else if (id === "data") {
+      if (format !== 1 || bitsPerSample !== 16) {
+        return false;
+      }
+      const end = Math.min(buffer.length, body + size);
+      if (end <= body) {
+        return false;
+      }
+      for (let i = body; i + 1 < end; i += 2) {
+        if (buffer.readInt16LE(i) !== 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+    at = body + size + (size % 2);
+  }
+  return false;
+}
+
 export class OpenAISTT implements STTHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
@@ -96,6 +136,10 @@ export class OpenAISTT implements STTHandler {
   private readonly languagePreferences: boolean;
   /** This endpoint's own concurrency limit for its server, when it sets one. */
   private readonly maxConcurrent: number | undefined;
+  /** The timeout starts when the gate lets the request through. */
+  private readonly timeoutExcludesQueue: boolean;
+  /** All-zero audio is answered here, without a request. */
+  private readonly skipDigitalSilence: boolean;
   /** Model name that answers with a language verdict only; `null` when the server has none. */
   private readonly lidModel: string | null;
   /** Whether dictionary terms are sent as a prompt; off for servers that do not bias on it. */
@@ -181,6 +225,8 @@ export class OpenAISTT implements STTHandler {
       slice.maxConcurrent >= 1
         ? Math.floor(slice.maxConcurrent)
         : undefined;
+    this.timeoutExcludesQueue = slice.timeoutExcludesQueue === true;
+    this.skipDigitalSilence = slice.skipDigitalSilence === true;
     // Set up now, so a handler for the same server built without a limit
     // finds it.
     engineGateFor(this.baseUrl, this.maxConcurrent);
@@ -331,83 +377,25 @@ export class OpenAISTT implements STTHandler {
     const whisperOptions = options as WhisperSTTOptions;
     const startTime = Date.now();
 
+    if (this.skipDigitalSilence && isDigitalSilenceWav(audioBuffer)) {
+      return {
+        text: "",
+        confidence: 0,
+        metadata: {
+          latency: Date.now() - startTime,
+          provider: "whisper",
+          model: whisperOptions.model ?? this.defaultModel,
+          digitalSilence: true,
+        },
+      };
+    }
+
     let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
-      // Prepare form data
-      const formData = new FormData();
-
-      // Add audio file - convert Buffer to Uint8Array for compatibility
-      const audioBlob = new Blob([new Uint8Array(audioBuffer)], {
-        type: this.getMimeType(options.format ?? "wav"),
-      });
-      formData.append("file", audioBlob, `audio.${options.format ?? "wav"}`);
-
-      // Add model
-      formData.append("model", whisperOptions.model ?? this.defaultModel);
-
-      // Add optional parameters. No language (or "auto") leaves detection to
-      // the server; sending a guess would pin every request to it.
-      const language = options.language?.trim();
-      const pinned = !!language && language.toLowerCase() !== "auto";
-      // Nothing heard yet: the heaviest of the speaker's likely languages
-      // stands in as the prior.
-      const prior =
-        options.languagePrior?.trim() ||
-        topLanguagePreference(options.languagePreferences);
-      if (!pinned && this.languagePreferences) {
-        const preferences = languagePreferencesField(
-          options.languagePreferences,
-        );
-        if (preferences) {
-          formData.append("preferences", preferences);
-        }
-      }
-      if (language && language.toLowerCase() !== "auto") {
-        formData.append("language", language);
-      } else if (
-        prior &&
-        this.priorLanguageForm &&
-        /^[a-z]{2,3}$/i.test(prior)
-      ) {
-        // Detection stays on; the server is told what it heard last time, in
-        // the form it documented. Never sent to a server without that form.
-        formData.append(
-          "language",
-          this.priorLanguageForm.replace("{lang}", prior.toLowerCase()),
-        );
-      }
-
-      const prompt = OpenAISTT.buildPrompt(
-        whisperOptions.prompt,
-        this.vocabularyPrompt ? options.vocabulary : undefined,
+      const { formData, preferencesSent, responseFormat } = this.buildForm(
+        audioBuffer,
+        whisperOptions,
       );
-      if (prompt) {
-        formData.append("prompt", prompt);
-      }
-
-      if (whisperOptions.temperature !== undefined) {
-        formData.append("temperature", whisperOptions.temperature.toString());
-      }
-
-      // Request verbose_json for detailed response
-      const responseFormat = whisperOptions.responseFormat ?? "verbose_json";
-      formData.append("response_format", responseFormat);
-
-      // Add timestamp granularities for word-level timestamps
-      if (options.wordTimestamps && responseFormat === "verbose_json") {
-        formData.append("timestamp_granularities[]", "word");
-        formData.append("timestamp_granularities[]", "segment");
-      }
-
-      // OpenAI's own API rejects fields it does not know, so the diarization
-      // switch is sent only to compatible servers that advertise speakers on
-      // their segments (e.g. the NeuroLink diarization sidecar).
-      if (options.speakerDiarization && !this.isOfficialEndpoint) {
-        formData.append("diarize", "true");
-        if (options.speakerCount !== undefined) {
-          formData.append("max_speakers", String(options.speakerCount));
-        }
-      }
 
       // Choose endpoint based on translation option
       const endpoint = whisperOptions.translate
@@ -423,7 +411,13 @@ export class OpenAISTT implements STTHandler {
       );
       const controller = new AbortController();
       request = composeAbortSignalsScoped(context?.signal, controller.signal);
-      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const startTimeout = (): void => {
+        timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      };
+      if (!this.timeoutExcludesQueue) {
+        startTimeout();
+      }
       // The caller's own signal cancels the same way the timeout does.
       const outer = options.abortSignal;
       const onOuterAbort = (): void => controller.abort(outer?.reason);
@@ -441,6 +435,9 @@ export class OpenAISTT implements STTHandler {
           // Node's fetch can throw an uncatchable error, ending the process,
           // when a multipart body meets an already aborted signal.
           signal?.throwIfAborted();
+          if (this.timeoutExcludesQueue) {
+            startTimeout();
+          }
           const sent = await fetch(endpoint, {
             method: "POST",
             headers: this.apiKey
@@ -457,7 +454,8 @@ export class OpenAISTT implements STTHandler {
           });
         };
         // Looked up per request: another endpoint on the same server may own
-        // the limit. The timeout's signal covers the wait for a slot too.
+        // the limit. The signal covers the wait for a slot too, and so does
+        // the timeout unless `timeoutExcludesQueue`.
         const gate = engineGateFor(this.baseUrl, this.maxConcurrent);
         response = gate
           ? await gate.run(whisperOptions.priority ?? "batch", send, signal)
@@ -552,6 +550,7 @@ export class OpenAISTT implements STTHandler {
           model: whisperOptions.model ?? this.defaultModel,
           task: data.task,
           ...OpenAISTT.readLanguageExtensions(data),
+          ...(preferencesSent ? { languagePreferencesApplied: true } : {}),
         },
       };
 
@@ -610,6 +609,89 @@ export class OpenAISTT implements STTHandler {
     }
   }
 
+  /** The multipart body of one request, and what the reading of its answer depends on. */
+  private buildForm(
+    audioBuffer: Buffer,
+    options: WhisperSTTOptions,
+  ): {
+    formData: FormData;
+    preferencesSent: boolean;
+    responseFormat: NonNullable<WhisperSTTOptions["responseFormat"]>;
+  } {
+    // Prepare form data
+    const formData = new FormData();
+
+    // Add audio file - convert Buffer to Uint8Array for compatibility
+    const audioBlob = new Blob([new Uint8Array(audioBuffer)], {
+      type: this.getMimeType(options.format ?? "wav"),
+    });
+    formData.append("file", audioBlob, `audio.${options.format ?? "wav"}`);
+
+    // Add model
+    formData.append("model", options.model ?? this.defaultModel);
+
+    // Add optional parameters. No language (or "auto") leaves detection to
+    // the server; sending a guess would pin every request to it.
+    const language = options.language?.trim();
+    const pinned = !!language && language.toLowerCase() !== "auto";
+    const preferencesSent =
+      !pinned &&
+      this.languagePreferences &&
+      OpenAISTT.appendPreferences(formData, options);
+    // Nothing heard yet: the heaviest of the speaker's likely languages
+    // stands in as the prior. A server that was sent the whole list weighs
+    // it itself, and naming one language as already heard would only bias
+    // it (a wrong guess costs it a second reading).
+    const prior =
+      options.languagePrior?.trim() ||
+      (preferencesSent
+        ? undefined
+        : topLanguagePreference(options.languagePreferences));
+    if (language && language.toLowerCase() !== "auto") {
+      formData.append("language", language);
+    } else if (prior && this.priorLanguageForm && /^[a-z]{2,3}$/i.test(prior)) {
+      // Detection stays on; the server is told what it heard last time, in
+      // the form it documented. Never sent to a server without that form.
+      formData.append(
+        "language",
+        this.priorLanguageForm.replace("{lang}", prior.toLowerCase()),
+      );
+    }
+
+    const prompt = OpenAISTT.buildPrompt(
+      options.prompt,
+      this.vocabularyPrompt ? options.vocabulary : undefined,
+    );
+    if (prompt) {
+      formData.append("prompt", prompt);
+    }
+
+    if (options.temperature !== undefined) {
+      formData.append("temperature", options.temperature.toString());
+    }
+
+    // Request verbose_json for detailed response
+    const responseFormat = options.responseFormat ?? "verbose_json";
+    formData.append("response_format", responseFormat);
+
+    // Add timestamp granularities for word-level timestamps
+    if (options.wordTimestamps && responseFormat === "verbose_json") {
+      formData.append("timestamp_granularities[]", "word");
+      formData.append("timestamp_granularities[]", "segment");
+    }
+
+    // OpenAI's own API rejects fields it does not know, so the diarization
+    // switch is sent only to compatible servers that advertise speakers on
+    // their segments (e.g. the NeuroLink diarization sidecar).
+    if (options.speakerDiarization && !this.isOfficialEndpoint) {
+      formData.append("diarize", "true");
+      if (options.speakerCount !== undefined) {
+        formData.append("max_speakers", String(options.speakerCount));
+      }
+    }
+    return { formData, preferencesSent, responseFormat };
+  }
+
   /**
    * The context prompt: the caller's own text, then the vocabulary as one
    * sentence. Whisper-style decoders treat the prompt as preceding text, so a
@@ -627,6 +709,31 @@ export class OpenAISTT implements STTHandler {
       terms.length > 0 ? `Names and terms used: ${terms.join(", ")}.` : "",
     ].filter((part): part is string => !!part);
     return parts.length > 0 ? parts.join(" ") : undefined;
+  }
+
+  /**
+   * `languagePreferences` and what goes with it (`languageHistory`,
+   * `languageCandidates`), for a server that weighs them itself. False, and
+   * nothing is sent, when there is no preference to send.
+   */
+  private static appendPreferences(
+    formData: FormData,
+    options: STTOptions,
+  ): boolean {
+    const preferences = languagePreferencesField(options.languagePreferences);
+    if (!preferences) {
+      return false;
+    }
+    formData.append("preferences", preferences);
+    const history = options.languageHistory?.trim().toLowerCase();
+    if (history && /^[a-z]{2,3}$/.test(history)) {
+      formData.append("history", history);
+    }
+    const candidates = languageCandidatesField(options.languageCandidates);
+    if (candidates) {
+      formData.append("candidates", candidates);
+    }
+    return true;
   }
 
   /**
@@ -650,6 +757,12 @@ export class OpenAISTT implements STTHandler {
           : undefined;
     if (typeof detected === "boolean") {
       out.languageDetected = detected;
+    }
+    if (
+      typeof data.language_source === "string" &&
+      data.language_source.length <= 16
+    ) {
+      out.languageSource = data.language_source;
     }
     if (
       typeof data.language_confidence === "number" &&

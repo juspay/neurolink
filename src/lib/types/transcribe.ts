@@ -78,6 +78,13 @@ export type STTCorrectionOptions = {
    * decision provider is configured or the call fails; `"none"` always applies it.
    */
   guard?: "decide" | "none";
+  /**
+   * The decision provider and model every decision of the correction layer
+   * asks (the dictionary guard, the formatting and document gates, sentence
+   * ends). The instance's default decision provider when omitted. What each
+   * decision used is announced as an `stt:decision` event.
+   */
+  decideWith?: { provider?: string; model?: string };
   /** Timeout for the guard call; on expiry the dictionary is applied as is. Default 4000. */
   decideTimeoutMs?: number;
   /**
@@ -149,13 +156,46 @@ export type STTCorrectionOptions = {
    */
   contextUtterances?: number;
   /**
+   * Stricter checks on what the formatting and document passes may return:
+   * every number in the answer must be one the speaker said, in digits or in
+   * English number words ("five thousand" never becomes 50000), and the
+   * words must keep their order ("to Alice from Bob" never becomes "to Bob
+   * from Alice"). They fail closed, so an amount said in number words they
+   * do not know (Hindi ones, say) and written in digits is refused. The
+   * checks that no word, negation or written number is lost always run.
+   * A recording corrected segment by segment (a call) is held to its numbers,
+   * in digits or English words, and to how often it negates: a line whose
+   * correction changes either keeps its text. Default false.
+   */
+  strictMeaning?: boolean;
+  /**
+   * `"dictation"` tunes every correction pass for text that is typed where
+   * the speaker is working. Together:
+   *
+   * - the rewrite is told the destination (`format.target`, `format.app`) and
+   *   `context`, adds no punctuation for `terminal` and `code` unless
+   *   `punctuate` says so, gets 1,024 more output tokens for a model that
+   *   thinks first, and is refused when it keeps under 40% of the words said;
+   * - with `format.replacesRewrite`, spoken commands are applied before any
+   *   rewrite, script to romanise and second opinions included;
+   * - the decision model is told that a dictionary term is the speaker's own
+   *   and how recognizers write it;
+   * - the meaning pass has wording for assistants and Indian speech, and its
+   *   answer may add a word ending ("email" → "emails") or drop a repeated
+   *   word. Negations and numbers are checked as strictly as without it, and
+   *   `strictMeaning` is on unless set to `false`.
+   *
+   * Default `"standard"`: none of these.
+   */
+  profile?: "standard" | "dictation";
+  /**
    * Dictation formatting: the text written the way it should be typed into
    * the place it is going. Spoken commands ("new line", "bullet point",
    * "dot slash") become formatting, and one model call (`format.smart`)
    * writes numbers, addresses and terms in written form and lays the text
    * out by its meaning. The result carries `formatted` (see
-   * `STTFormattedText`); `text` is never changed by this pass. Off unless
-   * given.
+   * `STTFormattedText`); `text` is never changed by this pass, unless
+   * `format.replacesRewrite` hands it the rewrite's work. Off unless given.
    */
   format?: STTFormatOptions;
 };
@@ -212,6 +252,18 @@ export type STTFormatOptions = {
    * which call no text model.
    */
   smart?: boolean;
+  /**
+   * Leave the rewrite to the meaning pass, which fixes spelling, punctuation
+   * and fillers in the same call, so one text is not paid for (or waited on)
+   * twice. `text` is then the formatted text, as it would have been the
+   * rewritten one. The rewrite still runs where only it helps (script to
+   * romanise, a second opinion to reconcile, `rewrite.mode: "always"`), and
+   * it runs after all, on each block between spoken breaks, when the meaning
+   * pass fails or is refused. As the rewrite's stand-in the meaning pass goes
+   * with it: with `rewrite: false` neither it nor the `document` pass runs. A
+   * transcript corrected segment by segment keeps its rewrite. Default false.
+   */
+  replacesRewrite?: boolean;
   /** Text provider of the meaning pass; the instance default when omitted. */
   provider?: string;
   model?: string;
@@ -276,6 +328,15 @@ export type STTDocumentOptions = {
    * without a decision provider the pass always runs.
    */
   gate?: boolean;
+  /**
+   * Fewest utterances with text worth re-reading as a whole. A dictation of
+   * fewer, each of which the formatting pass already wrote by its meaning
+   * (`correction.format` with `smart` on), ends without this pass and
+   * without a `document` event, so a one-sentence dictation is not waited on
+   * twice: 2 does that. Formatting by rule only never skips it. Default: the
+   * pass runs, and the event is sent, whatever the count.
+   */
+  minUtterances?: number;
 };
 
 /** A pass of a transcription that calls a text model. */
@@ -359,8 +420,125 @@ export type STTRoutingOptions = {
  */
 export type STTLanguagePreferences = Readonly<Record<string, number>>;
 
+/**
+ * Sentence pass for a chunked dictation: the pieces the endpointer cut at
+ * each pause are grouped into sentences (the decision model says where one
+ * ends), a sentence finished while the speaker talks is transcribed again as
+ * one clip, each sentence is corrected once, and the sentences are the
+ * dictation's `document` event, with no second whole-document call. The
+ * pieces still give the live text and are formatted by rule only. A reading
+ * that lost words, or that failed, keeps the pieces' text. Every clip sent
+ * again is announced as a `reread` event with its seconds.
+ *
+ * Runs only with `correction.format` (`smart` on), the rewrite not switched
+ * off, and the chunked adapter; never on a recording cut into utterances.
+ */
+export type STTSentencePassOptions = {
+  enabled: boolean;
+  /** Audio a sentence may hold before it is closed without an end. Default 10 s. */
+  maxSeconds?: number;
+  /** How long the sentence-end question may take. Default 1500 ms. */
+  decideTimeoutMs?: number;
+  /**
+   * Whole pass: no sentence-end questions. Every piece joins one group,
+   * which is transcribed again as one clip when the dictation ends (that
+   * reading is waited on) and corrected once. A piece that would take the
+   * group past `wholeMaxSeconds` starts the next, so a long dictation is
+   * read in clips cut at the speaker's own pauses.
+   */
+  whole?: boolean;
+  /** Audio one whole-pass clip may hold. Default 30 s. */
+  wholeMaxSeconds?: number;
+};
+
+/**
+ * A word of a text, or a number written in digits (`written`, `word` is then
+ * its value). `loose`: a joining word that need not be part of the number.
+ */
+export type STTNumberItem = {
+  word: string;
+  written?: boolean;
+  loose?: boolean;
+};
+
+/** What a text says in numbers, to look another text's numbers up in. */
+export type STTNumbersOfText = { values: Set<string>; words: string };
+
+/** One sentence of a dictation's sentence pass, as `runTranscribeStream` tracks it. */
+export type STTSentenceGroup = {
+  index: number;
+  /** The pieces (utterance numbers) the sentence is made of, in order. */
+  utterances: number[];
+  /** What the sentence pass did, for the document's steps. */
+  steps: string[];
+  /** Set once corrected: the sentence as typed. */
+  text?: string;
+  formatted?: STTFormattedText;
+  report?: STTPassReport;
+  /** The sentence was transcribed again as one clip, and that reading was used. */
+  reread?: boolean;
+  /** One of its pieces was read again later, in the stream's settled language. */
+  revised?: boolean;
+  failed?: boolean;
+};
+
+/**
+ * Audio already transcribed once that an engine read again: what a host that
+ * bills by the second adds to the length of the audio it was given. Only
+ * answered requests are reported: one the engine refused, or that timed out
+ * or failed, is not. A reading that came back and was not used is.
+ */
+export type STTReread = {
+  /**
+   * `sentence` / `whole`: the sentence pass read a group of utterances as one
+   * clip. `revision`: an earlier utterance read again in the stream's
+   * settled language. `short`: a very short utterance heard in a language
+   * the stream has not spoken, read again pinned. `halves`: an utterance the engine failed or looped on,
+   * sent again as two halves.
+   */
+  pass: "sentence" | "whole" | "revision" | "short" | "halves";
+  utterances: number[];
+  /** Seconds of audio the engine answered for. `halves`: of the halves that were answered, one or both. */
+  seconds: number;
+  /** The engine that read it. */
+  engine: string;
+};
+
 /** Client-side streaming for engines without a native stream (and tuning for the adapter). */
 export type STTStreamingOptions = {
+  /** Chunked dictation with formatting: see `STTSentencePassOptions`. Off unless given. */
+  sentencePass?: STTSentencePassOptions;
+  /**
+   * Chunked adapter: work out the language this stream has been confidently
+   * heard in lately and give it to the primary engine with each utterance
+   * (`STTOptions.languageHistory`), so a short unsure one follows the
+   * speaker instead of a guess. Default false.
+   */
+  languageHistory?: boolean;
+  /**
+   * With `languageHistory`: once the stream's language is clear, read again
+   * the recent unsure utterances that went another way and send each as a
+   * second `corrected` event with `revision: true` and its `language`. Meant
+   * for calls and files; a dictation's `corrected` events drive typing.
+   * Each is announced as a `reread` event. Default false.
+   */
+  reviseLanguages?: boolean;
+  /**
+   * Chunked adapter: an utterance with under a second of speech and at most
+   * three words, labelled with an Indian language the stream has not spoken,
+   * is read again pinned to Hindi and, when that reads nothing, to each
+   * language the stream has spoken (the shortest reading wins). Detection on
+   * a fraction of a second of "haan" or "okay" lands on an unrelated
+   * language, and decoding in it writes nonsense. The `final` waits for it;
+   * each reading is announced as a `reread` event. Default false.
+   */
+  rereadShort?: boolean;
+  /**
+   * Also send a `reread` event when an utterance the engine failed or looped
+   * on is sent again as two halves. The passes asked for by
+   * `sentencePass` and `reviseLanguages` are always announced. Default false.
+   */
+  reportRereads?: boolean;
   /** `"auto"` uses the handler's native stream when it has one, else the chunked adapter. */
   mode?: "auto" | "native" | "chunked";
   /** Sample rate of the incoming PCM16LE frames. Default 16000. */
@@ -829,6 +1007,8 @@ export type TranscribeResult = STTResult & {
   formatted?: STTFormattedText;
   /** With `correction.format`: what the formatting pass did and what it cost. */
   passes?: STTPassReport[];
+  /** With `chunking: "utterances"`: audio sent to an engine a second time. Absent when there was none. */
+  rereads?: STTReread[];
 };
 
 /** A model pass a strict instance skipped for want of credentials. */
@@ -905,11 +1085,26 @@ export type TranscribeStreamEvent =
       formatted?: STTFormattedText;
       /** With `correction.format`: what the formatting pass did for this utterance. */
       passes?: STTPassReport[];
+      /**
+       * The utterance was read again in the stream's language
+       * (`streaming.reviseLanguages`): this replaces its earlier text, and
+       * the times of its words no longer apply. Always after its first
+       * `corrected` event, when it had one.
+       */
+      revision?: true;
+      /** With `revision`: the language it was read again in. */
+      language?: string;
     }
+  | ({
+      /** Audio an engine read a second time (see `STTReread`), announced when the engine has answered, used or not. A refused or failed request is never announced. */
+      type: "reread";
+      /** Never set: it may cover several utterances (`utterances`). */
+      utterance?: undefined;
+    } & STTReread)
   | {
       /**
-       * With `document`: the whole dictation read again as one text, sent
-       * once after the last utterance has settled. `text` is the re-read
+       * With `document` or `streaming.sentencePass`: the whole dictation read
+       * again as one text, sent once after the last utterance has settled. `text` is the re-read
        * text when `changed`, else `typed`. `status` is `"ok"` when the model
        * answered and its text passed the guards (changed or not),
        * `"skipped"` when there was nothing to re-read, the decision model
@@ -1041,6 +1236,21 @@ export type STTEndpointConfig = {
    * still applies).
    */
   maxConcurrent?: number;
+  /**
+   * With a concurrency limit: start `timeoutMs` when the request is sent
+   * rather than when it joins the queue, so waiting behind other requests
+   * never fails it. A cancelled request still leaves the queue at once.
+   * Default `false`: the wait counts.
+   */
+  timeoutExcludesQueue?: boolean;
+  /**
+   * Answer a 16-bit PCM WAV whose samples are all exactly zero (a muted
+   * microphone, a device that delivered nothing) with an empty transcript
+   * instead of sending it: some self-hosted engines never answer one and
+   * hold the request until its timeout. Real microphone audio is never all
+   * zeros. Default `false`.
+   */
+  skipDigitalSilence?: boolean;
 };
 
 /** Credential slices for STT handlers; `credentials.stt.<key>` beats the env var. */
@@ -1062,6 +1272,10 @@ export type STTCredentials = {
     languagePreferences?: boolean;
     /** See `STTEndpointConfig.maxConcurrent`. */
     maxConcurrent?: number;
+    /** See `STTEndpointConfig.timeoutExcludesQueue`. */
+    timeoutExcludesQueue?: boolean;
+    /** See `STTEndpointConfig.skipDigitalSilence`. */
+    skipDigitalSilence?: boolean;
   };
   /**
    * Extra OpenAI-compatible endpoints, each registered as a provider under
@@ -1123,6 +1337,9 @@ export type STTCorrectionDeps = {
     questions: Record<string, unknown>;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** `correction.decideWith`. */
+    provider?: string;
+    model?: string;
   }) => Promise<{ answers: Record<string, unknown> } | null>;
   rewrite: (opts: {
     system: string;
@@ -1181,7 +1398,14 @@ export type STTDictionaryCandidate = {
 /** What one rewrite call did; `text` is always usable (the input when the rewrite was not kept). */
 export type STTRewriteOutcome = {
   text: string;
-  status: "ok" | "timeout" | "error" | "empty" | "dropped" | "added";
+  status:
+    | "ok"
+    | "timeout"
+    | "error"
+    | "empty"
+    | "dropped"
+    | "added"
+    | "replaced";
   ms: number;
   /** Share of words the rewrite dropped, when `status` is `"dropped"`. */
   dropRatio?: number;
@@ -1197,6 +1421,8 @@ export type STTRewriteLinesOutcome = {
   batches: number;
   /** Lines whose rewrite was discarded for dropping words. */
   linesKept: number;
+  /** With `strictMeaning`: lines whose rewrite was discarded for other numbers or negations. */
+  linesRefused: number;
   ms: number;
 };
 
@@ -1231,6 +1457,28 @@ export type STTFormatInput = {
   state?: STTFormatStreamState;
   /** Streaming: resolves once every earlier utterance has been formatted, so `state` is read in order. */
   turn?: Promise<void>;
+  /**
+   * The ordinary correction with its rewrite, when that was left to this
+   * pass (`format.replacesRewrite`): run only if the meaning pass is not
+   * kept, on each block of text between spoken breaks. `whole` is true when
+   * the text is the only block.
+   */
+  rewriteInstead?: (
+    text: string,
+    whole: boolean,
+  ) => Promise<STTCorrectionOutput>;
+  /**
+   * The ordinary correction, when `text` has not been through it
+   * (`profile: "dictation"` with `format.replacesRewrite`): run on each block
+   * between spoken breaks once the commands are applied. `rewrite: false`
+   * asks for the dictionary alone, the rewrite being the meaning pass's.
+   */
+  correctBlock?: (
+    text: string,
+    how: { whole: boolean; rewrite: boolean; secondOpinion?: string },
+  ) => Promise<STTCorrectionOutput>;
+  /** With `correctBlock`: the other reading of the same audio, given to the correction when `text` is one block. */
+  secondOpinion?: string;
 };
 
 /** What the formatting pass produced; `formatted` is always usable. */
@@ -1238,6 +1486,8 @@ export type STTFormatOutput = {
   formatted: STTFormattedText;
   steps: string[];
   report: STTPassReport;
+  /** The corrections that ran in this pass (`STTFormatInput.rewriteInstead`, `correctBlock`); `text` is `formatted.text`. */
+  rewritten?: STTCorrectionOutput;
 };
 
 /** What the meaning pass or the document pass did with one text; `text` is the input unless `status` is `"ok"`. */
@@ -1380,12 +1630,21 @@ export type STTChunkedPassOptions = {
   seconds: number;
   /** The last confidently detected language of this stream, for engines that take a prior. */
   languagePrior?: string;
+  /** The stream's settled language of late (`streaming.languageHistory`), for the primary. */
+  languageHistory?: string;
   /**
    * Transcribe in this language rather than detecting one: set on the
    * fallback role once the utterance (or the stream) is settled as that
-   * language, so a short pass cannot drift into another script.
+   * language, so a short pass cannot drift into another script, and on the
+   * primary for a `reread`.
    */
   languageHint?: string;
+  /**
+   * Audio already read once: `revision` is an earlier utterance read again
+   * in the stream's language (`streaming.reviseLanguages`), `short` a very
+   * short one read again pinned (`streaming.rereadShort`).
+   */
+  reread?: Extract<STTReread["pass"], "revision" | "short">;
 };
 
 /** One engine pass over a whole utterance, 16 kHz mono float samples in. */

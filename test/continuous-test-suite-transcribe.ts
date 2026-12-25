@@ -8128,6 +8128,1001 @@ await test("a Whistle call cancelled while its engine loads never decodes", asyn
 });
 
 // ---------------------------------------------------------------------------
+// Speech features asked for by option: preferences weighed by the server, one
+// text call for rewrite and formatting, a named decision provider, the
+// sentence pass. One loopback server is the engine, the text model and the
+// decision model.
+// ---------------------------------------------------------------------------
+
+type FeatureChat = {
+  model: string;
+  user: string;
+  system: string;
+  maxTokens: number;
+};
+const feature = {
+  forms: [] as string[],
+  chats: [] as FeatureChat[],
+  decisions: [] as Array<Record<string, unknown>>,
+  /** How long the engine takes to answer. */
+  engineMs: 0,
+  engine: (): Record<string, unknown> => ({ text: "ok", language: "en" }),
+  chat: (_request: FeatureChat): string => "",
+  /** The pick of every choice question, by its options. */
+  pick: (options: string[]): string => options[0],
+};
+const featureServer = createHttpServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+  req.on("end", () => {
+    const send = (body: unknown) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    const raw = Buffer.concat(chunks);
+    if (req.url?.includes("/audio/transcriptions")) {
+      feature.forms.push(raw.toString("latin1"));
+      setTimeout(() => send(feature.engine()), feature.engineMs);
+      return;
+    }
+    const body = JSON.parse(raw.toString("utf8") || "{}") as {
+      model?: string;
+      messages?: Array<{ role?: string; content?: unknown }>;
+      questions?: Record<string, { criteria?: Record<string, string> }>;
+      max_tokens?: number;
+      max_completion_tokens?: number;
+    };
+    if (req.url?.endsWith("/predict")) {
+      feature.decisions.push(body);
+      send({
+        model: "stand-in-decider",
+        answers: Object.fromEntries(
+          Object.entries(body.questions ?? {}).map(([name, q]) => {
+            const options = Object.keys(q.criteria ?? {});
+            const choice = feature.pick(options);
+            return [
+              name,
+              {
+                type: "choice",
+                choice,
+                probabilities: Object.fromEntries(
+                  options.map((o) => [o, o === choice ? 0.97 : 0.01]),
+                ),
+              },
+            ];
+          }),
+        ),
+        usage: { input_tokens: 21, output_tokens: 1 },
+      });
+      return;
+    }
+    const said = (user: boolean): string =>
+      (body.messages ?? [])
+        .filter((m) => (m.role === "user") === user)
+        .map((m) =>
+          typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+        )
+        .join("\n");
+    const request = {
+      model: body.model ?? "",
+      user: said(true),
+      system: said(false),
+      maxTokens: body.max_tokens ?? body.max_completion_tokens ?? 0,
+    };
+    feature.chats.push(request);
+    send({
+      id: "stand-in",
+      object: "chat.completion",
+      created: 1,
+      model: request.model,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: feature.chat(request) },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 },
+    });
+  });
+});
+await new Promise<void>((done) => featureServer.listen(0, "127.0.0.1", done));
+const FEATURE_URL = `http://127.0.0.1:${(featureServer.address() as AddressInfo).port}`;
+const FEATURE_TEXT = {
+  openai: { apiKey: "sk-stand-in", baseURL: `${FEATURE_URL}/v1` },
+};
+const FEATURE_DECIDER = {
+  laya: { apiKey: "stand-in", baseURL: FEATURE_URL },
+};
+const FORMAT_MODEL = { provider: "openai", model: "format-model" };
+const REWRITE_MODEL = { provider: "openai", model: "rewrite-model" };
+const formField = (form: string, key: string): string | undefined =>
+  form.match(new RegExp(`name="${key}"\\r\\n\\r\\n([^\\r]*)`, "u"))?.[1];
+
+await test("preferences sent to a server that weighs them: no guessed prior, no second weighing, and history and candidates go with them", async () => {
+  feature.engine = () => ({
+    text: "namaste",
+    language: "hi",
+    language_source: "preferred",
+    language_scores: [
+      { language: "hi", score: 0.5 },
+      { language: "en", score: 0.45 },
+    ],
+  });
+  const credentials = {
+    stt: {
+      endpoints: {
+        weighs: {
+          baseURL: `${FEATURE_URL}/v1`,
+          languagePreferences: true,
+          priorLanguageForm: "auto-{lang}",
+        },
+        prior: {
+          baseURL: `${FEATURE_URL}/v1`,
+          priorLanguageForm: "auto-{lang}",
+        },
+      },
+    },
+  };
+  const nl = new NeuroLink();
+  const request = {
+    audio: ONE_SECOND_WAV,
+    credentials,
+    languagePreferences: { en: 1, hi: 0.5 },
+    languageHistory: "hi",
+    languageCandidates: ["en", "hi", "hi", "not a code"],
+  };
+  feature.forms.length = 0;
+  const weighed = await nl.transcribe({ ...request, provider: "weighs" });
+  const guessed = await nl.transcribe({ ...request, provider: "prior" });
+  const pinned = { ...request, provider: "weighs", language: "en" };
+  await nl.transcribe(pinned);
+  assertEqual(feature.forms.length, 3, "each call must reach the engine once");
+  const [own, other, fixedLanguage] = feature.forms;
+  assertEqual(formField(own, "preferences"), "en:1,hi:0.5");
+  assertEqual(formField(own, "language"), undefined, "no guessed prior");
+  assertEqual(formField(own, "history"), "hi");
+  assertEqual(formField(own, "candidates"), "en,hi");
+  assertEqual(weighed.language, "hi", "the server's own choice must stand");
+  assertEqual(
+    formField(other, "language"),
+    "auto-en",
+    "an endpoint that only takes a prior still gets one",
+  );
+  assertEqual(formField(other, "history"), undefined);
+  assertEqual(formField(other, "candidates"), undefined);
+  assertEqual(guessed.language, "en", "unsent preferences are weighed here");
+  assertEqual(formField(fixedLanguage, "history"), undefined);
+  assertEqual(formField(fixedLanguage, "candidates"), undefined);
+});
+
+await test("correction.decideWith names the decision model, and stt:decision says what each decision used", async () => {
+  stub(`${NS}-decide-with`, fixed("please ask jasper today"));
+  feature.decisions.length = 0;
+  feature.pick = (options) =>
+    options.includes("literal") ? "literal" : options[0];
+  const nl = new NeuroLink();
+  const seen: unknown[] = [];
+  nl.getEventEmitter().on("stt:decision", (event: unknown) => {
+    seen.push(event);
+    throw new Error("a listener's own failure");
+  });
+  const request = {
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-decide-with`,
+    dictionary: [{ term: "Jaspr", heardAs: ["jasper"] }],
+    credentials: FEATURE_DECIDER,
+  };
+  const result = await nl.transcribe({
+    ...request,
+    correction: {
+      rewrite: false,
+      decideWith: { provider: "laya", model: "multilingual" },
+    },
+  });
+  assertEqual(feature.decisions.length, 1, "one decision request");
+  assertEqual(feature.decisions[0].model, "multilingual");
+  assertEqual(
+    result.text,
+    "please ask jasper today",
+    "the answer must be used even when a listener throws",
+  );
+  assertEqual(seen.length, 1, "one event per decision");
+  const event = seen[0] as {
+    provider?: string;
+    usage?: Record<string, unknown>;
+  };
+  assertEqual(event.provider, "laya");
+  assert(
+    Object.values(event.usage ?? {}).includes(21),
+    "the event must carry the decision's usage",
+  );
+  assert(
+    !JSON.stringify(event).includes("jasper"),
+    "the event must not carry the transcript",
+  );
+  await nl.transcribe({ ...request, correction: { rewrite: false } });
+  assert(
+    feature.decisions[1].model !== "multilingual",
+    "without decideWith the default model must be asked",
+  );
+});
+
+await test("format.replacesRewrite: one text call does both, the rewrite runs when that call is refused, and it is off by default", async () => {
+  const heard = "um so i think we should uh ship the parser on friday";
+  stub(`${NS}-one-call`, fixed(heard, { language: "en" }));
+  const nl = new NeuroLink();
+  const run = (replacesRewrite?: boolean) => {
+    feature.chats.length = 0;
+    return nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-one-call`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        cleanup: "clean",
+        rewrite: REWRITE_MODEL,
+        format: {
+          target: "chat",
+          ...FORMAT_MODEL,
+          ...(replacesRewrite === undefined ? {} : { replacesRewrite }),
+        },
+      },
+    });
+  };
+  const models = () => feature.chats.map((c) => c.model).join(",");
+  const clean = "So I think we should ship the parser on Friday.";
+  feature.chat = () => clean;
+  const folded = await run(true);
+  assertEqual(models(), "format-model", "one text call, the formatting one");
+  assertEqual(folded.text, folded.formatted?.text, "text is the pass's text");
+  assert(folded.text.startsWith("So I think"), "the pass's text must be used");
+
+  feature.chat = ({ model }) => (model === "format-model" ? "No." : clean);
+  const refused = await run(true);
+  assert(
+    models().startsWith("format-model") && models().endsWith("rewrite-model"),
+    "a refused pass must be followed by the rewrite",
+  );
+  assert(
+    refused.text.startsWith("So I think"),
+    "the rewrite's text must be used, never the raw words",
+  );
+  assertEqual(refused.passes?.[0]?.status, "error", "the refusal is reported");
+
+  feature.chat = () => clean;
+  await run();
+  assert(
+    models().includes("rewrite-model"),
+    "without the option the rewrite keeps its own call",
+  );
+});
+
+await test("format.replacesRewrite: a text the decision model calls ready makes no text call", async () => {
+  stub(
+    `${NS}-ready`,
+    fixed("We should ship the parser on Friday.", { language: "en" }),
+  );
+  feature.chats.length = 0;
+  feature.pick = (options) =>
+    options.includes("ready") ? "ready" : options[0];
+  const nl = new NeuroLink();
+  let decisions = 0;
+  nl.getEventEmitter().on("stt:decision", () => {
+    decisions += 1;
+  });
+  const result = await nl.transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-ready`,
+    credentials: { ...FEATURE_TEXT, ...FEATURE_DECIDER },
+    correction: {
+      rewrite: REWRITE_MODEL,
+      format: { target: "chat", ...FORMAT_MODEL, replacesRewrite: true },
+    },
+  });
+  assert(decisions > 0, "the gate must have been asked");
+  assertEqual(feature.chats.length, 0, "a ready text needs no text call");
+  assert(result.text.includes("ship the parser"), "the text must stand");
+});
+
+await test("correction.strictMeaning: a number nobody said and words in another order are refused, a number said in words is kept", async () => {
+  stub(`${NS}-numbers`, fixed("please take ten milligrams twice every day"));
+  const nl = new NeuroLink();
+  const run = async (written: string, strictMeaning: boolean) => {
+    feature.chat = () => written;
+    const result = await nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-numbers`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        rewrite: false,
+        strictMeaning,
+        format: { target: "chat", ...FORMAT_MODEL },
+      },
+    });
+    return result.formatted?.text ?? "";
+  };
+  const wrong = "Please take 100 milligrams twice every day.";
+  const right = "Please take 10 milligrams twice every day.";
+  assert(
+    (await run(wrong, false)).includes("100"),
+    "precondition: the checks that always run do not see this one",
+  );
+  assert(!(await run(wrong, true)).includes("100"), "it must be refused");
+  assert((await run(right, true)).includes("10 "), "the said number is kept");
+  stub(`${NS}-numbers`, fixed("send the invoice to alice from bob today"));
+  const swapped = "Send the invoice to Bob from Alice today.";
+  assert(
+    (await run(swapped, false)).includes("to Bob"),
+    "precondition: the checks that always run do not see the swap",
+  );
+  assert(!(await run(swapped, true)).includes("to Bob"), "it must be refused");
+  const refused: Array<[said: string, written: string]> = [
+    ["send five thousand rupees today", "Send 5 rupees today."],
+    [
+      "alice pays bob and bob thanks alice",
+      "Bob pays Alice and Alice thanks Bob.",
+    ],
+  ];
+  for (const [i, [said, written]] of refused.entries()) {
+    stub(`${NS}-numbers`, fixed(said));
+    assertEqual(await run(written, false), written, `precondition ${i}`);
+    assert((await run(written, true)) !== written, `${i} must be refused`);
+  }
+  stub(`${NS}-numbers`, fixed("send five thousand rupees today"));
+  const amount = "Send 5,000 rupees today.";
+  assertEqual(await run(amount, true), amount, "the whole amount is kept");
+});
+
+await test("correction.strictMeaning: a call's line keeps its text when its correction changes a number or a negation", async () => {
+  const lines: Array<[said: string, written: string, kept: boolean]> = [
+    [
+      "we will not ship to pria on friday",
+      "We will ship to Priya on Friday.",
+      true,
+    ],
+    ["the bill is five thousand rupees", "The bill is 50000 rupees.", true],
+    ["the bill is 5000 rupees today", "The bill is 500 rupees today.", true],
+    ["we need fifteen people for this", "We need fifty people for this.", true],
+    ["i do not know pria that well", "I don't know Priya that well.", false],
+    [
+      "it costs five thousand two hundred rupees for the whole team this month",
+      "It costs 5,200 rupees for the whole team this month.",
+      false,
+    ],
+    ["हम कल नहीं आएंगे", "Hum kal nahi aayenge.", false],
+    // Whole values: decimals, signs, any script's digits, and never rounded.
+    ["the ratio is 1.5 today", "The ratio is 5.1 today.", true],
+    ["it is -5 degrees outside", "It is 5 degrees outside.", true],
+    ["take room \u0661 upstairs", "Take room \u0662 upstairs.", true],
+    ["id 9007199254740992 failed", "ID 9007199254740993 failed.", true],
+    ["move it from 5 to 10", "Move it from 10 to 5.", true],
+    [
+      "add one point five litres of water to the big tank",
+      "Add 1.5 litres of water to the big tank.",
+      false,
+    ],
+    ["meet me at five thirty", "Meet me at 5:30.", false],
+    // A word every object has as a property is not a number.
+    ["open the konstruktor file", "Open the constructor file.", false],
+  ];
+  stub(
+    `${NS}-call`,
+    fixed(lines.map(([said]) => said).join(" "), {
+      segments: lines.map(([text], i) => ({
+        text,
+        start: i,
+        end: i + 1,
+        isFinal: true,
+        speaker: `speaker_${i % 2}`,
+      })),
+    }),
+  );
+  feature.chat = () =>
+    lines.map(([, written], i) => `${i + 1}. ${written}`).join("\n");
+  const run = async (strictMeaning: boolean) => {
+    const result = await new NeuroLink().transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-call`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        rewrite: { ...REWRITE_MODEL, mode: "always" },
+        strictMeaning,
+      },
+    });
+    return {
+      texts: (result.segments ?? []).map((segment) => segment.text),
+      steps: result.steps,
+    };
+  };
+  const loose = await run(false);
+  assert(
+    loose.texts.every((text, i) => text === lines[i][1]),
+    "precondition: without it every correction is taken",
+  );
+  const strict = await run(true);
+  lines.forEach(([said, written, kept], i) =>
+    assertEqual(strict.texts[i], kept ? said : written, `line ${i + 1}`),
+  );
+  assert(
+    strict.steps.some((step) => step.startsWith("9 line(s) changed")),
+    "the steps must say how many were refused",
+  );
+});
+
+await test("correction.strictMeaning: a long count said aloud is checked without holding up the process", async () => {
+  // Not a repeated phrase, which would be taken for an engine's loop.
+  const words = ["one", "two", "three", "four", "six", "seven", "nine"];
+  const said = Array.from(
+    { length: 400 },
+    (_, i) => words[(i * i + Math.floor(i / 7)) % words.length],
+  ).join(" ");
+  const written = `${said}.`;
+  stub(
+    `${NS}-count`,
+    fixed(said, {
+      segments: [said, "that is all"].map((text, i) => ({
+        text,
+        start: i,
+        end: i + 1,
+        isFinal: true,
+        speaker: `speaker_${i}`,
+      })),
+    }),
+  );
+  feature.chat = () => `1. ${written}\n2. That is all.`;
+  const started = performance.now();
+  const result = await new NeuroLink().transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-count`,
+    credentials: FEATURE_TEXT,
+    correction: {
+      rewrite: { ...REWRITE_MODEL, mode: "always" },
+      strictMeaning: true,
+    },
+  });
+  const spent = performance.now() - started;
+  assertEqual(result.segments?.[0]?.text, written, "the corrected line");
+  assert(spent < 2000, "checking 400 number words took over two seconds");
+});
+
+await test("streaming.sentencePass: the dictation is read again as one clip, its seconds are announced, and the sentences are the document", async () => {
+  const pieces = ["please send the", "report to alice today"];
+  const whole = "please send the report to alice today";
+  const engine = stub(`${NS}-sentence`, ({ audio }, i) => ({
+    text: (audio.length - 44) / 32000 > 4 ? whole : (pieces[i] ?? "again"),
+    language: "en",
+  }));
+  feature.chat = () => "Please send the report to Alice today.";
+  const nl = new NeuroLink();
+  const pcm = burstsWav([2, 2]).subarray(44);
+  const run = async (on: boolean) => {
+    engine.calls.length = 0;
+    feature.chats.length = 0;
+    const events: TranscribeStreamEvent[] = [];
+    for await (const event of nl.transcribeStream({
+      audio: (async function* () {
+        for (let at = 0; at < pcm.length; at += 3200) {
+          yield pcm.subarray(at, at + 3200);
+          await new Promise<void>((next) => setImmediate(next));
+        }
+      })(),
+      provider: `${NS}-sentence`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        rewrite: REWRITE_MODEL,
+        format: { target: "chat", ...FORMAT_MODEL, replacesRewrite: true },
+      },
+      streaming: {
+        intervalMs: 60_000,
+        ...(on ? { sentencePass: { enabled: true, whole: true } } : {}),
+      },
+    })) {
+      events.push(event);
+    }
+    return events;
+  };
+  const events = await run(true);
+  const rereads = events.filter((e) => e.type === "reread");
+  assertEqual(rereads.length, 1, "one clip is sent again");
+  const [reread] = rereads;
+  assert(reread.type === "reread", "a reread event");
+  assertEqual(reread.pass, "whole");
+  assertEqual(reread.utterances.length, 2);
+  assertEqual(reread.engine, `${NS}-sentence`);
+  const sent =
+    (engine.calls[engine.calls.length - 1].audio.length - 44) / 32000;
+  assert(
+    Math.abs(reread.seconds - sent) < 0.001,
+    "the event must carry the seconds the engine was sent",
+  );
+  const documents = events.filter((e) => e.type === "document");
+  assertEqual(documents.length, 1, "one document");
+  assertEqual(events[events.length - 1].type, "document", "sent last");
+  const [doc] = documents;
+  assert(doc.type === "document", "a document event");
+  assertEqual(doc.text, "Please send the report to Alice today.");
+  assertEqual(doc.report.calls, 1, "the sentence's one text call");
+  assertEqual(feature.chats.length, 1, "no call per piece, none for the whole");
+  assertEqual(events.filter((e) => e.type === "corrected").length, 2);
+
+  const off = await run(false);
+  assert(
+    off.every((e) => e.type !== "reread" && e.type !== "document"),
+    "without the option nothing is read again and no document is sent",
+  );
+});
+
+await test("document.minUtterances: one utterance already written by meaning ends without a document; formatting by rule, two utterances, or no option keep it", async () => {
+  stub(
+    `${NS}-one-piece`,
+    fixed("send the report to alice", { language: "en" }),
+  );
+  feature.chat = () => "Send the report to Alice.";
+  const nl = new NeuroLink();
+  const run = async (
+    bursts: number[],
+    minUtterances: number | undefined,
+    smart: boolean,
+  ) => {
+    feature.chats.length = 0;
+    const pcm = burstsWav(bursts).subarray(44);
+    const events: TranscribeStreamEvent[] = [];
+    for await (const event of nl.transcribeStream({
+      audio: (async function* () {
+        for (let at = 0; at < pcm.length; at += 3200) {
+          yield pcm.subarray(at, at + 3200);
+          await new Promise<void>((next) => setImmediate(next));
+        }
+      })(),
+      provider: `${NS}-one-piece`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        rewrite: false,
+        format: { target: "chat", ...FORMAT_MODEL, smart },
+      },
+      document: {
+        ...FORMAT_MODEL,
+        gate: false,
+        ...(minUtterances === undefined ? {} : { minUtterances }),
+      },
+      streaming: { intervalMs: 60_000 },
+    })) {
+      events.push(event);
+    }
+    return {
+      documents: events.filter((e) => e.type === "document").length,
+      corrected: events.filter((e) => e.type === "corrected").length,
+      calls: feature.chats.length,
+    };
+  };
+  const skipped = await run([2], 2, true);
+  assertEqual(skipped.corrected, 1, "precondition: one utterance was written");
+  assertEqual(skipped.documents, 0, "no document event");
+  assertEqual(skipped.calls, 1, "only the utterance's own call");
+  const byRule = await run([2], 2, false);
+  assertEqual(byRule.documents, 1, "nothing has read it by meaning yet");
+  assertEqual(byRule.calls, 1, "the document's call");
+  assertEqual((await run([2, 2], 2, true)).documents, 1, "two are re-read");
+  // The utterance's own pass is refused, so only a rule has written it.
+  let asked = 0;
+  feature.chat = () =>
+    asked++ === 0 ? "How can I help you?" : "Send the report to Alice.";
+  const failed = await run([2], 2, true);
+  assertEqual(failed.documents, 1, "a failed pass does not count as written");
+  assertEqual(failed.calls, 2);
+  feature.chat = () => "Send the report to Alice.";
+  const plain = await run([2], undefined, true);
+  assertEqual(plain.documents, 1, "without the option the pass always runs");
+  assertEqual(plain.calls, 2);
+});
+
+await test("skipDigitalSilence: audio that is all zeros is answered without a request; one real sample, or no option, sends it", async () => {
+  feature.engine = () => ({ text: "heard", language: "en" });
+  const nl = new NeuroLink();
+  const send = async (audio: Buffer, skipDigitalSilence?: boolean) => {
+    feature.forms.length = 0;
+    const result = await nl.transcribe({
+      audio,
+      provider: "quiet",
+      credentials: {
+        stt: {
+          endpoints: {
+            quiet: {
+              baseURL: `${FEATURE_URL}/v1`,
+              ...(skipDigitalSilence ? { skipDigitalSilence } : {}),
+            },
+          },
+        },
+      },
+    });
+    return { text: result.text, requests: feature.forms.length };
+  };
+  const skipped = await send(ONE_SECOND_WAV, true);
+  assertEqual(skipped.requests, 0, "silence must not be sent");
+  assertEqual(skipped.text, "");
+  const quiet = new Float32Array(16000);
+  quiet[8000] = 1 / 32767;
+  const real = await send(wavOf(quiet), true);
+  assertEqual(real.requests, 1, "the faintest real sample is sent");
+  assertEqual(real.text, "heard");
+  assertEqual((await send(ONE_SECOND_WAV)).requests, 1, "off by default");
+});
+
+await test("timeoutExcludesQueue: waiting behind another request does not time a call out, an abort still leaves the queue, and by default the wait counts", async () => {
+  feature.engine = () => ({ text: "heard", language: "en" });
+  feature.engineMs = 700;
+  const nl = new NeuroLink();
+  // One base URL per run: the concurrency limit is kept per server.
+  const call = (
+    path: string,
+    timeoutExcludesQueue: boolean,
+    abortSignal?: AbortSignal,
+  ) =>
+    nl
+      .transcribe({
+        audio: ONE_SECOND_WAV,
+        provider: "single",
+        ...(abortSignal ? { abortSignal } : {}),
+        credentials: {
+          stt: {
+            endpoints: {
+              single: {
+                baseURL: `${FEATURE_URL}/${path}/v1`,
+                timeoutMs: 1000,
+                maxConcurrent: 1,
+                timeoutExcludesQueue,
+              },
+            },
+          },
+        },
+      })
+      .then(
+        () => "answered",
+        () => "failed",
+      );
+  try {
+    feature.forms.length = 0;
+    const controller = new AbortController();
+    const waiting = [call("own", true), call("own", true)];
+    const dropped = call("own", true, controller.signal);
+    setTimeout(() => controller.abort(), 100);
+    assertEqual((await Promise.all(waiting)).join(","), "answered,answered");
+    assertEqual(await dropped, "failed", "an aborted call must not wait");
+    assertEqual(feature.forms.length, 2, "nor reach the engine");
+    const counted = await Promise.all([call("all", false), call("all", false)]);
+    assertEqual(counted.join(","), "answered,failed", "by default it counts");
+    feature.engineMs = 1500;
+    assertEqual(
+      await call("slow", true),
+      "failed",
+      "the engine itself is still timed",
+    );
+  } finally {
+    feature.engineMs = 0;
+  }
+});
+
+await test("format.replacesRewrite: after a refused pass each block is rewritten with its spoken commands applied, keeping symbols and a closing question mark", async () => {
+  const nl = new NeuroLink();
+  const run = async (
+    heard: string,
+    target: "chat" | "terminal",
+    rewritten: (user: string) => string,
+  ) => {
+    stub(`${NS}-blocks`, fixed(heard, { language: "en" }));
+    feature.chats.length = 0;
+    feature.chat = ({ model, user }) =>
+      model === "format-model" ? "No." : rewritten(user);
+    const result = await nl.transcribe({
+      audio: ONE_SECOND_WAV,
+      provider: `${NS}-blocks`,
+      credentials: FEATURE_TEXT,
+      correction: {
+        cleanup: "clean",
+        rewrite: REWRITE_MODEL,
+        format: { target, ...FORMAT_MODEL, replacesRewrite: true },
+      },
+    });
+    const rewrites = feature.chats.filter((c) => c.model === "rewrite-model");
+    assert(rewrites.length > 0, "precondition: the rewrite ran after all");
+    assertEqual(result.text, result.formatted?.text, "text is what is typed");
+    return { text: result.text, rewrites };
+  };
+  const list = await run(
+    "um please buy some milk new line um call mom tomorrow morning",
+    "chat",
+    (user) =>
+      user.includes("milk")
+        ? "Please buy some milk."
+        : "Call mom tomorrow morning.",
+  );
+  assertEqual(list.rewrites.length, 2, "one rewrite per block");
+  assert(
+    list.rewrites.every((c) => !c.user.includes("new line")),
+    "the spoken command must not reach the rewrite",
+  );
+  assertEqual(list.text.split("\n").length, 2, "the break must stand");
+  const command = await run(
+    "git push dash dash force origin main",
+    "terminal",
+    () => "git push force origin main",
+  );
+  assert(command.text.includes("--force"), "a spoken symbol must not be lost");
+  const question = await run(
+    "um so the report is really due today?",
+    "chat",
+    () => "So the report is really due today.",
+  );
+  assert(question.text.endsWith("today?"), "a question must stay one");
+});
+
+/** One dictation through `correction`, with every text call it made. */
+async function dictate(
+  heard: string,
+  correction: NonNullable<TranscribeOptions["correction"]>,
+  extra: Partial<TranscribeOptions> = {},
+  language = "en",
+) {
+  stub(`${NS}-dictate`, fixed(heard, { language }));
+  feature.chats.length = 0;
+  feature.decisions.length = 0;
+  const result = await new NeuroLink().transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-dictate`,
+    credentials: FEATURE_TEXT,
+    correction,
+    ...extra,
+  });
+  return {
+    result,
+    typed: result.formatted?.text ?? "",
+    rewrites: feature.chats.filter((c) => c.model === "rewrite-model"),
+    formats: feature.chats.filter((c) => c.model === "format-model"),
+  };
+}
+const DICTATION = { profile: "dictation" as const };
+
+await test("correction.profile dictation: the rewrite is told the destination and context, has room to think, and may not replace what was said", async () => {
+  const heard = "the parser fails on empty input so please check it today";
+  const run = (
+    profile: { profile?: "dictation" },
+    target: "chat" | "terminal",
+    answer: string,
+  ) => {
+    feature.chat = () => answer;
+    return dictate(heard, {
+      ...profile,
+      cleanup: "clean",
+      context: "Asha talks about release planning.",
+      rewrite: REWRITE_MODEL,
+      format: { target, app: "Relay", smart: false },
+    });
+  };
+  const kept = "The parser fails on empty input, so please check it today.";
+  const own = await run(DICTATION, "chat", kept);
+  const plain = await run({}, "chat", kept);
+  assertEqual(own.rewrites.length, 1);
+  assertEqual(plain.rewrites.length, 1);
+  assert(own.rewrites[0].system.includes("Relay (chat)"), "the destination");
+  assert(own.rewrites[0].system.includes("release planning"), "the context");
+  assert(!plain.rewrites[0].system.includes("Relay"), "off by default");
+  assert(
+    !plain.rewrites[0].system.includes("release planning"),
+    "nor the context",
+  );
+  assertEqual(own.rewrites[0].maxTokens - plain.rewrites[0].maxTokens, 1024);
+
+  const noMarks = "Do not add or change punctuation";
+  assert(
+    own.rewrites[0].system.includes("Add natural punctuation"),
+    "punctuation is asked for",
+  );
+  const shell = await run(DICTATION, "terminal", kept);
+  assert(shell.rewrites[0].system.includes(noMarks), "none for a terminal");
+  const release = await run({}, "terminal", kept);
+  assert(!release.rewrites[0].system.includes(noMarks), "off by default");
+
+  const answered = "What software engineering task can I help you with now?";
+  assert(
+    !(await run(DICTATION, "chat", answered)).result.text.includes("task can"),
+    "an answer to the speaker must be refused",
+  );
+  assert(
+    (await run({}, "chat", answered)).result.text.includes("task can"),
+    "precondition: the checks that always run do not see it",
+  );
+});
+
+await test("correction.profile dictation: the decision model hears where a dictionary term comes from", async () => {
+  feature.pick = (options) => options[0];
+  const ask = async (profile: { profile?: "dictation" }) => {
+    await dictate(
+      "please ask jasper today",
+      { ...profile, rewrite: false },
+      {
+        dictionary: [
+          { term: "Jaspr", heardAs: ["jasper"], meaning: "our web framework" },
+        ],
+        credentials: FEATURE_DECIDER,
+      },
+    );
+    assertEqual(feature.decisions.length, 1, "one decision request");
+    return JSON.stringify(feature.decisions[0]);
+  };
+  const own = await ask(DICTATION);
+  assert(own.includes("from the speaker's own dictionary"), "its origin");
+  assert(own.includes("(our web framework)"), "its meaning");
+  assert(!(await ask({})).includes("speaker's own dictionary"), "off");
+});
+
+await test("correction.profile dictation: spoken commands are applied before the rewrite of Indian script and of a second opinion", async () => {
+  const correction = (profile: { profile?: "dictation" }) => ({
+    ...profile,
+    rewrite: REWRITE_MODEL,
+    format: {
+      target: "notes" as const,
+      ...FORMAT_MODEL,
+      replacesRewrite: true,
+    },
+  });
+  feature.chat = ({ model, user }) =>
+    model === "format-model"
+      ? user
+      : user.includes("भेज")
+        ? "Report bhej dena."
+        : user.includes("मीटिंग")
+          ? "Kal meeting hai."
+          : "Please send the report to Alice.";
+  const hindi = "कल मीटिंग है new line रिपोर्ट भेज देना";
+  const own = await dictate(hindi, correction(DICTATION), {}, "hi");
+  assertEqual(own.rewrites.length, 2, "one rewrite per block");
+  assert(
+    own.rewrites.every((c) => !c.user.includes("new line")),
+    "the command must not reach the rewrite",
+  );
+  assertEqual(own.typed.split("\n").length, 2, "the break must stand");
+  assertEqual(own.result.text, own.typed, "text is what is typed");
+  assert(own.typed.includes("bhej dena"), "the rewrites are used");
+  const release = await dictate(hindi, correction({}), {}, "hi");
+  assert(
+    release.rewrites.some((c) => c.user.includes("new line")),
+    "by default the text is rewritten first",
+  );
+
+  stub(`${NS}-other`, fixed("please send the report comma to alice"));
+  const second = await dictate("please send the report comma to alice", {
+    ...correction(DICTATION),
+    secondOpinion: { provider: `${NS}-other` },
+  });
+  assertEqual(second.rewrites.length, 1, "two readings are reconciled");
+  assert(second.rewrites[0].user.includes("Transcript 2"), "both are given");
+  assert(!second.rewrites[0].user.includes("comma"), "commands are applied");
+
+  // The engine was unsure of the language: the other reading leads, and the
+  // engine's own is still there to reconcile.
+  stub(
+    `${NS}-unsure`,
+    fixed("plis sand da riport tu elis", {
+      metadata: { latency: 1, languageDetected: false },
+    }),
+  );
+  feature.chats.length = 0;
+  const unsure = await new NeuroLink().transcribe({
+    audio: ONE_SECOND_WAV,
+    provider: `${NS}-unsure`,
+    credentials: FEATURE_TEXT,
+    correction: {
+      ...correction(DICTATION),
+      secondOpinion: { provider: `${NS}-other` },
+    },
+  });
+  const [asked] = feature.chats.filter((c) => c.model !== "format-model");
+  assert(asked !== undefined, "two readings are reconciled");
+  const lead = asked.user.indexOf("send the report");
+  assert(
+    lead >= 0 && asked.user.indexOf("sand da riport") > lead,
+    "the sure reading leads and the unsure one is kept",
+  );
+  assert(
+    unsure.steps.some((step) => step.includes("second opinion led")),
+    "the steps say which one led",
+  );
+
+  // A plain block has no rewrite of its own unless the meaning pass fails.
+  const plain = "um please buy milk new line um call mom tomorrow";
+  const one = await dictate(plain, correction(DICTATION));
+  assertEqual(one.rewrites.length, 0);
+  assertEqual(one.formats.length, 1);
+  feature.chat = ({ model, user }) =>
+    model === "format-model"
+      ? "No."
+      : user.includes("milk")
+        ? "Please buy milk."
+        : "Call mom tomorrow.";
+  const refused = await dictate(plain, correction(DICTATION));
+  assertEqual(refused.rewrites.length, 2, "then each block is rewritten");
+  assert(!refused.typed.toLowerCase().includes("um "), "and used");
+});
+
+await test("correction.profile dictation: word endings and repeats pass the answer check; fragments, negations and numbers do not", async () => {
+  const run = async (
+    heard: string,
+    written: string,
+    profile: { profile?: "dictation" } = DICTATION,
+  ) => {
+    feature.chat = () => written;
+    const { typed, formats } = await dictate(heard, {
+      ...profile,
+      rewrite: false,
+      format: { target: "chat", ...FORMAT_MODEL },
+    });
+    assertEqual(formats.length, 1, "precondition: the pass was asked");
+    return typed === written;
+  };
+  const ending = [
+    "please check the email and the report and test the build",
+    "Please check the emails and the reports and tested the builds",
+  ] as const;
+  assert(await run(...ending), "endings are forms of the words said");
+  assert(!(await run(...ending, {})), "the release's check refuses them");
+  const repeat = ["wait wait look at this page", "Wait, look at this page"];
+  assert(await run(repeat[0], repeat[1]), "a repeat may be written once");
+  assert(!(await run(repeat[0], repeat[1], {})), "refused by default");
+  const fragments = [
+    "understand the important application here",
+    "Under stand port cation the important application here understand",
+  ];
+  assert(!(await run(fragments[0], fragments[1])), "pieces are new words");
+  assert(
+    !(await run("do not call alex and email sam", "Call Alex and email Sam")),
+    "a lost negation",
+  );
+  assert(
+    !(await run(
+      "do not call alex but email sam",
+      "Call Alex but do not email Sam",
+    )),
+    "a negation moved to another word",
+  );
+  assert(
+    !(await run(
+      "send six boxes to the office",
+      "Send sixty boxes to the office",
+    )),
+    "another number",
+  );
+  assert(
+    !(await run("take ten tablets every day", "Take 100 tablets every day")),
+    "strictMeaning is on",
+  );
+});
+
+await test("correction.profile dictation: the meaning pass has its own wording", async () => {
+  feature.chat = ({ user }) => user;
+  const ask = async (profile: { profile?: "dictation" }) => {
+    const { formats } = await dictate("why is the build so slow today", {
+      ...profile,
+      rewrite: false,
+      format: { target: "terminal", content: "message", ...FORMAT_MODEL },
+    });
+    assertEqual(formats.length, 1);
+    return formats[0];
+  };
+  const own = await ask(DICTATION);
+  const release = await ask({});
+  for (const words of ["five hundred rupees", "AI coding assistant"]) {
+    assert(own.system.includes(words), "the dictation wording");
+    assert(!release.system.includes(words), "off by default");
+  }
+  assert(own.maxTokens >= release.maxTokens, "never less room");
+});
+
+await new Promise<void>((done) => {
+  featureServer.close(() => done());
+  featureServer.closeAllConnections();
+});
+
+// ---------------------------------------------------------------------------
 // Restore the process-wide STT registry to what it held before this suite.
 // ---------------------------------------------------------------------------
 STTProcessor.clearHandlers();
