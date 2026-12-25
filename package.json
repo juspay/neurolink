@@ -239,6 +239,7 @@
     "test:web-toolkit-offline": "pnpm exec tsx test/continuous-test-suite-web-toolkit.ts",
     "test:web-toolkit-live": "pnpm exec tsx test/continuous-test-suite-web-toolkit-live.ts",
     "test:servers": "pnpm exec tsx test/continuous-test-suite-servers.ts",
+    "test:server-proxy-stream": "pnpm exec tsx test/continuous-test-suite-server-proxy-stream.ts",
     "test:server-boundaries": "pnpm exec tsx test/continuous-test-suite-server-boundaries.ts",
     "test:agent-input-guard": "pnpm exec tsx test/continuous-test-suite-agent-input-guard.ts",
     "test:body-limits": "pnpm exec tsx test/continuous-test-suite-body-limits.ts",

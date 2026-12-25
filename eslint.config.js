@@ -382,8 +382,8 @@ export default [
             "src/lib/proxy/codexAccountUsage.ts:79:vertex",
             "src/lib/server/routes/claudeProxyRoutes.ts:425:vertex",
             "src/lib/server/routes/claudeProxyRoutes.ts:1834:anthropic",
-            "src/lib/server/routes/claudeProxyRoutes.ts:5757:vertex",
-            "src/lib/server/routes/claudeProxyRoutes.ts:9738:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:5766:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:9747:vertex",
             // LiveKit realtime voice backends have their own registry.
             "src/lib/voice/livekit/config.ts:110:xai",
             "src/lib/voice/livekit/config.ts:124:xai",

@@ -29,6 +29,11 @@ import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import {
+  toNodeStream,
+  toWireResponse,
+  withinDeadline,
+} from "../utils/wireResponse.js";
+import {
   isRawBodyContentType,
   isWebResponse,
   parseByteLimit,
@@ -393,12 +398,21 @@ export class KoaServerAdapter extends BaseServerAdapter {
       // `config.timeout` is answered 504 and its work aborted. Koa applied no
       // request timeout at all.
       const abort = this.attachRequestAbort(serverCtx, {
-        onClientClose: (listener) =>
-          ctx.req.on("close", () => {
+        onClientClose: (listener) => {
+          // The response's close, not the request's, which has already fired once
+          // its body was read.
+          const gone = () => {
             if (!ctx.res.writableFinished) {
               listener();
             }
-          }),
+          };
+          // Already closed if the client left while middleware ran.
+          if (ctx.res.destroyed) {
+            gone();
+          } else {
+            ctx.res.on("close", gone);
+          }
+        },
         applyTimeout: !route.streaming?.enabled,
       });
 
@@ -411,15 +425,39 @@ export class KoaServerAdapter extends BaseServerAdapter {
       } satisfies ServerAdapterEvents["request"]);
 
       try {
+        if (route.streaming?.handlerFramed) {
+          const reply = toWireResponse(
+            // Only a route that is not a stream has a deadline.
+            await withinDeadline(route.handler(serverCtx), abort.deadline),
+            serverCtx.responseHeaders,
+          );
+          this.emit("response", {
+            requestId,
+            statusCode: reply.status,
+            duration: Date.now() - startTime,
+            timestamp: new Date(),
+          } satisfies ServerAdapterEvents["response"]);
+          reply.headers.forEach((value, key) => ctx.set(key, value));
+          // `forEach` yields each cookie by itself, so the last one won.
+          const cookies = reply.headers.getSetCookie();
+          if (cookies.length > 0) {
+            ctx.set("set-cookie", cookies);
+          }
+          ctx.status = reply.status;
+          ctx.body = reply.body ? toNodeStream(reply.body) : "";
+          return;
+        }
+
         // Handle streaming if configured
         if (route.streaming?.enabled) {
           return await this.handleStreamingResponse(ctx, serverCtx, route);
         }
 
         // Execute handler
-        const result = abort.deadline
-          ? await Promise.race([route.handler(serverCtx), abort.deadline])
-          : await route.handler(serverCtx);
+        const result = await withinDeadline(
+          route.handler(serverCtx),
+          abort.deadline,
+        );
         const duration = Date.now() - startTime;
 
         // A route that answers in its own wire format returns a web Response.

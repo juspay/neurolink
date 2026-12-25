@@ -364,6 +364,29 @@ const customStreamRoute: RouteDefinition = {
 | `enabled`           | `boolean`                                         | `true`      | Enable streaming for this route    |
 | `contentType`       | `"text/event-stream"` \| `"application/x-ndjson"` | SSE         | Stream format                      |
 | `keepAliveInterval` | `number`                                          | `undefined` | Interval for keep-alive pings (ms) |
+| `handlerFramed`     | `boolean`                                         | `false`     | The handler frames its own reply   |
+
+### Handler-framed replies
+
+With `handlerFramed: true` the adapter does not turn what the handler returns
+into stream events, or wrap it in `{ data, metadata }`:
+
+| The handler returns                        | The caller receives                                     |
+| ------------------------------------------ | ------------------------------------------------------- |
+| a web `Response`                           | that response                                           |
+| an async iterable of already framed chunks | the chunks as they are, as an event stream (see below)  |
+| a string                                   | the same text, as `text/plain; charset=utf-8`           |
+| a `Buffer` or `Uint8Array`                 | the same bytes, as `application/octet-stream`           |
+| anything else                              | JSON; `httpStatus`, or `type: "error"`, sets the status |
+
+Chunks always go out as `text/event-stream` with `cache-control: no-cache` and
+`x-accel-buffering: no`, whatever the handler or a middleware set; a route that
+wants another type for them returns a `Response`. Other headers that the
+handler sets still apply.
+
+For a string, bytes or JSON, a `content-type` that the handler puts in
+`ctx.responseHeaders` replaces the default. With `enabled: false` the request
+timeout applies until the handler has answered, and a late handler gets a 504.
 
 ---
 
