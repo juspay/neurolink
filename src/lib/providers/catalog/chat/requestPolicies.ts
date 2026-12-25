@@ -3,10 +3,15 @@ import type {
   OpenAICompatBuildBodyArgs,
   OpenAICompatChatRequest,
 } from "../../../types/index.js";
+import { logger } from "../../../utils/logger.js";
 import { isGemini25Model } from "../../../utils/modelDetection.js";
 import { parseTimeout } from "../../../utils/timeout.js";
 import { requiresMaxCompletionTokens } from "../../openaiChatCompletionsClient.js";
-import { moveToCompletionBudgetField } from "../../rules/requestFields.js";
+import { inModelFamily } from "../../rules/modelFamilies.js";
+import {
+  moveToCompletionBudgetField,
+  toWireParams,
+} from "../../rules/requestFields.js";
 import type { resolveProfile } from "./resolveProfile.js";
 
 export function profileBodyOptions(
@@ -30,6 +35,21 @@ export function profileRequestBody(
   body: OpenAICompatChatRequest,
   modelId: string,
 ): OpenAICompatChatRequest {
+  // Some reasoning models take function tools on Chat Completions only with
+  // reasoning off. A request without tools keeps the model's default.
+  if (
+    chat.profile.request?.reasoningOffForTools &&
+    body.tools?.length &&
+    inModelFamily("chatToolsNeedReasoningOff", modelId.replace(/^.*\//, ""))
+  ) {
+    logger.debug(
+      `${chat.profile.id}/${modelId}: reasoning is off for this request because it carries tools`,
+    );
+    body = {
+      ...body,
+      ...toWireParams(chat.profile.rules.request, { reasoningEffort: "none" }),
+    };
+  }
   const budget = chat.profile.request?.completionBudget;
   if (!budget) {
     return body;

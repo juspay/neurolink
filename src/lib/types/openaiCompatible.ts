@@ -97,6 +97,7 @@ export type OpenAICompatChatRequest = {
   response_format?: OpenAICompatResponseFormat;
   parallel_tool_calls?: boolean;
   user?: string;
+  reasoning_effort?: string;
 };
 
 export type OpenAICompatUsage = {

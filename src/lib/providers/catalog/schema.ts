@@ -104,6 +104,7 @@ const catalogChatProfileSchema = z
           .enum(["maxCompletionTokens", "deployment-override"])
           .optional(),
         omitMaxTokensFor: z.literal("gemini25").optional(),
+        reasoningOffForTools: z.boolean().optional(),
         structuredOutputWithTools: z.boolean().optional(),
         streamingGenerateEnv: chatEnvSchema.optional(),
         tools: z.enum(["model-config", "discovered"]).optional(),

@@ -322,6 +322,7 @@ export type ProviderRequestFields = {
   maxCompletionTokens?: string;
   /** The tool declaration field that holds the tool's JSON Schema. */
   toolSchema?: string;
+  reasoningEffort?: string;
 };
 
 /** A tool declaration in neutral terms, for `toolDeclaration`. */
@@ -517,6 +518,7 @@ export type ProviderWireParamValues = {
   frequencyPenalty?: number;
   seed?: number;
   stopSequences?: string[];
+  reasoningEffort?: string;
 };
 
 /** How a failed tool call is reported back to the model. */

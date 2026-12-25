@@ -635,6 +635,7 @@ export const providerRulesFileSchema = z.strictObject({
       frequencyPenalty: z.string().min(1).optional(),
       seed: z.string().min(1).optional(),
       maxCompletionTokens: z.string().min(1).optional(),
+      reasoningEffort: z.string().min(1).optional(),
       toolSchema: z.string().min(1).optional(),
     })
     .optional(),

@@ -101,6 +101,8 @@ export type CatalogChatProfile = {
   request?: {
     completionBudget?: "maxCompletionTokens" | "deployment-override";
     omitMaxTokensFor?: "gemini25";
+    /** Send reasoning effort "none" with tools on models that require it. */
+    reasoningOffForTools?: boolean;
     structuredOutputWithTools?: boolean;
     /** Generate uses SSE unless this variable is exactly 'false'. */
     streamingGenerateEnv?: string;
