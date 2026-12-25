@@ -59,7 +59,7 @@ const ORDINARY_HTML = [
   "<blockquote>\n  <p>quoted</p>\n</blockquote>",
 ].join("\n");
 const ORDINARY_MARKDOWN =
-  "word word word word word word word word word word word word word word word word word word word word\n\n- one\n  3. deep  \n     two lines\n\nName\n\nValue\n\na\u00a0\u00a0b\n\nx\u200by\n\n```js\nif (x) {\n\n    return  1;\n}\n```\n\nspaced\u00a0\u00a0\u00a0\u00a0out **bold** \u00a0 end  \n  \n  \nafter\n\n> quoted";
+  "word word word word word word word word word word word word word word word word word word word word\n\n- one\n  3. deep  \n     two lines\n\nName\n\nValue\n\na\u00a0\u00a0b\n\nx\u200by\n\n```js\nif (x) {\n\n\n    return  1;\n}\n```\n\nspaced\u00a0\u00a0\u00a0\u00a0out **bold** \u00a0 end  \n  \n  \nafter\n\n> quoted";
 
 const local = (extra: Record<string, unknown> = {}) =>
   createWebTools({ allowPrivateNetwork: true, timeoutMs: 10_000, ...extra });
@@ -270,6 +270,18 @@ await runSuite(async () => {
         "line break elements",
         32,
         (n: number) => `<p>first${"<br>".repeat(Math.ceil(n / 4))}last</p>`,
+      ],
+      [
+        "code spans written against each other",
+        32,
+        (n: number) =>
+          `<p>&lt; ${fill((t) => `<code>${t}</code><b>y</b>`, n)}</p>`,
+      ],
+      [
+        "code blocks in a numbered list",
+        64,
+        (n: number) =>
+          `<ol>${fill((t) => `<li><pre><code>${t}</code></pre></li>`, n)}</ol>`,
       ],
       [
         "a long word in inline code after a line break",
@@ -788,6 +800,211 @@ await runSuite(async () => {
         "words were joined",
       );
     });
+  }
+
+  // --- Page text stays text -----------------------------------------------
+  {
+    const pages = new Map<string, string>();
+    const site = createHttpServer((req, res) => {
+      const page = pages.get(req.url ?? "");
+      res.writeHead(page ? 200 : 404, { "content-type": "text/html" });
+      res.end(page ?? "");
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+    site.unref();
+    const address = site.address();
+    const base = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+    const lead = "word ".repeat(20).trim();
+    let served = 0;
+    const markdownOf = async (body: string): Promise<string> => {
+      const path = `/text-${served++}`;
+      pages.set(
+        path,
+        `<html><body><main><p>${lead}</p>${body}</main></body></html>`,
+      );
+      const r = await fetchPage(local({ respectRobotsTxt: false }), {
+        url: base + path,
+      });
+      return r.markdown.slice(lead.length).trim();
+    };
+
+    const cases: Array<[string, Array<[string, string]>]> = [
+      [
+        "text that looks like markup is written as text",
+        [
+          ["<p>&lt;b&gt;x&lt;/b&gt;</p>", "&lt;b>x&lt;/b>"],
+          ["<h2>&lt;b&gt;</h2>", "## &lt;b>"],
+          ["<ul><li>&lt;b&gt;</li></ul>", "- &lt;b>"],
+          ["<blockquote>&lt;!-- c</blockquote>", "> &lt;!-- c"],
+          ["<table><tr><td>&lt;?c</td></tr></table>", "&lt;?c"],
+          ["<p><em>&lt;b&gt;</em></p>", "_&lt;b>_"],
+          ['<p><a href="/x">&lt;b&gt;</a></p>', `[&lt;b>](${base}/x)`],
+          ["<p>&lt;<span>b&gt;</span></p>", "&lt;b>"],
+          ["<pre><span>&lt;b&gt;</span></pre>", "```\n<b>\n```"],
+          ["<p>a &lt; b &amp; c, R&amp;D</p>", "a < b & c, R&D"],
+        ],
+      ],
+      [
+        "a written entity is shown as written",
+        [
+          ["<p>&amp;lt;b&amp;gt; &amp;#60;</p>", "&amp;lt;b&amp;gt; &amp;#60;"],
+          ["<p>a&amp;nbsp;b</p>", "a&amp;nbsp;b"],
+        ],
+      ],
+      [
+        "image descriptions and titles are written as text",
+        [
+          [
+            '<p><img src="/i.png" alt="&lt;b&gt;" title="t&#10;&lt;div&gt;"></p>',
+            `![&lt;b>](${base}/i.png "t\n&lt;div>")`,
+          ],
+          [
+            '<p><a href="/x" title="t&#10;&lt;div&gt;">y</a></p>',
+            `[y](${base}/x "t\n&lt;div>")`,
+          ],
+          ['<p><a href="http://[&lt;b">y</a></p>', "[y](http://[%3Cb)"],
+        ],
+      ],
+      [
+        "quotes and fence marks in descriptions and addresses stay inside them",
+        [
+          [
+            `<p><img src="/i.png" alt='x" y="z'></p>`,
+            `![x&quot; y=&quot;z](${base}/i.png)`,
+          ],
+          [
+            `<p><a href="/x" title='a\\" b'>t</a></p>`,
+            `[t](${base}/x "a\\\\\\" b")`,
+          ],
+          [
+            '<p><a href="/x" title="a&#10;~~~">t</a></p>',
+            `[t](${base}/x "a\n&#126;~~")`,
+          ],
+          [
+            '<p><img src="/i.png" alt="a&#10;~~~"></p>',
+            `![a\n&#126;~~](${base}/i.png)`,
+          ],
+          ['<p><a href="http://[`">y</a></p>', "[y](http://[%60)"],
+          ['<p><a href="http://[&#10;x">y</a></p>', "[y](http://[%0Ax)"],
+        ],
+      ],
+      [
+        "text cannot build a table or a strikethrough around code",
+        [
+          [
+            "<p>a|b<br>:-|-<br><code>x|&lt;b&gt;</code></p>",
+            "a|b  \n\\:-|-  \n`x|<b>`",
+          ],
+          ["<p>~x<code>&lt;b&gt;~</code></p>", "\\~x`<b>~`"],
+          [
+            "<p>~5 http://a.test/~u <code>x</code> ~6</p>",
+            "\\~5 http://a.test/~u `x` ~6",
+          ],
+          ["<pre>a\n~~~</pre>", "a\n\\~~~"],
+        ],
+      ],
+      [
+        "blank lines and control characters in code are kept",
+        [
+          ["<pre><code>a\n\n\n\nb</code></pre>", "```\na\n\n\n\nb\n```"],
+          ["<pre>&lt;b&gt;\n\n\n\nc</pre>", "```\n<b>\n\n\n\nc\n```"],
+          ["<pre><code>a&#1;b</code></pre>", "```\na\u0001b\n```"],
+          ["<p><code>c&#1;d</code> e&#1;f</p>", "`c\u0001d` e\u0001f"],
+        ],
+      ],
+      [
+        "a backslash before a tilde in page text stays a backslash",
+        [
+          ["<p>\\~a~<code>&lt;b&gt;</code></p>", "\\\\\\~a\\~`<b>`"],
+          ["<p>~a~\\<code>&lt;b&gt;</code></p>", "\\~a\\~\\\\`<b>`"],
+          ["<p>\\~a~ b</p>", "\\\\\\~a~ b"],
+        ],
+      ],
+      [
+        "a list keeps a start number of up to nine digits",
+        [
+          [
+            '<ol start="999999999"><li>a</li><li>b</li></ol>',
+            "999999999. a\n999999999. b",
+          ],
+          ['<ol start="1234567890"><li>a</li></ol>', "1. a"],
+        ],
+      ],
+      [
+        "code is left as written",
+        [
+          ["<p><code>&lt;b&gt; &amp;amp;</code></p>", "`<b> &amp;`"],
+          [
+            "<pre><code>&lt;b&gt; &amp;amp;</code></pre>",
+            "```\n<b> &amp;\n```",
+          ],
+          ["<pre>a<br>&lt;b&gt;</pre>", "```\na\n<b>\n```"],
+          ['<pre><a href="/x">&lt;b&gt;</a></pre>', `[&lt;b>](${base}/x)`],
+        ],
+      ],
+      [
+        "text in a code block stays inside it",
+        [
+          [
+            "<pre><code>a\n  ```\n&lt;b&gt;</code></pre>",
+            "````\na\n  ```\n<b>\n````",
+          ],
+          [
+            '<pre><code class="language-a`b">&lt;b&gt;</code></pre>',
+            "```a\n<b>\n```",
+          ],
+          [
+            "<em><pre><code>&lt;b&gt;</code></pre></em>",
+            "_\n\n```\n<b>\n```\n\n_",
+          ],
+          [
+            "<h2><li><pre><code>&lt;b&gt;</code></pre></li></h2>",
+            "## - \n\n  ```\n  <b>\n  ```",
+          ],
+          [
+            '<ul><li>t<ol start="2"><li><pre><code>&lt;b&gt;</code></pre></li></ol></li></ul>',
+            "- t\n  2. \n\n     ```\n     <b>\n     ```",
+          ],
+          [
+            '<ol start="1.5"><li><pre><code>&lt;b&gt;</code></pre></li></ol>',
+            "1. ```\n   <b>\n   ```",
+          ],
+          [
+            "<code><pre><code>&lt;b&gt;</code></pre></code>",
+            "`   ``` <b> ```   `",
+          ],
+          [
+            "<pre>~~~</pre><pre><code>~~~\n&lt;b&gt;</code></pre>",
+            "\\~~~\n\n```\n~~~\n<b>\n```",
+          ],
+        ],
+      ],
+      [
+        "a code span does not join what comes before it",
+        [
+          [
+            "<p><span>www.a.test</span><code>&lt;b&gt;</code></p>",
+            "www.a.test `<b>`",
+          ],
+          ["<p><code>a</code><code>&lt;b&gt;</code></p>", "`a` `<b>`"],
+          ["<p>~<code>&lt;b&gt;</code></p>", "\\~`<b>`"],
+          ["~<code>&lt;b&gt;</code>", "\\~`<b>`"],
+          ["<p><code>&lt;b&gt;</code><code>a</code></p>", "`<b>` `a`"],
+          [
+            '<p><a href="/x" title="`">y</a> <code>&lt;b&gt;</code></p>',
+            `[y](${base}/x "\\\`") \`<b>\``,
+          ],
+        ],
+      ],
+    ];
+    for (const [name, pairs] of cases) {
+      await test(`webFetch: ${name}`, async () => {
+        for (const [index, [body, expected]] of pairs.entries()) {
+          const markdown = await markdownOf(body);
+          assert(markdown === expected, `case ${index} differs`);
+        }
+      });
+    }
   }
 
   await test("webFetch: follows a redirect and reports the final URL", async () => {
