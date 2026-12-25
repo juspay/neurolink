@@ -5,8 +5,8 @@
  *
  * DETERMINISM EXCEPTION (rule 15): this suite imports the translator from
  * src/. It is a pure table from the Chat Completions request the engine builds
- * to the documented /v1/responses shapes and back, and no send path calls it
- * yet, so no live call reaches it. Fixtures follow
+ * to the documented /v1/responses shapes and back, and its edge cases are
+ * replies a live model cannot be made to produce on demand. Fixtures follow
  * developers.openai.com/api/reference/resources/responses. Everything is taken
  * from src/; nothing is imported from dist/.
  */

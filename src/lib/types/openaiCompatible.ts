@@ -323,6 +323,11 @@ export type OpenAICompatSSEResult = {
   auxiliaryUsage?: OpenAICompatUsage;
   /** The request body the step sent, for generate() middleware; never streamed. */
   requestBody?: Record<string, unknown>;
+  /**
+   * The body as it went out when the wire form differs from `requestBody` (a
+   * /responses request); generate() middleware is shown this one.
+   */
+  wireRequestBody?: Record<string, unknown>;
   /** The JSON-wire response body, for generate() middleware; never streamed. */
   responseBody?: unknown;
   /** The `response_format` the request that produced this reply carried. */

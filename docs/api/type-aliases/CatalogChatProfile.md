@@ -130,6 +130,12 @@ Omit to inherit the descriptor. An empty string enables discovery.
 
 Send reasoning effort "none" with tools on models that require it.
 
+#### responsesApiForTools?
+
+> `optional` **responsesApiForTools?**: `boolean`
+
+Send requests with tools to /responses on models that require it.
+
 #### structuredOutputWithTools?
 
 > `optional` **structuredOutputWithTools?**: `boolean`

@@ -97,6 +97,15 @@ The request body the step sent, for generate() middleware; never streamed.
 
 ---
 
+### wireRequestBody?
+
+> `optional` **wireRequestBody?**: `Record`\<`string`, `unknown`\>
+
+The body as it went out when the wire form differs from `requestBody` (a
+/responses request); generate() middleware is shown this one.
+
+---
+
 ### responseBody?
 
 > `optional` **responseBody?**: `unknown`

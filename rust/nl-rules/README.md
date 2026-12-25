@@ -171,6 +171,7 @@ These are refused until the fact is data or the code is ported (paths under
 | NVIDIA NIM extra fields | `providers/catalog/chat/resolveProfile.ts` (the `nvidia-nim.extraBody` hook) |
 | LiteLLM access errors   | `providers/catalog/chat/resolveProfile.ts` (`litellm.modelAccessDenied`)     |
 | Bedrock id reduction    | `constants/bedrockIdentifiers.ts` (`bedrockModelIdForLookup`)                |
+| Tools over `/responses` | `providers/catalog/chat/requestPolicies.ts` (`profileResponsesURL`)          |
 
 ## Patterns
 

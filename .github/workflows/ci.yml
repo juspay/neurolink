@@ -1024,6 +1024,7 @@ jobs:
           pnpm run test:middleware-resend-contract
           pnpm run test:middleware-replay-recorder
           pnpm run test:openai-responses-translator
+          pnpm run test:openai-responses-routing
           pnpm run test:transcribe:dictation
 
   # There is deliberately no action smoke-test job here. The one that used to

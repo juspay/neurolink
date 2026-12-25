@@ -14,6 +14,9 @@ import {
 } from "../../rules/requestFields.js";
 import type { resolveProfile } from "./resolveProfile.js";
 
+/** Models already warned about: a tool loop repeats the request. */
+const warnedReasoningOff = new Set<string>();
+
 export function profileBodyOptions(
   chat: ReturnType<typeof resolveProfile>,
   modelId: string,
@@ -42,9 +45,13 @@ export function profileRequestBody(
     body.tools?.length &&
     inModelFamily("chatToolsNeedReasoningOff", modelId.replace(/^.*\//, ""))
   ) {
-    logger.debug(
-      `${chat.profile.id}/${modelId}: reasoning is off for this request because it carries tools`,
-    );
+    const target = `${chat.profile.id}/${modelId}`;
+    if (!warnedReasoningOff.has(target)) {
+      warnedReasoningOff.add(target);
+      logger.warn(
+        `${target}: reasoning is off for this request because it carries tools`,
+      );
+    }
     body = {
       ...body,
       ...toWireParams(chat.profile.rules.request, { reasoningEffort: "none" }),
@@ -61,6 +68,31 @@ export function profileRequestBody(
   return requiresMaxCompletionTokens(modelId)
     ? moveToCompletionBudgetField(wire, body)
     : body;
+}
+
+/**
+ * The /responses address for a request that must use it: a model that takes
+ * function tools only there, a request that carries tools, and OpenAI's own
+ * host. A gateway behind the same provider may not serve that path.
+ */
+export function profileResponsesURL(
+  chat: ReturnType<typeof resolveProfile>,
+  body: OpenAICompatChatRequest,
+  modelId: string,
+): string | undefined {
+  if (
+    !chat.profile.request?.responsesApiForTools ||
+    !body.tools?.length ||
+    !inModelFamily("responsesApiForTools", modelId.replace(/^.*\//, ""))
+  ) {
+    return undefined;
+  }
+  const url = new URL(chat.config.baseURL);
+  if (url.hostname !== "api.openai.com") {
+    return undefined;
+  }
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/responses`;
+  return url.toString();
 }
 
 export function profileToolSupport(

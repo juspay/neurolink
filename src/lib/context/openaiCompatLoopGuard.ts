@@ -32,6 +32,7 @@ import {
   generateToolOutputPreview,
 } from "./toolOutputLimits.js";
 import { planLoopGuardReclaim } from "./loopGuardCore.js";
+import { carriedReasoningText } from "../providers/openaiChatCompletionsClient.js";
 import { logger } from "../utils/logger.js";
 
 /** Preview budget for an old tool output. Matches the AI-SDK guard. */
@@ -64,6 +65,7 @@ function messageTokens(
   message: OpenAICompatChatMessage,
   provider?: string,
   flatImageParts?: boolean,
+  replaysReasoning = false,
 ): number {
   let content: unknown = message.content;
   let images = 0;
@@ -77,6 +79,9 @@ function messageTokens(
     // Tool-call arguments are a first-class cost here: the model's arguments
     // for a Write/Edit-style tool dwarf the message body.
     text += contentToText(message.tool_calls);
+  }
+  if (replaysReasoning) {
+    text += carriedReasoningText(message);
   }
   return (
     estimateTokens(text, provider) +
@@ -113,9 +118,15 @@ function toEntries(
   provider?: string,
   notice?: ToolOutputPreviewOptions["notice"],
   flatImageParts?: boolean,
+  replaysReasoning?: boolean,
 ): LoopGuardEntry[] {
   return conversation.map((message) => {
-    const tokens = messageTokens(message, provider, flatImageParts);
+    const tokens = messageTokens(
+      message,
+      provider,
+      flatImageParts,
+      replaysReasoning,
+    );
     if (message.role === "tool") {
       const previewTokens = previewTokensFor(message, provider, notice);
       return {
@@ -151,6 +162,8 @@ function toEntries(
  * acts; the loop's own default when omitted.
  * @param flatImageParts count each image part at the flat image estimate
  * instead of by the length of its data.
+ * @param replaysReasoning true when the request goes to /responses, which
+ * sends the reasoning items the history carries; Chat Completions does not.
  */
 export function guardOpenAICompatConversation(args: {
   conversation: OpenAICompatChatMessage[];
@@ -163,6 +176,7 @@ export function guardOpenAICompatConversation(args: {
   notice?: ToolOutputPreviewOptions["notice"];
   thresholdRatio?: number;
   flatImageParts?: boolean;
+  replaysReasoning?: boolean;
 }): OpenAICompatChatMessage[] | undefined {
   const {
     conversation,
@@ -175,9 +189,16 @@ export function guardOpenAICompatConversation(args: {
     notice,
     thresholdRatio,
     flatImageParts,
+    replaysReasoning,
   } = args;
 
-  const entries = toEntries(conversation, provider, notice, flatImageParts);
+  const entries = toEntries(
+    conversation,
+    provider,
+    notice,
+    flatImageParts,
+    replaysReasoning,
+  );
   const rawEstimate =
     fixedOverheadTokens + entries.reduce((sum, e) => sum + e.tokens, 0);
 

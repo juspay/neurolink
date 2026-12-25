@@ -1323,6 +1323,7 @@ json_struct!(ProfileRequest {
     completion_budget: Option<CompletionBudget>,
     omit_max_tokens_for: Option<OmitMaxTokens>,
     reasoning_off_for_tools: Option<bool>,
+    responses_api_for_tools: Option<bool>,
     structured_output_with_tools: Option<bool>,
     streaming_generate_env: Option<String>,
     tools: Option<ToolPolicy>,
