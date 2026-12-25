@@ -210,8 +210,8 @@ const config: Config = {
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "NeuroLink" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@jaborhey" },
-      { name: "twitter:creator", content: "@jaborhey" },
+      { name: "twitter:site", content: "@Neurolink__" },
+      { name: "twitter:creator", content: "@Neurolink__" },
     ],
 
     colorMode: {
