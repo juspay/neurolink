@@ -50,7 +50,7 @@
           label: "NPM Package",
           href: "https://www.npmjs.com/package/@juspay/neurolink",
         },
-        { label: "Twitter", href: "https://twitter.com/jaborhey" },
+        { label: "X (Twitter)", href: "https://x.com/Neurolink__" },
         { label: "LinkedIn", href: "https://www.linkedin.com/company/juspay/" },
       ],
     },

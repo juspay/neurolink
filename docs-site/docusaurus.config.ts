@@ -65,7 +65,10 @@ const config: Config = {
         name: "Juspay Technologies",
         url: "https://juspay.io",
         logo: "https://docs.neurolink.ink/img/logo-light.svg",
-        sameAs: ["https://github.com/juspay/neurolink"],
+        sameAs: [
+          "https://github.com/juspay/neurolink",
+          "https://x.com/Neurolink__",
+        ],
       }),
     },
     {
@@ -316,6 +319,7 @@ const config: Config = {
               label: "GitHub Discussions",
               href: "https://github.com/juspay/neurolink/discussions",
             },
+            { label: "X (Twitter)", href: "https://x.com/Neurolink__" },
             {
               label: "NPM Package",
               href: "https://www.npmjs.com/package/@juspay/neurolink",
