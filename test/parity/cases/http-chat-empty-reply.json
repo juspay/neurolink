@@ -1,0 +1,104 @@
+{
+  "description": "Reply with no content",
+  "entry": "http.chat",
+  "provider": {
+    "id": "deepinfra",
+    "model": "fixture-model"
+  },
+  "input": {
+    "body": {
+      "model": "fixture-model",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hello."
+        }
+      ]
+    }
+  },
+  "replies": [
+    {
+      "sse": [
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "role": "assistant",
+                "content": ""
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 11,
+            "completion_tokens": 7,
+            "total_tokens": 18
+          }
+        }
+      ]
+    }
+  ],
+  "knownDefect": ["Correct: answer 200 with empty content, not 502."],
+  "expected": {
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "max_tokens": 4096
+        }
+      }
+    ],
+    "status": 502,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "type": "server_error",
+        "message": "Upstream generation failed"
+      }
+    }
+  }
+}
