@@ -1,0 +1,24 @@
+[package]
+name = "nl-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "OpenAI Chat Completions server over OpenAI-compatible providers"
+
+[dependencies]
+axum = { version = "0.8", default-features = false }
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+fancy-regex = "0.14"
+fastrand = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-graceful"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
