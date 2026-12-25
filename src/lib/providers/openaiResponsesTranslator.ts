@@ -24,6 +24,7 @@ import type {
   OpenAIResponsesTurn,
 } from "../types/index.js";
 import {
+  RESPONSES_TURN,
   streamFailure,
   upstreamFailure,
 } from "./openaiChatCompletionsClient.js";
@@ -41,12 +42,6 @@ const INCOMPLETE_REASONS = getFinishReasonMap(
   "incompleteReason",
 );
 const RESPONSES_USAGE = getWireUsage("openai-responses");
-
-/**
- * A symbol, so the carried turn survives the engine copying its messages and
- * never serializes into a Chat Completions body.
- */
-const RESPONSES_TURN = Symbol("neurolink.responsesTurn");
 
 export function withResponsesTurn(
   message: OpenAICompatChatMessage,
@@ -521,7 +516,9 @@ export async function parseResponsesStream(
       ),
     );
   }
-  const read = readOutput(output);
+  // The final event's output is the reply as OpenAI keeps it; the item events
+  // are the fallback for one that lists none.
+  const read = readOutput(terminal.output?.length ? terminal.output : output);
   return {
     ...result,
     ...read,

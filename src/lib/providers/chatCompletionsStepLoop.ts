@@ -23,6 +23,7 @@ import type {
   OpenAICompatChatChoice,
   OpenAICompatChatMessage,
   OpenAICompatChatResponse,
+  OpenAICompatChatTool,
   OpenAICompatResponseFormat,
   OpenAICompatSentOverrides,
   OpenAICompatSSEResult,
@@ -274,6 +275,10 @@ export async function runChatCompletionsStepLoop(
     providerName: string;
     replayReasoningContent: () => boolean;
     streamObservedStep: OpenAIChatCompletionsProvider["streamObservedStep"];
+    replaysCarriedReasoning: (
+      modelId: string,
+      tools: OpenAICompatChatTool[] | undefined,
+    ) => boolean;
     executeToolBatch: OpenAIChatCompletionsProvider["executeToolBatch"];
   },
   args: StreamLoopArgs,
@@ -599,6 +604,12 @@ export async function runChatCompletionsStepLoop(
         const guarded = guardOpenAICompatConversation({
           conversation,
           ...assumed,
+          // By the tools this request is expected to declare: they decide
+          // its route.
+          replaysReasoning: host.replaysCarriedReasoning(
+            modelId,
+            dispatchTools && !toolFreeContinuation ? tools : undefined,
+          ),
           provider: host.providerName,
           ...calibration,
           onSentEstimate: (tokens) => {
@@ -642,6 +653,7 @@ export async function runChatCompletionsStepLoop(
           ),
           fixedOverheadTokens: fixedTokens(tools, format),
           provider: host.providerName,
+          replaysReasoning: host.replaysCarriedReasoning(modelId, tools),
           ...calibration,
           thresholdRatio: 1,
           flatImageParts: true,

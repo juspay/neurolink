@@ -636,10 +636,15 @@ export default [
             // in the same suite still go through AIProviderFactory.
             "test/continuous-test-suite-provider-rules.ts",
             // The Responses API translator is a pure table from one documented
-            // wire shape to another, not yet on any send path and exported
-            // from no package entry point; fixed inputs are the only way to
-            // reach it. Its header states the exception.
+            // wire shape to another, exported from no package entry point;
+            // fixed inputs are the only way to reach its edge cases. Its
+            // header states the exception.
             "test/continuous-test-suite-openai-responses-translator.ts",
+            // The send-path routing is asserted from the bytes a stand-in
+            // server receives, and from replies (a cut-off answer, a 400, a
+            // stream that never ends) a live model cannot produce on demand.
+            // Its header states the exception.
+            "test/continuous-test-suite-openai-responses-routing.ts",
             // The recorder's record is read through an internal function that
             // no package entry point exports, and what is asserted is a fixed
             // table of transformParams inputs and outputs against the exact

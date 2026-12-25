@@ -1274,7 +1274,13 @@ export function createChatCompletionsStepMiddleware(ctx: {
         // provider's response id and served model, for a middleware that records
         // replies. A copy: a middleware's edit must not change the loop's own array.
         ...(result.requestBody !== undefined
-          ? { request: { body: structuredClone(result.requestBody) } }
+          ? {
+              request: {
+                body: structuredClone(
+                  result.wireRequestBody ?? result.requestBody,
+                ),
+              },
+            }
           : {}),
         ...(result.id !== undefined ||
         result.model !== undefined ||

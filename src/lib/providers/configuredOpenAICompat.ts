@@ -33,6 +33,7 @@ import { resolveProfile } from "./catalog/chat/resolveProfile.js";
 import {
   profileBodyOptions,
   profileRequestBody,
+  profileResponsesURL,
   profileTimeout,
   profileToolSupport,
 } from "./catalog/chat/requestPolicies.js";
@@ -160,6 +161,15 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
       this.chat?.endpoint?.getChatCompletionsURL(modelId) ??
       super.getChatCompletionsURL(modelId)
     );
+  }
+
+  protected override responsesURL(
+    body: OpenAICompatChatRequest,
+    modelId: string,
+  ): string | undefined {
+    return this.chat
+      ? profileResponsesURL(this.chat, body, modelId)
+      : undefined;
   }
 
   protected override adjustBuildBodyOptions(
