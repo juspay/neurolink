@@ -5,6 +5,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/juspay/neurolink?style=flat)](https://github.com/juspay/neurolink/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/juspay/neurolink/ci.yml?label=CI)](https://github.com/juspay/neurolink/actions/workflows/ci.yml)
+[![Follow on X](https://img.shields.io/badge/follow-%40Neurolink__-black?logo=x)](https://x.com/Neurolink__)
 
 **The pipe layer for the AI nervous system.**
 
@@ -1448,6 +1449,7 @@ Full command and API breakdown lives in [`docs/cli/commands.md`](docs/cli/comman
 ## Contributing & Support
 
 - Real-time chat and community → [Discord](https://discord.gg/cZa8DrDhSR)
+- Release news and short demos → [@Neurolink\_\_ on X](https://x.com/Neurolink__)
 - Bug reports and feature requests → [GitHub Issues](https://github.com/juspay/neurolink/issues)
 - New here? Start with a [good first issue](https://github.com/juspay/neurolink/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 - Questions and discussions → [GitHub Discussions](https://github.com/juspay/neurolink/discussions)
