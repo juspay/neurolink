@@ -27,8 +27,9 @@ types are in `src/lib/types/providerRules.ts`.
 - `finishReasons`: named tables that translate a wire's finish (stop) reason,
   read through `finishReasons.ts`. A wire shared by several providers has its
   own file: `openai-chat.json` (every OpenAI Chat Completions provider),
-  `gemini.json` (Vertex and AI Studio), `sagemaker.json`, and `proxy.json`
-  (the proxy's translations into the OpenAI, Claude and Gemini vocabularies).
+  `openai-responses.json` (OpenAI's Responses API), `gemini.json` (Vertex and
+  AI Studio), `sagemaker.json`, and `proxy.json` (the proxy's translations into
+  the OpenAI, Claude and Gemini vocabularies).
 - `usage`: where a wire reports each token count (dotted paths), read through
   `wireUsage.ts`. `splitIncludedPart` is the one formula wires share: a count
   reported inside another (cache reads inside `prompt_tokens`, reasoning

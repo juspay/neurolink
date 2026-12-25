@@ -23,6 +23,7 @@ import ollamaRules from "./ollama.json" with { type: "json" };
 import openaiRules from "./openai.json" with { type: "json" };
 import openaiChatRules from "./openai-chat.json" with { type: "json" };
 import openaiCompatibleRules from "./openai-compatible.json" with { type: "json" };
+import openaiResponsesRules from "./openai-responses.json" with { type: "json" };
 import openrouterRules from "./openrouter.json" with { type: "json" };
 import proxyRules from "./proxy.json" with { type: "json" };
 import recoveryRules from "./recovery.json" with { type: "json" };
@@ -60,6 +61,7 @@ const RULES_FILES = [
   openaiRules,
   openaiChatRules,
   openaiCompatibleRules,
+  openaiResponsesRules,
   openrouterRules,
   proxyRules,
   recoveryRules,
