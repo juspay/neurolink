@@ -5,7 +5,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/juspay/neurolink?style=flat)](https://github.com/juspay/neurolink/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/juspay/neurolink/ci.yml?label=CI)](https://github.com/juspay/neurolink/actions/workflows/ci.yml)
-[![Follow on X](https://img.shields.io/badge/follow-%40Neurolink__-black?logo=x)](https://x.com/Neurolink__)
+[![Follow on X](https://img.shields.io/badge/follow-%40Neurolink____-black?logo=x)](https://x.com/Neurolink__)
 
 **The pipe layer for the AI nervous system.**
 

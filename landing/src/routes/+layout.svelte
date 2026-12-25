@@ -81,8 +81,8 @@
     content="Unified TypeScript SDK for many AI providers. Ships with voice (TTS/STT/realtime), RAG, MCP, agents, workflows, and 50+ file types. MIT open source."
   />
   <meta name="twitter:image" content="https://neurolink.ink/api/og?type=home" />
-  <meta name="twitter:site" content="@jaborhey" />
-  <meta name="twitter:creator" content="@jaborhey" />
+  <meta name="twitter:site" content="@Neurolink__" />
+  <meta name="twitter:creator" content="@Neurolink__" />
 
   <!-- JSON-LD Structured Data -->
   {@html `<script type="application/ld+json">${JSON.stringify({
