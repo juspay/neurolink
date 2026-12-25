@@ -2040,7 +2040,10 @@ export abstract class BaseProvider implements AIProvider {
         options.replayToolSteps = configured;
       }
     }
-    if (options.replayToolSteps !== "full") {
+    if (
+      options.replayToolSteps !== "full" ||
+      options.conversationMessages?.some((row) => row.metadata?.fromWire)
+    ) {
       return;
     }
     const declaredTools = options.tools;

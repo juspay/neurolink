@@ -14,9 +14,11 @@
 
 import {
   buildOpenAIError,
+  collectOpenAIWireFields,
   convertClaudeToOpenAIResponse,
   convertOpenAIToClaudeRequest,
   createClaudeToOpenAIStreamTransform,
+  findOpenAIRequestProblem,
   parseOpenAIRequest,
 } from "../../proxy/openaiFormat.js";
 import { createProxyRouteBodyCapture } from "../../proxy/proxyRouteBodyCapture.js";
@@ -39,13 +41,19 @@ import {
   recordFinalError,
 } from "../../proxy/usageStats.js";
 import { getProxyRequestTraceContext } from "../../proxy/proxyTraceContext.js";
-import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
+import {
+  matchesProviderTrait,
+  matchProviderDescriptor,
+} from "../../factories/providerDescriptors.js";
+import { getBestProvider } from "../../utils/providerUtils.js";
+import { isToolsSchemaExclusionInForce } from "../../core/modules/structuredOutputPolicy.js";
 import { buildProxyTranslationPlan } from "../../proxy/routingPolicy.js";
 import type {
   ClaudeResponse,
   ModelRouterInterface,
   OpenAICompletionRequest,
   ParsedOpenAIRequest,
+  ProxyTranslationAttempt,
   ProxyRuntimeConfigProvider,
   RouteGroup,
   RequestLogEntry,
@@ -145,6 +153,40 @@ function adaptForTranslationPlan(parsed: ParsedOpenAIRequest): {
     toolChoiceName: parsed.toolChoiceName,
     stopSequences: parsed.stopSequences,
   };
+}
+
+function refuseResponseFormat(): Response {
+  return buildOpenAIErrorResponse(
+    400,
+    "response_format: the provider this model is routed to cannot return JSON for this request",
+  );
+}
+
+/**
+ * The attempts that can answer in the JSON the request asked for: a Chat
+ * Completions target takes the field as written, and a target with its own
+ * structured output takes it as a schema. An attempt with no named provider is
+ * resolved first, so that the provider checked is the provider called.
+ */
+async function jsonCapableAttempts(
+  attempts: ProxyTranslationAttempt[],
+  toolCount: number,
+): Promise<ProxyTranslationAttempt[]> {
+  const resolved = await Promise.all(
+    attempts.map(async (attempt) => ({
+      ...attempt,
+      provider: attempt.provider ?? (await getBestProvider()),
+    })),
+  );
+  return resolved.filter(
+    ({ provider, model }) =>
+      matchProviderDescriptor(provider, { aliases: true })?.wire ===
+        "openai-chat" ||
+      (matchesProviderTrait(provider, "nativeResponseSchema", {
+        aliases: true,
+      }) &&
+        !isToolsSchemaExclusionInForce(provider, model, true, toolCount)),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +687,13 @@ export function createOpenAIProxyRoutes(
             );
           }
 
+          const problem = findOpenAIRequestProblem(body);
+          if (problem) {
+            return buildOpenAIErrorResponse(400, problem);
+          }
+          const wantsJson =
+            collectOpenAIWireFields(body).response_format !== undefined;
+
           // --- Resolve target provider/model ---
           const route = requestModelRouter
             ? requestModelRouter.resolve(body.model)
@@ -663,6 +712,9 @@ export function createOpenAIProxyRoutes(
           // /v1/messages endpoint via loopback so it goes through the full
           // Claude passthrough path (OAuth, retry, rotation, SSE intercept).
           if (matchesProviderTrait(targetProvider, "proxyMessages")) {
+            if (wantsJson) {
+              return refuseResponseFormat();
+            }
             try {
               return await handleOpenAIToAnthropicBridge({
                 ctx,
@@ -738,7 +790,18 @@ export function createOpenAIProxyRoutes(
             adapted as Parameters<typeof buildProxyTranslationPlan>[3],
             requestModelRouter?.isAutoFallbackEnabled?.() ?? false,
           );
-          const attempts = plan.attempts;
+          let attempts = plan.attempts;
+          if (wantsJson) {
+            attempts = await jsonCapableAttempts(
+              attempts,
+              body.tool_choice === "none"
+                ? 0
+                : Object.keys(parsed.tools).length,
+            );
+            if (attempts.length === 0) {
+              return refuseResponseFormat();
+            }
+          }
 
           // --- Optional tracing ---
           let tracer: ProxyTracer | undefined;

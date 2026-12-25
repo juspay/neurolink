@@ -2124,6 +2124,26 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       configurable: true,
       get: () => observedServerModel ?? modelId,
     });
+    // The calls to tools declared without `execute`: nothing here ran them, so
+    // the caller needs their ids and arguments to run them itself. Lazy, like
+    // toolExecutions below.
+    Object.defineProperty(result, "toolCalls", {
+      enumerable: true,
+      configurable: true,
+      get: () =>
+        toolExecutionSummaries.flatMap((s) =>
+          s.callerArguments === undefined
+            ? []
+            : [
+                {
+                  toolCallId: s.toolCallId,
+                  toolName: s.toolName,
+                  args: s.input as Record<string, unknown>,
+                  rawArguments: s.callerArguments,
+                },
+              ],
+        ),
+    });
     // Lazy getter: every read transforms the live `toolExecutionSummaries`
     // through the canonical `transformToolExecutions()` so consumers see
     // `{name, input, output, duration}[]` (codebase convention), while still
@@ -2798,6 +2818,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         startTime: startedAt,
         endTime: endedAt,
         stepIndex,
+        ...(toolDef && typeof toolDef.execute !== "function"
+          ? { callerArguments: t.argsBuffered }
+          : {}),
       });
       executedCount += 1;
       const toolMessage: OpenAICompatChatMessage = {

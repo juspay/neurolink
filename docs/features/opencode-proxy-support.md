@@ -228,21 +228,39 @@ SSE Response ◀────────────────────┘
 
 ### Request: OpenAI → Internal
 
-| OpenAI Field                                     | NeuroLink Internal                             | Notes                                |
-| ------------------------------------------------ | ---------------------------------------------- | ------------------------------------ |
-| `messages[role="system"].content`                | `systemPrompt`                                 | Concatenate multiple system messages |
-| `messages[role="user/assistant/tool"]`           | `conversationMessages[]`                       | Flatten to `{role, content}`         |
-| Last user message `.content`                     | `prompt`                                       | Extracted as string                  |
-| `messages[role="assistant"].tool_calls`          | Inline as `[tool_use:id:name] {args}`          | Same pattern as `claudeFormat.ts`    |
-| `messages[role="tool"]`                          | Inline as `[tool_result:tool_call_id] content` | Same pattern as `claudeFormat.ts`    |
-| `content[type="image_url"].image_url.url`        | `images[]`                                     | From latest user message only        |
-| `tools[].function.{name,description,parameters}` | `tools{}` via `jsonSchema()`                   | AI SDK format                        |
-| `tool_choice: "auto"/"required"/"none"`          | `toolChoice`                                   | Direct mapping                       |
-| `tool_choice: {type:"function",function:{name}}` | `toolChoice: "required"` + `toolChoiceName`    | Named tool                           |
-| `max_tokens` / `max_completion_tokens`           | `maxTokens`                                    | Default 4096 if unset                |
-| `temperature`, `top_p`                           | `temperature`, `topP`                          | Direct                               |
-| `stop`                                           | `stopSequences`                                | Direct                               |
-| `stream`                                         | `stream`                                       | Direct                               |
+| OpenAI Field                                     | NeuroLink Internal                          | Notes                                |
+| ------------------------------------------------ | ------------------------------------------- | ------------------------------------ |
+| `messages[role="system"].content`                | `systemPrompt`                              | Concatenate multiple system messages |
+| `messages[role="user/assistant/tool"]`           | `conversationMessages[]`                    | Flatten to `{role, content}`         |
+| Last user message `.content`                     | `prompt`                                    | Extracted as string                  |
+| `messages[role="assistant"].tool_calls`          | `tool_call` history rows                    | Sent upstream as `tool_calls`        |
+| `messages[role="tool"]`                          | `tool_result` history rows                  | Sent upstream as a `tool` message    |
+| `content[type="image_url"].image_url.url`        | `images[]`                                  | From latest user message only        |
+| `tools[].function.{name,description,parameters}` | `tools{}` via `jsonSchema()`                | AI SDK format                        |
+| `tool_choice: "auto"/"required"/"none"`          | `toolChoice`                                | Direct mapping                       |
+| `tool_choice: {type:"function",function:{name}}` | `toolChoice: "required"` + `toolChoiceName` | Named tool                           |
+| `max_tokens` / `max_completion_tokens`           | `maxTokens`                                 | Default 4096 if unset                |
+| `temperature`, `top_p`                           | `temperature`, `topP`                       | Direct                               |
+| `stop`                                           | `stopSequences`                             | Direct                               |
+| `stream`                                         | `stream`                                    | Direct                               |
+
+### Fields the route carries or refuses
+
+The caller runs its own tools: the route returns `tool_calls` and never
+executes them.
+
+| Request field                                                                              | Behaviour                                                                                                                 |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `seed`, non-zero penalties, non-empty `logit_bias`, `parallel_tool_calls: false`           | Sent to an OpenAI-compatible target; ignored by any other target                                                          |
+| `response_format` (`json_object`, `json_schema`)                                           | Sent to an OpenAI-compatible target; Gemini (AI Studio, Vertex) use their own JSON output, without tools; otherwise `400` |
+| `n` above 1, `logprobs`, `top_logprobs`, `tool_choice` of type `allowed_tools` or `custom` | `400`                                                                                                                     |
+| `user`, `reasoning_effort`, `store`, `metadata`, `developer` messages, other fields        | Ignored                                                                                                                   |
+| A `tool` message without its call, or a call without its result                            | The tool turns are sent as plain text                                                                                     |
+| `stream_options.include_usage`                                                             | Usage is in the final chunk only when this is `true` (a Claude target always sends it)                                    |
+
+Through `createServer()` or the other server adapters, a non-streaming body is
+wrapped in `{ data, metadata }` like every adapter route. `neurolink proxy`
+returns the OpenAI object bare.
 
 ### Response: Internal → OpenAI
 

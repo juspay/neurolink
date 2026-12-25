@@ -4,6 +4,7 @@ import {
   completeOllamaDiagnostic,
   getOllamaDiagnosticErrorMessage,
 } from "./utils/ollamaDiagnostics.js";
+import { endsWithToolResult } from "./utils/parameterValidation.js";
 import type {
   StreamDispatchRoute,
   AttachmentPolicy,
@@ -6556,7 +6557,7 @@ Current user's request: ${currentInput}`;
     if (isMediaModalityMode && !options.input.text) {
       options.input.text = "";
     }
-    if (!hasSttAudio && !isMediaModalityMode) {
+    if (!hasSttAudio && !isMediaModalityMode && !endsWithToolResult(options)) {
       this.assertInputText(
         options.input?.text,
         "Input text is required and must be a non-empty string",
@@ -14605,7 +14606,7 @@ Current user's request: ${currentInput}`;
     // STT pre-recorded audio buffer counts as input — transcription will fill text.
     const hasSttAudio = !!(options?.stt?.enabled && options?.stt?.audio);
 
-    if (!hasText && !hasAudio && !hasSttAudio) {
+    if (!hasText && !hasAudio && !hasSttAudio && !endsWithToolResult(options)) {
       throw new Error(
         "Stream options must include either input.text, input.audio, or stt.audio",
       );

@@ -478,6 +478,7 @@ export const providerRulesFileSchema = z.strictObject({
       defaultVeoModel: providerNames.optional(),
       perplexityAttribution: providerNames.optional(),
       proxyMessages: providerNames.optional(),
+      nativeResponseSchema: providerNames.optional(),
       proxyVertex: providerNames.optional(),
       proxyCodex: providerNames.optional(),
       proxyOmitThinking: providerNames.optional(),

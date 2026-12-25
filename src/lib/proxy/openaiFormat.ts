@@ -12,6 +12,7 @@
 import { jsonSchema, tool } from "../utils/tool.js";
 import { randomBytes } from "crypto";
 import type {
+  ChatMessage,
   ClaudeContentBlock,
   ClaudeMessage,
   ClaudeRequest,
@@ -133,7 +134,7 @@ export function parseOpenAIRequest(
     } else if (msg.role === "assistant") {
       const textParts: string[] = [];
       if (msg.content) {
-        textParts.push(msg.content);
+        textParts.push(openAIText(msg.content));
       }
       if (msg.tool_calls) {
         for (const tc of msg.tool_calls) {
@@ -147,7 +148,7 @@ export function parseOpenAIRequest(
     } else if (msg.role === "tool") {
       conversationMessages.push({
         role: "user",
-        content: `[tool_result:${msg.tool_call_id}] ${msg.content}`,
+        content: `[tool_result:${msg.tool_call_id}] ${openAIText(msg.content)}`,
       });
     }
   }
@@ -207,14 +208,37 @@ export function parseOpenAIRequest(
     };
   }
 
+  const endsInResult = dialogue(body.messages).at(-1)?.role === "tool";
+  const paired = pairsToolTurns(body.messages);
+  const toolHistory = paired
+    ? buildToolHistory(body, conversationMessages, images.length > 0)
+    : undefined;
+  const endsWithResult = endsInResult && toolHistory !== undefined;
+  // Tool turns that do not pair up stay as text, so whatever ends such a
+  // request, a call or a result included, is the newest thing to send.
+  const prompt = endsWithResult
+    ? ""
+    : paired
+      ? lastUserPrompt
+      : (conversationMessages.at(-1)?.content ?? lastUserPrompt);
+
+  const wire = collectOpenAIWireFields(body);
+
   return {
     model: body.model,
+    ...(Object.keys(wire).length > 0 ? { wireFields: wire } : {}),
     maxTokens: body.max_tokens ?? body.max_completion_tokens ?? 4096,
     temperature: body.temperature,
     topP: body.top_p,
     systemPrompt,
     stream: body.stream === true,
-    prompt: lastUserPrompt,
+    includeUsage: body.stream_options?.include_usage === true,
+    prompt,
+    ...(toolHistory
+      ? {
+          toolHistory: endsWithResult ? toolHistory : toolHistory.slice(0, -1),
+        }
+      : {}),
     images,
     conversationMessages,
     tools,
@@ -223,6 +247,193 @@ export function parseOpenAIRequest(
     stopSequences,
     responseFormat,
   };
+}
+
+/** The text of a message's content, which OpenAI also allows as text parts. */
+function openAIText(content: unknown): string {
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part as { text?: unknown }).text)
+      .filter((text): text is string => typeof text === "string")
+      .join("\n");
+  }
+  return typeof content === "string" ? content : "";
+}
+
+function toolArguments(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The turns of the conversation: instructions are not turns. */
+function dialogue(
+  messages: OpenAICompletionRequest["messages"],
+): OpenAICompletionRequest["messages"] {
+  return messages.filter(
+    (m) => m.role !== "system" && (m.role as string) !== "developer",
+  );
+}
+
+/**
+ * Whether every assistant tool call has its result before the conversation
+ * moves on, and every result its call. The history replay drops an unpaired
+ * one, so such a request is not replayed as tool turns.
+ */
+function pairsToolTurns(
+  messages: OpenAICompletionRequest["messages"],
+): boolean {
+  const pending = new Set<string>();
+  for (const msg of dialogue(messages)) {
+    if (msg.role === "tool") {
+      if (!pending.delete(msg.tool_call_id)) {
+        return false;
+      }
+      continue;
+    }
+    if (pending.size > 0) {
+      return false;
+    }
+    if (msg.role === "assistant") {
+      for (const call of msg.tool_calls ?? []) {
+        pending.add(call.id);
+      }
+    }
+  }
+  return pending.size === 0;
+}
+
+/**
+ * The request's messages (system ones aside) as SDK history rows, with each
+ * assistant tool call and tool result as its own row so the provider receives
+ * them as tool turns. Undefined when the request has no tool turn.
+ * `flat` holds the same messages' text, one entry per non-system message.
+ */
+function buildToolHistory(
+  body: OpenAICompletionRequest,
+  flat: Array<{ role: string; content: string }>,
+  hasImages: boolean,
+): ChatMessage[] | undefined {
+  const messages = dialogue(body.messages);
+  if (
+    !messages.some(
+      (m) =>
+        m.role === "tool" || (m.role === "assistant" && m.tool_calls?.length),
+    )
+  ) {
+    return undefined;
+  }
+  const names = new Map<string, string>();
+  const rows: ChatMessage[] = [];
+  const push = (row: Omit<ChatMessage, "id">) =>
+    rows.push({ id: `openai-${rows.length}`, ...row });
+  let flatIndex = 0;
+  const latestUser = messages.map((m) => m.role).lastIndexOf("user");
+  for (const [index, msg] of messages.entries()) {
+    // A role the flat list skips (not user, assistant or tool) has no entry.
+    if (
+      msg.role !== "user" &&
+      msg.role !== "assistant" &&
+      msg.role !== "tool"
+    ) {
+      continue;
+    }
+    const entry = flat[flatIndex++];
+    if (msg.role === "tool") {
+      push({
+        role: "tool_result",
+        content: openAIText(msg.content),
+        toolCallId: msg.tool_call_id,
+        tool: names.get(msg.tool_call_id),
+        metadata: { fromWire: true },
+      });
+    } else if (msg.role === "assistant" && msg.tool_calls?.length) {
+      if (msg.content) {
+        push({ role: "assistant", content: openAIText(msg.content) });
+      }
+      for (const call of msg.tool_calls) {
+        names.set(call.id, call.function.name);
+        push({
+          role: "tool_call",
+          content: "",
+          toolCallId: call.id,
+          tool: call.function.name,
+          args: toolArguments(call.function.arguments),
+          metadata: { fromWire: true },
+        });
+      }
+    } else {
+      // An image-only turn still needs a row: the builder puts the images of
+      // a tool turn back on it.
+      const placeholder = hasImages && index === latestUser ? "[image]" : "";
+      push({ role: msg.role, content: entry?.content || placeholder });
+    }
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Request checks: what cannot be carried is refused, never dropped
+// ---------------------------------------------------------------------------
+
+/** Why the request cannot be served as asked, or undefined when it can. */
+export function findOpenAIRequestProblem(
+  body: OpenAICompletionRequest,
+): string | undefined {
+  const choice = body.tool_choice as { type?: unknown } | undefined | null;
+  if (body.n !== undefined && body.n !== null && body.n !== 1) {
+    return "n: only 1 choice is supported";
+  }
+  if (body.logprobs) {
+    return "logprobs is not supported";
+  }
+  if (body.top_logprobs) {
+    return "top_logprobs is not supported";
+  }
+  // These narrow which tools may be called; other unknown forms are ignored.
+  if (choice?.type === "allowed_tools" || choice?.type === "custom") {
+    return `tool_choice of type '${choice.type}' is not supported`;
+  }
+  return undefined;
+}
+
+/**
+ * Request fields the SDK has no option for. They travel to the upstream body
+ * as written, which only a Chat Completions target reads. A value that asks
+ * for the default is left out, because some upstreams reject the field.
+ */
+export function collectOpenAIWireFields(
+  body: OpenAICompletionRequest,
+): Record<string, unknown> {
+  const wire: Record<string, unknown> = {};
+  if (body.seed !== undefined && body.seed !== null) {
+    wire.seed = body.seed;
+  }
+  if (body.presence_penalty) {
+    wire.presence_penalty = body.presence_penalty;
+  }
+  if (body.frequency_penalty) {
+    wire.frequency_penalty = body.frequency_penalty;
+  }
+  if (Object.keys(body.logit_bias ?? {}).length > 0) {
+    wire.logit_bias = body.logit_bias;
+  }
+  if (body.parallel_tool_calls === false && body.tools?.length) {
+    wire.parallel_tool_calls = false;
+  }
+  const format = body.response_format;
+  if (
+    format?.type === "json_object" ||
+    (format?.type === "json_schema" && format.json_schema)
+  ) {
+    wire.response_format = format;
+  }
+  return wire;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +494,7 @@ export function serializeOpenAIResponse(
       type: "function" as const,
       function: {
         name: tc.toolName,
-        arguments: JSON.stringify(tc.args ?? {}),
+        arguments: tc.rawArguments || JSON.stringify(tc.args ?? {}),
       },
     }));
   }
@@ -524,7 +735,9 @@ export class OpenAIStreamSerializer {
 
     yield* this.pushToolCallStart(id, name);
 
-    const jsonStr = JSON.stringify(input ?? {});
+    // A string is the model's own arguments text.
+    const jsonStr =
+      typeof input === "string" && input ? input : JSON.stringify(input || {});
     const CHUNK_SIZE = 100;
     const currentIndex = this.toolCallIndex;
 

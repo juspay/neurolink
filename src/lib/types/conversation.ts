@@ -93,7 +93,12 @@ export type ToolHistoryRow = {
   toolCallId?: string;
   args?: Record<string, unknown>;
   result?: { success?: boolean; error?: string };
-  metadata?: { stepIndex?: number; isSummary?: boolean; isSkill?: boolean };
+  metadata?: {
+    stepIndex?: number;
+    isSummary?: boolean;
+    isSkill?: boolean;
+    fromWire?: boolean;
+  };
 };
 
 /**
@@ -371,6 +376,12 @@ export type ChatMessageMetadata = {
   summarizesFrom?: string;
   /** Last message ID that this summary covers */
   summarizesTo?: string;
+  /**
+   * A tool row taken from a caller's wire request. Replay keeps it where it
+   * is and, with `replayToolSteps: "full"`, as a tool turn even when the
+   * request declares no tools.
+   */
+  fromWire?: boolean;
   /** Was this message truncated due to token limits? */
   truncated?: boolean;
   /** Source of the message (e.g., provider name, user input) */

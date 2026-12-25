@@ -397,6 +397,7 @@ export type ProviderTraitLists = {
   defaultVeoModel?: string[];
   perplexityAttribution?: string[];
   proxyMessages?: string[];
+  nativeResponseSchema?: string[];
   proxyVertex?: string[];
   proxyCodex?: string[];
   proxyOmitThinking?: string[];

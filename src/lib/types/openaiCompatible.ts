@@ -355,6 +355,11 @@ export type ToolExecutionSummaryInternal = {
   endTime: Date;
   /** Zero-based loop step that ran this tool, when the loop tracks one. */
   stepIndex?: number;
+  /**
+   * Set when the tool was declared without `execute`, so the caller runs it:
+   * the model's arguments text.
+   */
+  callerArguments?: string;
 };
 
 // Arguments bundle for OpenAICompatibleProvider.runStreamLoop. Kept here per
