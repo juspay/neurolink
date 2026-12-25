@@ -24,6 +24,7 @@ import {
   PROVIDER_DESCRIPTORS_BY_NAME,
   PROVIDER_ALIAS_INDEX,
 } from "./providerDescriptors.js";
+import { getFactoryDefaultModel } from "../providers/rules/fallbackModel.js";
 
 // Pure factory pattern with no hardcoded imports
 // All providers loaded dynamically via registry to avoid circular dependencies
@@ -175,8 +176,7 @@ export class ProviderFactory {
         // "gpt-4o"), and capability lookups resolve through them, but the id
         // actually sent to the provider did not — so `generate({ model:
         // "gpt4o" })` put the alias on the wire and the provider 404'd.
-        // Imported lazily: the registry is a large module and this is the only
-        // thing on the construction path that needs it.
+        // Imported lazily: only this construction path needs the large registry.
         const { resolveProviderModelAlias } =
           await import("../models/modelRegistry.js");
         const canonicalProvider =
@@ -197,8 +197,8 @@ export class ProviderFactory {
       if (!model) {
         // Check for provider-specific environment variables
         if (resolvedProviderName.toLowerCase().includes("vertex")) {
-          // Use gemini-3.8-flash as default - gemini-2.5-flash has a scheduled Vertex retirement date of 2026-10-20 (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions)
-          model = process.env.VERTEX_MODEL || "gemini-3.8-flash";
+          // vertex.json factoryDefaultModel, not the registered default. See https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions
+          model = process.env.VERTEX_MODEL || getFactoryDefaultModel("vertex");
         } else if (resolvedProviderName.toLowerCase().includes("bedrock")) {
           model = process.env.BEDROCK_MODEL || process.env.BEDROCK_MODEL_ID;
         }

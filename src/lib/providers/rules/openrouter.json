@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "openrouter",
+  "registryDefaultModel": "anthropic/claude-sonnet-4.5",
+  "registryDefaultModelNote": "The model the provider factory passes when neither the call nor OPENROUTER_MODEL names one, so this is what a factory-built provider uses. It is older than defaultModel.",
   "defaultModel": "anthropic/claude-sonnet-5.5",
   "defaultModelNote": "The model used when neither the call nor OPENROUTER_MODEL names one: OpenRouter's id for the latest Sonnet, listed by GET https://openrouter.ai/api/v1/models and answered live on 2026-11-30. It replaced anthropic/claude-sonnet-4.5.",
   "errors": {

@@ -26,6 +26,11 @@
  *      says: a stand-in records the request body generate() sends.
  *   8. Vision model lists and image limits come from vision.json, and no
  *      file keeps its own list of model-family patterns.
+ *   9. models.json and limits.json `providerMaxTokens` are rejected when they
+ *      miss a registry model or name a model or provider that does not exist,
+ *      `PROVIDER_MAX_TOKENS` equals `providerMaxTokens`, and the factory
+ *      default read from the JSON alone is what createProvider passes to
+ *      every built-in provider.
  *
  * Rule 15 exception (listed in eslint.config.js): the schema and registry
  * are imported from `../dist/providers/rules/`, which no package entry point
@@ -53,7 +58,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { AIProviderFactory, NeuroLink, tool } from "../dist/index.js";
+import {
+  AIProviderFactory,
+  DEFAULT_MODEL_ALIASES,
+  NeuroLink,
+  tool,
+} from "../dist/index.js";
 import {
   getProviderRules,
   listProviderRules,
@@ -75,6 +85,16 @@ import {
   getContextWindowSize,
   MODEL_CONTEXT_WINDOWS,
 } from "../dist/constants/contextWindows.js";
+import { PROVIDER_MAX_TOKENS } from "../dist/core/constants.js";
+import { MODEL_REGISTRY } from "../dist/models/modelRegistry.js";
+import { MANIFEST_REGISTRY } from "../dist/models/manifestRegistry.js";
+import {
+  aliasesOfManifestModel,
+  assertManifestFacts,
+  assertRegistryAliasFacts,
+} from "../dist/providers/rules/modelFacts.js";
+import { ProviderFactory } from "../dist/factories/providerFactory.js";
+import { ProviderRegistry } from "../dist/factories/providerRegistry.js";
 import { classifyWithProviderRules } from "../dist/providers/rules/errorRules.js";
 import { TimeoutError } from "../dist/utils/timeout.js";
 import {
@@ -3003,6 +3023,212 @@ await test("generate() and stream() declare a tool's parameters the same way", a
   assert(
     problems.length === 0,
     `${problems.length} tool-schema mismatch(es) between generate() and stream()`,
+  );
+});
+
+await test("models.json and providerMaxTokens reject unknown and missing entries", async () => {
+  const models = getProviderRules("models");
+  const limits = getProviderRules("limits");
+  const ceilings = Object.keys(PROVIDER_MAX_TOKENS).filter(
+    (key) => key !== "default",
+  );
+  const registryCheck = (facts: typeof models) =>
+    assertRegistryAliasFacts(facts, MODEL_REGISTRY, DEFAULT_MODEL_ALIASES);
+  const manifestCheck = (facts: typeof models, tokens: typeof limits) =>
+    assertManifestFacts(facts, tokens, MANIFEST_REGISTRY, ceilings);
+  registryCheck(models);
+  manifestCheck(models, limits);
+
+  const rejected: Array<[string, () => void]> = [];
+  const registryCase = (name: string, edit: (f: typeof models) => void) => {
+    const facts = structuredClone(models);
+    edit(facts);
+    rejected.push([name, () => registryCheck(facts)]);
+  };
+  const manifestCase = (
+    name: string,
+    edit: (f: typeof models, l: typeof limits) => void,
+  ) => {
+    const facts = structuredClone(models);
+    const tokens = structuredClone(limits);
+    edit(facts, tokens);
+    rejected.push([name, () => manifestCheck(facts, tokens)]);
+  };
+  registryCase("ghost registry model", (f) => {
+    f.modelAliases!.openai["ghost-model"] = [];
+  });
+  registryCase("ghost registry provider", (f) => {
+    f.modelAliases!.ghost = { "gpt-4o": ["gpt4o"] };
+  });
+  registryCase("missing registry model", (f) => {
+    delete f.modelAliases!.openai["gpt-4o"];
+  });
+  registryCase("ghost precedence", (f) => {
+    f.aliasPrecedence!["ghost-alias"] = "ghost-model";
+  });
+  registryCase("missing precedence", (f) => {
+    delete f.aliasPrecedence!["claude-opus-latest"];
+  });
+  registryCase("ghost extra alias", (f) => {
+    f.extraAliases!.ghost = "ghost-model";
+  });
+  registryCase("changed shorthand", (f) => {
+    f.shorthandAliases!.LATEST_OPENAI = "ghost-model";
+  });
+  manifestCase("ghost manifest model", (f) => {
+    f.manifestAliases!.anthropic["ghost-model"] = ["ghost-alias"];
+  });
+  manifestCase("ghost manifest provider", (f) => {
+    f.manifestAliases!.ghost = { "ghost-model": [] };
+  });
+  manifestCase("priced manifest model", (f) => {
+    f.manifestAliases!.openai = { "gpt-4o": f.modelAliases!.openai["gpt-4o"] };
+  });
+  manifestCase("ghost ceiling model", (_f, l) => {
+    l.providerMaxTokens!.providers.openai.models["ghost-model"] = 1;
+  });
+  manifestCase("ghost ceiling provider", (_f, l) => {
+    l.providerMaxTokens!.providers.ghost = { default: 1, models: {} };
+  });
+
+  const accepted = rejected.filter(([, run]) => {
+    try {
+      run();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  assert(
+    accepted.length === 0,
+    `accepted: ${accepted.map(([name]) => name).join(", ")}`,
+  );
+});
+
+await test("a deleted manifest alias override does not fall back to the registry list", async () => {
+  const overrides = getProviderRules("models").manifestAliases!.anthropic;
+  const saved = overrides["claude-sonnet-5-5"];
+  delete overrides["claude-sonnet-5-5"];
+  let threw = false;
+  try {
+    aliasesOfManifestModel("anthropic", "claude-sonnet-5-5");
+  } catch {
+    threw = true;
+  } finally {
+    overrides["claude-sonnet-5-5"] = saved;
+  }
+  assert(threw, "the manifest took another list instead of failing");
+});
+
+await test("the factory default read from the JSON alone is what createProvider passes", async () => {
+  // The factory default is what is left with no model in the environment.
+  // Earlier cases set some, and registration reads them once, so register
+  // again without them.
+  const savedEnv = { ...process.env };
+  for (const name of Object.keys(process.env)) {
+    if (/(_MODEL(_ID)?|_DEPLOYMENT(_ID)?)$/.test(name)) {
+      delete process.env[name];
+    }
+  }
+  ProviderRegistry.clearRegistrations();
+  await ProviderRegistry.registerAllProviders();
+  const readJson = (file: string) =>
+    JSON.parse(
+      fs.readFileSync(path.join(root, "src/lib/providers", file), "utf8"),
+    );
+  const rules = (id: string) =>
+    fs.existsSync(path.join(root, `src/lib/providers/rules/${id}.json`))
+      ? readJson(`rules/${id}.json`)
+      : {};
+  // The reading rule of rules/README.md "Factory default model".
+  const expected = new Map<string, string | undefined>();
+  for (const d of readJson("rules/descriptors.json").descriptors) {
+    const own = rules(d.name);
+    const described = d.defaultModelFrom
+      ? rules(d.defaultModelFrom).defaultModel
+      : d.defaultModel;
+    expected.set(
+      d.name,
+      own.factoryDefaultModel ??
+        own.registryDefaultModel ??
+        (described || undefined),
+    );
+  }
+  for (const file of fs.readdirSync(
+    path.join(root, "src/lib/providers/catalog"),
+  )) {
+    if (!file.endsWith(".json") || file.endsWith(".schema.json")) {
+      continue;
+    }
+    const entry = readJson(`catalog/${file}`);
+    expected.set(
+      entry.id,
+      entry.models.registryDefaultModel ?? entry.models.default,
+    );
+  }
+
+  const problems: string[] = [];
+  for (const [provider, model] of expected) {
+    const registration = ProviderFactory.getProviderInfo(provider);
+    if (!registration) {
+      problems.push(`${provider} is not registered`);
+      continue;
+    }
+    const original = registration.constructor;
+    let passed: string | undefined = "<not constructed>";
+    // Returns an empty stand-in once it has the model. Throwing instead would
+    // make createProvider log an error trace for every provider.
+    registration.constructor = async (name?: string) => {
+      passed = name;
+      return {} as never;
+    };
+    try {
+      await ProviderFactory.createProvider(provider);
+    } catch {
+      problems.push(`${provider}: createProvider threw`);
+    } finally {
+      registration.constructor = original;
+    }
+    if (passed !== model) {
+      problems.push(`${provider}: JSON ${model}, factory ${passed}`);
+    }
+  }
+  Object.assign(process.env, savedEnv);
+  ProviderRegistry.clearRegistrations();
+  for (const { name } of PROVIDER_DESCRIPTORS) {
+    if (!expected.has(name)) {
+      problems.push(`${name} has no descriptor or catalog entry`);
+    }
+  }
+  if (problems.length > 0) {
+    console.error("factory default problems:", problems);
+  }
+  assert(
+    problems.length === 0,
+    `${problems.length} factory default mismatch(es)`,
+  );
+});
+
+await test("PROVIDER_MAX_TOKENS is limits.json providerMaxTokens", async () => {
+  const block = getProviderRules("limits").providerMaxTokens;
+  const expected = {
+    ...Object.fromEntries(
+      Object.entries(block?.providers ?? {}).map(([provider, row]) => [
+        provider,
+        { default: row.default, ...row.models },
+      ]),
+    ),
+    default: block?.default,
+  };
+  const sorted = (value: unknown) =>
+    JSON.stringify(value, (_key, v) =>
+      v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).sort())
+        : v,
+    );
+  assert(
+    sorted(PROVIDER_MAX_TOKENS) === sorted(expected),
+    "PROVIDER_MAX_TOKENS and limits.json providerMaxTokens differ",
   );
 });
 

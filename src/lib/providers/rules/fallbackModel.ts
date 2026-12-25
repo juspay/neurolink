@@ -2,7 +2,7 @@
  * A provider's default and fallback models, from the `defaultModel` and
  * `fallbackModel` fields in `src/lib/providers/rules/<id>.json`.
  */
-import { getProviderRules } from "./registry.js";
+import { getProviderRules, listProviderRules } from "./registry.js";
 
 /** The provider's fallback model; throws when its rules file has none. */
 export function getFallbackModel(id: string): string {
@@ -32,6 +32,23 @@ export function getDefaultModel(id: string): string {
   const model = getProviderRules(id).defaultModel;
   if (!model) {
     throw new Error(`Provider rules file "${id}.json" has no defaultModel`);
+  }
+  return model;
+}
+
+/** `registryDefaultModel` of a rules file, when the provider has one. */
+export function getRegistryDefaultModel(id: string): string | undefined {
+  return listProviderRules().find((file) => file.id === id)
+    ?.registryDefaultModel;
+}
+
+/** `factoryDefaultModel` of a rules file; throws when it has none. */
+export function getFactoryDefaultModel(id: string): string {
+  const model = getProviderRules(id).factoryDefaultModel;
+  if (!model) {
+    throw new Error(
+      `Provider rules file "${id}.json" has no factoryDefaultModel`,
+    );
   }
   return model;
 }
