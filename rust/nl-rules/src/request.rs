@@ -296,6 +296,16 @@ impl Rules {
                 }
             }
         }
+        // Some models take function tools only on `/responses`, which this crate
+        // does not build. The host is not known here, so a gateway is refused too.
+        if has_tools
+            && policy.and_then(|p| p.responses_api_for_tools) == Some(true)
+            && self.in_family("responsesApiForTools", without_path(model))?
+        {
+            return Err(RulesError::Unsupported(
+                "function tools over the Responses API".into(),
+            ));
+        }
         // Some reasoning models take function tools here only with reasoning off.
         if has_tools && policy.and_then(|p| p.reasoning_off_for_tools) == Some(true) {
             let short = without_path(model);

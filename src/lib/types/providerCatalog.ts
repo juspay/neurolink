@@ -103,6 +103,8 @@ export type CatalogChatProfile = {
     omitMaxTokensFor?: "gemini25";
     /** Send reasoning effort "none" with tools on models that require it. */
     reasoningOffForTools?: boolean;
+    /** Send requests with tools to /responses on models that require it. */
+    responsesApiForTools?: boolean;
     structuredOutputWithTools?: boolean;
     /** Generate uses SSE unless this variable is exactly 'false'. */
     streamingGenerateEnv?: string;

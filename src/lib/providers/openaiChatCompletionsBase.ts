@@ -61,6 +61,8 @@ import type {
   OpenAICompatToolCallWire,
   OpenAICompatToolChoiceWire,
   OpenAICompatUsage,
+  OpenAIResponsesReply,
+  OpenAIResponsesRequest,
   OpenAICompatV3CallToolChoice,
   OpenAICompatV3CallTools,
   Schema,
@@ -137,6 +139,12 @@ import {
   v3ToolChoiceToOpenAI,
   v3ToolsToOpenAI,
 } from "./openaiChatCompletionsClient.js";
+import {
+  parseResponsesStream,
+  readResponsesReply,
+  toResponsesRequest,
+  withResponsesTurn,
+} from "./openaiResponsesTranslator.js";
 import { createStreamChannel } from "../core/streamChannel.js";
 import {
   createStreamStepFinishChunk,
@@ -223,6 +231,26 @@ function sseAsChatResponse(
     ],
     ...(sse.usage ? { usage: sse.usage } : {}),
   };
+}
+
+/** Dropped-field warnings already given: a tool loop sends the same body. */
+const warnedDroppedFields = new Set<string>();
+
+/**
+ * A final Chat Completions body in the form /responses takes, with a warning
+ * naming the fields that have no equivalent there, once per combination.
+ */
+function toResponsesWire(
+  body: OpenAICompatChatRequest,
+  providerName: string,
+): OpenAIResponsesRequest {
+  const { body: wire, droppedFields } = toResponsesRequest(body);
+  const warning = `${providerName}/${body.model}: the Responses API has no equivalent for ${droppedFields.join(", ")}; not sent`;
+  if (droppedFields.length > 0 && !warnedDroppedFields.has(warning)) {
+    warnedDroppedFields.add(warning);
+    logger.warn(warning);
+  }
+  return wire;
 }
 
 /**
@@ -453,6 +481,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     requested: number | undefined,
     messages: ReadonlyArray<OpenAICompatChatMessage>,
     tools: OpenAICompatChatTool[] | undefined,
+    replaysReasoning = false,
   ): number | undefined {
     const ceiling = getRuntimeOutputCeiling(this.providerName, modelId);
     let effective = requested;
@@ -473,6 +502,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         messages,
         tools,
         this.providerName,
+        replaysReasoning,
       );
       const fit = window - estimatedInput - WINDOW_FIT_MARGIN_TOKENS;
       if (fit <= 0) {
@@ -695,6 +725,29 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
   }
 
   /**
+   * The /responses address for a request that must use that API instead of
+   * Chat Completions; undefined keeps it on Chat Completions.
+   */
+  protected responsesURL(
+    _body: OpenAICompatChatRequest,
+    _modelId: string,
+  ): string | undefined {
+    return undefined;
+  }
+
+  /**
+   * Whether a request with these tools sends the reasoning items the history
+   * carries, which only /responses does. The context estimates ask this.
+   */
+  protected replaysCarriedReasoning(
+    modelId: string,
+    tools: OpenAICompatChatTool[] | undefined,
+  ): boolean {
+    const probe = { model: modelId, messages: [], tools };
+    return this.responsesURL(probe, modelId) !== undefined;
+  }
+
+  /**
    * Returns a minimal V3-shaped model used by BaseProvider's `generate()`
    * non-streaming path. Driven by the parent's `generateText`. The
    * streaming path bypasses this entirely.
@@ -768,6 +821,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     const useStreamingWireForGenerate =
       this.useStreamingWireForGenerate.bind(this);
     const replayReasoningContent = this.replayReasoningContent.bind(this);
+    const responsesURL = this.responsesURL.bind(this);
+    const replaysCarriedReasoning = this.replaysCarriedReasoning.bind(this);
     const getTimeoutForOptions = (
       opts: Record<string, unknown> | undefined,
     ): number => this.getTimeout((opts ?? {}) as never);
@@ -833,6 +888,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           options.maxOutputTokens,
           baseMessages,
           wireTools,
+          replaysCarriedReasoning(modelId, wireTools),
         );
         // SSE wire for generate (opt-in per provider): stream on the wire,
         // aggregate below into the same complete response the JSON wire
@@ -917,18 +973,24 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // provider's wire preference; the 400 fallback below can flip it
         // when a backend rejects `stream`/`stream_options` outright.
         let wireIsStreaming = sseWire;
+        const responses = responsesURL(body, modelId);
+        const target = responses ?? url;
+        const serialize = (chat: OpenAICompatChatRequest): string =>
+          JSON.stringify(
+            responses ? toResponsesWire(chat, providerName) : chat,
+          );
         try {
-          let res = await fetchImpl(url, {
+          let res = await fetchImpl(target, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               ...getAuthHeaders(),
             },
-            body: JSON.stringify(body),
+            body: serialize(body),
             ...(composedSignal ? { signal: composedSignal } : {}),
           });
           if (!res.ok) {
-            const apiErr = await buildAPIError(url, body, res);
+            const apiErr = await buildAPIError(target, body, res);
             // One-shot 400 retry. The overflow corrector runs first (it re-fits
             // max_tokens from the provider's own numbers); its output then feeds a
             // subclass hook that may strip a rejected field (NIM's chat_template), so a
@@ -972,17 +1034,17 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             if (!retryBody) {
               throw apiErr;
             }
-            res = await fetchImpl(url, {
+            res = await fetchImpl(target, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
                 ...getAuthHeaders(),
               },
-              body: JSON.stringify(retryBody),
+              body: serialize(retryBody),
               ...(composedSignal ? { signal: composedSignal } : {}),
             });
             if (!res.ok) {
-              throw await buildAPIError(url, retryBody, res);
+              throw await buildAPIError(target, retryBody, res);
             }
           }
           // Body read stays INSIDE the timeout window: it previously ran
@@ -1003,12 +1065,18 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             const monitored = timeoutController
               ? monitorStreamActivity(res.body, timeoutController.reset)
               : res.body;
-            const sse = await parseSSEStream(monitored, () => {});
+            const sse = await (
+              responses ? parseResponsesStream : parseSSEStream
+            )(monitored, () => {});
             // Re-shape the aggregate into the JSON-wire response so every
             // line below this point (content parts, finish-reason mapping,
             // usage clamping, response metadata) is shared verbatim between
             // the two wires and cannot drift.
             json = sseAsChatResponse(sse);
+          } else if (responses) {
+            json = sseAsChatResponse(
+              readResponsesReply((await res.json()) as OpenAIResponsesReply),
+            );
           } else {
             json = (await res.json()) as OpenAICompatChatResponseBody;
           }
@@ -2195,6 +2263,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       {
         providerName: this.providerName,
         replayReasoningContent: () => this.replayReasoningContent(),
+        replaysCarriedReasoning: (modelId, tools) =>
+          this.replaysCarriedReasoning(modelId, tools),
         streamObservedStep: (stepArgs) => this.streamObservedStep(stepArgs),
         executeToolBatch: (batchArgs) => this.executeToolBatch(batchArgs),
       },
@@ -2390,6 +2460,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       args.options.maxTokens ?? undefined,
       args.conversation,
       args.openAITools,
+      this.replaysCarriedReasoning(args.modelId, args.openAITools),
     );
     const stepOptions =
       wireMaxTokens !== args.options.maxTokens
@@ -2419,7 +2490,25 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // of the step. The text is made on the first attempt, where it always
     // was, and every later attempt sends it again, so a retry is the request
     // that was made, not whatever the conversation has become.
-    const firstRequest: { sent?: string } = {};
+    const firstRequest: {
+      sent?: string;
+      messages?: OpenAICompatChatRequest["messages"];
+    } = {};
+    // A model that takes tools only on /responses gets the same body,
+    // translated as it is written out.
+    const responses = this.responsesURL(body, args.modelId);
+    const url = responses ?? args.url;
+    const serialize = (
+      requestBody: OpenAICompatChatRequest,
+      wire: typeof firstRequest,
+    ): string => {
+      if (!responses) {
+        return JSON.stringify(requestBody);
+      }
+      // The translated text has no `messages` to read back from.
+      wire.messages = [...requestBody.messages];
+      return JSON.stringify(toResponsesWire(requestBody, this.providerName));
+    };
     // The body that actually went out (a 400 retry replaces it), kept for
     // generate() middleware that reads `request.body`.
     let sentBody: Record<string, unknown> = body;
@@ -2436,22 +2525,22 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       : withProviderRetry;
     const sendWithRetry = (
       requestBody: OpenAICompatChatRequest,
-      wire: { sent?: string },
+      wire: typeof firstRequest,
     ) =>
       retryFetch(
         async (): Promise<Response> => {
           const signal = openAttemptSignal();
-          const attemptRes = await args.fetchImpl(args.url, {
+          const attemptRes = await args.fetchImpl(url, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               ...this.getAuthHeaders(),
             },
-            body: (wire.sent ??= JSON.stringify(requestBody)),
+            body: (wire.sent ??= serialize(requestBody, wire)),
             ...(signal ? { signal } : {}),
           });
           if (!attemptRes.ok) {
-            throw await buildAPIError(args.url, requestBody, attemptRes);
+            throw await buildAPIError(url, requestBody, attemptRes);
           }
           return attemptRes;
         },
@@ -2486,7 +2575,12 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
       // back from the wire text: every other field is still the body's own.
       const rejectedBody: OpenAICompatChatRequest =
         apiErr.statusCode === 400 && firstRequest.sent !== undefined
-          ? { ...body, messages: messagesAsSent(firstRequest.sent, body) }
+          ? {
+              ...body,
+              messages:
+                firstRequest.messages ??
+                messagesAsSent(firstRequest.sent, body),
+            }
           : body;
       let retryBody =
         apiErr.statusCode === 400
@@ -2529,7 +2623,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     }
     if (!isStreaming()) {
       return {
-        ...(await this.readJsonStep(res, args.pushChunk)),
+        ...(responses
+          ? await this.readResponsesStep(res, args)
+          : await this.readJsonStep(res, args.pushChunk)),
         requestBody: sentBody,
       };
     }
@@ -2543,7 +2639,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             resetStepTimer();
           }
         : (args.onStreamActivity ?? resetStepTimer);
-    const streamed = await parseSSEStream(
+    const streamed = await (responses ? parseResponsesStream : parseSSEStream)(
       onActivity ? monitorStreamActivity(res.body, onActivity) : res.body,
       (delta) => {
         args.pushChunk({ content: delta });
@@ -2638,6 +2734,25 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     };
   }
 
+  /** readJsonStep for a reply from /responses. */
+  private async readResponsesStep(
+    res: Response,
+    args: Parameters<OpenAIChatCompletionsProvider["streamOneStep"]>[0],
+  ): Promise<OpenAICompatSSEResult> {
+    const reply = readResponsesReply(
+      (await res.json()) as OpenAIResponsesReply,
+      args.onFailedUsage,
+    );
+    if (reply.reasoning) {
+      args.pushChunk({ content: "", reasoning: reply.reasoning });
+    }
+    if (reply.text) {
+      args.pushChunk({ content: reply.text });
+    }
+    // generate() middleware reads the body in the Chat Completions shape.
+    return { ...reply, responseBody: sseAsChatResponse(reply) };
+  }
+
   private async executeToolBatch(args: {
     stepResult: OpenAICompatSSEResult;
     conversation: OpenAICompatChatMessage[];
@@ -2686,7 +2801,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
     // Reasoning the middleware removed (an empty string) is not replayed.
     const historyReasoning =
       stepResult.deliveredReasoning ?? stepResult.reasoning;
-    const historyMessage: OpenAICompatChatMessage = {
+    const chatMessage: OpenAICompatChatMessage = {
       role: "assistant",
       content: historyText.length > 0 ? historyText : null,
       tool_calls: toolCallsForMessage,
@@ -2694,6 +2809,19 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         ? { reasoning_content: historyReasoning }
         : {}),
     };
+    // A /responses turn goes back with its items in the order they arrived.
+    // Removed reasoning takes the turn's reasoning items with it.
+    const turn =
+      stepResult.responsesTurn && stepResult.deliveredReasoning === ""
+        ? {
+            items: stepResult.responsesTurn.items.filter(
+              (entry) => entry.type !== "reasoning",
+            ),
+          }
+        : stepResult.responsesTurn;
+    const historyMessage = turn
+      ? withResponsesTurn(chatMessage, turn)
+      : chatMessage;
     // Not sent to this provider, but generate() middleware still reads it.
     if (historyReasoning && !("reasoning_content" in historyMessage)) {
       Object.defineProperty(historyMessage, KEPT_REASONING, {
