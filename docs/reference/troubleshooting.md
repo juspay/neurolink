@@ -307,11 +307,11 @@ const result = await neurolink.generate({ input: { text: summary } });
 ```bash
 # Check if discovery is working
 npx @juspay/neurolink mcp discover --format table
-# Should show 58+ discovered servers
+# Should list the MCP servers configured on your machine
 
 # Check discovery with debug info
 npx @juspay/neurolink mcp discover --format json | jq '.servers | length'
-# Should return a number > 50
+# Should return the number of servers found
 ```
 
 **Solutions**:
@@ -1939,7 +1939,7 @@ npm run test:run -- test/mcp-comprehensive.test.ts
 - Build: Successful compilation
 - Built-in tools: Time tool returns current time
 - Tool discovery: Lists 5+ built-in tools
-- External discovery: Shows 58+ discovered servers
+- External discovery: Lists the MCP servers configured on your machine
 - AI provider: At least one provider available
 - Tests: All MCP foundation tests pass
 

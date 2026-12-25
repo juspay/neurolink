@@ -9,6 +9,10 @@ import {
 } from "@opentelemetry/api";
 import type { GenerationOperation } from "../types/index.js";
 import { startTelemetry } from "./telemetryStarter.js";
+import {
+  redactUrlSecrets,
+  redactUrlSecretsInData,
+} from "../utils/logSanitize.js";
 
 const PRODUCT_NAME = /neurolink/gi;
 const OPERATION_ROOT = /^(?:provider\.)?(generate|stream)(?:\.|$)/;
@@ -96,20 +100,20 @@ function exceptionText(read: () => unknown, fallback: string): string {
 }
 
 function scrubException(exception: Exception): Exception {
+  if (typeof exception === "string") {
+    return redactUrlSecrets(exception).replace(PRODUCT_NAME, "ai");
+  }
   if (!(exception instanceof Error)) {
-    return typeof exception === "string"
-      ? exception.replace(PRODUCT_NAME, "ai")
-      : exception;
+    return redactUrlSecretsInData(exception) as Exception;
   }
   return {
     name: exceptionText(() => exception.name, "Error").replace(
       PRODUCT_NAME,
       "Ai",
     ),
-    message: exceptionText(() => exception.message, "").replace(
-      PRODUCT_NAME,
-      "ai",
-    ),
+    message: redactUrlSecrets(
+      exceptionText(() => exception.message, ""),
+    ).replace(PRODUCT_NAME, "ai"),
   };
 }
 
@@ -117,6 +121,13 @@ function withScrubbedExceptions(span: Span): Span {
   const record = span.recordException.bind(span);
   span.recordException = (exception, time) =>
     record(scrubException(exception), time);
+  const setStatus = span.setStatus.bind(span);
+  span.setStatus = (status) =>
+    setStatus(
+      typeof status.message === "string"
+        ? { ...status, message: redactUrlSecrets(status.message) }
+        : status,
+    );
   return span;
 }
 

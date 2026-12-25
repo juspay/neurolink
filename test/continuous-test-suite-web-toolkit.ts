@@ -323,6 +323,471 @@ await runSuite(async () => {
       const markdown = await markdownOf(ORDINARY_HTML);
       assertEqual(markdown, ORDINARY_MARKDOWN);
     });
+
+    // --- Deeply nested pages ----------------------------------------------
+    // Past a set depth the content comes back as its text, not as markdown.
+    const nest = (
+      open: string,
+      close: string,
+      depth: number,
+      inner: string,
+    ): string => `${open.repeat(depth)}${inner}${close.repeat(depth)}`;
+    const deep = (inner: string): string =>
+      nest("<div>", "</div>", 3000, inner);
+    const assertInOrder = (text: string, words: string[]): void => {
+      let from = 0;
+      for (const word of words) {
+        const at = text.indexOf(word, from);
+        assert(at >= 0, `${word} is missing or out of order`);
+        from = at + word.length;
+      }
+    };
+    const pageOf = async (
+      html: string,
+      format: "markdown" | "text" = "markdown",
+    ): Promise<string> => {
+      const path = `/nested-${served++}`;
+      pages.set(path, html);
+      const r = await fetchPage(local({ respectRobotsTxt: false }), {
+        url: base + path,
+        format,
+      });
+      assert(r.success === true, "the page was not fetched");
+      return String(r[format]);
+    };
+    const sentence =
+      "A sentence of the article, long enough to be kept, here. ";
+    const paragraph = `<p>${sentence.repeat(6)}</p>`;
+
+    for (const [name, open, close] of [
+      ["divs", "<div>", "</div>"],
+      ["inline elements", "<span>", "</span>"],
+      ["lists", "<ul><li>", "</li></ul>"],
+      ["quotes", "<blockquote>", "</blockquote>"],
+      ["tables", "<table><tr><td>", "</td></tr></table>"],
+    ] as const) {
+      await test(`webFetch: deeply nested ${name} come back with all their text`, async () => {
+        const inner = "<p>first words</p><p>second words</p>";
+        const markdown = await markdownOf(
+          `<p>before</p>${nest(open, close, 3000, inner)}<p>after</p>`,
+        );
+        assertInOrder(markdown, ["before", "first words", "second words"]);
+        assertInOrder(markdown, ["second words", "after"]);
+        assert(!markdown.includes("wordssecond"), "two blocks were joined");
+      });
+    }
+
+    await test("webFetch: deep content needs no <body> tag around it", async () => {
+      const main = `<main><p>${sentence}</p>${deep("<p>inner words</p>")}</main>`;
+      for (const html of [
+        `<html><head></head>${main}</html>`,
+        `<html><head></head><body></body>${main}</html>`,
+        main,
+      ]) {
+        assertInOrder(await pageOf(html), ["long enough", "inner words"]);
+      }
+    });
+
+    await test("webFetch: deep content keeps blocks and link edges apart", async () => {
+      const markdown = await markdownOf(
+        deep(
+          "<center>alpha</center><center>beta</center><fieldset>gamma</fieldset><fieldset>delta</fieldset>" +
+            '<p>see<a href="/target"> more </a>now, o<b>n</b>e</p><table><tr><td>left</td><td>right</td></tr></table><img src="/i.png" alt="a picture">',
+        ),
+      );
+      for (const pair of [/alpha\s+beta/, /gamma\s+delta/, /left\s+right/]) {
+        assert(pair.test(markdown), `${pair.source} were joined`);
+      }
+      assert(markdown.includes("see more now, one"), "the line was changed");
+      assert(markdown.includes("a picture"), "the image text is missing");
+    });
+
+    await test("webFetch: deep content keeps the lines of a <pre>", async () => {
+      const markdown = await markdownOf(
+        deep("<pre>line one\n    line two <b>bold</b>\n</pre><p>after</p>"),
+      );
+      assert(
+        markdown.includes("```\nline one\n    line two bold\n```\nafter"),
+        "the preformatted text changed",
+      );
+    });
+
+    await test("webFetch: deep content leaves out what markdown leaves out", async () => {
+      const markdown = await markdownOf(
+        deep(
+          "<p>shown</p><script>SCRIPTED</script><style>STYLED</style><noscript>FALLBACK</noscript><!--COMMENTED-->",
+        ),
+      );
+      assert(markdown.includes("shown"), "the text is missing");
+      assert(
+        !/SCRIPTED|STYLED|FALLBACK|COMMENTED/.test(markdown),
+        "unshown content came through",
+      );
+    });
+
+    await test("webFetch: a nested page without <main> keeps hidden content out", async () => {
+      const hidden = ['style="display:none"', 'class="comment"']
+        .map((mark) => `<div ${mark}><p>UNSEEN, ${sentence}</p></div>`)
+        .join("");
+      for (const body of [
+        `${paragraph}${paragraph}${nest("<div>", "</div>", 600, hidden)}`,
+        `${paragraph}${nest("<ul><li>", "</li></ul>", 60, hidden)}${paragraph}`,
+      ]) {
+        for (const format of ["markdown", "text"] as const) {
+          const out = await pageOf(`<html><body>${body}</body></html>`, format);
+          assert(out.includes("long enough to be kept"), "the article is gone");
+          assert(!out.includes("UNSEEN"), "hidden content came through");
+        }
+      }
+    });
+
+    await test("webFetch: an article that cannot be picked out is not replaced by the unfiltered body", async () => {
+      const path = "/nested-unread";
+      const inner = `<p>${nest("<span>", "</span>", 8000, sentence.repeat(6))}</p>`;
+      pages.set(
+        path,
+        `<html><body><div>${inner}<div class="comment">UNSEEN, ${sentence}</div></div></body></html>`,
+      );
+      const r = await fetchPage(local({ respectRobotsTxt: false }), {
+        url: base + path,
+      });
+      // Either outcome is right: a reason for the failure, or the article.
+      if (r.success === false) {
+        assert(
+          typeof r.error === "string" && r.error !== "",
+          "no reason given",
+        );
+      } else {
+        assert(
+          !r.markdown.includes("UNSEEN"),
+          "unfiltered content came through",
+        );
+        assert(r.markdown.includes(sentence.trim()), "the article is missing");
+      }
+    });
+
+    await test("webFetch: markdown is kept up to 400 elements deep", async () => {
+      // The bold text sits `depth` elements below <main>.
+      for (const [depth, kept] of [
+        [399, true],
+        [400, true],
+        [401, false],
+      ] as const) {
+        const markdown = await markdownOf(
+          nest("<div>", "</div>", depth - 2, "<p><strong>edge</strong></p>"),
+        );
+        assert(markdown.includes("edge"), `${depth}: the text is missing`);
+        assertEqual(markdown.includes("**edge**"), kept);
+      }
+    });
+
+    await test("webFetch: lists and quotes nested far keep the output small", async () => {
+      const paragraphs = "<p>item</p>".repeat(500);
+      for (const [open, close] of [
+        ["<ul><li>", "</li></ul>"],
+        ["<blockquote>", "</blockquote>"],
+      ] as const) {
+        const body = nest(open, close, 100, paragraphs);
+        const markdown = await markdownOf(body);
+        assertEqual(markdown.split("item").length - 1, 500);
+        assert(
+          markdown.length < body.length,
+          `${body.length} characters gave ${markdown.length}`,
+        );
+      }
+    });
+
+    await test("webFetch: lists and quotes within the limit keep their markdown", async () => {
+      const list = await markdownOf(nest("<ul><li>x", "</li></ul>", 32, ""));
+      assert(
+        list.includes(`\n${"  ".repeat(31)}- x`),
+        "the list lost its form",
+      );
+      const quote = await markdownOf(
+        nest("<blockquote>", "</blockquote>", 32, "<p>quoted</p>"),
+      );
+      assert(
+        quote.includes(`${"> ".repeat(32)}quoted`),
+        "the quote lost its form",
+      );
+    });
+
+    await test("webFetch: deep content does not turn into markdown syntax", async () => {
+      const written = "![x](http://h/p.png) [y](http://h/q) **z** `w`";
+      const escaped =
+        "!\\[x\\](http://h/p.png) \\[y\\](http://h/q) \\*\\*z\\*\\* \\`w\\`";
+      const html = `<html><body><main><p>${sentence}</p>${deep(`<p>${written}</p><p># not a heading</p>`)}</main></body></html>`;
+      const markdown = await pageOf(html);
+      assert(markdown.includes(escaped), "the text is live markdown");
+      assert(markdown.includes("\n\\# not a heading"), "a heading was made");
+      assert(
+        (await pageOf(html, "text")).includes(written),
+        "text was changed",
+      );
+    });
+
+    await test("webFetch: deep <pre> content is fenced, as written", async () => {
+      const pre =
+        "<pre>    *literal*\n\ttab\n1) item\n&lt;b&gt;x&lt;/b&gt;\n```\nend</pre>";
+      const markdown = await markdownOf(
+        deep(`<p>before</p>${pre}<p>after</p>`),
+      );
+      const written = "    *literal*\n\ttab\n1) item\n<b>x</b>\n```\nend";
+      assert(
+        markdown.includes(`before\n\`\`\`\`\n${written}\n\`\`\`\`\nafter`),
+        "the <pre> is not fenced as written",
+      );
+    });
+
+    await test("webFetch: deep text cannot become a list or HTML", async () => {
+      const markdown = await markdownOf(
+        deep(
+          "<p>1) item</p><p>2)</p><p>&lt;b&gt;x&lt;/b&gt; &amp;amp; <code>&lt;i&gt;</code></p>",
+        ),
+      );
+      for (const line of [
+        "1\\) item",
+        "2\\)",
+        "&lt;b>x&lt;/b> &amp;amp; &lt;i>",
+      ]) {
+        assert(markdown.includes(`\n${line}`), `live markdown: ${line}`);
+      }
+    });
+
+    await test("webFetch: no line of deep text is read as markdown", async () => {
+      // [construct, page text, markdown that shows it literally]
+      const cases: [string, string, string][] = [
+        ["ATX heading", "# heading", "\\# heading"],
+        ["empty ATX heading", "#", "\\#"],
+        ["empty level 6 heading", "######", "\\######"],
+        ["text before setext", "title", "title"],
+        ["setext =", "===", "\\==="],
+        ["single =", "=", "\\="],
+        ["setext -", "---", "\\---"],
+        ["single -", "-", "\\-"],
+        ["break ***", "***", "\\*\\*\\*"],
+        ["break ___", "___", "\\_\\_\\_"],
+        ["spaced break *", "* * *", "\\* \\* \\*"],
+        ["spaced break -", "- - -", "\\- - -"],
+        ["bullet -", "- x", "\\- x"],
+        ["bullet +", "+ x", "\\+ x"],
+        ["empty bullet +", "+", "\\+"],
+        ["bullet *", "* x", "\\* x"],
+        ["empty bullet *", "*", "\\*"],
+        ["ordered .", "1. x", "1\\. x"],
+        ["empty ordered .", "1.", "1\\."],
+        ["ordered )", "10) x", "10\\) x"],
+        ["empty ordered )", "2)", "2\\)"],
+        ["quote", "> q", "\\> q"],
+        ["empty quote", ">", "\\>"],
+        ["backtick fence", "```js", "\\`\\`\\`js"],
+        ["tilde fence", "~~~", "\\~\\~\\~"],
+        ["HTML block", "<div>", "&lt;div>"],
+        ["HTML comment", "<!-- c -->", "&lt;!-- c -->"],
+        [
+          "link definition",
+          "[x]: http://h.test/u",
+          "\\[x\\]: <http://h.test/u>",
+        ],
+        ["table row", "|a|b|", "\\|a\\|b\\|"],
+        ["delimiter row", "--- | ---", "\\--- \\| ---"],
+        ["delimiter :-", ":--", "\\:--"],
+        ["delimiter -:", "--:", "\\--:"],
+        ["task item", "- [ ] t", "\\- \\[ \\] t"],
+        ["emphasis", "*a* _b_", "\\*a\\* \\_b_"],
+        ["strikethrough", "~~a~~ ~b~", "\\~\\~a\\~\\~ \\~b\\~"],
+        ["code span", "`a`", "\\`a\\`"],
+        ["link", "[a](http://h.test/)", "\\[a\\](http://h.test/)"],
+        ["image", "![a](http://h.test/p)", "!\\[a\\](http://h.test/p)"],
+        ["angle autolink", "<a@b.test>", "&lt;a@b.test>"],
+        ["named entity", "&amp; &copy;", "&amp;amp; &amp;copy;"],
+        ["numeric entity", "&#35;", "&amp;#35;"],
+        ["raw tag", "<b>x</b>", "&lt;b>x&lt;/b>"],
+        ["backslash escape", "\\* \\#", "\\\\\\* \\\\#"],
+        ["backslash hard break", "end\\", "end\\\\"],
+        ["tildes after a slash", "a/~b c/~d", "a/\\~b c/\\~d"],
+        ["underscores at word edges", "_a_ a_ b __a__", "\\_a_ a_ b \\_\\_a__"],
+        // A `~` is escaped everywhere, in an address too.
+        ["struck address", "~~http://a.test~~", "\\~\\~http://a.test\\~\\~"],
+        [
+          "address inside a word",
+          "abchttp://h.test~~x~~",
+          "abchttp://h.test\\~\\~x\\~\\~",
+        ],
+        // Left as written, so an address or a name is not changed.
+        ["underscores inside words", "a_b_c a__b__c", "a_b_c a__b__c"],
+        // An address standing on its own is an autolink: what is between the
+        // brackets is read as written, as the text and as the link target.
+        ...[
+          "http://h.test/~me",
+          "HTTPS://H.TEST/a_b?x=*y*&z=1",
+          "https://en.example/wiki/Foo_(bar)",
+          "http://h.test/[1]|`2`\\3",
+          "http://h.test/?q='a'",
+          "http://hé.test/ü~%7E",
+        ].map((url): [string, string, string] => [
+          `address ${url}`,
+          url,
+          `<${url}>`,
+        ]),
+        [
+          "two addresses",
+          "http://h.test/~a_ and http://h.test/b~_",
+          "<http://h.test/~a_> and <http://h.test/b~_>",
+        ],
+        // A tag stays text even where a renderer takes what is before it for a
+        // link, and an address with `<` or `>` is never written in brackets.
+        [
+          "tag after a www address",
+          "www.a.test<img src=x onerror=alert(1)>",
+          "www.a.test&lt;img src=x onerror=alert(1)>",
+        ],
+        [
+          "tag after >",
+          "http://x><img src=x onerror=alert(1)>",
+          "http://x>&lt;img src=x onerror=alert(1)>",
+        ],
+        [
+          "tag after a joined address",
+          "see:http://x<svg onload=alert(1)>",
+          "see:http://x&lt;svg onload=alert(1)>",
+        ],
+        ["address with >", "http://h.test/a>b", "http://h.test/a>b"],
+        // Punctuation that ends a sentence or closes a bracket is not part of
+        // the address.
+        [
+          "address ending a sentence",
+          "see http://h.test/page.",
+          "see <http://h.test/page>.",
+        ],
+        [
+          "address before marks",
+          "http://h.test/a?!;:,",
+          "<http://h.test/a>?!;:,",
+        ],
+        ["unmatched )", "see http://h.test/a).", "see <http://h.test/a>)."],
+        ["unmatched ]", "http://h.test/a]", "<http://h.test/a>\\]"],
+        ["unmatched quote", 'http://h.test/a"', '<http://h.test/a>"'],
+        [
+          "matched and unmatched )",
+          "https://en.example/wiki/Foo_(bar)).",
+          "<https://en.example/wiki/Foo_(bar)>).",
+        ],
+        // Not standing on its own, or not safe in brackets: escaped.
+        ["address in brackets", "(http://h.test/~a)", "(http://h.test/\\~a)"],
+        ["www address", "www.h.test/~me", "www.h.test/\\~me"],
+        ["address with <", "http://h.test/~<b>", "http://h.test/\\~&lt;b>"],
+        [
+          "address with an entity",
+          "http://h.test/?q=&amp;x",
+          "http://h.test/?q=&amp;amp;x",
+        ],
+        ["lone &", "AT&T", "AT&T"],
+      ];
+      const escapeHtml = (text: string): string =>
+        text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      const markdown = await markdownOf(
+        deep(cases.map(([, text]) => `<p>${escapeHtml(text)}</p>`).join("")),
+      );
+      const lines = markdown.split("\n").slice(-cases.length);
+      cases.forEach(([construct, , expected], i) => {
+        assert(lines[i] === expected, `${construct}: not literal`);
+      });
+    });
+
+    await test("webFetch: deep <pre> content keeps its blank lines and spaces", async () => {
+      // As HTML reads it, a newline right after <pre> is not content.
+      const markdown = await markdownOf(
+        deep(
+          "<pre><code>\nalpha  \n\n</code></pre><pre>\nbeta  </pre><p>after</p>",
+        ),
+      );
+      assert(
+        markdown.includes("```\n\nalpha  \n\n```\n```\nbeta  \n```\nafter"),
+        "the preformatted text changed",
+      );
+    });
+
+    await test("webFetch: block children of a deep <pre> give one line each", async () => {
+      const markdown = await markdownOf(
+        deep(
+          "<pre><div>a</div><div></div><div>b<br></div><div>c<br><br>d</div></pre><p>after</p>",
+        ),
+      );
+      assert(
+        markdown.includes("```\na\nb\nc\n\nd\n```\nafter"),
+        "lines were added or lost",
+      );
+    });
+
+    await test("webFetch: no tag in deep text is left open to a renderer", async () => {
+      const texts = [
+        "www.a.test<img src=x onerror=alert(1)>",
+        "WWW.A.TEST<IMG SRC=x>",
+        "http://x><img src=x onerror=alert(1)>",
+        "(http://x<img src=x>",
+        "see:http://x<svg onload=alert(1)>",
+        "http://x<b http://y>",
+        "< http://x> </b>",
+        "www.a.test<!--x-->",
+        "www.a.test<?x?>",
+        "www.a.test<![CDATA[x]]>",
+        "www.a.test&lt;img src=x>",
+      ];
+      const markdown = await markdownOf(
+        deep(
+          texts
+            .map(
+              (t) => `<p>${t.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`,
+            )
+            .join(""),
+        ),
+      );
+      const outside = markdown.replace(/<https?:\/\/[^<>\s]*>/gi, "");
+      assert(!/<[a-z!?/]/i.test(outside), "a tag is left as written");
+      assert(
+        markdown.includes("www.a.test&amp;lt;img"),
+        "an entity written in the page text would be decoded",
+      );
+    });
+
+    /** A deep page with no marked-up main region. */
+    const bare = async (inner: string): Promise<Loose> => {
+      const path = `/bare-${served++}`;
+      pages.set(
+        path,
+        `<html><body>${nest("<div>", "</div>", 600, inner)}</body></html>`,
+      );
+      return fetchPage(local({ respectRobotsTxt: false }), {
+        url: base + path,
+      });
+    };
+    const hidden = `<div style="display:none">${`UNSEEN ${sentence}`.repeat(4)}</div>`;
+
+    await test("webFetch: a short deep page gives its article, without hidden text", async () => {
+      const r = await bare(`<p>Loading</p>${hidden}`);
+      assertEqual(r.markdown, "Loading");
+    });
+
+    await test("webFetch: a deep page with no article is a failure, not its body", async () => {
+      const r = await bare(hidden);
+      assertEqual(r.success, false);
+      assert(!JSON.stringify(r).includes("UNSEEN"), "hidden text came through");
+    });
+
+    await test("webFetch: deep content keeps words whole", async () => {
+      const markdown = await markdownOf(
+        deep(
+          '<p>cus<x-mark>tom</x-mark> un<thing>known</thing> pic<img alt="">ture</p>' +
+            '<p>before<img src="/i.png" alt="between">after left<img src="/i.png">right</p>',
+        ),
+      );
+      assert(markdown.includes("custom unknown picture"), "a word was split");
+      assert(
+        markdown.includes("before between after left right"),
+        "words were joined",
+      );
+    });
   }
 
   await test("webFetch: follows a redirect and reports the final URL", async () => {

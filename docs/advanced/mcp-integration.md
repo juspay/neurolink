@@ -46,6 +46,8 @@ The Model Context Protocol is a standardized way for AI applications to connect 
 
 ### **1. Install Popular MCP Servers**
 
+> `neurolink mcp install` and `neurolink mcp add` register a server for the current run only. Nothing is saved. To keep a server, add it to the `mcpServers` object in `.mcp-config.json`.
+
 ```bash
 # Install filesystem server for file operations
 npx neurolink mcp install filesystem
@@ -121,6 +123,8 @@ npx neurolink mcp exec github create_issue --params '{"title": "New feature", "b
 ### **Server Management**
 
 #### **Install Popular Servers**
+
+Registers the server for the current run only. It is not saved.
 
 ```bash
 neurolink mcp install <server>

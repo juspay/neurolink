@@ -1,18 +1,20 @@
 ---
 title: MCP Server Catalog
-description: Complete catalog of 58+ MCP servers for filesystems, databases, APIs, and external tools
+description: Catalog of MCP servers for filesystems, databases, APIs, and external tools
 keywords: mcp servers, model context protocol, tools, integrations, filesystem, database
 ---
 
 # MCP External Servers Catalog
 
-**Comprehensive directory of 58+ Model Context Protocol servers for extending AI capabilities**
+**A directory of Model Context Protocol servers for extending AI capabilities**
+
+NeuroLink can connect any MCP server from code or a `.mcp-config.json` file.
 
 ---
 
 ## Overview
 
-The Model Context Protocol (MCP) enables AI models to interact with external tools and data sources through standardized servers. This catalog lists 58+ community and official MCP servers you can integrate with NeuroLink to extend your AI applications.
+The Model Context Protocol (MCP) enables AI models to interact with external tools and data sources through standardized servers. This catalog lists community and official MCP servers you can integrate with NeuroLink to extend your AI applications.
 
 ### What is MCP?
 
@@ -31,9 +33,9 @@ MCP servers communicate using different transport protocols:
 
 ### Categories
 
-- **🗄️ Data & Storage** (12 servers): Databases, file systems, cloud storage
+- **🗄️ Data & Storage** (10 servers): Databases, file systems, cloud storage
 - **🌐 Web & APIs** (10 servers): Web scraping, HTTP clients, REST APIs
-- **💻 Development Tools** (15 servers): Git, Docker, package managers
+- **💻 Development Tools** (12 servers): Git, Docker, package managers
 - **📊 Productivity** (8 servers): Google Drive, Notion, Slack, Email
 - **🔍 Search & Knowledge** (6 servers): Web search, knowledge bases
 - **🔧 System & Utilities** (7 servers): System operations, monitoring
@@ -294,7 +296,7 @@ mcpServers: [
 
 ---
 
-## Data & Storage Servers (12)
+## Data & Storage Servers (10)
 
 ### Databases
 
@@ -335,7 +337,7 @@ mcpServers: [
 
 ---
 
-## Development Tools Servers (15)
+## Development Tools Servers (12)
 
 ### Version Control
 

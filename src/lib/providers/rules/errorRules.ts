@@ -28,6 +28,7 @@ import {
 } from "../../utils/errorClassifier.js";
 import { readOpenAIBodyErrorType } from "../../utils/providerRetry.js";
 import { TimeoutError } from "../../utils/timeout.js";
+import { redactUrlSecrets } from "../../utils/logSanitize.js";
 
 const ERROR_CLASS_MAP: Record<
   CatalogErrorRuleClass,
@@ -55,7 +56,9 @@ export function fillErrorTemplate(
 ): string {
   return template.replace(/\{([A-Za-z]+)\}/g, (whole, name: string) => {
     if (Object.hasOwn(vars, name)) {
-      return vars[name] ?? whole;
+      // A configured base URL can carry credentials too.
+      const value = vars[name];
+      return value === undefined ? whole : redactUrlSecrets(value);
     }
     if (name === "model") {
       return ctx.modelName ?? "";
@@ -248,9 +251,8 @@ export function classifyWithProviderRules(
 ): Error {
   if (errors.timeout !== undefined && error instanceof TimeoutError) {
     const ErrorClass = ERROR_CLASS_MAP[errors.timeout.class];
-    const message = errors.timeout.message.replace(
-      /\{message\}/g,
-      () => error.message,
+    const message = errors.timeout.message.replace(/\{message\}/g, () =>
+      redactUrlSecrets(error.message),
     );
     return new ErrorClass(message, provider);
   }

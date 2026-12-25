@@ -11,6 +11,7 @@ import type {
   WebPageLink,
   WebPageMetadata,
 } from "../types/index.js";
+import { isDeeplyNested, textOfDeeplyNested } from "./htmlDepth.js";
 
 /** Elements that never carry page content. */
 const ALWAYS_REMOVE =
@@ -193,6 +194,109 @@ function absolutizeContent(root: Element, base: string): void {
   }
 }
 
+/**
+ * An `http` address that starts a line or follows a blank, up to the next one.
+ * Written as an autolink it is read as written, as text and as link target.
+ */
+const BARE_ADDRESS = /(?<!\S)(https?:\/\/[^\s<>\p{Cc}]*)(?!\S)/giu;
+
+/** A renderer may decode this even inside an autolink. */
+const ENTITY = /&#?[a-z0-9]+;/i;
+
+/** Escape every inline mark that could take effect. */
+function escapeInline(text: string): string {
+  return (
+    text
+      .replace(/[\\`*[\]|~]/g, "\\$&")
+      // A `_` after a letter or digit cannot open emphasis, and with no
+      // opener there is nothing for it to close.
+      .replace(/(?<![\p{L}\p{N}_])_+/gu, (run) => "\\_".repeat(run.length))
+      // `<`, and an `&` that names an entity, are written as entities: marked
+      // takes a backslash before them into a bare link and leaves them live.
+      .replace(/&(?=#?[a-z0-9]+;)/gi, "&amp;")
+      .replace(/</g, "&lt;")
+  );
+}
+
+/** Closing marks, each with the mark that opens it. */
+const OPENERS: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "\u201d": "\u201c",
+  "\u2019": "\u2018",
+  '"': '"',
+  "'": "'",
+};
+
+/**
+ * Where an address ends inside its token. As in GFM's bare links, punctuation
+ * that ends a sentence stays outside, and so does a closing mark the token
+ * never opened.
+ */
+function addressLength(token: string): number {
+  const counts = new Map<string, number>();
+  for (const mark of token) {
+    counts.set(mark, (counts.get(mark) ?? 0) + 1);
+  }
+  let end = token.length;
+  for (; end > 0; end -= 1) {
+    const last = token.charAt(end - 1);
+    if (".,;:!?".includes(last)) {
+      continue;
+    }
+    const opener = OPENERS[last];
+    const closers = counts.get(last) ?? 0;
+    const unmatched =
+      opener !== undefined &&
+      (opener === last
+        ? closers % 2 === 1
+        : closers > (counts.get(opener) ?? 0));
+    if (!unmatched) {
+      break;
+    }
+    counts.set(last, closers - 1);
+  }
+  return end;
+}
+
+function writeAddress(token: string): string {
+  if (ENTITY.test(token)) {
+    return escapeInline(token);
+  }
+  const end = addressLength(token);
+  return `<${token.slice(0, end)}>${escapeInline(token.slice(end))}`;
+}
+
+/**
+ * Page text as markdown that shows it literally: `<pre>` goes in a fence, as the
+ * converter writes code; elsewhere marks are escaped, and addresses are links.
+ */
+function literalMarkdown(block: string, preformatted: boolean): string {
+  if (preformatted) {
+    const ticks = (block.match(/`+/g) ?? []).reduce(
+      (most, run) => Math.max(most, run.length + 1),
+      3,
+    );
+    const fence = "`".repeat(ticks);
+    return `${fence}\n${block}\n${fence}`;
+  }
+  return block
+    .split("\n")
+    .map((line) =>
+      line
+        // Every second part is an address.
+        .split(BARE_ADDRESS)
+        .map((part, i) => (i % 2 ? writeAddress(part) : escapeInline(part)))
+        .join("")
+        // A first mark that makes a block: heading, list, quote, rule,
+        // underline or table delimiter.
+        .replace(/^[#+\-=>:]/, "\\$&")
+        // An ordered list marker, with text or alone.
+        .replace(/^(\d+)([.)])(?= |$)/, "$1\\$2"),
+    )
+    .join("\n");
+}
+
 async function pickMainContent(
   doc: Document,
   html: string,
@@ -213,9 +317,12 @@ async function pickMainContent(
     ]);
     const { document: scratch } = parseHTML(html);
     const article = new Readability(scratch, { charThreshold: 200 }).parse();
+    // A deeply nested page takes an article of any length, because its body
+    // still holds what Readability leaves out, such as text hidden by a style.
+    const least = isDeeplyNested(doc.body) ? 1 : MIN_MAIN_TEXT;
     if (
       article?.content &&
-      collapse(article.textContent ?? "").length >= MIN_MAIN_TEXT
+      collapse(article.textContent ?? "").length >= least
     ) {
       const { document: holder } = parseHTML(
         `<!doctype html><html><body>${article.content}</body></html>`,
@@ -225,6 +332,10 @@ async function pickMainContent(
     }
   } catch {
     // Readability is a best-effort refinement; the cleaned body follows.
+  }
+  // Not for a deeply nested page: the unfiltered body is not a substitute.
+  if (isDeeplyNested(doc.body)) {
+    throw new Error("No article could be picked out of a deeply nested page");
   }
   return doc.body;
 }
@@ -306,14 +417,18 @@ export async function extractFromHtml(
     },
   });
 
-  const contentHtml = main ? main.innerHTML : "";
-  const markdown = main
-    ? turndown
-        .turndown(contentHtml)
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-    : "";
-  const text = main ? toPlainText(main) : "";
+  let markdown = "";
+  let text = "";
+  if (main && isDeeplyNested(main)) {
+    text = textOfDeeplyNested(main);
+    markdown = textOfDeeplyNested(main, literalMarkdown);
+  } else if (main) {
+    markdown = turndown
+      .turndown(main.innerHTML)
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    text = toPlainText(main);
+  }
 
   return {
     title,

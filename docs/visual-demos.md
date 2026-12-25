@@ -185,6 +185,7 @@ asciinema play docs/cli-recordings/latest/06-advanced-features.cast
 
 ```bash
 # Server Management
+# install and add last for the current run only; nothing is saved
 neurolink mcp install filesystem
 neurolink mcp list --status
 neurolink mcp test filesystem
