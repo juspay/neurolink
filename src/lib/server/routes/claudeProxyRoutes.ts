@@ -3979,6 +3979,9 @@ async function handleClaudePassthroughRequest(args: {
   if (!upstreamHeaders["content-type"]) {
     upstreamHeaders["content-type"] = "application/json";
   }
+  // fetch decodes the reply itself, so it must be the one to say what it can
+  // decode: a client may accept zstd where this runtime's fetch does not.
+  delete upstreamHeaders["accept-encoding"];
 
   const upstreamSpan = tracer?.startUpstreamAttempt({
     account: "passthrough",
@@ -4317,6 +4320,12 @@ async function handleClaudePassthroughStreamResponse(args: {
     logFinalRequest,
   } = args;
   const responseHeaders = { ...upstreamResponseHeaders };
+  // fetch has already decoded the body, so the upstream's encoding and length
+  // no longer describe what is sent on.
+  if (responseHeaders["content-encoding"]) {
+    delete responseHeaders["content-encoding"];
+    delete responseHeaders["content-length"];
+  }
   const { stream: clientCaptureStream, capture: clientCapture } =
     createRawStreamCapture();
   const responseBody = response.body;
@@ -10045,6 +10054,9 @@ async function prepareAnthropicAccountAttempt(args: {
     headers["x-api-key"] = account.token;
     delete headers.authorization;
   }
+  // As in passthrough: after the client and snapshot headers, leave
+  // accept-encoding to fetch, which asks only for what it can decode.
+  delete headers["accept-encoding"];
 
   if (!headers["user-agent"]) {
     headers["user-agent"] = CLAUDE_CLI_USER_AGENT;
@@ -11847,7 +11859,11 @@ export function createClaudeProxyRoutes(
         description:
           "Claude-compatible messages endpoint routed through NeuroLink",
         tags: ["claude-proxy", "messages"],
-        streaming: { enabled: true, contentType: "text/event-stream" },
+        streaming: {
+          enabled: true,
+          contentType: "text/event-stream",
+          handlerFramed: true,
+        },
       },
 
       // =====================================================================
