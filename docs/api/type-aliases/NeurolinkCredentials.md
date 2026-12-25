@@ -480,6 +480,20 @@ Wins over `resourceName` and over `AZURE_OPENAI_ENDPOINT`.
 
 ---
 
+### atlara?
+
+> `optional` **atlara?**: `object`
+
+#### apiKey?
+
+> `optional` **apiKey?**: `string`
+
+#### baseURL?
+
+> `optional` **baseURL?**: `string`
+
+---
+
 ### atlasCloud?
 
 > `optional` **atlasCloud?**: `object`

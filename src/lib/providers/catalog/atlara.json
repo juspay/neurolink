@@ -1,0 +1,114 @@
+{
+  "$schema": "./provider-catalog.schema.json",
+  "id": "atlara",
+  "displayName": "Atlara",
+  "aliases": [],
+  "tier": 2,
+  "wire": {
+    "baseURL": "https://api.atlara.ai/v1"
+  },
+  "models": {
+    "default": "DeepSeek-V4.1-Flash",
+    "fallbacks": ["GLM-5.3", "claude-haiku-5.5", "gemini-3.8-flash"],
+    "defaultContextWindow": 1000000,
+    "defaultMaxOutputTokens": 65536,
+    "catalog": {
+      "DeepSeek-V4.1-Flash": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "vision": true,
+        "status": "production",
+        "description": "DeepSeek V4.1 Flash — default. Public catalogue (GET https://api.atlara.ai/v1/model-catalogue, 2026-12-13): context_window 1000000, capabilities chat, vision, tool_use, reasoning, json_mode. Atlara publishes no output ceiling, so 65536 is a conservative cap."
+      },
+      "GLM-5.3": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "vision": false,
+        "status": "production",
+        "description": "GLM 5.3 — first fallback, from a second model family. Public catalogue (2026-12-13): context_window 1000000, capabilities chat, tool_use, reasoning, json_mode; no vision."
+      },
+      "qwen/qwen3.8-27b": {
+        "contextWindow": 256000,
+        "maxOutputTokens": 65536,
+        "vision": true,
+        "status": "production",
+        "description": "Qwen 3.8 27B. Public catalogue (2026-12-13): context_window 256000, capabilities chat, vision, tool_use, reasoning. The id contains a slash and is case-sensitive."
+      },
+      "claude-haiku-5.5": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "vision": true,
+        "status": "production",
+        "description": "Claude Haiku 5.5 — fallback from a third model family. Public catalogue (2026-12-13): context_window 1000000, capabilities chat, vision, tool_use, reasoning."
+      },
+      "sonnet-5.5": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "vision": true,
+        "status": "production",
+        "description": "Claude Sonnet 5.5. Public catalogue (2026-12-13): context_window 1000000, capabilities chat, vision, tool_use, reasoning, json_mode."
+      },
+      "gemini-3.8-flash": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "vision": true,
+        "status": "production",
+        "description": "Gemini 3.8 Flash — fallback from a fourth model family. Public catalogue (2026-12-13): context_window 1000000, capabilities chat, vision, tool_use, json_mode."
+      }
+    },
+    "visionModel": "DeepSeek-V4.1-Flash",
+    "topModels": [
+      "DeepSeek-V4.1-Flash",
+      "GLM-5.3",
+      "qwen/qwen3.8-27b",
+      "claude-haiku-5.5",
+      "sonnet-5.5",
+      "gemini-3.8-flash"
+    ]
+  },
+  "capabilities": {
+    "text": true,
+    "streaming": true,
+    "tools": true,
+    "toolsWithStreaming": false,
+    "structuredOutput": true,
+    "structuredOutputWithTools": false,
+    "embeddings": false,
+    "thinking": false
+  },
+  "errorRules": [
+    {
+      "status": 401,
+      "class": "authentication",
+      "message": "Invalid Atlara API key (HTTP 401). Check {apiKeyEnvVar}; create a key at {setupUrl}"
+    }
+  ],
+  "setup": {
+    "url": "https://cloud.atlara.ai",
+    "apiKeyFormat": null,
+    "billingPolicy": "no-free-tier",
+    "instructions": [
+      "1. Visit: https://cloud.atlara.ai and create an account",
+      "2. Add prepaid credits to your account",
+      "3. Create an API key in the dashboard",
+      "4. Set {apiKeyEnvVar} in your .env file"
+    ]
+  },
+  "evidence": {
+    "rosterVerified": {
+      "date": "2026-12-13",
+      "status": 200,
+      "method": "unauthenticated GET https://api.atlara.ai/v1/model-catalogue — public catalogue, no key used"
+    },
+    "authProbe": {
+      "date": "2026-12-13",
+      "status": 401,
+      "method": "POST https://api.atlara.ai/v1/chat/completions with an invalid key — 401 invalid_api_key"
+    },
+    "liveMatrix": {
+      "date": "2026-12-13",
+      "result": "NeuroLink.generate() with provider atlara: DeepSeek-V4.1-Flash, GLM-5.3, qwen/qwen3.8-27b and claude-haiku-5.5 each answered; NeuroLink.stream() with DeepSeek-V4.1-Flash streamed text; an invalid key raised AuthenticationError from the 401 error rule. Tools with streaming, structured output with tools and thinking were not probed."
+    },
+    "addedInPR": "PENDING_PR"
+  }
+}
