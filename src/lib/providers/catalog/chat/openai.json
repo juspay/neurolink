@@ -29,6 +29,7 @@
   },
   "request": {
     "completionBudget": "maxCompletionTokens",
+    "reasoningOffForTools": true,
     "structuredOutputWithTools": true
   },
   "validation": "api-key",

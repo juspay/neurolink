@@ -51,3 +51,9 @@ Neutral request parameter values for `toWireParams`.
 ### stopSequences?
 
 > `optional` **stopSequences?**: `string`[]
+
+---
+
+### reasoningEffort?
+
+> `optional` **reasoningEffort?**: `string`

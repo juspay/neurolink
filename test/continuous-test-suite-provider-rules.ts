@@ -1834,6 +1834,71 @@ await test("OpenAI Chat Completions request fields come from openai-chat.json", 
   }
 });
 
+// Chat Completions refuses function tools on these models unless reasoning is
+// switched off: "function tools conflict with the default 'reasoning_effort'"
+// (400, probed live against api.openai.com on 2026-12-25).
+for (const call of ["generate", "stream"] as const) {
+  await test(`OpenAI: ${call}() sends reasoning_effort "none" only where a model needs it to take tools`, async () => {
+    current = "finish:stop";
+    const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+    for (const [model, withTools, expected] of [
+      ["gpt-5.6-sol", true, "none"],
+      ["gpt-5.6-terra", true, "none"],
+      ["gpt-5.6-luna", true, "none"],
+      ["gpt-6-sol", true, "none"],
+      ["gpt-6-luna", true, "none"],
+      ["gpt-6.1-terra", true, "none"],
+      // No tools: the model keeps its default reasoning.
+      ["gpt-6-sol", false, undefined],
+      // These take tools as they are.
+      ["gpt-5.5", true, undefined],
+      ["gpt-5.4", true, undefined],
+      // These reject "none", so sending it would swap one 400 for another.
+      ["gpt-6-astra", true, undefined],
+      ["gpt-6.1-sol", true, undefined],
+    ] as const) {
+      requestBodies.length = 0;
+      const options = {
+        provider: "openai",
+        model,
+        input: { text: "hi" },
+        disableInternalFallback: true,
+        ...(withTools
+          ? {
+              tools: {
+                local_time: tool({
+                  description: "The current time",
+                  inputSchema: z.object({}),
+                  execute: async () => ({ time: "13:30" }),
+                }),
+              },
+            }
+          : { disableTools: true }),
+      };
+      if (call === "generate") {
+        await nl.generate(options);
+      } else {
+        const result = await nl.stream(options);
+        for await (const _ of result.stream) {
+          // drain
+        }
+      }
+      const [sent] = requestsWithMessages();
+      if (sent === undefined) {
+        throw new HardFail(`the stand-in recorded no ${model} request`);
+      }
+      assert(
+        Array.isArray(sent.tools) === withTools,
+        `${model}: expected the request ${withTools ? "to carry" : "to have no"} tools`,
+      );
+      assert(
+        sent.reasoning_effort === expected,
+        `${model} ${withTools ? "with" : "without"} tools: reasoning_effort was ${String(sent.reasoning_effort)}, expected ${String(expected)}`,
+      );
+    }
+  });
+}
+
 await test("Anthropic tool declarations take their schema field from anthropic.json", async () => {
   const fields = getProviderRules("anthropic").requestFields;
   if (fields?.toolSchema === undefined) {
