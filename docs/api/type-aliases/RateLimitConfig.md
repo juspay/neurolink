@@ -50,7 +50,9 @@ Custom error message
 
 Skip rate limiting for certain paths. An entry matches the path itself and
 everything under it at a segment boundary: `/api/health` matches
-`/api/health` and `/api/health/live`, never `/api/healthz`.
+`/api/health` and `/api/health/live`, never `/api/healthz`. The
+health probes (`/health`, `/health/live`, `/health/ready` and `/ready`
+under the base path) are never counted and need no entry.
 
 ---
 

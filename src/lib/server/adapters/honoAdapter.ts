@@ -109,8 +109,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
     next: Next,
   ) => Promise<Response | void> {
     return async (c: HonoContext, next: Next): Promise<Response | void> => {
-      // Skip rate limiting for excluded paths
-      if (pathIsExempt(c.req.path, this.config.rateLimit.skipPaths)) {
+      if (this.isRateLimitExempt(c.req.method, c.req.path)) {
         return next();
       }
 

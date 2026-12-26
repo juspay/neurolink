@@ -249,8 +249,7 @@ export class KoaServerAdapter extends BaseServerAdapter {
       ctx: Koa.ParameterizedContext,
       next: Koa.Next,
     ): Promise<void> => {
-      // Skip rate limiting for excluded paths
-      if (pathIsExempt(ctx.path, this.config.rateLimit.skipPaths)) {
+      if (this.isRateLimitExempt(ctx.method, ctx.path)) {
         await next();
         return;
       }

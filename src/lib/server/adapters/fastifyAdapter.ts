@@ -156,6 +156,7 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         keyGenerator: (request: FastifyRequest) =>
           this.clientKeyFor(request) ?? "",
         allowList: (request: FastifyRequest) =>
+          this.isRateLimitExempt(request.method, request.url) ||
           this.clientKeyFor(request) === undefined,
         // The plugin throws what this builds, so the error handler below
         // needs `statusCode` to answer 429; without it every exceeded limit

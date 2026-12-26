@@ -144,7 +144,9 @@ export class ExpressServerAdapter extends BaseServerAdapter {
         // attributable address passes rather than share a bucket.
         validate: false,
         keyGenerator: (req: Request) => this.clientKeyFor(req) ?? "",
-        skip: (req: Request) => this.clientKeyFor(req) === undefined,
+        skip: (req: Request) =>
+          this.isRateLimitExempt(req.method, req.path) ||
+          this.clientKeyFor(req) === undefined,
         message: {
           error: {
             code: "RATE_LIMIT_EXCEEDED",

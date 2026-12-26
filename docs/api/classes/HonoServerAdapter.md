@@ -417,6 +417,35 @@ Register custom middleware
 
 ---
 
+### isRateLimitExempt()
+
+> `protected` **isRateLimitExempt**(`method`, `path`): `boolean`
+
+`true` when the rate limiter must not count the request: a health probe,
+or a path in `rateLimit.skipPaths`. An orchestrator polls the probes from
+one address, so counting them would answer 429 to a healthy server's
+probe and have it restarted.
+
+#### Parameters
+
+##### method
+
+`string`
+
+##### path
+
+`string`
+
+#### Returns
+
+`boolean`
+
+#### Inherited from
+
+[`BaseServerAdapter`](BaseServerAdapter.md).[`isRateLimitExempt`](BaseServerAdapter.md#isratelimitexempt)
+
+---
+
 ### logRequestError()
 
 > `protected` **logRequestError**(`source`, `requestId`, `error`): `void`

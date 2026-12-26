@@ -982,7 +982,7 @@ await test("rate limiter: the TCP peer is the key; a rotating X-Forwarded-For do
     try {
       const statuses: number[] = [];
       for (let i = 1; i <= 4; i++) {
-        const reply = await http("GET", `${running.url}/api/health/live`, {
+        const reply = await http("GET", `${running.url}/api/version`, {
           headers: { "x-forwarded-for": `10.0.0.${i}, 192.168.1.${i}` },
           localAddress: "127.0.0.1",
         });
@@ -998,7 +998,7 @@ await test("rate limiter: the TCP peer is the key; a rotating X-Forwarded-For do
         429,
         `${framework}: the fourth request from one peer is limited although every header differed`,
       );
-      const other = await http("GET", `${running.url}/api/health/live`, {
+      const other = await http("GET", `${running.url}/api/version`, {
         localAddress: "127.0.0.2",
       });
       assertEqual(
@@ -1030,7 +1030,7 @@ await test("rate limiter: with trustProxy the forwarded client is the key, taken
     try {
       const distinct: number[] = [];
       for (let i = 1; i <= 4; i++) {
-        const reply = await http("GET", `${running.url}/api/health/live`, {
+        const reply = await http("GET", `${running.url}/api/version`, {
           // The leftmost entry is what a client would forge; the client as the
           // trusted proxy saw it is the one before the proxy's own hop.
           headers: { "x-forwarded-for": `1.1.1.1, 10.0.0.${i}, 192.168.1.1` },
@@ -1044,7 +1044,7 @@ await test("rate limiter: with trustProxy the forwarded client is the key, taken
       );
       const same: number[] = [];
       for (let i = 1; i <= 4; i++) {
-        const reply = await http("GET", `${running.url}/api/health/live`, {
+        const reply = await http("GET", `${running.url}/api/version`, {
           headers: { "x-forwarded-for": `1.1.1.${i}, 10.0.0.9, 192.168.1.1` },
         });
         same.push(reply.status);
@@ -1058,6 +1058,146 @@ await test("rate limiter: with trustProxy the forwarded client is the key, taken
       await running.stop();
     }
   }
+});
+
+await test("rate limiter: health probes and skipPaths are never counted, other routes still are", async () => {
+  for (const framework of FRAMEWORKS) {
+    const running = await startAdapter({
+      framework,
+      config: {
+        rateLimit: {
+          enabled: true,
+          maxRequests: 2,
+          windowMs: 60_000,
+          skipPaths: ["/api/tools"],
+        },
+      },
+      routes: { allowUnauthenticated: true },
+    });
+    try {
+      const get = async (path: string): Promise<number> =>
+        (await http("GET", `${running.url}${path}`)).status;
+      const free = [
+        "/api/health",
+        "/api/health/live",
+        "/api/health/ready",
+        "/api/health/live?probe=1",
+        "/api/tools",
+      ];
+      for (const path of free) {
+        for (let i = 0; i < 4; i++) {
+          assertEqual(
+            await get(path),
+            200,
+            `${framework}: ${path} must not be limited`,
+          );
+        }
+      }
+      const counted = [
+        await get("/api/version"),
+        await get("/api/version"),
+        await get("/api/version"),
+      ];
+      assertEqual(
+        counted.join(","),
+        "200,200,429",
+        `${framework}: the exempt requests used none of the limit, and the limit still applies`,
+      );
+      assertEqual(
+        await get("/api/health/live"),
+        200,
+        `${framework}: a limited client's probe still answers`,
+      );
+      assertEqual(
+        await get("/api/health/detailed"),
+        429,
+        `${framework}: only the probes are exempt, not everything under /health`,
+      );
+    } finally {
+      await running.stop();
+    }
+  }
+});
+
+await test("rate limiter: the built-in probes are exempt whatever the base path looks like", async () => {
+  for (const framework of FRAMEWORKS) {
+    for (const basePath of ["/", "/svc", "/svc/"]) {
+      const running = await startAdapter({
+        framework,
+        config: {
+          basePath,
+          rateLimit: { enabled: true, maxRequests: 2, windowMs: 60_000 },
+        },
+        routes: false,
+      });
+      try {
+        for (const probe of ["health", "ready"]) {
+          const statuses: number[] = [];
+          for (let i = 0; i < 4; i++) {
+            const reply = await http(
+              "GET",
+              `${running.url}${basePath}/${probe}`,
+            );
+            statuses.push(reply.status);
+          }
+          assertEqual(
+            statuses.join(","),
+            "200,200,200,200",
+            `${framework}: ${probe} under base path "${basePath}" must not be limited`,
+          );
+        }
+      } finally {
+        await running.stop();
+      }
+    }
+  }
+});
+
+await test("rate limiter: a route group's probes are exempt when the base path has duplicate slashes", async () => {
+  for (const framework of FRAMEWORKS) {
+    const running = await startAdapter({
+      framework,
+      config: {
+        basePath: "/svc//v1",
+        rateLimit: { enabled: true, maxRequests: 2, windowMs: 60_000 },
+      },
+      routes: false,
+      extraRoutes: (adapter) => registerAllRoutes(adapter, "/svc//v1"),
+    });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        const reply = await http("GET", `${running.url}/svc/v1/health/live`);
+        statuses.push(reply.status);
+      }
+      assertEqual(
+        statuses.join(","),
+        "200,200,200,200",
+        `${framework}: the route group's liveness probe must not be limited`,
+      );
+    } finally {
+      await running.stop();
+    }
+  }
+});
+
+await test("rate limiter: a long run of slashes does not slow the exemption check down", async () => {
+  const adapter = (await createServer(new NeuroLink(), {
+    framework: "hono",
+  })) as unknown as {
+    isRateLimitExempt(method: string, path: string): boolean;
+  };
+  const slashes = "/".repeat(60_000);
+  const started = performance.now();
+  assertEqual(
+    [`/api/${slashes}x`, `/api/health${slashes}x`, `/api/health${slashes}`]
+      .map((path) => adapter.isRateLimitExempt("GET", path))
+      .join(","),
+    "false,false,true",
+    "only the probe with trailing slashes is exempt",
+  );
+  const elapsed = performance.now() - started;
+  assert(elapsed < 500, `the check took ${Math.round(elapsed)} ms`);
 });
 
 await test("errors: a provider failure reaches the client as a fixed message and a request id, never a credential name", async () => {
