@@ -83,7 +83,12 @@ await neurolink.generate({
 
 | Model                     | Context | Vision | $/M in · out | Notes                                              |
 | ------------------------- | ------- | ------ | ------------ | -------------------------------------------------- |
-| `MiniMaxAI/MiniMax-M3` ⭐ | 1M      | no     | —            | MiniMaxAI/MiniMax-M3 — live GMI Cloud-probed model |
+| `MiniMaxAI/MiniMax-M3` ⭐ | 1M      | yes    | —            | MiniMaxAI/MiniMax-M3 — live GMI Cloud-probed model |
+
+Image input is declared from GMI Cloud's
+[MiniMax M3 documentation](https://docs.gmicloud.ai/model-quickstarts/text/minimaxai-minimax-m3),
+which lists image among the model's inputs (retrieved 2026-12-26). It has not been
+probed with a live key.
 
 **Fallback order** when the default is unavailable: `MiniMaxAI/MiniMax-M3`.
 

@@ -1520,6 +1520,73 @@ async function testMorphContentFormatSection(): Promise<void> {
 }
 
 // ───────────────────────────────────────────────────────────────────────
+// Section: GMI Cloud — image input on the default model
+//
+// GMI Cloud's model page lists text, image and video inputs for MiniMax-M3,
+// so an image must reach the wire as an OpenAI `image_url` part instead of
+// being refused by the client-side vision gate. The default-model case omits
+// `model` on purpose: that is what a caller who only names the provider gets.
+// ───────────────────────────────────────────────────────────────────────
+
+const GMI_MODEL = "MiniMaxAI/MiniMax-M3";
+
+async function testGmicloudImageInputSection(): Promise<void> {
+  const section = "GMI Cloud (image input)";
+
+  for (const model of [GMI_MODEL, undefined]) {
+    await runCase(
+      `${section}: an image reaches the wire for ${model ?? "the default model"}`,
+      async () => {
+        setEnv("GMICLOUD_API_KEY", "test-fake-gmicloud-credential");
+        await withMocks(
+          [
+            {
+              method: "POST",
+              url: "api.gmi-serving.com/v1/chat/completions",
+              respond: okResp(GMI_MODEL),
+            },
+          ],
+          async ({ calls }) => {
+            await newNL().generate({
+              provider: "gmicloud",
+              model,
+              input: {
+                text: "Describe this image",
+                images: [Buffer.from(TINY_PNG_BASE64, "base64")],
+              },
+              disableTools: true,
+            });
+            expectEq(calls.length, 1, "exactly one request reaches GMI Cloud");
+            const body = calls[0].bodyJson as {
+              model?: string;
+              messages?: Array<{ role?: string; content?: unknown }>;
+            };
+            expectEq(body.model, GMI_MODEL, "model on the wire");
+            const parts = (body.messages ?? []).flatMap((message) =>
+              Array.isArray(message.content)
+                ? (message.content as Array<{
+                    type?: string;
+                    image_url?: { url?: string };
+                  }>)
+                : [],
+            );
+            expect(
+              parts.some(
+                (part) =>
+                  part.type === "image_url" &&
+                  part.image_url?.url ===
+                    `data:image/png;base64,${TINY_PNG_BASE64}`,
+              ),
+              "request must carry the image as an image_url data URL",
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+// ───────────────────────────────────────────────────────────────────────
 // Section: Novita — structuredOutput + tool-calling
 //
 // The alias-routing check above only proves plain-chat "ping" reaches
@@ -1978,6 +2045,7 @@ async function main(): Promise<void> {
     await testCatalogStructuralInvariants();
     await testCatalogFallbackRule();
     await testMorphContentFormatSection();
+    await testGmicloudImageInputSection();
     await testNovitaCapabilitiesSection();
   } finally {
     restoreEnv();
