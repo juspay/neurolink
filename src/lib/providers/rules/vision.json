@@ -43,6 +43,7 @@
   },
   "visionModels": {
     "openai": [
+      "gpt-6.3-astra",
       "gpt-6-astra",
       "gpt-6-sol",
       "gpt-6-luna",
@@ -418,6 +419,7 @@
   },
   "visionModelNotes": {
     "openai": {
+      "gpt-6.3-astra": "GPT-6.3 Astra (Dec 2026), text + image input",
       "gpt-6-astra": "GPT-6 family (released Sep 2026) - current flagship, text + image input",
       "gpt-5.4": "GPT-5.4 family (released Mar 2026) - Latest flagship models",
       "gpt-5.2": "GPT-5.2 family (released Dec 11, 2025)",

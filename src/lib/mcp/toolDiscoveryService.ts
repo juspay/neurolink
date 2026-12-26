@@ -21,21 +21,57 @@ import type {
   ToolRegistryEvents,
   JsonObject,
   JsonValue,
+  McpCallContext,
+  McpCallMetaProvider,
 } from "../types/index.js";
-import { isObject, isNullish } from "../utils/typeUtils.js";
+import { isNonNullObject, isObject, isNullish } from "../utils/typeUtils.js";
 import {
   validateToolName,
   validateToolDescription,
 } from "../utils/parameterValidation.js";
-import { withTimeout } from "../utils/errorHandling.js";
+import {
+  ErrorFactory,
+  isCancelledByCaller,
+  throwIfSignalAborted,
+  withTimeout,
+} from "../utils/errorHandling.js";
 import { coerceType } from "../utils/toolCallRepair.js";
 import { extractMcpErrorText } from "../utils/mcpErrorText.js";
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { tracers } from "../telemetry/tracers.js";
 import { withSpan } from "../telemetry/withSpan.js";
 import type { McpOutputNormalizer } from "./mcpOutputNormalizer.js";
+import {
+  assertCurrentAttemptLive,
+  noteToolExecutionStarted,
+} from "../utils/turnAttempt.js";
 
 const mcpTracer = tracers.mcp;
+
+/**
+ * The arguments as the wire will carry them: a JSON round-trip drops
+ * `undefined` members and turns a date into its string. What a call-meta
+ * provider is shown (and may sign) is then exactly what is sent.
+ */
+function wireArguments(parameters: JsonObject): JsonObject {
+  const wire: unknown = JSON.parse(JSON.stringify(parameters ?? {}));
+  return isObject(wire) ? (wire as JsonObject) : {};
+}
+
+/**
+ * What a call its caller's signal stopped rejects with. The MCP client
+ * rejects a cancelled request with a protocol error that wraps the reason; a
+ * caller's own stop surfaces as the abort it is, and a deadline's abort (a
+ * TimeoutError reason) keeps the error it has.
+ */
+function stoppedCallError(signal: AbortSignal, error: unknown): unknown {
+  const alreadyAbort = error instanceof Error && error.name === "AbortError";
+  return alreadyAbort || !isCancelledByCaller(signal)
+    ? error
+    : ErrorFactory.aborted(
+        signal.reason instanceof Error ? signal.reason : undefined,
+      );
+}
 
 /**
  * JSON-stringify a value for a Langfuse input/output preview attribute,
@@ -122,6 +158,9 @@ export class ToolDiscoveryService extends EventEmitter {
   /** Optional normalizer applied to every tool output before it is returned. */
   private outputNormalizer?: McpOutputNormalizer;
 
+  /** Optional provider of each outgoing call's `_meta` (`setCallMetaProvider`). */
+  private callMetaProvider?: McpCallMetaProvider;
+
   constructor() {
     super();
   }
@@ -134,6 +173,16 @@ export class ToolDiscoveryService extends EventEmitter {
    */
   setOutputNormalizer(normalizer: McpOutputNormalizer): void {
     this.outputNormalizer = normalizer;
+  }
+
+  /**
+   * Install (or, with `undefined`, remove) the provider of each outgoing
+   * `tools/call`'s `_meta`. It is asked once per call sent, after the
+   * arguments were coerced and validated and before the circuit breaker; a
+   * provider that throws fails the call before anything is sent.
+   */
+  setCallMetaProvider(provider: McpCallMetaProvider | undefined): void {
+    this.callMetaProvider = provider;
   }
 
   /**
@@ -564,7 +613,11 @@ export class ToolDiscoveryService extends EventEmitter {
   }
 
   /**
-   * Execute a tool
+   * Execute a tool.
+   *
+   * The MCP client never removes the listener it puts on a request's signal,
+   * so each call gets a signal of its own, linked to the caller's only until
+   * the call settles: a long-lived turn signal keeps no listener per call.
    */
   async executeTool(
     toolName: string,
@@ -574,8 +627,15 @@ export class ToolDiscoveryService extends EventEmitter {
     options: ExternalToolExecutionOptions = {},
   ): Promise<ExternalMCPToolResult> {
     const startTime = Date.now();
+    const signal = options.signal;
+    const callAbort = signal ? new AbortController() : undefined;
+    const onAbort = (): void => callAbort?.abort(signal?.reason);
 
     try {
+      // A call its caller already stopped is never sent.
+      throwIfSignalAborted(signal);
+      signal?.addEventListener("abort", onAbort, { once: true });
+
       const toolKey = this.createToolKey(serverId, toolName);
       const toolInfo = this.toolRegistry.get(toolKey);
 
@@ -604,6 +664,23 @@ export class ToolDiscoveryService extends EventEmitter {
           parameters: effectiveParameters,
         },
       );
+
+      // A call from an attempt that already ended is refused here, outside
+      // the breaker: it says nothing about this tool's health.
+      assertCurrentAttemptLive();
+
+      // The host's `_meta`: a provider that throws fails the call here,
+      // before anything is sent and outside the breaker.
+      const outgoing = await this.prepareOutgoingCall(
+        serverId,
+        toolName,
+        effectiveParameters,
+        options.callContext,
+      );
+      effectiveParameters = outgoing.args;
+      const callMeta = outgoing.meta;
+      // Stopped while the provider worked: nothing is sent.
+      throwIfSignalAborted(signal);
 
       // Create circuit breaker for tool execution
       const effectiveTimeout = options.timeout || DEFAULT_TOOL_TIMEOUT;
@@ -645,6 +722,10 @@ export class ToolDiscoveryService extends EventEmitter {
             async (callSpan) => {
               try {
                 const timeout = effectiveTimeout;
+                // Validated and about to be sent: a turn restarted after
+                // this point would send the call again.
+                noteToolExecutionStarted();
+                options.onToolStart?.();
                 // Pass the timeout as MCP RequestOptions too: without it the
                 // SDK applies its own DEFAULT_REQUEST_TIMEOUT_MSEC (60s), so a
                 // configured server timeout above 60s never took effect — the
@@ -656,16 +737,20 @@ export class ToolDiscoveryService extends EventEmitter {
                     {
                       name: toolName,
                       arguments: effectiveParameters,
+                      ...(callMeta && { _meta: callMeta }),
                     },
                     undefined,
                     {
                       timeout: effectiveTimeout,
-                      ...(options.signal && { signal: options.signal }),
+                      ...(callAbort && { signal: callAbort.signal }),
                     },
                   ),
                   timeout,
                   new Error(`Tool execution timeout: ${toolName}`),
                 );
+                // A result that settles as the caller stops is dropped like
+                // a late one: the caller was told the call did not finish.
+                throwIfSignalAborted(signal);
                 // Curator P0-1/P0-2: the MCP client does NOT throw on protocol
                 // errors — it returns { isError: true, content: [...] }. Detect
                 // that pattern so the span status reflects reality.
@@ -744,7 +829,7 @@ export class ToolDiscoveryService extends EventEmitter {
           );
         },
         // A caller-cancelled call says nothing about the tool's health.
-        { isCancelled: () => options.signal?.aborted === true },
+        { isCancelled: () => signal?.aborted === true },
       );
 
       const duration = Date.now() - startTime;
@@ -782,18 +867,21 @@ export class ToolDiscoveryService extends EventEmitter {
         },
       };
     } catch (error) {
+      // The caller stopped the call: that is not a tool failure, and none is
+      // counted. The server was sent a cancellation by the MCP client.
+      if (signal?.aborted) {
+        throw stoppedCallError(signal, error);
+      }
+
       const duration = Date.now() - startTime;
       const errorMessage =
         error instanceof Error ? error.message : String(error);
 
-      // Update tool statistics
-      const toolKey = this.createToolKey(serverId, toolName);
-      this.updateToolStats(toolKey, false, duration);
-
-      // The caller cancelled the request: report that, not a tool failure.
-      if (options.signal?.aborted) {
-        throw error;
-      }
+      this.updateToolStats(
+        this.createToolKey(serverId, toolName),
+        false,
+        duration,
+      );
 
       // Circuit breaker open errors: return a structured isError result with
       // actionable details so AI models understand the tool is temporarily
@@ -809,37 +897,7 @@ export class ToolDiscoveryService extends EventEmitter {
           },
         );
 
-        return {
-          success: false,
-          error: error.message,
-          data: {
-            isError: true,
-            content: [
-              {
-                type: "text" as const,
-                text:
-                  `TOOL TEMPORARILY UNAVAILABLE: "${toolName}" has been disabled after ` +
-                  `${error.failureCount} failures. ` +
-                  `This is a circuit breaker protection — do NOT retry this tool. ` +
-                  `It will become available again after ${Math.ceil(error.retryAfterMs / 1000)} seconds ` +
-                  `(at ${error.retryAfter}). ` +
-                  `Instead, inform the user that the operation failed and suggest trying again later.`,
-              },
-            ],
-          },
-          duration,
-          metadata: {
-            toolName,
-            serverId,
-            timestamp: Date.now(),
-            circuitBreaker: {
-              state: error.breakerState,
-              retryAfter: error.retryAfter,
-              retryAfterMs: error.retryAfterMs,
-              failureCount: error.failureCount,
-            },
-          },
-        };
+        return this.breakerOpenResult(toolName, serverId, error, duration);
       }
 
       mcpLogger.error(
@@ -857,7 +915,81 @@ export class ToolDiscoveryService extends EventEmitter {
           timestamp: Date.now(),
         },
       };
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
     }
+  }
+
+  /**
+   * The arguments and `_meta` of an outgoing call. With a call-meta provider
+   * installed the arguments are first normalised by a JSON round-trip (exactly
+   * what the wire carries: undefined members dropped, dates as strings), so
+   * the copy the provider sees (and may sign) is the copy that is sent.
+   */
+  private async prepareOutgoingCall(
+    serverId: string,
+    toolName: string,
+    parameters: JsonObject,
+    callContext?: McpCallContext,
+  ): Promise<{ args: JsonObject; meta?: Record<string, unknown> }> {
+    if (!this.callMetaProvider) {
+      return { args: parameters };
+    }
+    const args = wireArguments(parameters);
+    const provided = await this.callMetaProvider({
+      serverId,
+      toolName,
+      args,
+      ...(callContext && { context: callContext }),
+    });
+    return isNonNullObject(provided) && Object.keys(provided).length > 0
+      ? { args, meta: provided }
+      : { args };
+  }
+
+  /**
+   * The result of a call its tool's open circuit breaker refused: a
+   * structured isError result with actionable details, so a model understands
+   * the tool is temporarily unavailable and should not retry until the
+   * cooldown expires.
+   */
+  private breakerOpenResult(
+    toolName: string,
+    serverId: string,
+    error: CircuitBreakerOpenError,
+    duration: number,
+  ): ExternalMCPToolResult {
+    return {
+      success: false,
+      error: error.message,
+      data: {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `TOOL TEMPORARILY UNAVAILABLE: "${toolName}" has been disabled after ` +
+              `${error.failureCount} failures. ` +
+              `This is a circuit breaker protection — do NOT retry this tool. ` +
+              `It will become available again after ${Math.ceil(error.retryAfterMs / 1000)} seconds ` +
+              `(at ${error.retryAfter}). ` +
+              `Instead, inform the user that the operation failed and suggest trying again later.`,
+          },
+        ],
+      },
+      duration,
+      metadata: {
+        toolName,
+        serverId,
+        timestamp: Date.now(),
+        circuitBreaker: {
+          state: error.breakerState,
+          retryAfter: error.retryAfter,
+          retryAfterMs: error.retryAfterMs,
+          failureCount: error.failureCount,
+        },
+      },
+    };
   }
 
   /**

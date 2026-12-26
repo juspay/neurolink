@@ -14,6 +14,7 @@ for (const n of Object.keys(process.env)) {
   }
 }
 process.env.NEUROLINK_PROXY_LOG_SINK = "disk";
+process.env.NEUROLINK_PROXY_BODY_CAPTURE = "true"; // body capture is opt-in
 const { metrics } = await import("@opentelemetry/api");
 const { MeterProvider, MetricReader } =
   await import("@opentelemetry/sdk-metrics");

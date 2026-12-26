@@ -40,13 +40,13 @@
       "message": "Invalid or expired AIHubMix API key. Check {apiKeyEnvVar} and your key permissions."
     },
     {
-      "pattern": "insufficient_user_quota|insufficient.*quota",
+      "pattern": "insufficient_user_quota|insufficient(?:(?!insufficient).)*?quota",
       "patternStatuses": [403],
       "class": "provider",
       "message": "AIHubMix quota or paid-model access is insufficient. The gpt-4o-mini default is usage-priced; verify account funding and model eligibility."
     },
     {
-      "pattern": "model_retired|model.*retired",
+      "pattern": "model_retired|model(?:(?!model).)*?retired",
       "patternStatuses": [404],
       "class": "invalid-model",
       "message": "The requested AIHubMix model '{model}' is retired. Select a current documented model; gpt-4o-free and gpt-5.5-free are excluded from this pilot."

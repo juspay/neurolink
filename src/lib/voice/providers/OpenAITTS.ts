@@ -20,6 +20,11 @@ import type {
   TTSVoice,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { attachStreamCancel } from "../../utils/streamCancellation.js";
 import { TTS_ERROR_CODES, TTSError } from "../../utils/ttsProcessor.js";
 
@@ -144,7 +149,7 @@ function isReadableTTSError(value: unknown): value is TTSError {
 
 export class OpenAITTS implements TTSHandler {
   private readonly apiKey: string | null;
-  private readonly baseUrl = "https://api.openai.com/v1";
+  private readonly baseUrl: string;
 
   /**
    * Maximum text length (4096 characters)
@@ -205,9 +210,13 @@ export class OpenAITTS implements TTSHandler {
     },
   ];
 
-  constructor(apiKey?: string) {
-    const resolvedKey = (apiKey ?? process.env.OPENAI_API_KEY ?? "").trim();
-    this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+  /** @param credentials - An API key, or the `credentials.tts.openai` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["OPENAI_API_KEY"]);
+    this.baseUrl = (
+      slice.baseURL?.trim() || "https://api.openai.com/v1"
+    ).replace(/\/$/, "");
   }
 
   isConfigured(): boolean {
@@ -381,7 +390,10 @@ export class OpenAITTS implements TTSHandler {
     try {
       const response = await this.createSpeechResponse(
         request,
-        controller.signal,
+        // The caller's own signal cancels the request alongside the timeout.
+        options.signal
+          ? AbortSignal.any([options.signal, controller.signal])
+          : controller.signal,
         clearRequestTimeout,
       );
       // Measured BEFORE the body download, exactly as it was before this
@@ -460,7 +472,9 @@ export class OpenAITTS implements TTSHandler {
       try {
         const response = await handler.createSpeechResponse(
           request,
-          controller.signal,
+          options.signal
+            ? AbortSignal.any([options.signal, controller.signal])
+            : controller.signal,
         );
         if (!response.body) {
           throw new TTSError({

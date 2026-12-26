@@ -529,6 +529,8 @@ export type SpanOptions = {
   expectedFailure?: (error: unknown) => boolean;
   /** For a failure whose message is text from another system: returns the text to record on the span (status message, level message and exception) in its place. The thrown error is untouched. Return undefined to record the error as it is. */
   failureSummary?: (error: unknown) => string | undefined;
+  /** Marks a thrown error as the caller's own cancel, however it was wrapped: the span is recorded at WARNING as "cancelled", not as a failure. */
+  cancelled?: (error: unknown) => boolean;
   /** Keeps the span out of the active context, so spans started inside `fn` parent to the nearest ancestor that is exported. */
   detached?: boolean;
   /**

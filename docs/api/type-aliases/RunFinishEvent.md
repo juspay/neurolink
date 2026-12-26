@@ -50,5 +50,18 @@ Model calls the turn made.
 
 > `optional` **answerText?**: `string`
 
-The answer of a multi-step turn: the last step's text. The text events
-carry every step's text, as stream() does; generate() returns only this.
+The answer of a multi-step turn (the last step's text) or one that
+schema recovery replaced, even a single-step turn. The text events carry
+every step's text, as stream() does; generate() returns only this. Use it
+whenever defined, an empty string included.
+
+---
+
+### answerReasoning?
+
+> `optional` **answerReasoning?**: `string`
+
+The reasoning that goes with an answer the engine settled itself (a
+replaced answer, or reasoning restored after a discarded tools-off re-ask).
+It replaces the reasoning the `reasoning` events carried; use it whenever
+defined, an empty string included.

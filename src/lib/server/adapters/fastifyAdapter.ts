@@ -35,6 +35,12 @@ import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny, stripQuery } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import {
+  BODYLESS_STATUSES,
+  toNodeStream,
+  toWireResponse,
+  withinDeadline,
+} from "../utils/wireResponse.js";
+import {
   isRawBodyContentType,
   isWebResponse,
   readWebResponse,
@@ -399,12 +405,21 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         // `config.timeout` is answered 504 and its work aborted. Fastify used
         // to apply that timeout only to its own listen().
         const abort = this.attachRequestAbort(ctx, {
-          onClientClose: (listener) =>
-            request.raw.on("close", () => {
+          onClientClose: (listener) => {
+            // The response's close, not the request's, which has already fired once
+            // its body was read.
+            const gone = () => {
               if (!reply.raw.writableFinished) {
                 listener();
               }
-            }),
+            };
+            // Already closed if the client left while middleware ran.
+            if (reply.raw.destroyed) {
+              gone();
+            } else {
+              reply.raw.on("close", gone);
+            }
+          },
           applyTimeout: !route.streaming?.enabled,
         });
 
@@ -417,15 +432,36 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         } satisfies ServerAdapterEvents["request"]);
 
         try {
+          if (route.streaming?.handlerFramed) {
+            const wire = toWireResponse(
+              // Only a route that is not a stream has a deadline.
+              await withinDeadline(route.handler(ctx), abort.deadline),
+              ctx.responseHeaders,
+            );
+            this.emit("response", {
+              requestId,
+              statusCode: wire.status,
+              duration: Date.now() - startTime,
+              timestamp: new Date(),
+            } satisfies ServerAdapterEvents["response"]);
+            wire.headers.forEach((value, key) => reply.header(key, value));
+            reply.status(wire.status);
+            // Fastify types a string as text/plain, which a status with no
+            // body must not have; it frames `undefined` correctly itself.
+            const empty = BODYLESS_STATUSES.has(wire.status) ? undefined : "";
+            return reply.send(wire.body ? toNodeStream(wire.body) : empty);
+          }
+
           // Handle streaming if configured
           if (route.streaming?.enabled) {
             return await this.handleStreamingResponse(reply, ctx, route);
           }
 
           // Execute handler
-          const result = abort.deadline
-            ? await Promise.race([route.handler(ctx), abort.deadline])
-            : await route.handler(ctx);
+          const result = await withinDeadline(
+            route.handler(ctx),
+            abort.deadline,
+          );
           const duration = Date.now() - startTime;
 
           // A route that answers in its own wire format returns a web Response.
@@ -553,6 +589,28 @@ export class FastifyServerAdapter extends BaseServerAdapter {
       const result = await route.handler(ctx);
 
       // Check if result is an async iterable
+      // A route that refuses (validation, the unauthenticated-execution
+      // check) returns an ErrorResponse rather than throwing. Send it as an
+      // error event in the shape Hono sends and the SDK client dispatches on
+      // (`type: "error"`), not as a `complete` result.
+      if (result && isErrorResponse(result)) {
+        reply.raw.write(`event: error\n`);
+        reply.raw.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: {
+              code: result.error.code,
+              message: result.error.message,
+              status: result.httpStatus ?? 500,
+            },
+            requestId: ctx.requestId,
+            timestamp: Date.now(),
+          })}\n\n`,
+        );
+        reply.raw.end();
+        return;
+      }
+
       if (
         result &&
         typeof result === "object" &&
@@ -577,10 +635,14 @@ export class FastifyServerAdapter extends BaseServerAdapter {
       reply.raw.write(`event: error\n`);
       reply.raw.write(
         `data: ${JSON.stringify({
-          error: shaped.message,
-          code: shaped.code,
-          status: shaped.status,
+          type: "error",
+          error: {
+            code: shaped.code,
+            message: shaped.message,
+            status: shaped.status,
+          },
           requestId: ctx.requestId,
+          timestamp: Date.now(),
         })}\n\n`,
       );
       reply.raw.end();

@@ -8,6 +8,7 @@ import { ImageProcessor } from "../utils/imageProcessor.js";
 import { logger } from "../utils/logger.js";
 import { resolveManifestEntryStrict } from "../models/manifestRegistry.js";
 import { getCatalogJsonEntries } from "../providers/catalog/loader.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import {
   getModelFamilyPatterns,
   inModelFamily,
@@ -122,7 +123,7 @@ function normalizeVisionProvider(provider: string): string {
 const CATALOG_VISION_MODELS: Record<string, readonly string[]> =
   Object.fromEntries(
     getCatalogJsonEntries()
-      .filter((entry) => entry.id !== "mistral")
+      .filter((entry) => !matchesProviderTrait(entry.id, "handVisionModels"))
       .flatMap((entry) => {
         const visionModels = Object.entries(entry.models.catalog)
           .filter(([, spec]) => spec.vision)
@@ -167,7 +168,7 @@ export class ProviderImageAdapter {
     let limit: number;
 
     // Determine the limit based on provider
-    if (normalizedProvider === "vertex") {
+    if (matchesProviderTrait(normalizedProvider, "familyImageLimits")) {
       // Vertex has model-specific limits; with no model, its default applies
       if (model !== undefined && inModelFamily("claudeImageFormat", model)) {
         limit =
@@ -281,7 +282,7 @@ export class ProviderImageAdapter {
       // the proxy exposes — capability gating is the upstream's job. Mirrors
       // the validateModelAccess tier-check bypass in providers/anthropic.ts.
       if (
-        normalizedProvider === "anthropic" &&
+        matchesProviderTrait(normalizedProvider, "proxyVisionBypass") &&
         process.env.ANTHROPIC_BASE_URL
       ) {
         return true;

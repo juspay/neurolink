@@ -18,7 +18,8 @@
  * @module avatar
  */
 
-import type { AvatarHandler } from "../types/index.js";
+import type { AvatarHandler, MediaCredentialFactory } from "../types/index.js";
+import { withHostCredentialEnv } from "../utils/mediaCredentials.js";
 import { MEDIA_HANDLER_CATALOG } from "../factories/mediaHandlerCatalog.js";
 import { logger } from "../utils/logger.js";
 import { AvatarProcessor } from "../utils/avatarProcessor.js";
@@ -65,6 +66,26 @@ const AVATAR_HANDLER_FACTORIES: Readonly<Record<string, () => AvatarHandler>> =
     replicate: () => new ReplicateAvatar(),
   };
 
+/**
+ * How each avatar provider is built from the caller's `credentials.avatar`
+ * slice, for a call that brings its own credentials or runs under
+ * `strictCredentials` (see `utils/mediaCredentials.ts`).
+ */
+const AVATAR_CREDENTIAL_FACTORIES: Readonly<
+  Record<string, MediaCredentialFactory<AvatarHandler>>
+> = {
+  "d-id": { sliceKey: "did", create: (slice) => new DIDAvatar(slice ?? {}) },
+  heygen: {
+    sliceKey: "heygen",
+    create: (slice) => new HeyGenAvatar(slice ?? {}),
+  },
+  replicate: {
+    sliceKey: "replicate",
+    required: [["apiToken"], ["apiKey"]],
+    create: (slice) => new ReplicateAvatar(slice ?? {}),
+  },
+};
+
 const AVATAR_HANDLER_CANDIDATES: ReadonlyArray<{
   readonly name: string;
   readonly aliases?: readonly string[];
@@ -87,6 +108,29 @@ const AVATAR_HANDLER_CANDIDATES: ReadonlyArray<{
  * registrations are preserved.
  */
 export function registerDefaultAvatarHandlers(): void {
+  registerAvatarCredentialFactories();
+  // The shared handlers are the host's, built from its environment whatever
+  // call happens to trigger registration.
+  withHostCredentialEnv(registerEnvironmentAvatarHandlers);
+}
+
+/**
+ * Register how each avatar provider is built from a `credentials.avatar` slice.
+ * Idempotent, and registers no shared handler.
+ */
+export function registerAvatarCredentialFactories(): void {
+  for (const { name, aliases } of AVATAR_HANDLER_CANDIDATES) {
+    const credentialFactory = AVATAR_CREDENTIAL_FACTORIES[name];
+    if (credentialFactory) {
+      AvatarProcessor.registerCredentialFactory(
+        [name, ...(aliases ?? [])],
+        credentialFactory,
+      );
+    }
+  }
+}
+
+function registerEnvironmentAvatarHandlers(): void {
   for (const { name, aliases, factory } of AVATAR_HANDLER_CANDIDATES) {
     // Compute missingName / missingAliases separately so a pre-registered
     // primary doesn't block alias backfill — keeps "musetalk" reachable

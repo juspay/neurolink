@@ -101,10 +101,13 @@ neither `POST <basePath>/tools/execute` nor a model behind `/agent/execute` can
 reach the host's filesystem by default. MCP tools from your configuration are
 unaffected.
 
-**Without a key, tool and MCP execution answer 403.** Even on loopback, a server
-with no authentication middleware refuses `POST <basePath>/tools/execute`,
-`POST <basePath>/tools/:name/execute`, and the MCP reconnect, remove and execute
-routes with `403 FORBIDDEN`; listing tools and servers stays open. The same
+**Without a key, tool, MCP and agent execution answer 403.** Even on loopback, a
+server with no authentication middleware refuses `POST <basePath>/tools/execute`,
+`POST <basePath>/tools/:name/execute`, the MCP reconnect, remove and execute
+routes, and `POST <basePath>/agent/execute` with `403 FORBIDDEN`;
+`POST <basePath>/agent/stream` sends the same refusal as an SSE `error` event.
+An agent turn can call tools, so it is gated like them. Listing tools and
+servers stays open. The same
 `--allow-unauthenticated` / `NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED=1` lifts it.
 
 **Container image.** The repository's `Dockerfile` builds an image that runs
@@ -749,17 +752,17 @@ console.log(`Server running on http://localhost:8080`);
 
 The server adapters respect these environment variables:
 
-| Variable                                 | Description                                                                                                                                        | Default       |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `PORT`                                   | Server port (`neurolink serve`)                                                                                                                    | `3000`        |
-| `NEUROLINK_SERVER_API_KEY`               | Comma-separated API keys; every route except the health probes needs one                                                                           | unset         |
-| `NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED` | `1` lets `neurolink serve` bind a non-loopback host with no key, and serves the tool and MCP execution routes to unauthenticated callers (SDK too) | unset         |
-| `NEUROLINK_SERVER_ENABLE_BUILTIN_TOOLS`  | `1` keeps NeuroLink's built-in tools (filesystem among them) in `neurolink serve`'s registry                                                       | unset         |
-| `NEUROLINK_SERVER_WS_ALLOW_QUERY_TOKEN`  | `1` lets the transcription WebSocket take the API key as `?token=`                                                                                 | unset         |
-| `NEUROLINK_SERVER_TIMEOUT_MS`            | Per-request timeout for `neurolink serve` (the config file's `timeout` wins)                                                                       | `30000`       |
-| `NEUROLINK_STT_EVAL_ENABLED`             | `1` mounts the STT evaluation collector (`/v1/evals/stt`), which is off by default                                                                 | unset         |
-| `NODE_ENV`                               | Environment mode                                                                                                                                   | `development` |
-| `npm_package_version`                    | Package version (for health endpoint)                                                                                                              | `unknown`     |
+| Variable                                 | Description                                                                                                                                               | Default       |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `PORT`                                   | Server port (`neurolink serve`)                                                                                                                           | `3000`        |
+| `NEUROLINK_SERVER_API_KEY`               | Comma-separated API keys; every route except the health probes needs one                                                                                  | unset         |
+| `NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED` | `1` lets `neurolink serve` bind a non-loopback host with no key, and serves the tool, MCP and agent execution routes to unauthenticated callers (SDK too) | unset         |
+| `NEUROLINK_SERVER_ENABLE_BUILTIN_TOOLS`  | `1` keeps NeuroLink's built-in tools (filesystem among them) in `neurolink serve`'s registry                                                              | unset         |
+| `NEUROLINK_SERVER_WS_ALLOW_QUERY_TOKEN`  | `1` lets the transcription WebSocket take the API key as `?token=`                                                                                        | unset         |
+| `NEUROLINK_SERVER_TIMEOUT_MS`            | Per-request timeout for `neurolink serve` (the config file's `timeout` wins)                                                                              | `30000`       |
+| `NEUROLINK_STT_EVAL_ENABLED`             | `1` mounts the STT evaluation collector (`/v1/evals/stt`), which is off by default                                                                        | unset         |
+| `NODE_ENV`                               | Environment mode                                                                                                                                          | `development` |
+| `npm_package_version`                    | Package version (for health endpoint)                                                                                                                     | `unknown`     |
 
 The default host is `127.0.0.1` for the SDK's `createServer()` and for
 `neurolink serve`; there is no `HOST` variable — pass `--host` or set `host` in
@@ -798,10 +801,10 @@ The server adapters expose the following endpoints (all prefixed with `basePath`
 
 ### Agent Endpoints
 
-| Method | Endpoint         | Description              |
-| ------ | ---------------- | ------------------------ |
-| POST   | `/agent/execute` | Execute agent with input |
-| POST   | `/agent/stream`  | Stream agent response    |
+| Method | Endpoint         | Description                          |
+| ------ | ---------------- | ------------------------------------ |
+| POST   | `/agent/execute` | Execute agent with input (see below) |
+| POST   | `/agent/stream`  | Stream agent response (see below)    |
 
 ### Tool Endpoints
 
@@ -829,8 +832,15 @@ The server adapters expose the following endpoints (all prefixed with `basePath`
 below" act on the host. When the server has no middleware marked
 `authenticates: true` (the built-in `createAuthMiddleware`,
 `createBearerAuthMiddleware` and the CLI's API-key middleware mark themselves),
-they answer `403 FORBIDDEN` on every request. `registerAllRoutes()` wires the
-check; `createAllRoutes()` applies it only when given `hasAuthentication`. Opt
+they answer `403 FORBIDDEN` on every request. `/agent/stream` differs in form
+only: it answers HTTP 200 as an event stream and sends the refusal as an SSE
+`error` event carrying `code: "FORBIDDEN"` and `status: 403`, so a streaming
+client must read the event, not the HTTP status. `registerAllRoutes()` wires
+the check by asking the adapter's `hasAuthenticationMiddleware()`, which every
+built-in adapter has (they extend `BaseServerAdapter`). A custom adapter
+without that method, and `createAllRoutes()`, apply the check only when given
+`hasAuthentication: () => boolean` in the route options; with neither, the
+routes cannot tell and stay open. Opt
 out with `registerAllRoutes(server, "/api", { allowUnauthenticated: true })` or
 `NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED=1`, or leave the tool routes out
 altogether with `{ tools: false }`. Set `authenticates: true` on your own
@@ -850,7 +860,9 @@ id, never the exception's text, which stays in the server log under that id:
 | `INTERNAL_ERROR`          | 500    | Anything else                                              |
 
 SSE error events on `/agent/stream` carry the same `code`, `message` and
-`requestId`.
+`requestId`, on every adapter in one shape:
+`{ type: "error", error: { code, message, status }, requestId, timestamp }`.
+The SDK client's `stream()` reads that shape and passes `error` to `onError`.
 
 ### Memory Endpoints
 

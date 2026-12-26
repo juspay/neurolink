@@ -32,7 +32,26 @@ import type {
 } from "../types/index.js";
 import { DEFAULT_OLLAMA_MODEL } from "../providers/ollama/constants.js";
 import { ProviderFactory } from "../factories/providerFactory.js";
-import { PROVIDER_DESCRIPTORS } from "../factories/providerDescriptors.js";
+import {
+  matchProviderDescriptor,
+  matchesProviderTrait,
+  PROVIDER_DESCRIPTORS,
+} from "../factories/providerDescriptors.js";
+import {
+  hasSuppliedCredentials,
+  credentialEnv,
+  credentialEnvSource,
+  getCredentialPolicy,
+  isStrictCredentials,
+  runWithCredentialPolicy,
+  scopedCredentials,
+} from "./credentialPolicy.js";
+
+// Health dispatch historically matched literal names. Only endpoint lookup
+// resolved aliases through ProviderFactory before selecting a builder.
+function hasHealthHook(providerName: string, hook: string): boolean {
+  return matchProviderDescriptor(providerName)?.hooks?.includes(hook) === true;
+}
 
 export class ProviderHealthChecker {
   private static healthCache = new Map<
@@ -119,7 +138,34 @@ export class ProviderHealthChecker {
       maxCacheAge = this.DEFAULT_CACHE_AGE,
     } = options;
 
-    const isOllama = providerName === AIProviderName.OLLAMA;
+    // A host asking for a tenant: run the same check under the policy the
+    // options name, so every read below honours it.
+    if (
+      options.credentials !== undefined ||
+      options.strictCredentials !== undefined
+    ) {
+      const { credentials, strictCredentials, ...rest } = options;
+      const ambient = getCredentialPolicy();
+      return runWithCredentialPolicy(
+        {
+          // The flag can only tighten: `false` inside a strict call does not
+          // reopen the host's environment.
+          strict: ambient?.strict === true || strictCredentials === true,
+          credentials: credentials ?? ambient?.credentials,
+        },
+        () => this.checkProviderHealth(providerName, rest),
+      );
+    }
+
+    // Strict credentials: the host's environment says nothing about what the
+    // caller may use, and a result must not land in (or come from) the
+    // process-wide cache. The answer is whether the caller supplied this
+    // provider's credentials; no environment read, no probe.
+    if (isStrictCredentials()) {
+      return this.strictCredentialHealth(providerName);
+    }
+
+    const isOllama = hasHealthHook(providerName, "ollama.serviceDiagnostic");
     let ollamaContext: OllamaDiagnosticContext | undefined;
     if (isOllama) {
       try {
@@ -388,10 +434,8 @@ export class ProviderHealthChecker {
         requiredEnvVars,
         presentEnvVars: requiredEnvVars.map((envVar) => ({
           name: envVar,
-          present: !!process.env[envVar],
-          hasValue: !!(
-            process.env[envVar] && process.env[envVar].trim() !== ""
-          ),
+          present: !!credentialEnv(envVar),
+          hasValue: !!((credentialEnv(envVar)?.trim() ?? "") !== ""),
         })),
       },
     );
@@ -400,7 +444,7 @@ export class ProviderHealthChecker {
     const missingVars: string[] = [];
 
     for (const envVar of requiredEnvVars) {
-      const value = process.env[envVar];
+      const value = credentialEnv(envVar);
       if (!value || value.trim() === "") {
         allConfigured = false;
         missingVars.push(envVar);
@@ -446,7 +490,7 @@ export class ProviderHealthChecker {
     healthStatus: ProviderHealthStatusOptions,
   ): Promise<void> {
     // 🎯 SPECIAL HANDLING FOR VERTEX AI: Check both auth methods
-    if (providerName === AIProviderName.VERTEX) {
+    if (hasHealthHook(providerName, "vertex.healthAuthentication")) {
       logger.debug("Vertex AI authentication check starting", {
         providerName,
       });
@@ -474,8 +518,8 @@ export class ProviderHealthChecker {
         descriptor?.envVars ?? {};
 
       const hasValidAuth =
-        (extraRequired ?? []).every((v) => !!process.env[v]) ||
-        satisfiesFallbacks(extraRequiredFallbacks, process.env);
+        (extraRequired ?? []).every((v) => !!credentialEnv(v)) ||
+        satisfiesFallbacks(extraRequiredFallbacks, credentialEnvSource());
 
       logger.debug("Vertex auth final result", { hasValidAuth });
 
@@ -501,9 +545,7 @@ export class ProviderHealthChecker {
 
     // Providers that don't use API keys directly
     if (
-      providerName === AIProviderName.OLLAMA ||
-      providerName === AIProviderName.BEDROCK ||
-      providerName === AIProviderName.LITELLM ||
+      matchesProviderTrait(providerName, "healthKeyBypass") ||
       providerDescriptor?.localRuntime === true ||
       (providerDescriptor?.envVars.optional === true &&
         !providerDescriptor.envVars.apiKey)
@@ -514,7 +556,7 @@ export class ProviderHealthChecker {
 
     // 🔧 STANDARD HANDLING FOR OTHER PROVIDERS
     const apiKeyVar = this.getApiKeyEnvironmentVariable(providerName);
-    const apiKey = process.env[apiKeyVar];
+    const apiKey = credentialEnv(apiKeyVar);
 
     if (!apiKey) {
       healthStatus.hasApiKey = false;
@@ -549,10 +591,9 @@ export class ProviderHealthChecker {
     timeout: number,
     ollamaContext?: OllamaDiagnosticContext,
   ): Promise<void> {
-    const endpoint =
-      providerName === AIProviderName.OLLAMA
-        ? (ollamaContext?.url ?? null)
-        : this.getProviderHealthEndpoint(providerName);
+    const endpoint = hasHealthHook(providerName, "ollama.tagsEndpoint")
+      ? (ollamaContext?.url ?? null)
+      : this.getProviderHealthEndpoint(providerName);
 
     if (!endpoint) {
       healthStatus.warning = "No connectivity test available for this provider";
@@ -647,9 +688,9 @@ export class ProviderHealthChecker {
   private static getConnectivityHeaders(
     providerName: AIProviderName,
   ): Record<string, string> {
-    if (providerName === AIProviderName.LITELLM) {
+    if (hasHealthHook(providerName, "litellm.connectivityHeaders")) {
       return {
-        Authorization: `Bearer ${process.env.LITELLM_API_KEY || "sk-anything"}`,
+        Authorization: `Bearer ${credentialEnv("LITELLM_API_KEY") || "sk-anything"}`,
       };
     }
 
@@ -667,7 +708,7 @@ export class ProviderHealthChecker {
     const commonModels = this.getCommonModelsForProvider(providerName);
 
     if (commonModels.length > 0) {
-      if (providerName === AIProviderName.VERTEX) {
+      if (hasHealthHook(providerName, "vertex.dualModelAdvice")) {
         // Provide detailed information about dual provider architecture
         healthStatus.recommendations.push(
           `Available models for ${providerName} (using dual provider architecture):\n` +
@@ -763,7 +804,7 @@ export class ProviderHealthChecker {
     // switch even though checkApiKeyValidity() early-returns before ever
     // reaching this call for Vertex today; kept correct for any other/
     // future caller.
-    if (providerName === AIProviderName.VERTEX) {
+    if (hasHealthHook(providerName, "vertex.healthAuthentication")) {
       return apiKey.endsWith(".json") || apiKey.includes("type");
     }
     const descriptor = ProviderFactory.getDescriptor(providerName);
@@ -788,21 +829,17 @@ export class ProviderHealthChecker {
     if (descriptor?.healthCheck !== "models-probe") {
       return null;
     }
-    // OpenAI/LiteLLM/Ollama each need a provider-specific URL builder that
-    // isn't pure descriptor data (LiteLLM/Ollama depend on the configured
-    // base URL) — keep the existing per-provider dispatch for the 3
-    // models-probe providers, now gated on the descriptor instead of a
-    // hardcoded name list.
-    switch (descriptor.name) {
-      case AIProviderName.OPENAI:
-        return "https://api.openai.com/v1/models";
-      case AIProviderName.LITELLM:
-        return this.getLiteLLMModelsUrl();
-      case AIProviderName.OLLAMA:
-        return this.getOllamaTagsUrl();
-      default:
-        return null;
+    const hooks = matchProviderDescriptor(descriptor.name)?.hooks;
+    if (hooks?.includes("openai.modelsEndpoint")) {
+      return "https://api.openai.com/v1/models";
     }
+    if (hooks?.includes("litellm.modelsEndpoint")) {
+      return this.getLiteLLMModelsUrl();
+    }
+    if (hooks?.includes("ollama.tagsEndpoint")) {
+      return this.getOllamaTagsUrl();
+    }
+    return null;
   }
 
   /**
@@ -815,29 +852,22 @@ export class ProviderHealthChecker {
     allowRuntimeProbe: boolean,
     ollamaContext?: OllamaDiagnosticContext,
   ): Promise<ProviderRuntimeProbeOutcome> {
-    switch (providerName) {
-      case AIProviderName.VERTEX:
-        await this.checkVertexAIConfig(healthStatus);
-        break;
-      case AIProviderName.BEDROCK:
-        await this.checkBedrockConfig(healthStatus);
-        break;
-      case AIProviderName.AZURE:
-        await this.checkAzureConfig(healthStatus);
-        break;
-      case AIProviderName.LITELLM:
-        return this.checkLiteLLMConfig(
-          healthStatus,
-          timeout,
-          allowRuntimeProbe,
-        );
-      case AIProviderName.OLLAMA:
-        return this.checkOllamaConfig(
-          healthStatus,
-          timeout,
-          allowRuntimeProbe,
-          ollamaContext,
-        );
+    const hooks = matchProviderDescriptor(providerName)?.hooks;
+    if (hooks?.includes("vertex.healthConfig")) {
+      await this.checkVertexAIConfig(healthStatus);
+    } else if (hooks?.includes("bedrock.healthConfig")) {
+      await this.checkBedrockConfig(healthStatus);
+    } else if (hooks?.includes("azure.healthConfig")) {
+      await this.checkAzureConfig(healthStatus);
+    } else if (hooks?.includes("litellm.healthConfig")) {
+      return this.checkLiteLLMConfig(healthStatus, timeout, allowRuntimeProbe);
+    } else if (hooks?.includes("ollama.healthConfig")) {
+      return this.checkOllamaConfig(
+        healthStatus,
+        timeout,
+        allowRuntimeProbe,
+        ollamaContext,
+      );
     }
     // Every other provider's config check above is local (env vars, file
     // existence) — never a network request, so there is no probe to report.
@@ -891,7 +921,7 @@ export class ProviderHealthChecker {
   ): Promise<boolean> {
     let hasValidAuth = false;
 
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    if (credentialEnv("GOOGLE_APPLICATION_CREDENTIALS")) {
       hasValidAuth = await this.checkGoogleApplicationCredentials(healthStatus);
     }
 
@@ -917,7 +947,7 @@ export class ProviderHealthChecker {
   private static async checkGoogleApplicationCredentials(
     healthStatus: ProviderHealthStatusOptions,
   ): Promise<boolean> {
-    const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    const credentialsPath = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
     if (!credentialsPath) {
       healthStatus.warning =
         "GOOGLE_APPLICATION_CREDENTIALS environment variable not set";
@@ -1028,8 +1058,8 @@ export class ProviderHealthChecker {
   private static checkAWSCredentials(
     healthStatus: ProviderHealthStatusOptions,
   ): void {
-    const awsAccessKeyId = process.env.AWS_ACCESS_KEY_ID;
-    const awsSecretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+    const awsAccessKeyId = credentialEnv("AWS_ACCESS_KEY_ID");
+    const awsSecretAccessKey = credentialEnv("AWS_SECRET_ACCESS_KEY");
     const awsProfile = process.env.AWS_PROFILE;
 
     if (!awsAccessKeyId && !awsProfile) {
@@ -1244,7 +1274,7 @@ export class ProviderHealthChecker {
       {
         timeout,
         headers: {
-          Authorization: `Bearer ${process.env.LITELLM_API_KEY || "sk-anything"}`,
+          Authorization: `Bearer ${credentialEnv("LITELLM_API_KEY") || "sk-anything"}`,
           "Content-Type": "application/json",
         },
       },
@@ -1610,6 +1640,19 @@ export class ProviderHealthChecker {
       troubleshooting: [] as string[],
     };
 
+    // Strict credentials: the host's project variables and Application
+    // Default Credentials say nothing about what the caller may use, so they
+    // are not read and nothing is reported valid from them.
+    if (isStrictCredentials()) {
+      result.authentication.issues.push(
+        "strictCredentials: the host's project and default credentials are not used; supply credentials.vertex",
+      );
+      result.troubleshooting.push(
+        "Pass credentials.vertex (serviceAccountKey and projectId) on the instance or the call.",
+      );
+      return result;
+    }
+
     logger.debug(
       "Starting comprehensive Vertex Anthropic support verification",
     );
@@ -1829,9 +1872,8 @@ export class ProviderHealthChecker {
 
     try {
       // Check for service account file authentication (preferred)
-      if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-
+      const credentialsPath = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
+      if (credentialsPath) {
         try {
           const { promises: fs } = await import("fs");
           try {
@@ -1870,13 +1912,9 @@ export class ProviderHealthChecker {
       }
 
       // Check for individual environment variables
-      if (
-        process.env.GOOGLE_AUTH_CLIENT_EMAIL &&
-        process.env.GOOGLE_AUTH_PRIVATE_KEY
-      ) {
-        const email = process.env.GOOGLE_AUTH_CLIENT_EMAIL;
-        const privateKey = process.env.GOOGLE_AUTH_PRIVATE_KEY;
-
+      const email = process.env.GOOGLE_AUTH_CLIENT_EMAIL;
+      const privateKey = credentialEnv("GOOGLE_AUTH_PRIVATE_KEY");
+      if (email && privateKey) {
         if (email.includes("@") && privateKey.includes("BEGIN PRIVATE KEY")) {
           result.isValid = true;
           result.method = "environment_variables";
@@ -2141,7 +2179,7 @@ export class ProviderHealthChecker {
    */
   static clearHealthCache(providerName?: AIProviderName): void {
     if (providerName) {
-      if (providerName === AIProviderName.OLLAMA) {
+      if (hasHealthHook(providerName, "ollama.serviceDiagnostic")) {
         for (const [key, cached] of this.healthCache) {
           if (cached.status.provider === providerName) {
             this.healthCache.delete(key);
@@ -2159,13 +2197,44 @@ export class ProviderHealthChecker {
     }
   }
 
+  /** The strict-mode health answer: configured means "credentials supplied". */
+  private static strictCredentialHealth(
+    providerName: AIProviderName,
+  ): ProviderHealthStatusOptions {
+    const descriptor = ProviderFactory.getDescriptor(providerName);
+    const supplied =
+      descriptor !== undefined &&
+      hasSuppliedCredentials(descriptor, scopedCredentials());
+    return {
+      provider: providerName,
+      isHealthy: supplied,
+      isConfigured: supplied,
+      hasApiKey: supplied,
+      lastChecked: new Date(),
+      configurationIssues: supplied
+        ? []
+        : [
+            `No credentials supplied for ${providerName} (strictCredentials is set, so the environment is not consulted)`,
+          ],
+      recommendations: [],
+    };
+  }
+
   static async checkFallbackProviderAvailability(
     providerName: string,
     model: string,
   ): Promise<{ available: boolean; reason?: string }> {
     const provider = providerName as AIProviderName;
 
-    if (provider === AIProviderName.OLLAMA) {
+    if (isStrictCredentials()) {
+      const health = this.strictCredentialHealth(provider);
+      return {
+        available: health.isHealthy,
+        reason: health.configurationIssues[0],
+      };
+    }
+
+    if (hasHealthHook(provider, "ollama.modelAvailability")) {
       const availability = await this.checkOllamaAvailability({
         model,
         timeout: 2000,
@@ -2176,7 +2245,7 @@ export class ProviderHealthChecker {
       };
     }
 
-    if (provider === AIProviderName.LITELLM) {
+    if (hasHealthHook(provider, "litellm.modelAvailability")) {
       const availability = await this.checkLiteLLMAvailability({
         model,
         timeout: 2000,

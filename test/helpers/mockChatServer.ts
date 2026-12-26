@@ -173,7 +173,14 @@ export type ScriptedChatServer = MockChatServer & {
 
 export type ScriptedReply =
   | Record<string, unknown>
-  | { status: number; body: Record<string, unknown> };
+  | {
+      status: number;
+      body: Record<string, unknown>;
+      /** Extra response headers, e.g. a `Retry-After` on a 429. */
+      headers?: Record<string, string>;
+      /** Hold a non-streamed reply back this long. */
+      delayMs?: number;
+    };
 
 const replyStatus = (reply: ScriptedReply): number =>
   typeof (reply as { status?: unknown }).status === "number"
@@ -184,6 +191,11 @@ const replyBody = (reply: ScriptedReply): Record<string, unknown> =>
   typeof (reply as { status?: unknown }).status === "number"
     ? (reply as { body: Record<string, unknown> }).body
     : (reply as Record<string, unknown>);
+
+const replyHeaders = (reply: ScriptedReply): Record<string, string> =>
+  typeof (reply as { status?: unknown }).status === "number"
+    ? ((reply as { headers?: Record<string, string> }).headers ?? {})
+    : {};
 
 /**
  * A scripted chat-completion body re-framed as the SSE stream a real server
@@ -270,10 +282,19 @@ export function startScriptedChatServer(
           res.end(streamed);
           return;
         }
-        res.writeHead(replyStatus(reply), {
-          "Content-Type": "application/json",
-        });
-        res.end(JSON.stringify(replyBody(reply)));
+        const send = (): void => {
+          res.writeHead(replyStatus(reply), {
+            "Content-Type": "application/json",
+            ...replyHeaders(reply),
+          });
+          res.end(JSON.stringify(replyBody(reply)));
+        };
+        const { delayMs } = reply as { delayMs?: unknown };
+        if (typeof delayMs === "number") {
+          setTimeout(send, delayMs);
+          return;
+        }
+        send();
       })
       .catch(() => {
         res.writeHead(500);
@@ -484,6 +505,14 @@ export function startScriptedStreamingChatServer(
   const bodies: string[] = [];
 
   const server: Server = createServer((req, res) => {
+    // LiteLLM asks for model limits before its first completion: answered
+    // here, and not counted as a scripted request.
+    if (req.method === "GET" && req.url?.endsWith("/model/info")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [] }));
+      return;
+    }
+
     readBody(req)
       .then((bodyStr) => {
         bodies.push(bodyStr);
@@ -495,7 +524,10 @@ export function startScriptedStreamingChatServer(
         // status first — so an error reply stays a JSON body, exactly as the
         // real endpoints answer it.
         if (status !== 200) {
-          res.writeHead(status, { "Content-Type": "application/json" });
+          res.writeHead(status, {
+            "Content-Type": "application/json",
+            ...replyHeaders(reply),
+          });
           res.end(JSON.stringify(body));
           return;
         }
@@ -549,6 +581,15 @@ export function startScriptedStreamingChatServer(
           frame({ reasoning_content: points.slice(0, cut).join("") }, null);
           frame({ reasoning_content: points.slice(cut).join("") }, null);
         }
+        // A reasoning value that is not text goes out as it is, in one
+        // delta: a consumer has to ignore it, not turn it into text.
+        if (
+          message?.reasoning_content !== undefined &&
+          message.reasoning_content !== null &&
+          typeof message.reasoning_content !== "string"
+        ) {
+          frame({ reasoning_content: message.reasoning_content }, null);
+        }
         if (content) {
           frame({ content }, null);
         }
@@ -572,6 +613,17 @@ export function startScriptedStreamingChatServer(
               null,
             );
           });
+        }
+        // A reply with `streamError` fails after its deltas: an error frame
+        // instead of the finish frame, as a backend that rejects late sends.
+        if (body.streamError !== undefined) {
+          if (body.usage !== undefined) {
+            res.write(
+              sseChunk({ ...envelope, choices: [], usage: body.usage }),
+            );
+          }
+          res.end(sseChunk({ error: body.streamError }));
+          return;
         }
         res.write(
           sseChunk({

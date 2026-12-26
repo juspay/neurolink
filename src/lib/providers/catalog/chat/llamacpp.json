@@ -1,0 +1,26 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "llamacpp",
+  "rules": {
+    "transport": "transport",
+    "request": "openai-chat",
+    "reasoning": "openai-chat",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "llamacpp"
+  },
+  "credentials": {
+    "apiKey": { "credential": "trimmed", "env": "nonempty" },
+    "baseURL": { "credential": "trimmed", "env": "nonempty" },
+    "keySource": "placeholder",
+    "urlSource": "transport",
+    "auth": "bearer"
+  },
+  "models": {
+    "default": "",
+    "env": "LLAMACPP_MODEL",
+    "fallbackModelName": "loaded-model",
+    "fallbacks": ["loaded-model"]
+  },
+  "validation": "models"
+}

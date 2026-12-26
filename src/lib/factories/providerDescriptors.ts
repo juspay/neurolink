@@ -1,4 +1,5 @@
 import { AIProviderName } from "../constants/enums.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { API_KEY_FORMATS } from "../utils/providerConfig.js";
 import { getDefaultModel } from "../providers/rules/fallbackModel.js";
 import { getProviderRules } from "../providers/rules/registry.js";
@@ -14,6 +15,8 @@ import type {
   ProviderDescriptor,
   ProviderCatalogJson,
   ProviderDescriptorJson,
+  ProviderMatchOptions,
+  ProviderModelEnvGroup,
   ProviderTraitLists,
 } from "../types/index.js";
 import { DEFAULT_INFERENCE_KINDS } from "../types/index.js";
@@ -258,6 +261,60 @@ export function findBuiltInDescriptor(
     : PROVIDER_DESCRIPTORS_BY_NAME.get(canonical);
 }
 
+/** Literal matching by default. Alias expansion and case folding are independent. */
+export function matchProviderDescriptor(
+  name: string | undefined,
+  { aliases = false, caseSensitive = true }: ProviderMatchOptions = {},
+): ProviderDescriptor | undefined {
+  const descriptor = findBuiltInDescriptor(name);
+  if (!descriptor || !name) {
+    return undefined;
+  }
+  const matches = (candidate: string): boolean =>
+    caseSensitive
+      ? candidate === name
+      : candidate.toLowerCase() === name.toLowerCase();
+  return matches(descriptor.name) ||
+    (aliases && descriptor.aliases.some(matches))
+    ? descriptor
+    : undefined;
+}
+
+/** Literal entries also cover spellings used only by the proxy or CLI. */
+export function matchesProviderTrait(
+  name: string | undefined,
+  list: keyof ProviderTraitLists,
+  options: ProviderMatchOptions = {},
+): boolean {
+  if (!name) {
+    return false;
+  }
+  const entries = TRAIT_LISTS[list];
+  if (!entries) {
+    return false;
+  }
+  const canonical = options.aliases
+    ? matchProviderDescriptor(name, options)?.name
+    : undefined;
+  return entries.some(
+    (entry) =>
+      entry === canonical ||
+      (options.caseSensitive === false
+        ? entry.toLowerCase() === name.toLowerCase()
+        : entry === name),
+  );
+}
+
+/** The factory matches substrings in order before reading the environment. */
+export function findModelEnvGroup(
+  name: string,
+): ProviderModelEnvGroup | undefined {
+  const normalized = name.toLowerCase();
+  return getProviderRules("descriptors").modelEnvGroups?.find((group) =>
+    group.match.some((part) => normalized.includes(part)),
+  );
+}
+
 /** Whether the provider's descriptor lists this named hook. */
 export function descriptorHasHook(
   name: string | undefined,
@@ -373,7 +430,7 @@ function ambientKeyTrusted(
     | Record<string, Record<string, unknown> | undefined>
     | undefined;
   return (
-    guard.baseURLEnvVars.every((name) => standsFor(process.env[name])) &&
+    guard.baseURLEnvVars.every((name) => standsFor(credentialEnv(name))) &&
     (guard.credentialBaseURLs ?? []).every(({ key, field }) =>
       standsFor(slices?.[key]?.[field]),
     )
@@ -391,14 +448,14 @@ function ambientKeyTrusted(
  * routed the provider on purpose with its own base-URL variable or a
  * `credentials` base URL. A key in `credentials` always counts.
  */
-function isDecisionProviderConfigured(
+export function isDecisionProviderConfigured(
   descriptor: ProviderDescriptor,
   credentials: NeurolinkCredentials | undefined,
 ): boolean {
   const isSet = (value: unknown): boolean =>
     typeof value === "string" && value.trim() !== "";
   const inEnv = (name: string | undefined): boolean =>
-    name !== undefined && isSet(process.env[name]);
+    name !== undefined && isSet(credentialEnv(name));
   const slice = descriptor.credentialsKey
     ? (credentials as Record<string, Record<string, unknown> | undefined>)?.[
         descriptor.credentialsKey

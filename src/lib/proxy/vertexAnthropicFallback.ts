@@ -16,6 +16,7 @@
 import type { GoogleAuth } from "google-auth-library";
 import { logger } from "../utils/logger.js";
 import { VERTEX_ANTHROPIC_VERSION } from "../providers/anthropic/constants.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import {
   claudeDisabledThinkingReplacement,
   modelSupportsForcedToolChoice,
@@ -429,7 +430,7 @@ function fitRequestToTarget(
   if (
     record(thinking) &&
     thinking.type === "enabled" &&
-    targetModel === "claude-sonnet-5-5"
+    inModelFamily("proxyAdaptiveSonnet", targetModel)
   ) {
     // Sonnet 5.5 rejects fixed thinking budgets. Keep the requested display,
     // but use its adaptive mode; a fixed token budget has no Vertex equivalent.
@@ -683,7 +684,7 @@ export async function dispatchVertexAnthropicPassthrough(
 
 /** Claude models are the only publisher models this passthrough addresses. */
 export function isVertexAnthropicModel(model: string): boolean {
-  return model.toLowerCase().startsWith("claude");
+  return inModelFamily("proxyClaudePrefix", model.toLowerCase());
 }
 
 /**

@@ -74,7 +74,7 @@ Set the tool executor function
 
 ### execute()
 
-> **execute**(`tool`, `args`, `serverId?`): `Promise`\<`unknown`\>
+> **execute**(`tool`, `args`, `serverId?`, `runInContext?`): `Promise`\<`unknown`\>
 
 Execute a tool call (will be batched automatically)
 
@@ -91,6 +91,10 @@ Execute a tool call (will be batched automatically)
 ##### serverId?
 
 `string`
+
+##### runInContext?
+
+\<`R`\>(`fn`) => `R`
 
 #### Returns
 

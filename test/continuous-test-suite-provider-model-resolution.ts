@@ -26,6 +26,7 @@ import { installMockFetch } from "./utils/mockFetch.js";
 import "./helpers/requireFreshDist.js";
 import {
   AIProviderFactory,
+  calculateCost,
   NeuroLink,
   PROVIDER_ALIAS_INDEX,
   ProviderFactory,
@@ -579,6 +580,85 @@ await test("a decision-only provider is reached by no chat model variable, and i
       "the chat provider still takes OPENAI_MODEL",
     );
   });
+});
+
+await test("the first matching environment group wins even when its variables are empty", () => {
+  withModelVariables(
+    {
+      BEDROCK_MODEL: "",
+      BEDROCK_MODEL_ID: "profile-id",
+      VERTEX_MODEL: "vertex-model",
+      AZURE_OPENAI_MODEL: "",
+      AZURE_OPENAI_DEPLOYMENT: "deployment",
+      AZURE_OPENAI_DEPLOYMENT_ID: "deployment-id",
+      OPENAI_MODEL: "chat-model",
+      GOOGLE_AI_MODEL: "studio-model",
+    },
+    () => {
+      assertEqual(
+        resolveFromEnvironment("Vertex-BEDROCK", undefined),
+        "profile-id",
+        "Bedrock wins by group order and skips its empty first variable",
+      );
+      assertEqual(
+        resolveFromEnvironment("AzureOpenAI", "default"),
+        "deployment",
+        "the deployment wins over its id and the OpenAI group",
+      );
+      assertEqual(
+        resolveFromEnvironment("GoogleVertex", undefined),
+        "vertex-model",
+        "Vertex wins over Google regardless of substring position",
+      );
+    },
+  );
+  withModelVariables({ OPENAI_MODEL: "chat-model" }, () => {
+    assertEqual(
+      resolveFromEnvironment("AzureOpenAI", "default"),
+      "default",
+      "an empty Azure group must not fall through to OpenAI",
+    );
+    assertEqual(
+      resolveFromEnvironment("OPENAI-DECISIONS", null),
+      null,
+      "decision-only names retain their model even with mixed casing",
+    );
+  });
+});
+
+await test("Bedrock pricing strips the vendor prefix from profile ids and ARNs", () => {
+  const usage = { input: 1_000_000, output: 0, total: 1_000_000 };
+  const expected = calculateCost("anthropic", "claude-3-5-sonnet", usage);
+  assert(expected > 0, "the direct Claude model has a known input rate");
+  const profile = "us.anthropic.claude-3-5-sonnet-20241022-v2:0";
+  assertEqual(
+    calculateCost("bedrock", profile, usage),
+    expected,
+    "the regional profile uses Claude pricing",
+  );
+  assertEqual(
+    calculateCost(
+      "Amazon Bedrock",
+      `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${profile}`,
+      usage,
+    ),
+    expected,
+    "the normalized Bedrock alias uses Claude pricing for an ARN",
+  );
+});
+
+await test("Vertex Gemini pricing falls back to the Google table after alias normalization", () => {
+  const usage = { input: 1_000_000, output: 0, total: 1_000_000 };
+  const model = "gemini-2.5-flash";
+  const expected = calculateCost("google-ai", model, usage);
+  assert(expected > 0, "the Google model has a known input rate");
+  for (const provider of ["vertex", "Google Vertex"]) {
+    assertEqual(
+      calculateCost(provider, model, usage),
+      expected,
+      `${provider} uses the Google Gemini rate`,
+    );
+  }
 });
 
 await runSuite();

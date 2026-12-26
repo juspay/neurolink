@@ -15,7 +15,7 @@ SDK, bound by `NeuroLink` so the orchestration modules stay testable.
 
 ### transcribe
 
-> **transcribe**: (`audio`, `provider`, `options`) => `Promise`\<[`STTResult`](STTResult.md)\>
+> **transcribe**: (`audio`, `provider`, `options`, `context?`) => `Promise`\<[`STTResult`](STTResult.md)\>
 
 `STTProcessor.transcribe` with the request's credentials already applied.
 
@@ -32,6 +32,10 @@ SDK, bound by `NeuroLink` so the orchestration modules stay testable.
 ##### options
 
 [`STTOptions`](STTOptions.md)
+
+##### context?
+
+[`STTCallContext`](STTCallContext.md)
 
 #### Returns
 
@@ -74,6 +78,13 @@ Resolves `undefined`, `""` or an alias to a registered provider name, or throws 
 Attachment policy applied when `audio` is a path or URL. The
 environment-derived default applies when absent.
 
+### defaults?
+
+> `optional` **defaults?**: `Pick`\<[`STTInstanceConfig`](STTInstanceConfig.md), `"wholeTranscript"`\>
+
+Instance defaults that cannot be folded into the call's options without
+changing what they mean (a `correction` object switches correction on).
+
 ### release?
 
 > `optional` **release?**: () => `Promise`\<`void`\>
@@ -83,3 +94,9 @@ Disposes the handlers `getHandler` built for this request.
 #### Returns
 
 `Promise`\<`void`\>
+
+### missingCredentials?
+
+> `optional` **missingCredentials?**: `Set`\<[`STTCredentialSkippedPass`](STTCredentialSkippedPass.md)\>
+
+Filled as the call runs: the passes skipped for missing credentials.

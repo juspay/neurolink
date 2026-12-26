@@ -45,6 +45,7 @@ import type {
   VoiceTurnRecorderOptions,
   VoiceTurnRecorderStats,
 } from "../../types/index.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 const DEFAULT_SETTLE_MS = 1500;
 const DEFAULT_RETRIES = 2;
@@ -56,7 +57,7 @@ const MAX_TOOL_TEXT_CHARS = 4000;
 
 function boundedText(value: string): string {
   return value.length > MAX_TOOL_TEXT_CHARS
-    ? `${value.slice(0, MAX_TOOL_TEXT_CHARS)}…[truncated]`
+    ? `${ownedPrefix(value, MAX_TOOL_TEXT_CHARS)}…[truncated]`
     : value;
 }
 

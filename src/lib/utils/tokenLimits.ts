@@ -12,6 +12,10 @@ import {
   stripBedrockGeoPrefix,
 } from "../constants/bedrockIdentifiers.js";
 import { PROVIDER_MAX_TOKENS } from "../core/constants.js";
+import {
+  findBuiltInDescriptor,
+  matchesProviderTrait,
+} from "../factories/providerDescriptors.js";
 import { logger } from "./logger.js";
 import { firstModelRule } from "../providers/rules/modelFamilies.js";
 import { getProviderRules } from "../providers/rules/registry.js";
@@ -61,9 +65,13 @@ export function getSafeMaxTokens(
 
   // The descriptor registers aws as Bedrock. Options still carry the caller
   // spelling when this normalizer runs, before provider instantiation.
-  const canonicalProvider = /^(?:bedrock|aws)$/i.test(provider)
-    ? "bedrock"
-    : provider;
+  const descriptor = findBuiltInDescriptor(provider);
+  const useCanonicalLimits = matchesProviderTrait(
+    descriptor?.name,
+    "canonicalLimitLookup",
+  );
+  const canonicalProvider =
+    useCanonicalLimits && descriptor ? descriptor.name : provider;
 
   // Runtime-discovered output ceiling (e.g. LiteLLM /model/info
   // max_output_tokens): the serving infrastructure's own number for the
@@ -76,7 +84,7 @@ export function getSafeMaxTokens(
   // / image models) still win over a proxy that over-advertises them.
   const runtimeCeiling =
     getRuntimeOutputCeiling(provider, model) ??
-    (canonicalProvider === "bedrock"
+    (useCanonicalLimits
       ? getRuntimeOutputCeiling(canonicalProvider, model)
       : undefined);
   if (runtimeCeiling !== undefined) {
@@ -133,9 +141,7 @@ export function getSafeMaxTokens(
   // The bare id is tried only after the id as given misses, so an explicit row
   // for the prefixed id still wins.
   const lookupModel =
-    canonicalProvider === "bedrock" && model
-      ? bedrockModelIdForLookup(model)
-      : undefined;
+    useCanonicalLimits && model ? bedrockModelIdForLookup(model) : undefined;
   const bareModel = lookupModel
     ? stripBedrockGeoPrefix(lookupModel)
     : undefined;

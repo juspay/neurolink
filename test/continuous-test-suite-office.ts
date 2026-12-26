@@ -21,11 +21,13 @@
 import "dotenv/config";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import AdmZip from "adm-zip";
 import { defineSuite, assert, tempDir, Skip } from "./helpers/harness.js";
 import {
   STRUCTURED_DOCX,
   STRUCTURED_PPTX,
   hasPackage,
+  makeDocx,
   makeEmptyDocx,
   makePptx,
   makePptxFromSlideXml,
@@ -44,6 +46,7 @@ import { FileReferenceRegistry } from "../dist/files/index.js";
 import { PptxProcessor } from "../dist/processors/document/PptxProcessor.js";
 import { excelProcessor } from "../dist/processors/document/ExcelProcessor.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
+import { assertLinearGrowth } from "./helpers/linearGrowth.js";
 
 // The repo's tracked .mcp-config.json declares a `filesystem` server that every
 // NeuroLink instance tries to start, waiting out the 60s MCP client timeout when
@@ -1040,6 +1043,100 @@ for (const unfinished of ["<a:t ", "<a:t>", "<a:p ", "<a:br "]) {
     );
   });
 }
+
+/*
+ * Documents with a long run of one kind of text. Each call must take time in
+ * proportion to the length of that run.
+ */
+const repeat = (unit: string, size: number) =>
+  unit.repeat(Math.ceil(size / unit.length));
+
+/** Send `bytes` as an attachment and return the text of the prompt. */
+async function promptFor(name: string, bytes: Buffer): Promise<string> {
+  const { body } = await sendWithFiles([writeFixture(name, bytes)]);
+  return promptText(body);
+}
+
+function makeOdt(body: string): Buffer {
+  const zip = new AdmZip();
+  zip.addFile(
+    "mimetype",
+    Buffer.from("application/vnd.oasis.opendocument.text"),
+  );
+  zip.addFile(
+    "content.xml",
+    Buffer.from(
+      `<?xml version="1.0"?><office:document-content xmlns:office="o" xmlns:text="t"><office:body>${body}</office:body></office:document-content>`,
+    ),
+  );
+  return zip.toBuffer();
+}
+
+function makeLinkedDocx(anchor: string): Buffer {
+  const zip = new AdmZip(makeDocx(["x"]));
+  const xml = zip.readAsText("word/document.xml");
+  zip.updateFile(
+    "word/document.xml",
+    Buffer.from(
+      xml.replace(
+        /<w:body>[\s\S]*<\/w:body>/,
+        `<w:body><w:p><w:hyperlink w:anchor="${anchor}"><w:r><w:t>linked</w:t></w:r></w:hyperlink></w:p></w:body>`,
+      ),
+    ),
+  );
+  return zip.toBuffer();
+}
+
+await test("a long link target in a .docx takes time in proportion to its length", async () => {
+  await assertLinearGrowth(32 * 1024, async (size) => {
+    const anchor = `${repeat(" ", size)}z`;
+    const prompt = await promptFor("linked.docx", makeLinkedDocx(anchor));
+    return prompt.includes(`[linked](<#${anchor}>)`);
+  });
+});
+
+await test("a long .odt paragraph takes time in proportion to its length", async () => {
+  await assertLinearGrowth(16 * 1024, async (size) => {
+    const run = repeat("<", size);
+    const prompt = await promptFor(
+      "long.odt",
+      makeOdt(`<text:p>kept <text:s/>words ${run}</text:p>`),
+    );
+    return prompt.includes(`kept words ${run}`);
+  });
+});
+
+await test("an .odt of unfinished paragraphs takes time in proportion to its length", async () => {
+  await assertLinearGrowth(128 * 1024, async (size) => {
+    const prompt = await promptFor(
+      "open.odt",
+      makeOdt(
+        `<text:p>first</text:p>${repeat("<text:p>", size)}unfinished tail`,
+      ),
+    );
+    return prompt.includes("first") && !prompt.includes("unfinished tail");
+  });
+});
+
+await test("a long .xlsx number format takes time in proportion to its length", async () => {
+  // The XML reader refuses an attribute much over 64 KB, so this stays under.
+  await assertLinearGrowth(15 * 1024, async (size) => {
+    const styles = `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="${repeat("[", size)}"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`;
+    const prompt = await promptFor(
+      "format.xlsx",
+      makeXlsxWorkbook(
+        [
+          {
+            name: "Ledger",
+            sheetData: `<row r="1"><c r="A1" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="A2" s="1"><v>4242</v></c></row>`,
+          },
+        ],
+        { styles },
+      ),
+    );
+    return prompt.includes("4242");
+  });
+});
 
 try {
   fs.rmSync(dir, { recursive: true, force: true });

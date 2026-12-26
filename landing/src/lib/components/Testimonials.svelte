@@ -16,13 +16,6 @@
       role: "Juspay — Developer Experience",
       initials: "BE",
     },
-    {
-      quote:
-        "MCP integration with ToolRouter and RequestBatcher solved our tool sprawl problem. 58+ servers through one registry, with intelligent caching. No other TypeScript SDK offers this level of MCP optimization.",
-      name: "Platform Team",
-      role: "Juspay — Infrastructure",
-      initials: "PT",
-    },
   ];
 </script>
 
@@ -46,7 +39,7 @@
       {#each testimonials as t, i}
         <div
           class="testimonial-card flex flex-col"
-          style="--card-accent: {i === 2
+          style="--card-accent: {i === 1
             ? 'var(--color-nl-paprika)'
             : 'var(--color-nl-sky)'}"
         >
@@ -94,8 +87,10 @@
 <style>
   .testimonials-container {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 1rem;
+    max-width: 800px;
+    margin-inline: auto;
   }
 
   .testimonial-card {

@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "vertex",
+  "factoryDefaultModel": "gemini-3.8-flash",
+  "factoryDefaultModelNote": "What createProvider passes when neither the call nor VERTEX_MODEL names a model. The registered default (the descriptor's defaultModel) is a Claude model and is not used on that path. gemini-2.5-flash has a scheduled Vertex retirement date of 2026-10-20.",
   "errors": {
     "statusFrom": "top-level",
     "useDefaults": false,
@@ -11,6 +13,12 @@
         "class": "network",
         "message": "Google Vertex AI request timed out. Consider increasing timeout or using a lighter model.",
         "patternWhenNoStatus": true
+      },
+      {
+        "patternStatuses": [403],
+        "pattern": "SECURITY_POLICY_VIOLATED|prohibited by organization's policy|vpcServiceControls|VPC_SERVICE_CONTROLS|VPC Service Controls",
+        "class": "authentication",
+        "message": "Google Vertex AI refused the request under your organization's VPC Service Controls perimeter (SECURITY_POLICY_VIOLATED). The credentials may be valid: call Vertex AI from inside the perimeter, for example on the corporate network or VPN, or ask an administrator to add an access level for this network."
       },
       {
         "status": [401, 403],
@@ -56,10 +64,14 @@
     ]
   },
   "requestDefaults": {
+    "temperature": 1,
+    "clientTimeoutMs": 300000,
     "finalizationMinTokens": 1024,
     "finalizationHeadroomTokens": 4000
   },
   "requestDefaultNotes": {
+    "temperature": "Gemini sampling default for both operations. Claude omits unspecified sampling.",
+    "clientTimeoutMs": "Default Vertex Claude SDK timeout and stream turn deadline.",
     "finalizationMinTokens": "The forced finalization call after a Claude-on-Vertex loop stops always gets at least this many output tokens.",
     "finalizationHeadroomTokens": "Room kept free of the context window when sizing that call, beyond the projected prompt."
   },

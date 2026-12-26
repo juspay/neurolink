@@ -8,6 +8,7 @@
 
 import { logger } from "../../utils/logger.js";
 import { redactUrlsInText } from "../../utils/logSanitize.js";
+import { composeAbortSignalsScoped } from "../../utils/timeout.js";
 import { STTError } from "../errors.js";
 import type {
   TTSAudioFormat,
@@ -16,6 +17,7 @@ import type {
   GoogleRecognizeResponse,
   GoogleSpeechRecognitionResult,
   GoogleSTTOptions,
+  STTCallContext,
   STTCredentials,
   STTHandler,
   STTLanguage,
@@ -23,6 +25,10 @@ import type {
   STTResult,
   WordTiming,
 } from "../../types/index.js";
+import {
+  credentialEnv,
+  isStrictCredentials,
+} from "../../utils/credentialPolicy.js";
 
 /**
  * Google Cloud Speech-to-Text Handler
@@ -70,15 +76,17 @@ export class GoogleSTT implements STTHandler {
     // also set GOOGLE_API_KEY just for STT was a footgun (Copilot review).
     const resolvedKey = (
       slice.apiKey ??
-      process.env.GOOGLE_API_KEY ??
-      process.env.GOOGLE_AI_API_KEY ??
-      process.env.GEMINI_API_KEY ??
+      credentialEnv("GOOGLE_API_KEY") ??
+      credentialEnv("GOOGLE_AI_API_KEY") ??
+      credentialEnv("GEMINI_API_KEY") ??
       ""
     ).trim();
     this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+    // Under `strictCredentials` a path to a file on the host is not taken:
+    // it can be the host's own service account.
     const resolvedCreds = (
-      slice.credentialsPath ??
-      process.env.GOOGLE_APPLICATION_CREDENTIALS ??
+      (isStrictCredentials() ? undefined : slice.credentialsPath) ??
+      credentialEnv("GOOGLE_APPLICATION_CREDENTIALS") ??
       ""
     ).trim();
     this.credentialsPath = resolvedCreds.length > 0 ? resolvedCreds : null;
@@ -191,6 +199,7 @@ export class GoogleSTT implements STTHandler {
   async transcribe(
     audio: Buffer | ArrayBuffer,
     options: STTOptions = {},
+    context?: STTCallContext,
   ): Promise<STTResult> {
     if (!this.isConfigured()) {
       throw STTError.providerNotConfigured("google-stt");
@@ -205,6 +214,7 @@ export class GoogleSTT implements STTHandler {
     const googleOptions = options as GoogleSTTOptions;
     const startTime = Date.now();
 
+    let request: ReturnType<typeof composeAbortSignalsScoped> | undefined;
     try {
       // Build recognition config
       const detectedFormat = options.format ?? "wav";
@@ -264,6 +274,7 @@ export class GoogleSTT implements STTHandler {
       const url = `${this.baseUrl}/speech:recognize`;
 
       const controller = new AbortController();
+      request = composeAbortSignalsScoped(context?.signal, controller.signal);
       const timeoutId = setTimeout(() => controller.abort(), 30000);
       let response: Response;
       try {
@@ -277,7 +288,7 @@ export class GoogleSTT implements STTHandler {
               : {}),
           },
           body: JSON.stringify(requestBody),
-          signal: controller.signal,
+          signal: request.signal,
         });
       } catch (fetchErr: unknown) {
         if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
@@ -390,6 +401,8 @@ export class GoogleSTT implements STTHandler {
 
       return result;
     } catch (err: unknown) {
+      // A cancel is the caller's, not a failed or timed-out request.
+      context?.signal?.throwIfAborted();
       if (err instanceof STTError) {
         throw err;
       }
@@ -402,6 +415,8 @@ export class GoogleSTT implements STTHandler {
         "google-stt",
         err instanceof Error ? err : undefined,
       );
+    } finally {
+      request?.dispose();
     }
   }
 

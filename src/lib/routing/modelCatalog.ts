@@ -34,6 +34,7 @@
  * @module routing/modelCatalog
  */
 
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { getAllModels } from "../models/modelRegistry.js";
 import { PROVIDER_DESCRIPTORS } from "../factories/providerDescriptors.js";
 import { DEFAULT_INFERENCE_KINDS } from "../types/index.js";
@@ -102,7 +103,7 @@ function providerIsReachable(descriptor: ProviderDescriptor): boolean {
   if (names.length === 0) {
     return true;
   }
-  return names.some((name) => (process.env[name] ?? "").trim() !== "");
+  return names.some((name) => (credentialEnv(name) ?? "").trim() !== "");
 }
 
 /** Provider names this host has credentials for AND that generate text. */

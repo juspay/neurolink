@@ -2,22 +2,35 @@
  * Step 1 of "One stream core, rules as data": one `run()` that yields typed
  * events, and `generate()` built by collecting them.
  *
- * `run()` sits in front of today's stream path: it calls `stream()` and turns
- * the StreamResult into the closed event set in `types/runCore.ts`. Collecting
- * those events gives the same fields the separate generate path returns.
+ * Text runs turn a StreamResult into the closed text event set. Tagged
+ * non-text runs dispatch to separate adapters and share terminal events.
  *
- * The collect path answers `generate()` only behind a switch (the `runCore`
- * constructor option or `NEUROLINK_RUN_CORE=1`), only for the provider named
- * in RUN_CORE_PROVIDERS, and only for requests whose options it covers. Every
- * other call keeps today's path.
+ * The shared Chat Completions providers (descriptor `wire: "openai-chat"`)
+ * answer `generate()` by collecting their stream engine's events inside their
+ * own generate(); every other provider keeps the native generate loop.
  */
+import { runDecide } from "./runDecide.js";
+import { runEmbed } from "./runEmbed.js";
+import { runImage } from "./runImage.js";
+import { runSpeech } from "./runSpeech.js";
+import { runTranscribe } from "./runTranscribe.js";
+import { runVideo } from "./runVideo.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
 import type {
-  GenerateOptions,
-  RunCoreWireLookup,
+  GenerateResult,
   GenerateStopReason,
   RunCoreCollected,
   RunCoreStreamDetails,
+  RunErrorEvent,
   RunEvent,
+  RunExecution,
+  DynamicOptions,
+  RunNonTextRequest,
+  RunOptions,
+  RunPayloadEvent,
+  RunRequest,
+  RunRequestEvent,
+  RunUsageEvent,
   StreamResult,
   TokenUsage,
 } from "../types/index.js";
@@ -30,93 +43,6 @@ import type {
 export const RUN_CORE_STREAM_DETAILS: unique symbol = Symbol.for(
   "neurolink.runCore.streamDetails",
 );
-
-/*
- * Which providers the collect path covers is data, not a list here: a
- * provider qualifies when its descriptor declares `wire: "openai-chat"`, i.e.
- * it runs on the shared Chat Completions base, whose stream path resolves
- * structured output, tool calls, usage and the finish reason itself and
- * records the step details collect needs (RUN_CORE_STREAM_DETAILS). The
- * caller passes that lookup in (RunCoreWireLookup), so this module stays free
- * of the factory.
- */
-
-/**
- * The generate options the collect path handles the same way generate does.
- * A request carrying any other key keeps today's path, so a feature the
- * stream path treats differently (evaluation, workflows, media output,
- * conversation memory, orchestration, per-request middleware) is never
- * silently changed.
- *
- * `schema` is not here yet: the generate path retries a provider that
- * rejects `response_format` and replaces the content with the recovered JSON
- * after a re-ask, and the stream path does neither. Nor is `timeout`: the
- * generate path caps each model call at three times it, while the stream
- * path only re-arms its idle timer per chunk.
- */
-const RUN_CORE_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "input",
-  "provider",
-  "model",
-  "systemPrompt",
-  "temperature",
-  "maxTokens",
-  "topP",
-  "topK",
-  "stopSequences",
-  "tools",
-  "disableTools",
-  "toolChoice",
-  "maxSteps",
-  "credentials",
-  "context",
-  "disableInternalFallback",
-  "requestId",
-]);
-
-/** True when the switch is on for this instance or the environment. */
-export function isRunCoreEnabled(instanceFlag: boolean | undefined): boolean {
-  if (instanceFlag !== undefined) {
-    return instanceFlag;
-  }
-  const env = process.env.NEUROLINK_RUN_CORE?.trim().toLowerCase();
-  return env === "1" || env === "true";
-}
-
-/**
- * Whether a generate request can be answered by collecting `run()` events.
- * Text-only input, a provider on the openai-chat wire, and only option keys the
- * collect path covers.
- */
-export function runCoreSupports(
-  options: GenerateOptions,
-  wireOf: RunCoreWireLookup,
-): boolean {
-  // A provider given as a callback is resolved later in generate(); until
-  // then it names nothing to look up, so the request keeps today's path.
-  if (
-    typeof options.provider !== "string" ||
-    wireOf(options.provider) !== "openai-chat"
-  ) {
-    return false;
-  }
-  for (const key of Object.keys(options)) {
-    const value = (options as Record<string, unknown>)[key];
-    if (value !== undefined && !RUN_CORE_OPTION_KEYS.has(key)) {
-      return false;
-    }
-  }
-  const input = options.input as Record<string, unknown> | undefined;
-  if (!input || typeof input.text !== "string") {
-    return false;
-  }
-  for (const key of Object.keys(input)) {
-    if (key !== "text" && input[key] !== undefined) {
-      return false;
-    }
-  }
-  return true;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -143,18 +69,36 @@ async function settledUsage(
   if (!usage || !isRecord(reask)) {
     return usage;
   }
-  const extraInput =
-    typeof reask.inputTokens === "number" ? reask.inputTokens : 0;
-  const extraOutput =
-    typeof reask.outputTokens === "number" ? reask.outputTokens : 0;
-  if (extraInput === 0 && extraOutput === 0) {
+  const count = (value: unknown): number =>
+    typeof value === "number" ? value : 0;
+  const extraInput = count(reask.inputTokens);
+  const extraOutput = count(reask.outputTokens);
+  const extraCacheRead = count(reask.cacheReadTokens);
+  const extraCacheWrite = count(reask.cacheCreationTokens);
+  const extraReasoning = count(reask.reasoningTokens);
+  if (
+    extraInput === 0 &&
+    extraOutput === 0 &&
+    extraCacheRead === 0 &&
+    extraCacheWrite === 0
+  ) {
     return usage;
   }
+  // The re-ask's cached prompt tokens are apart from its input count, as the
+  // turn's are, so they join the total; reasoning is a part of the output.
+  const cacheReadTokens = (usage.cacheReadTokens ?? 0) + extraCacheRead;
+  const cacheCreationTokens =
+    (usage.cacheCreationTokens ?? 0) + extraCacheWrite;
+  const reasoning = (usage.reasoning ?? 0) + extraReasoning;
   return {
     ...usage,
     input: usage.input + extraInput,
     output: usage.output + extraOutput,
-    total: usage.total + extraInput + extraOutput,
+    total:
+      usage.total + extraInput + extraOutput + extraCacheRead + extraCacheWrite,
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+    ...(reasoning > 0 ? { reasoning } : {}),
   };
 }
 
@@ -173,7 +117,12 @@ function streamDetails(
     Array.isArray(value.toolStartTimes) &&
     typeof value.finalStepText === "string"
   ) {
-    return value as RunCoreStreamDetails;
+    // An attached object without per-call error flags reads as no errors,
+    // instead of throwing on the first execution summary.
+    return {
+      ...(value as RunCoreStreamDetails),
+      toolErrors: Array.isArray(value.toolErrors) ? value.toolErrors : [],
+    };
   }
   return undefined;
 }
@@ -212,6 +161,19 @@ function* toolEvents(
   const reported = result.toolCalls ?? [];
   if (reported.length > 0) {
     const results = result.toolResults ?? [];
+    // Each result pairs with one call, each consumed at most once. A call
+    // takes the result that carries its id first (an endpoint that reuses an
+    // id pairs them in order). Failing that, it takes the result at its own
+    // position, when that has no id, or, for a call with no id, an id no
+    // other call claims: a result is never handed to a call that is not its
+    // own.
+    const claimed = new Set(
+      reported.flatMap((call) => {
+        const id = call.toolCallId ?? call.id;
+        return id ? [id] : [];
+      }),
+    );
+    const consumed = new Set<number>();
     for (const [index, call] of reported.entries()) {
       const toolCallId = call.toolCallId ?? call.id;
       yield {
@@ -220,18 +182,56 @@ function* toolEvents(
         toolName: call.toolName,
         args: (call.args ?? call.parameters ?? {}) as Record<string, unknown>,
       };
-      const match =
-        results.find((r) => toolCallId !== undefined && r.id === toolCallId) ??
-        results[index];
+      // A repeated id cannot tell its calls apart, so each takes the result
+      // at its own position first (when that one has no id or carries this
+      // id); every other layout matches by id.
+      const own = results[index];
+      let matchIndex =
+        toolCallId !== undefined &&
+        own &&
+        !consumed.has(index) &&
+        (own.id === undefined || own.id === toolCallId) &&
+        reported.filter((c) => (c.toolCallId ?? c.id) === toolCallId).length > 1
+          ? index
+          : -1;
+      if (matchIndex < 0 && toolCallId !== undefined) {
+        matchIndex = results.findIndex(
+          (r, i) => !consumed.has(i) && r.id === toolCallId,
+        );
+      }
+      if (matchIndex < 0 && index < results.length && !consumed.has(index)) {
+        const at = results[index].id;
+        if (
+          at === undefined ||
+          (toolCallId === undefined && !claimed.has(at))
+        ) {
+          matchIndex = index;
+        }
+      }
+      if (matchIndex >= 0) {
+        consumed.add(matchIndex);
+      }
+      const match = matchIndex >= 0 ? results[matchIndex] : undefined;
       if (match) {
+        // A failed call stays failed: the collector counts only a result
+        // without an error as a tool that ran.
+        const failed =
+          match.status === "failure" ||
+          (typeof match.error === "string" && match.error.length > 0) ||
+          (match as { isError?: unknown }).isError === true;
         yield {
           type: "tool-result",
           ...(toolCallId ? { toolCallId } : {}),
           toolName: match.toolName,
-          output: match.output,
+          // A failed result with no output carries its diagnostic in `error`.
+          output:
+            match.output === undefined && failed && match.error
+              ? match.error
+              : match.output,
           ...(typeof match.executionTime === "number"
             ? { durationMs: match.executionTime }
             : {}),
+          ...(failed ? { isError: true } : {}),
         };
       }
     }
@@ -264,6 +264,11 @@ function* toolEvents(
         ? { durationMs: execution.duration }
         : {}),
       ...(typeof startedAt === "number" ? { startedAt } : {}),
+      // A record that carries its own status (Bedrock's `success: false`)
+      // is read by it, as the provider reports no `toolErrors` there.
+      ...(details?.toolErrors?.[index] || execution.success === false
+        ? { isError: true }
+        : {}),
     };
   }
 }
@@ -354,19 +359,163 @@ export async function* streamResultToRunEvents(
     ...(rawReason !== undefined ? { rawReason } : {}),
     ...(stopReason !== undefined ? { stopReason } : {}),
     ...(stepsUsed !== undefined ? { stepsUsed } : {}),
-    // Only a multi-step turn's answer differs from the joined text deltas.
-    ...(details && details.stepsUsed > 1
-      ? { answerText: details.finalStepText }
+    // The answer when it differs from the joined text deltas: generate()'s
+    // schema recovery replaced it, or a multi-step turn's last step.
+    ...(details?.answerText !== undefined
+      ? { answerText: details.answerText }
+      : details && details.stepsUsed > 1
+        ? { answerText: details.finalStepText }
+        : {}),
+    ...(details?.answerReasoning !== undefined
+      ? { answerReasoning: details.answerReasoning }
       : {}),
   };
 }
 
-function errorEvent(error: unknown): RunEvent {
+function errorEvent(error: unknown): RunErrorEvent {
   return {
     type: "error",
     message: error instanceof Error ? error.message : String(error),
     error,
   };
+}
+
+function runSignal(request: RunNonTextRequest): AbortSignal | undefined {
+  switch (request.kind) {
+    case "decide":
+      return request.options.signal;
+    case "transcribe":
+      return request.signal;
+    default:
+      return request.options.abortSignal;
+  }
+}
+
+async function* dispatchRun(
+  request: RunNonTextRequest,
+  execute: RunExecution,
+): AsyncGenerator<
+  RunPayloadEvent | RunUsageEvent,
+  GenerateResult | StreamResult | void
+> {
+  switch (request.kind) {
+    case "decide":
+      return yield* runDecide(request.options, execute.decide);
+    case "transcribe":
+      return yield* runTranscribe(request, execute);
+    case "embed":
+      return yield* runEmbed(request.options, execute.embeddingProvider);
+    case "image":
+      return yield* runImage(request.options, execute.generate);
+    case "video":
+      return yield* runVideo(request.options, execute.generate);
+    case "speech":
+      return yield* runSpeech(request, execute);
+    default:
+      throw new TypeError("Unsupported run request kind");
+  }
+}
+
+/** An adapter can fail after yielding a payload. Only this layer ends the run. */
+const NON_TEXT_RUN_KINDS: ReadonlySet<unknown> = new Set([
+  "decide",
+  "transcribe",
+  "embed",
+  "image",
+  "video",
+  "speech",
+]);
+
+/**
+ * True only for a request tagged with one of the six non-text kinds. Any
+ * other object, an untagged one or one whose kind is misspelt included,
+ * stays on the text path that run() always took.
+ */
+export function isRunNonTextRequest(
+  request: RunRequest | RunOptions | DynamicOptions,
+): request is RunNonTextRequest {
+  // `input: undefined` (left by an optional spread) counts as absent.
+  return (
+    !("input" in request && request.input !== undefined) &&
+    "kind" in request &&
+    NON_TEXT_RUN_KINDS.has(request.kind) &&
+    "options" in request
+  );
+}
+
+export async function* runNonText(
+  request: RunNonTextRequest,
+  execute: RunExecution,
+): AsyncGenerator<RunRequestEvent<RunNonTextRequest["kind"]>> {
+  let release: (() => void) | undefined;
+  try {
+    const signal = runSignal(request);
+    // A transcription also takes `options.abortSignal`. Listen before `start`
+    // goes out: the order of two aborts is only seen by a listener in place.
+    const cancel = composeAbortSignalsScoped(
+      signal,
+      request.kind === "transcribe" ? request.options.abortSignal : undefined,
+    );
+    release = cancel.dispose;
+    // `signal` alone decides whether these checks end the run; the reason is
+    // that of whichever signal aborted first.
+    const throwIfCancelled = (): void => {
+      if (signal?.aborted) {
+        cancel.signal?.throwIfAborted();
+      }
+    };
+    const { options } = request;
+    const requestId =
+      "requestId" in options && typeof options.requestId === "string"
+        ? options.requestId
+        : `run-${crypto.randomUUID()}`;
+    yield {
+      type: "start",
+      provider: options.provider ?? "",
+      model: options.model ?? "",
+      requestId,
+    };
+    throwIfCancelled();
+    const result = yield* dispatchRun(request, execute);
+    throwIfCancelled();
+    if (!result) {
+      yield { type: "finish", reason: "stop" };
+      return;
+    }
+
+    const metadata = "stream" in result ? result.metadata : undefined;
+    const details = streamDetails(metadata);
+    const usage =
+      "stream" in result ? await settledUsage(result, metadata) : result.usage;
+    throwIfCancelled();
+    if (usage) {
+      yield { type: "usage", usage };
+    }
+    throwIfCancelled();
+    const stopReason =
+      details?.stopReason ?? metadata?.stopReason ?? result.stopReason;
+    const rawReason = metadata?.rawFinishReason ?? result.rawFinishReason;
+    const stepsUsed =
+      details?.stepsUsed ??
+      metadata?.stepsUsed ??
+      ("stepsUsed" in result ? result.stepsUsed : undefined);
+    yield {
+      type: "finish",
+      reason: metadata?.finishReason ?? result.finishReason ?? "stop",
+      ...(rawReason !== undefined ? { rawReason } : {}),
+      ...(stopReason !== undefined ? { stopReason } : {}),
+      ...(stepsUsed !== undefined ? { stepsUsed } : {}),
+    };
+  } catch (error) {
+    // A fatal transcription event carries its message on the native event.
+    if (isRecord(error) && typeof error.message === "string") {
+      yield { type: "error", message: error.message, error };
+    } else {
+      yield errorEvent(error);
+    }
+  } finally {
+    release?.();
+  }
 }
 
 /**
@@ -386,7 +535,12 @@ export async function collectRunEvents(
     toolResults: [],
     toolExecutions: [],
     toolsUsed: [],
+    toolsRan: false,
   };
+  const latestCallById = new Map<
+    string,
+    (typeof collected.toolCalls)[number]
+  >();
   for await (const event of events) {
     switch (event.type) {
       case "start":
@@ -399,24 +553,21 @@ export async function collectRunEvents(
       case "reasoning":
         collected.reasoning += event.delta;
         break;
-      case "tool-call":
-        collected.toolCalls.push({
+      case "tool-call": {
+        const call = {
           toolCallId: event.toolCallId ?? "",
           toolName: event.toolName,
           args: event.args,
-        });
+        };
+        collected.toolCalls.push(call);
+        latestCallById.set(call.toolCallId, call);
         break;
+      }
       case "tool-result": {
         collected.toolResults.push(event.output);
         // The most recent call with this id: a server can reuse an id across
         // steps, and each call is emitted directly before its result.
-        const call = [...collected.toolCalls]
-          .reverse()
-          .find(
-            (c) =>
-              event.toolCallId !== undefined &&
-              c.toolCallId === event.toolCallId,
-          );
+        const call = latestCallById.get(event.toolCallId ?? "");
         collected.toolExecutions.push({
           name: event.toolName,
           input: call?.args ?? {},
@@ -425,9 +576,15 @@ export async function collectRunEvents(
           ...(event.startedAt !== undefined
             ? { startedAt: event.startedAt }
             : {}),
+          // A call that failed (unregistered, rejected input, a throw) is an
+          // error record, as generate()'s loop reports it with its `error`.
+          ...(event.isError ? { isError: true } : {}),
         });
-        // One entry per executed tool, as the generate path reports it.
+        // One entry per attempted call, as the generate path reports it.
         collected.toolsUsed.push(event.toolName);
+        if (!event.isError) {
+          collected.toolsRan = true;
+        }
         break;
       }
       case "object":
@@ -444,6 +601,10 @@ export async function collectRunEvents(
         collected.stepsUsed = event.stepsUsed;
         if (event.answerText !== undefined) {
           collected.content = event.answerText;
+        }
+        // A replaced answer brings its own reasoning, as generate() did.
+        if (event.answerReasoning !== undefined) {
+          collected.reasoning = event.answerReasoning;
         }
         break;
       case "error":

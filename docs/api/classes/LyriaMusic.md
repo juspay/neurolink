@@ -20,13 +20,15 @@ Generative Language endpoints today).
 
 ### Constructor
 
-> **new LyriaMusic**(`apiKey?`): `LyriaMusic`
+> **new LyriaMusic**(`credentials?`): `LyriaMusic`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.music.lyria` slice.
 
 #### Returns
 

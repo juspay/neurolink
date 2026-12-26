@@ -4,6 +4,7 @@ import { TaskError } from "../errors.js";
 import type { TaskManager } from "../taskManager.js";
 import type { TaskSchedule, Tool } from "../../types/index.js";
 import { tool } from "../../utils/tool.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 
 /**
  * Parse a schedule object from tool input.
@@ -217,7 +218,7 @@ export function createTaskTools(manager: TaskManager): Record<string, Tool> {
               status: r.status,
               output: r.output
                 ? r.output.length > 500
-                  ? r.output.slice(0, 500) + "..."
+                  ? ownedPrefix(r.output, 500) + "..."
                   : r.output
                 : undefined,
               durationMs: r.durationMs,
@@ -277,7 +278,7 @@ export function createTaskTools(manager: TaskManager): Record<string, Tool> {
             status: result.status,
             output: result.output
               ? result.output.length > 1000
-                ? result.output.slice(0, 1000) + "..."
+                ? ownedPrefix(result.output, 1000) + "..."
                 : result.output
               : undefined,
             durationMs: result.durationMs,

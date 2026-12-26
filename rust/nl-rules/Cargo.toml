@@ -1,0 +1,29 @@
+[package]
+name = "nl-rules"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Reads NeuroLink's provider facts from the repository's JSON files"
+build = "build.rs"
+
+[features]
+default = []
+# Embed the repository's JSON files at build time.
+embed = []
+
+[dependencies]
+fancy-regex = "0.14"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+serde_path_to_error = "0.1"
+indexmap = { version = "2", features = ["serde"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# The growth tests time the dependencies too.
+[profile.dev.package."*"]
+opt-level = 3

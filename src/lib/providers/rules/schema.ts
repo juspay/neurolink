@@ -9,6 +9,55 @@ import {
   ambientKeyGuardSchema,
   decideLimitsSchema,
 } from "../catalog/schema.js";
+import modelFamiliesRules from "./model-families.json" with { type: "json" };
+
+const hookName = z.string().regex(/^[a-z0-9-]+\.[A-Za-z]+$/);
+const providerNames = z.array(z.string().min(1)).min(1);
+const nativeRouteShape = {
+  wire: z.enum(["bedrock-converse", "anthropic-messages", "gemini", "hf-tgi"]),
+  generate: z.enum(["json", "stream"]),
+  stream: z.enum(["stream", "stream-or-synthetic"]),
+  system: z.enum(["system-blocks", "system", "systemInstruction", "inputs"]),
+  transportHook: hookName,
+  historyHook: hookName,
+};
+
+const nativePolicySchema = z
+  .strictObject({
+    ...nativeRouteShape,
+    overrides: z
+      .array(
+        z.strictObject({
+          ...nativeRouteShape,
+          family: z
+            .string()
+            .min(1)
+            .refine(
+              (name) => Object.hasOwn(modelFamiliesRules.modelFamilies, name),
+              "native override must name a known model family",
+            ),
+        }),
+      )
+      .min(1)
+      .optional(),
+  })
+  .refine((policy) => {
+    const families = policy.overrides?.map((route) => route.family) ?? [];
+    return new Set(families).size === families.length;
+  }, "native overrides must name distinct model families")
+  .refine((policy) => {
+    const placement = {
+      "bedrock-converse": "system-blocks",
+      "anthropic-messages": "system",
+      gemini: "systemInstruction",
+      "hf-tgi": "inputs",
+    };
+    return [policy, ...(policy.overrides ?? [])].every(
+      (route) =>
+        route.system === placement[route.wire] &&
+        (route.stream !== "stream-or-synthetic" || route.wire === "hf-tgi"),
+    );
+  }, "native system placement and stream fallback must match the wire");
 
 const descriptorSchema = z.strictObject({
   name: z.string().min(1),
@@ -37,6 +86,7 @@ const descriptorSchema = z.strictObject({
   defaultModelFrom: z.string().min(1).optional(),
   toolSupport: z.enum(["native", "prompt-only", "none", "model-dependent"]),
   wire: z.literal("openai-chat").optional(),
+  native: nativePolicySchema.optional(),
   localRuntime: z.boolean(),
   healthCheck: z.enum(["env-only", "models-probe", "live-generate"]),
   defaultHealthSweepPriority: z.number().int().optional(),
@@ -57,7 +107,7 @@ const descriptorSchema = z.strictObject({
   autoSelectPriority: z.number().int().optional(),
   apiKeyFormat: z.string().min(1).optional(),
   credentialsResolvedExternally: z.boolean().optional(),
-  hooks: z.array(z.string().regex(/^[a-z0-9-]+\.[A-Za-z]+$/)).optional(),
+  hooks: z.array(hookName).optional(),
   availabilityProbe: z.literal("service").optional(),
   liveStatusCheck: z.literal(false).optional(),
   notes: z.record(z.string().min(1), z.string().min(1)).optional(),
@@ -328,6 +378,12 @@ const reasoningSchema = z.strictObject({
   unrequestedThinkingHeadroomBelowMaxTokens: positiveInt.optional(),
 });
 
+/** Alias lists by provider, then by model id. */
+const aliasListsSchema = z.record(
+  z.string().min(1),
+  z.record(z.string().min(1), z.array(z.string().min(1))),
+);
+
 export const providerRulesFileSchema = z.strictObject({
   $schema: z.string().optional(),
   id: z
@@ -376,6 +432,29 @@ export const providerRulesFileSchema = z.strictObject({
   outputTokenLimitNotes: z
     .record(z.string().min(1), z.string().min(1))
     .optional(),
+  providerMaxTokens: z
+    .strictObject({
+      default: positiveInt,
+      providers: z.record(
+        z.string().min(1),
+        z.strictObject({
+          default: positiveInt,
+          models: z.record(z.string().min(1), positiveInt),
+        }),
+      ),
+    })
+    .optional(),
+  providerMaxTokenNotes: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  modelAliases: aliasListsSchema.optional(),
+  manifestAliases: aliasListsSchema.optional(),
+  aliasPrecedence: z.record(z.string().min(1), z.string().min(1)).optional(),
+  shorthandAliases: z
+    .record(z.string().regex(/^[A-Z][A-Z_]*$/), z.string().min(1))
+    .optional(),
+  extraAliases: z.record(z.string().min(1), z.string().min(1)).optional(),
+  modelAliasNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   descriptors: z
     .array(descriptorSchema)
     .refine(
@@ -387,13 +466,62 @@ export const providerRulesFileSchema = z.strictObject({
         ),
       "each descriptor sets exactly one of defaultModel and defaultModelFrom",
     )
+    .refine(
+      (list) => list.every((entry) => !entry.wire || !entry.native),
+      "a descriptor cannot select both Chat Completions and a native wire",
+    )
     .optional(),
   descriptorNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
+  modelEnvGroups: z
+    .array(
+      z.strictObject({
+        match: z.array(z.string().regex(/^[a-z0-9-]+$/)).min(1),
+        label: z.string().min(1),
+        vars: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/)).min(1),
+      }),
+    )
+    .min(1)
+    .optional(),
   traitLists: z
     .strictObject({
       costEfficient: z.array(z.string().min(1)).optional(),
       openWeights: z.array(z.string().min(1)).optional(),
       noTextOutput: z.array(z.string().min(1)).optional(),
+      geminiSchemaExclusion: providerNames.optional(),
+      geminiSchemaUnlessClaude: providerNames.optional(),
+      nativeMessagesSchemaExclusion: providerNames.optional(),
+      healthKeyBypass: providerNames.optional(),
+      canonicalLimitLookup: providerNames.optional(),
+      stripAnthropicPricingPrefix: providerNames.optional(),
+      geminiPricingFallback: providerNames.optional(),
+      openaiImageDataUri: providerNames.optional(),
+      googleImageBase64: providerNames.optional(),
+      anthropicImageBase64: providerNames.optional(),
+      vertexImageBase64: providerNames.optional(),
+      familyImageLimits: providerNames.optional(),
+      proxyVisionBypass: providerNames.optional(),
+      handVisionModels: providerNames.optional(),
+      conversePdf: providerNames.optional(),
+      studioVideo: providerNames.optional(),
+      vertexVideo: providerNames.optional(),
+      defaultVeoModel: providerNames.optional(),
+      perplexityAttribution: providerNames.optional(),
+      proxyMessages: providerNames.optional(),
+      proxyVertex: providerNames.optional(),
+      proxyCodex: providerNames.optional(),
+      proxyOmitThinking: providerNames.optional(),
+      proxyGeminiThinkingOnly: providerNames.optional(),
+      proxyDropOpenLargeImages: providerNames.optional(),
+      handSetup: providerNames.optional(),
+      setupHandlers: providerNames.optional(),
+      configHandlers: providerNames.optional(),
+      setupAnthropicHint: providerNames.optional(),
+      setupHuggingFaceHint: providerNames.optional(),
+      subscriptionLogin: providerNames.optional(),
+      anthropicLogin: providerNames.optional(),
+      grokMessages: providerNames.optional(),
+      grokVertex: providerNames.optional(),
+      grokOpenAI: providerNames.optional(),
     })
     .optional(),
   retryPolicies: z
@@ -501,6 +629,10 @@ export const providerRulesFileSchema = z.strictObject({
   thinkingLimitNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   defaultModel: z.string().min(1).optional(),
   defaultModelNote: z.string().min(1).optional(),
+  registryDefaultModel: z.string().min(1).optional(),
+  registryDefaultModelNote: z.string().min(1).optional(),
+  factoryDefaultModel: z.string().min(1).optional(),
+  factoryDefaultModelNote: z.string().min(1).optional(),
   fallbackModel: z.string().min(1).optional(),
   fallbackModelNote: z.string().min(1).optional(),
   familyDefaultModels: z
@@ -514,6 +646,8 @@ export const providerRulesFileSchema = z.strictObject({
   requestDefaults: z
     .strictObject({
       temperature: z.number().min(0).max(2).optional(),
+      topP: z.number().min(0).max(1).optional(),
+      systemPrompt: z.string().min(1).optional(),
       largeOutputThresholdTokens: positiveInt.optional(),
       largeOutputTimeoutFloorMs: positiveInt.optional(),
       clientTimeoutMs: positiveInt.optional(),
@@ -534,6 +668,7 @@ export const providerRulesFileSchema = z.strictObject({
       frequencyPenalty: z.string().min(1).optional(),
       seed: z.string().min(1).optional(),
       maxCompletionTokens: z.string().min(1).optional(),
+      reasoningEffort: z.string().min(1).optional(),
       toolSchema: z.string().min(1).optional(),
     })
     .optional(),

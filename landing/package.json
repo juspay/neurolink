@@ -25,7 +25,7 @@
     "svelte-check": "^4.7.8",
     "tailwindcss": "^4.1.18",
     "typescript": "^6.0.3",
-    "vite": "^8.3.5"
+    "vite": "~8.3.7"
   },
   "dependencies": {
     "@resvg/resvg-wasm": "^2.6.2",

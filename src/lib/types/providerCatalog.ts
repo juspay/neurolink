@@ -13,6 +13,110 @@ import type {
   DecisionErrorKind,
   DecisionLimits,
 } from "./decision.js";
+import type { ProviderTransportAuth } from "./providerRules.js";
+
+/** Existing descriptor identities. Profiles do not declare new providers. */
+export type CatalogChatId =
+  | "azure"
+  | "cohere"
+  | "llamacpp"
+  | "lm-studio"
+  | "litellm"
+  | "nvidia-nim"
+  | "ollama"
+  | "openai"
+  | "openai-compatible"
+  | "openrouter";
+
+/** Names resolved by the shared runner, never module paths or expressions. */
+export type CatalogChatHook =
+  | "azure.endpoint"
+  | "cohere.embeddings"
+  | "litellm.modelInfoToLimits"
+  | "litellm.modelAccessDenied"
+  | "litellm.embeddings"
+  | "nvidia-nim.extraBody"
+  | "nvidia-nim.stripRejectedField"
+  | "ollama.embeddings"
+  | "openai.embeddings"
+  | "openai.imageGeneration"
+  | "openrouter.modelCapabilities";
+
+/** Rule file ids. Provider-scoped tables use the profile id as their row key. */
+export type CatalogChatRuleRefs = {
+  transport: "transport";
+  routing?: "routing";
+  families?: "model-families";
+  request: "openai-chat";
+  exclusions?: "model-families";
+  /** Chat reasoning token accounting lives in openai-chat. NIM injection is a hook. */
+  reasoning?: "openai-chat";
+  structured?: "structured-output";
+  limits?: "limits";
+  decode: "openai-chat";
+  errors: CatalogChatId;
+  recover?: "recovery";
+  discovery?: "discovery";
+};
+
+/** How a credential or environment override wins over its fallback. */
+export type CatalogChatValuePolicy = "nullish" | "nonempty" | "trimmed";
+
+export type CatalogChatResolution = {
+  credential: CatalogChatValuePolicy;
+  env: CatalogChatValuePolicy;
+};
+
+/**
+ * Optional companion file under catalog/chat/. The descriptor owns the public
+ * credentials key, environment names, aliases and registry metadata. A profile
+ * describes constructor and request behaviour only.
+ */
+export type CatalogChatProfile = {
+  $schema?: string;
+  id: CatalogChatId;
+  rules: CatalogChatRuleRefs;
+  credentials: {
+    apiKey: CatalogChatResolution;
+    baseURL: CatalogChatResolution;
+    /** A placeholder names an existing local-runtime constant, never a secret. */
+    keySource: "validated" | "required" | "placeholder" | "required-pair";
+    urlSource: "transport" | "required-pair" | "deployment";
+    normalize?: "canonical-openai-v1" | "ensure-v1";
+    auth: ProviderTransportAuth["scheme"];
+    refererEnv?: string;
+    titleEnv?: string;
+  };
+  models: {
+    /** Omit to inherit the descriptor. An empty string enables discovery. */
+    default?: string;
+    env?: string;
+    fallbackModelName?: string;
+    fallbackFrom?: "default" | "rules";
+    fallbacks?: string[];
+    fallbacksEnv?: string;
+    embeddingDefault?: string;
+    embeddingEnv?: string;
+  };
+  request?: {
+    completionBudget?: "maxCompletionTokens" | "deployment-override";
+    omitMaxTokensFor?: "gemini25";
+    /** Send reasoning effort "none" with tools on models that require it. */
+    reasoningOffForTools?: boolean;
+    structuredOutputWithTools?: boolean;
+    /** Generate uses SSE unless this variable is exactly 'false'. */
+    streamingGenerateEnv?: string;
+    tools?: "model-config" | "discovered";
+    timeoutEnv?: string;
+  };
+  discovery?: {
+    modelsCache?: "litellm.models" | "openrouter.models";
+    modelInfoCache?: "litellm.modelInfo";
+    configurationModel?: "resolved-or-default" | "resolved-or-fallback";
+  };
+  validation?: "api-key" | "models" | "models-without-placeholder";
+  hooks?: CatalogChatHook[];
+};
 
 export type CatalogPricingPerMTok = {
   input: number;

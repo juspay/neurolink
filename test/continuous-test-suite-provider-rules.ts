@@ -26,6 +26,11 @@
  *      says: a stand-in records the request body generate() sends.
  *   8. Vision model lists and image limits come from vision.json, and no
  *      file keeps its own list of model-family patterns.
+ *   9. models.json and limits.json `providerMaxTokens` are rejected when they
+ *      miss a registry model or name a model or provider that does not exist,
+ *      `PROVIDER_MAX_TOKENS` equals `providerMaxTokens`, and the factory
+ *      default read from the JSON alone is what createProvider passes to
+ *      every built-in provider.
  *
  * Rule 15 exception (listed in eslint.config.js): the schema and registry
  * are imported from `../dist/providers/rules/`, which no package entry point
@@ -53,7 +58,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { AIProviderFactory, NeuroLink, tool } from "../dist/index.js";
+import {
+  AIProviderFactory,
+  DEFAULT_MODEL_ALIASES,
+  NeuroLink,
+  tool,
+} from "../dist/index.js";
 import {
   getProviderRules,
   listProviderRules,
@@ -75,13 +85,36 @@ import {
   getContextWindowSize,
   MODEL_CONTEXT_WINDOWS,
 } from "../dist/constants/contextWindows.js";
+import { PROVIDER_MAX_TOKENS } from "../dist/core/constants.js";
+import { MODEL_REGISTRY } from "../dist/models/modelRegistry.js";
+import { MANIFEST_REGISTRY } from "../dist/models/manifestRegistry.js";
+import {
+  aliasesOfManifestModel,
+  assertManifestFacts,
+  assertRegistryAliasFacts,
+} from "../dist/providers/rules/modelFacts.js";
+import { ProviderFactory } from "../dist/factories/providerFactory.js";
+import { ProviderRegistry } from "../dist/factories/providerRegistry.js";
 import { classifyWithProviderRules } from "../dist/providers/rules/errorRules.js";
 import { TimeoutError } from "../dist/utils/timeout.js";
 import {
   descriptorHasHook,
   findBuiltInDescriptor,
+  findModelEnvGroup,
+  matchProviderDescriptor,
+  matchesProviderTrait,
   PROVIDER_DESCRIPTORS,
 } from "../dist/factories/providerDescriptors.js";
+import { inModelFamily } from "../dist/providers/rules/modelFamilies.js";
+import {
+  nativeTransportMode,
+  resolveNativeDialect,
+} from "../dist/providers/rules/nativeDialect.js";
+import { getRequestDefault } from "../dist/providers/rules/requestDefaults.js";
+import {
+  collectNativeLoop,
+  nativeLoopEvents,
+} from "../dist/core/nativeDialect.js";
 import { PROVIDER_RETRY, RetryUtils } from "../dist/constants/retry.js";
 import { validateProviderEnvVars } from "../dist/utils/providerUtils.js";
 import { aiCoreServer } from "../dist/mcp/servers/aiProviders/aiCoreServer.js";
@@ -510,13 +543,14 @@ const CASES: Array<[provider: string, scenario: string, ruleIndex: number]> = [
   ["openrouter", "402-credits", 5],
   ["openrouter", "400-no-endpoints", 6],
   ["openrouter", "400-tools", 7],
-  ["vertex", "401-invalid-key", 1],
-  ["vertex", "404-model", 2],
-  ["vertex", "400-QUOTA_EXCEEDED", 3],
-  ["vertex", "400-ECONNRESET", 4],
-  ["vertex", "400-server-error", 5],
-  ["vertex", "400-invalid-argument", 6],
-  ["vertex", "400-tools", 7],
+  // Rule #1 is the VPC Service Controls refusal; the matrix has no such case.
+  ["vertex", "401-invalid-key", 2],
+  ["vertex", "404-model", 3],
+  ["vertex", "400-QUOTA_EXCEEDED", 4],
+  ["vertex", "400-ECONNRESET", 5],
+  ["vertex", "400-server-error", 6],
+  ["vertex", "400-invalid-argument", 7],
+  ["vertex", "400-tools", 8],
 ];
 
 // The fixed text of a message hook, for rules whose wording is built in code.
@@ -1734,7 +1768,8 @@ await test("OpenAI Chat Completions request fields come from openai-chat.json", 
   const files = [
     "src/lib/providers/openaiChatCompletionsClient.ts",
     "src/lib/providers/openaiChatCompletionsBase.ts",
-    "src/lib/providers/azureOpenai.ts",
+    "src/lib/providers/catalog/chat/hooks/azureEndpoint.ts",
+    "src/lib/providers/catalog/chat/requestPolicies.ts",
     "src/lib/providers/configuredOpenAICompat.ts",
   ];
   const handCoded =
@@ -1818,6 +1853,92 @@ await test("OpenAI Chat Completions request fields come from openai-chat.json", 
     );
   }
 });
+
+await test("chatToolsNeedReasoningOff matches dated snapshot ids", () => {
+  // The provider strips any "vendor/" prefix before asking, so the family
+  // itself is matched against the bare id.
+  for (const [model, expected] of [
+    ["gpt-5.6-sol-2026-11-05", true],
+    ["gpt-5.6-2026-11-05", true],
+    ["gpt-6-sol-2026-11-05", true],
+    ["gpt-6.1-terra-2026-11-05", true],
+    ["gpt-6-astra-2026-11-05", false],
+    ["gpt-6-sol-preview", false],
+  ] as const) {
+    assert(
+      inModelFamily("chatToolsNeedReasoningOff", model) === expected,
+      `${model}: expected chatToolsNeedReasoningOff to be ${expected}`,
+    );
+  }
+});
+
+// Chat Completions refuses function tools on these models unless reasoning is
+// switched off: "function tools conflict with the default 'reasoning_effort'"
+// (400, probed live against api.openai.com on 2026-12-25).
+for (const call of ["generate", "stream"] as const) {
+  await test(`OpenAI: ${call}() sends reasoning_effort "none" only where a model needs it to take tools`, async () => {
+    current = "finish:stop";
+    const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+    for (const [model, withTools, expected] of [
+      ["gpt-5.6-sol", true, "none"],
+      ["gpt-5.6-terra", true, "none"],
+      ["gpt-5.6-luna", true, "none"],
+      ["gpt-6-sol", true, "none"],
+      ["gpt-6-luna", true, "none"],
+      ["gpt-6.1-terra", true, "none"],
+      // Dated and provider-prefixed ids are the same model.
+      ["gpt-6-sol-2026-11-05", true, "none"],
+      ["openai/gpt-6-sol", true, "none"],
+      // No tools: the model keeps its default reasoning.
+      ["gpt-6-sol", false, undefined],
+      // These take tools as they are.
+      ["gpt-5.5", true, undefined],
+      ["gpt-5.4", true, undefined],
+      // These reject "none", so sending it would swap one 400 for another.
+      ["gpt-6-astra", true, undefined],
+      ["gpt-6.1-sol", true, undefined],
+    ] as const) {
+      requestBodies.length = 0;
+      const options = {
+        provider: "openai",
+        model,
+        input: { text: "hi" },
+        disableInternalFallback: true,
+        ...(withTools
+          ? {
+              tools: {
+                local_time: tool({
+                  description: "The current time",
+                  inputSchema: z.object({}),
+                  execute: async () => ({ time: "13:30" }),
+                }),
+              },
+            }
+          : { disableTools: true }),
+      };
+      if (call === "generate") {
+        await nl.generate(options);
+      } else {
+        const result = await nl.stream(options);
+        for await (const _ of result.stream) {
+          // drain
+        }
+      }
+      const [sent] = requestsWithMessages();
+      if (sent === undefined) {
+        throw new HardFail(`the stand-in recorded no ${model} request`);
+      }
+      assert(
+        Array.isArray(sent.tools) === withTools,
+        `${model}: expected the request ${withTools ? "to carry" : "to have no"} tools`,
+      );
+      assert(
+        sent.reasoning_effort === expected,
+        `${model} ${withTools ? "with" : "without"} tools: reasoning_effort was ${String(sent.reasoning_effort)}, expected ${String(expected)}`,
+      );
+    }
+  });
+}
 
 await test("Anthropic tool declarations take their schema field from anthropic.json", async () => {
   const fields = getProviderRules("anthropic").requestFields;
@@ -1994,6 +2115,262 @@ await test("a Vertex image count with no model is checked against vision.json's 
   assert(
     threw,
     "a Vertex call with no model and too many images passed validation",
+  );
+});
+
+await test("provider policies preserve spelling, aliases and match order", async () => {
+  assert(
+    matchesProviderTrait("bedrock", "canonicalLimitLookup") &&
+      !matchesProviderTrait("aws", "canonicalLimitLookup") &&
+      !matchesProviderTrait("AWS", "canonicalLimitLookup", { aliases: true }) &&
+      matchesProviderTrait("AWS", "canonicalLimitLookup", {
+        aliases: true,
+        caseSensitive: false,
+      }) &&
+      matchesProviderTrait("BEDROCK", "canonicalLimitLookup", {
+        caseSensitive: false,
+      }) &&
+      !matchesProviderTrait("AWS", "canonicalLimitLookup", {
+        caseSensitive: false,
+      }),
+    "alias expansion and case folding must be independent",
+  );
+  assert(
+    matchProviderDescriptor("googleVertex", { aliases: true })?.name ===
+      "vertex" &&
+      !matchProviderDescriptor("googlevertex", { aliases: true }) &&
+      findBuiltInDescriptor("googlevertex")?.name === "vertex",
+    "the original alias lookup changed",
+  );
+  assert(
+    matchesProviderTrait("google", "googleImageBase64") &&
+      !matchesProviderTrait("gemini", "googleImageBase64") &&
+      matchesProviderTrait("perplexity", "perplexityAttribution") &&
+      matchesProviderTrait("mistral", "handVisionModels") &&
+      matchesProviderTrait("codex", "proxyCodex") &&
+      matchesProviderTrait("anthropic-subscription", "subscriptionLogin"),
+    "literal catalog and proxy spellings changed",
+  );
+  assert(
+    descriptorHasHook("aws", "bedrock.healthConfig") &&
+      descriptorHasHook("ollama", "ollama.streamToolGate") &&
+      descriptorHasHook("litellm", "litellm.connectivityHeaders") &&
+      !descriptorHasHook("openai", "litellm.modelsEndpoint"),
+    "health hooks or existing Ollama hooks changed",
+  );
+  assert(
+    findModelEnvGroup("azureOpenai")?.vars[0] === "AZURE_OPENAI_MODEL" &&
+      findModelEnvGroup("googleVertex")?.label === "Vertex" &&
+      findModelEnvGroup("aws") === undefined,
+    "factory substring precedence changed",
+  );
+  assert(
+    inModelFamily("registryEconomy", "FLASH") &&
+      !inModelFamily("fastRoute", "FLASH") &&
+      inModelFamily("grokAdaptiveThinking", "claude-opus-4-6") &&
+      !inModelFamily("grokAdaptiveThinking", "claude-opus-4-6-preview") &&
+      !inModelFamily("geminiId", "Gemini-3"),
+    "model family case or boundaries changed",
+  );
+});
+
+await test("native routes retain each host's operation modes", async () => {
+  for (const [provider, model, wire, generate, stream] of [
+    ["aws", "x", "bedrock-converse", "json", "stream"],
+    ["anthropic", "x", "anthropic-messages", "json", "stream"],
+    ["vertex", "gateway/CLAUDE", "anthropic-messages", "json", "stream"],
+    ["vertex", "gemini-3", "gemini", "stream", "stream"],
+    ["google-ai", "gemini-3", "gemini", "stream", "stream"],
+    ["sagemaker", "x", "hf-tgi", "json", "stream-or-synthetic"],
+  ] as const) {
+    const route = resolveNativeDialect(provider, model);
+    assert(
+      route?.wire === wire &&
+        nativeTransportMode(route, "generate") === generate &&
+        nativeTransportMode(route, "stream") === stream,
+      `incorrect native route for ${provider} and ${model}`,
+    );
+  }
+  assert(
+    resolveNativeDialect("vertex", "claude-sonnet-5")?.transportHook ===
+      "vertex.messages" &&
+      resolveNativeDialect("vertex", "gemini-3")?.historyHook ===
+        "vertex.geminiHistory" &&
+      !resolveNativeDialect("openai", "claude") &&
+      !resolveNativeDialect("mistral", "gemini") &&
+      getRequestDefault("gemini", "temperature") === 1 &&
+      getRequestDefault("sagemaker", "temperature") === 0.7 &&
+      getRequestDefault("sagemaker", "topP") === 0.9 &&
+      getRequestDefault("bedrock", "systemPrompt").length > 0,
+    "native defaults, hooks or Chat Completions boundary changed",
+  );
+  const rules = getProviderRules("descriptors");
+  const descriptor = rules.descriptors?.find(
+    (entry) => entry.native && !entry.native.overrides,
+  );
+  if (!descriptor?.native) {
+    throw new HardFail("missing native descriptor");
+  }
+  const native = descriptor.native;
+  const override = { ...native, family: "claudeRoutedOnVertex" };
+  for (const invalid of [
+    { traitLists: { unknownPolicy: ["vertex"] } },
+    { traitLists: { healthKeyBypass: [] } },
+    { modelEnvGroups: [{ match: ["x"], label: "X", vars: ["bad"] }] },
+    { requestDefaults: { topP: 1.1 } },
+    { requestDefaults: { systemPrompt: "" } },
+    { descriptors: [{ ...descriptor, wire: "openai-chat" }] },
+    ...[
+      { wire: "unknown" },
+      { generate: "guess" },
+      { stream: "json" },
+      { system: "unknown" },
+      { transportHook: "unqualified" },
+      { historyHook: "" },
+      { overrides: [{ ...override, family: "unknownFamily" }] },
+      { overrides: [override, override] },
+      { unexpected: true },
+    ].map((patch) => ({
+      descriptors: [{ ...descriptor, native: { ...native, ...patch } }],
+    })),
+  ]) {
+    assert(
+      !providerRulesFileSchema.safeParse({ ...rules, ...invalid }).success,
+      "invalid native or policy data passed validation",
+    );
+  }
+});
+
+await test("stopping at start closes the native loop stream", async () => {
+  let closed = false;
+  const stream = (async function* () {
+    try {
+      yield { content: "unread" };
+    } finally {
+      closed = true;
+    }
+  })();
+  const events = nativeLoopEvents(
+    {
+      stream,
+      resultPromise: Promise.resolve({
+        text: "unread",
+        toolCalls: [],
+        toolExecutions: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishReason: "stop",
+        rawStopReason: undefined,
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      usage: () => ({ input: 1, output: 1, total: 2 }),
+    },
+  );
+  const first = await events.next();
+  assert(!first.done && first.value.type === "start", "expected start first");
+  await events.return(undefined);
+  assert(closed, "native stream stayed open after start");
+});
+
+await test("stopping at start does not wait for a native stream's first chunk", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let closed = false;
+  const stream = (async function* () {
+    try {
+      await gate;
+      yield { content: "late" };
+    } finally {
+      closed = true;
+    }
+  })();
+  const events = nativeLoopEvents(
+    {
+      stream,
+      resultPromise: Promise.resolve({
+        text: "late",
+        toolCalls: [],
+        toolExecutions: [],
+        usage: { inputTokens: 1, outputTokens: 1 },
+        finishReason: "stop",
+        rawStopReason: undefined,
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      usage: () => ({ input: 1, output: 1, total: 2 }),
+    },
+  );
+  const first = await events.next();
+  assert(!first.done && first.value.type === "start", "expected start first");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = await Promise.race([
+    events.return(undefined).then(() => "returned"),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve("hung"), 1000);
+    }),
+  ]);
+  clearTimeout(timer);
+  release();
+  assert(outcome === "returned", "return() waited for the first chunk");
+  for (let tick = 0; tick < 10 && !closed; tick++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert(closed, "native stream was not closed once its first chunk arrived");
+});
+
+await test("a native loop keeps its final answer and paired tool records", async () => {
+  const collected = await collectNativeLoop(
+    {
+      stream: (async function* () {
+        yield { content: "earlier", reasoning: "why" };
+        yield { content: "answer" };
+      })(),
+      resultPromise: Promise.resolve({
+        text: "answer",
+        toolCalls: [{ id: "a", name: "lookup", args: { n: 1 } }],
+        toolExecutions: [
+          { id: "a", name: "lookup", input: { n: 1 }, output: 2 },
+        ],
+        usage: { inputTokens: 3, outputTokens: 2 },
+        finishReason: "stop",
+        rawStopReason: "end_turn",
+        aborted: false,
+        conversation: [],
+      }),
+    },
+    {
+      provider: "anthropic",
+      model: "fixture",
+      requestId: "fixture",
+      stepsUsed: () => 2,
+      usage: ({ inputTokens, outputTokens }) => ({
+        input: inputTokens,
+        output: outputTokens,
+        total: inputTokens + outputTokens,
+      }),
+    },
+  );
+  assert(
+    collected.content === "answer" &&
+      collected.reasoning === "why" &&
+      collected.stepsUsed === 2 &&
+      collected.rawFinishReason === "end_turn" &&
+      collected.usage?.total === 5 &&
+      collected.toolCalls[0]?.toolCallId === "a" &&
+      collected.toolExecutions[0]?.output === 2,
+    "native collection lost the final answer or tool pairing",
   );
 });
 
@@ -2667,6 +3044,212 @@ await test("generate() and stream() declare a tool's parameters the same way", a
   assert(
     problems.length === 0,
     `${problems.length} tool-schema mismatch(es) between generate() and stream()`,
+  );
+});
+
+await test("models.json and providerMaxTokens reject unknown and missing entries", async () => {
+  const models = getProviderRules("models");
+  const limits = getProviderRules("limits");
+  const ceilings = Object.keys(PROVIDER_MAX_TOKENS).filter(
+    (key) => key !== "default",
+  );
+  const registryCheck = (facts: typeof models) =>
+    assertRegistryAliasFacts(facts, MODEL_REGISTRY, DEFAULT_MODEL_ALIASES);
+  const manifestCheck = (facts: typeof models, tokens: typeof limits) =>
+    assertManifestFacts(facts, tokens, MANIFEST_REGISTRY, ceilings);
+  registryCheck(models);
+  manifestCheck(models, limits);
+
+  const rejected: Array<[string, () => void]> = [];
+  const registryCase = (name: string, edit: (f: typeof models) => void) => {
+    const facts = structuredClone(models);
+    edit(facts);
+    rejected.push([name, () => registryCheck(facts)]);
+  };
+  const manifestCase = (
+    name: string,
+    edit: (f: typeof models, l: typeof limits) => void,
+  ) => {
+    const facts = structuredClone(models);
+    const tokens = structuredClone(limits);
+    edit(facts, tokens);
+    rejected.push([name, () => manifestCheck(facts, tokens)]);
+  };
+  registryCase("ghost registry model", (f) => {
+    f.modelAliases!.openai["ghost-model"] = [];
+  });
+  registryCase("ghost registry provider", (f) => {
+    f.modelAliases!.ghost = { "gpt-4o": ["gpt4o"] };
+  });
+  registryCase("missing registry model", (f) => {
+    delete f.modelAliases!.openai["gpt-4o"];
+  });
+  registryCase("ghost precedence", (f) => {
+    f.aliasPrecedence!["ghost-alias"] = "ghost-model";
+  });
+  registryCase("missing precedence", (f) => {
+    delete f.aliasPrecedence!["claude-opus-latest"];
+  });
+  registryCase("ghost extra alias", (f) => {
+    f.extraAliases!.ghost = "ghost-model";
+  });
+  registryCase("changed shorthand", (f) => {
+    f.shorthandAliases!.LATEST_OPENAI = "ghost-model";
+  });
+  manifestCase("ghost manifest model", (f) => {
+    f.manifestAliases!.anthropic["ghost-model"] = ["ghost-alias"];
+  });
+  manifestCase("ghost manifest provider", (f) => {
+    f.manifestAliases!.ghost = { "ghost-model": [] };
+  });
+  manifestCase("priced manifest model", (f) => {
+    f.manifestAliases!.openai = { "gpt-4o": f.modelAliases!.openai["gpt-4o"] };
+  });
+  manifestCase("ghost ceiling model", (_f, l) => {
+    l.providerMaxTokens!.providers.openai.models["ghost-model"] = 1;
+  });
+  manifestCase("ghost ceiling provider", (_f, l) => {
+    l.providerMaxTokens!.providers.ghost = { default: 1, models: {} };
+  });
+
+  const accepted = rejected.filter(([, run]) => {
+    try {
+      run();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  assert(
+    accepted.length === 0,
+    `accepted: ${accepted.map(([name]) => name).join(", ")}`,
+  );
+});
+
+await test("a deleted manifest alias override does not fall back to the registry list", async () => {
+  const overrides = getProviderRules("models").manifestAliases!.anthropic;
+  const saved = overrides["claude-sonnet-5-5"];
+  delete overrides["claude-sonnet-5-5"];
+  let threw = false;
+  try {
+    aliasesOfManifestModel("anthropic", "claude-sonnet-5-5");
+  } catch {
+    threw = true;
+  } finally {
+    overrides["claude-sonnet-5-5"] = saved;
+  }
+  assert(threw, "the manifest took another list instead of failing");
+});
+
+await test("the factory default read from the JSON alone is what createProvider passes", async () => {
+  // The factory default is what is left with no model in the environment.
+  // Earlier cases set some, and registration reads them once, so register
+  // again without them.
+  const savedEnv = { ...process.env };
+  for (const name of Object.keys(process.env)) {
+    if (/(_MODEL(_ID)?|_DEPLOYMENT(_ID)?)$/.test(name)) {
+      delete process.env[name];
+    }
+  }
+  ProviderRegistry.clearRegistrations();
+  await ProviderRegistry.registerAllProviders();
+  const readJson = (file: string) =>
+    JSON.parse(
+      fs.readFileSync(path.join(root, "src/lib/providers", file), "utf8"),
+    );
+  const rules = (id: string) =>
+    fs.existsSync(path.join(root, `src/lib/providers/rules/${id}.json`))
+      ? readJson(`rules/${id}.json`)
+      : {};
+  // The reading rule of rules/README.md "Factory default model".
+  const expected = new Map<string, string | undefined>();
+  for (const d of readJson("rules/descriptors.json").descriptors) {
+    const own = rules(d.name);
+    const described = d.defaultModelFrom
+      ? rules(d.defaultModelFrom).defaultModel
+      : d.defaultModel;
+    expected.set(
+      d.name,
+      own.factoryDefaultModel ??
+        own.registryDefaultModel ??
+        (described || undefined),
+    );
+  }
+  for (const file of fs.readdirSync(
+    path.join(root, "src/lib/providers/catalog"),
+  )) {
+    if (!file.endsWith(".json") || file.endsWith(".schema.json")) {
+      continue;
+    }
+    const entry = readJson(`catalog/${file}`);
+    expected.set(
+      entry.id,
+      entry.models.registryDefaultModel ?? entry.models.default,
+    );
+  }
+
+  const problems: string[] = [];
+  for (const [provider, model] of expected) {
+    const registration = ProviderFactory.getProviderInfo(provider);
+    if (!registration) {
+      problems.push(`${provider} is not registered`);
+      continue;
+    }
+    const original = registration.constructor;
+    let passed: string | undefined = "<not constructed>";
+    // Returns an empty stand-in once it has the model. Throwing instead would
+    // make createProvider log an error trace for every provider.
+    registration.constructor = async (name?: string) => {
+      passed = name;
+      return {} as never;
+    };
+    try {
+      await ProviderFactory.createProvider(provider);
+    } catch {
+      problems.push(`${provider}: createProvider threw`);
+    } finally {
+      registration.constructor = original;
+    }
+    if (passed !== model) {
+      problems.push(`${provider}: JSON ${model}, factory ${passed}`);
+    }
+  }
+  Object.assign(process.env, savedEnv);
+  ProviderRegistry.clearRegistrations();
+  for (const { name } of PROVIDER_DESCRIPTORS) {
+    if (!expected.has(name)) {
+      problems.push(`${name} has no descriptor or catalog entry`);
+    }
+  }
+  if (problems.length > 0) {
+    console.error("factory default problems:", problems);
+  }
+  assert(
+    problems.length === 0,
+    `${problems.length} factory default mismatch(es)`,
+  );
+});
+
+await test("PROVIDER_MAX_TOKENS is limits.json providerMaxTokens", async () => {
+  const block = getProviderRules("limits").providerMaxTokens;
+  const expected = {
+    ...Object.fromEntries(
+      Object.entries(block?.providers ?? {}).map(([provider, row]) => [
+        provider,
+        { default: row.default, ...row.models },
+      ]),
+    ),
+    default: block?.default,
+  };
+  const sorted = (value: unknown) =>
+    JSON.stringify(value, (_key, v) =>
+      v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).sort())
+        : v,
+    );
+  assert(
+    sorted(PROVIDER_MAX_TOKENS) === sorted(expected),
+    "PROVIDER_MAX_TOKENS and limits.json providerMaxTokens differ",
   );
 });
 

@@ -451,16 +451,27 @@ export class MarkdownChunker implements Chunker {
   }
 
   private stripMarkdown(text: string): string {
-    return text
-      .replace(/^#+\s+/gm, "") // Headers
-      .replace(/\*\*(.+?)\*\*/g, "$1") // Bold
-      .replace(/\*(.+?)\*/g, "$1") // Italic
-      .replace(/__(.+?)__/g, "$1") // Bold (underscore)
-      .replace(/_(.+?)_/g, "$1") // Italic (underscore)
-      .replace(/`(.+?)`/g, "$1") // Inline code
-      .replace(/```[\s\S]*?```/g, "") // Code blocks
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // Links
-      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1"); // Images
+    return (
+      text
+        .replace(/^#+\s+/gm, "") // Headers
+        .replace(/\*\*(.+?)\*\*/g, "$1") // Bold
+        .replace(/\*(.+?)\*/g, "$1") // Italic
+        .replace(/__(.+?)__/g, "$1") // Bold (underscore)
+        .replace(/_(.+?)_/g, "$1") // Italic (underscore)
+        .replace(/`(.+?)`/g, "$1") // Inline code
+        .replace(/```[\s\S]*?```/g, "") // Code blocks
+        // Links and images. The later branches take what cannot be a link: an
+        // empty label, or a failed `[` run whole, so that nothing inside it is
+        // scanned again.
+        .replace(
+          /\[([^\]]+)\]\([^)]+\)|\[\]|\[[^\]]*(?:\]\([^)]*$)?/g,
+          (match, label: string | undefined) => label ?? match,
+        )
+        .replace(
+          /!\[([^\]]*)\]\([^)]+\)|!\[[^\]]*(?:\]\([^)]*$)?/g,
+          (match, label: string | undefined) => label ?? match,
+        )
+    );
   }
 
   validateConfig(config: BaseChunkerConfig): ChunkerValidationResult {

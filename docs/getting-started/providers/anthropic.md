@@ -102,6 +102,8 @@ ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 
 | Enum Key            | Model ID                     | Family | Context | Max Output | Vision | Extended Thinking | Deprecated |
 | ------------------- | ---------------------------- | ------ | ------- | ---------- | ------ | ----------------- | ---------- |
+| `CLAUDE_OPUS_5_6`   | `claude-opus-5-6`            | Opus   | 1M      | 128,000    | Yes    | Yes               | No         |
+| `CLAUDE_SONNET_5_6` | `claude-sonnet-5-6`          | Sonnet | 1M      | 128,000    | Yes    | Yes               | No         |
 | `CLAUDE_OPUS_5_5`   | `claude-opus-5-5`            | Opus   | 1M      | 128,000    | Yes    | Yes               | No         |
 | `CLAUDE_FABLE_5_1`  | `claude-fable-5-1`           | Fable  | 1M      | 128,000    | Yes    | Yes               | No         |
 | `CLAUDE_OPUS_4_6`   | `claude-opus-4-6`            | Opus   | 1M      | 128,000    | Yes    | Yes               | No         |
@@ -127,7 +129,7 @@ The detailed capabilities (context window, max output, vision, etc.) are defined
 
 ### Default Model
 
-The default model when no model is specified is `claude-sonnet-5-5` (the `defaultModel` in `src/lib/providers/rules/anthropic.json`). Sonnet 5 rejects `temperature` and `topP`, so NeuroLink leaves them out. An enabled `thinkingConfig` (with a budget) is sent as adaptive thinking, `{type: "adaptive"}`, without the budget; `thinkingConfig: { type: "disabled" }` is sent as `between_tools` on Sonnet 5.5 and left out on models that accept neither. This can be overridden with the `ANTHROPIC_MODEL` environment variable.
+The default model when no model is specified is `claude-sonnet-5-5` (the `defaultModel` in `src/lib/providers/rules/anthropic.json`). Sonnet 5 rejects `temperature` and `topP`, so NeuroLink leaves them out. An enabled `thinkingConfig` (with a budget) is sent as adaptive thinking, `{type: "adaptive"}`, without the budget; `thinkingConfig: { type: "disabled" }` is sent as `between_tools` on Sonnet 5.5 and left out on models that accept neither (this includes Claude Sonnet 5.6 and Opus 5.6, which also reject a forced tool choice). This can be overridden with the `ANTHROPIC_MODEL` environment variable.
 
 ### Model Selection by Use Case
 

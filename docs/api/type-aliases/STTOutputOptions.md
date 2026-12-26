@@ -29,7 +29,7 @@ its status and the transcript is unchanged.
 
 > `optional` **provider?**: `string`
 
-Text provider for the rendering; default `NEUROLINK_STT_OUTPUT_PROVIDER`, then the rewrite's.
+Text provider for the rendering; default the instance's `stt.output.provider`, then `NEUROLINK_STT_OUTPUT_PROVIDER`, then the rewrite's.
 
 ---
 
@@ -37,7 +37,7 @@ Text provider for the rendering; default `NEUROLINK_STT_OUTPUT_PROVIDER`, then t
 
 > `optional` **model?**: `string`
 
-Default `NEUROLINK_STT_OUTPUT_MODEL`, then the rewrite's.
+Default the instance's `stt.output.model`, then `NEUROLINK_STT_OUTPUT_MODEL`, then the rewrite's.
 
 ---
 

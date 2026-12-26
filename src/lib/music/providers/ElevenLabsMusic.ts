@@ -11,6 +11,12 @@
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { MUSIC_ERROR_CODES, MusicError } from "../../utils/musicProcessor.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { MAX_AUDIO_BYTES, readBoundedBuffer } from "../../utils/sizeGuard.js";
 import type {
   MusicAudioFormat,
@@ -46,11 +52,14 @@ export class ElevenLabsMusic implements MusicHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.ELEVENLABS_API_KEY ?? "").trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (
-      process.env.ELEVENLABS_BASE_URL ?? DEFAULT_BASE_URL
+  /** @param credentials - An API key, or the `credentials.music.elevenlabs` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["ELEVENLABS_API_KEY"]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["ELEVENLABS_BASE_URL"],
+      DEFAULT_BASE_URL,
     ).replace(/\/$/, "");
   }
 

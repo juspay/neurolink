@@ -14,13 +14,15 @@
 
 ### Constructor
 
-> **new OpenAITTS**(`apiKey?`): `OpenAITTS`
+> **new OpenAITTS**(`credentials?`): `OpenAITTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.tts.openai` slice.
 
 #### Returns
 

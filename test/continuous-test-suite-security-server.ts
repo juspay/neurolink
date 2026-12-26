@@ -15,7 +15,9 @@
  *    `/api/health/detailed` (runtime and MCP inventory) was open and
  *    `/api/version` sat, open, at `/api/health/api/version`.
  *  - The tool and MCP execution routes answered an unauthenticated server;
- *    they now answer 403 until authentication middleware is registered.
+ *    they now answer 403 until authentication middleware is registered. The
+ *    agent routes (`/agent/execute`, `/agent/stream`) run turns that can call
+ *    tools and are gated the same way (GHSA-3x5m-g7ww-p5q8).
  *  - The Hono and Koa rate limiters keyed on `X-Forwarded-For`, so one shared
  *    bucket served every direct client and a rotating header escaped the
  *    limit; now the TCP peer is the key unless `rateLimit.trustProxy`.
@@ -170,6 +172,40 @@ function http(
 function errorCodeOf(reply: HttpReply): string | undefined {
   const body = reply.json as { error?: { code?: unknown } } | undefined;
   return typeof body?.error?.code === "string" ? body.error.code : undefined;
+}
+
+/**
+ * The code of the first error event in a streamed reply. Every adapter sends
+ * `{ type: "error", error: { code } }`; the untyped `event: error` with
+ * `{ code }` that Express, Fastify and Koa used to send is still accepted.
+ */
+function sseErrorCodeOf(reply: HttpReply): string | undefined {
+  let event = "";
+  for (const line of reply.text.split("\n")) {
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+      continue;
+    }
+    if (!line.startsWith("data:")) {
+      continue;
+    }
+    try {
+      const data = JSON.parse(line.slice(5).trim()) as {
+        type?: unknown;
+        code?: unknown;
+        error?: { code?: unknown };
+      };
+      if (data.type === "error" && typeof data.error?.code === "string") {
+        return data.error.code;
+      }
+      if (event === "error" && typeof data.code === "string") {
+        return data.code;
+      }
+    } catch {
+      // `[DONE]` and other non-JSON data lines carry no error.
+    }
+  }
+  return undefined;
 }
 
 function errorMessageOf(reply: HttpReply): string {
@@ -783,6 +819,32 @@ await test("SDK: tool and MCP execution routes answer 403 on a server with no au
       403,
       "executing an MCP tool must be refused",
     );
+    // GHSA-3x5m-g7ww-p5q8: an agent turn can call tools, so the agent
+    // routes are gated the same way. The empty body would be a 400; the
+    // refusal comes first.
+    const agentExecute = await http("POST", `${closed.url}/api/agent/execute`, {
+      body: {},
+    });
+    assertEqual(
+      agentExecute.status,
+      403,
+      "running an agent turn must be refused",
+    );
+    assertEqual(
+      errorCodeOf(agentExecute),
+      "FORBIDDEN",
+      "the agent refusal must carry the FORBIDDEN code",
+    );
+    // A streaming route answers as SSE, so its errors (the empty body's 400
+    // included) arrive as an `error` event rather than an HTTP status.
+    const agentStream = await http("POST", `${closed.url}/api/agent/stream`, {
+      body: {},
+    });
+    assertEqual(
+      sseErrorCodeOf(agentStream),
+      "FORBIDDEN",
+      "streaming an agent turn must be refused",
+    );
     const list = await http("GET", `${closed.url}/api/tools`);
     assertEqual(list.status, 200, "listing tools stays open");
     const servers = await http("GET", `${closed.url}/api/mcp/servers`);
@@ -803,6 +865,24 @@ await test("SDK: tool and MCP execution routes answer 403 on a server with no au
       execute.status,
       200,
       "with allowUnauthenticated the route is served",
+    );
+    // Served: the empty body reaches validation instead of the refusal.
+    const agentExecute = await http("POST", `${open.url}/api/agent/execute`, {
+      body: {},
+    });
+    assertEqual(
+      agentExecute.status,
+      400,
+      "with allowUnauthenticated the agent route is served",
+    );
+    const agentStream = await http("POST", `${open.url}/api/agent/stream`, {
+      body: {},
+    });
+    const streamCode = sseErrorCodeOf(agentStream);
+    assertEqual(
+      streamCode,
+      "VALIDATION_ERROR",
+      "with allowUnauthenticated the agent stream route is served (the empty body reaches validation)",
     );
   } finally {
     await open.stop();
@@ -840,8 +920,40 @@ await test("SDK: tool and MCP execution routes answer 403 on a server with no au
       headers: { authorization: `Bearer ${API_KEY}` },
     });
     assertEqual(withKey.status, 200, "with the key the route is served");
+    const agentWithKey = await http("POST", `${keyed.url}/api/agent/execute`, {
+      body: {},
+      headers: { authorization: `Bearer ${API_KEY}` },
+    });
+    assertEqual(
+      agentWithKey.status,
+      400,
+      "with the key the agent route is served",
+    );
   } finally {
     await keyed.stop();
+  }
+});
+
+await test("SDK: every adapter sends the agent stream refusal as an error event", async () => {
+  for (const framework of FRAMEWORKS) {
+    const closed = await startAdapter({ framework, routes: {} });
+    try {
+      const agentStream = await http("POST", `${closed.url}/api/agent/stream`, {
+        body: {},
+      });
+      assertEqual(
+        sseErrorCodeOf(agentStream),
+        "FORBIDDEN",
+        `${framework}: streaming an agent turn must be refused with an error event`,
+      );
+      // The SDK client dispatches on `type`, so the refusal must carry it.
+      assert(
+        agentStream.text.includes('"type":"error"'),
+        `${framework}: the refusal event must be one the SDK client reads (type "error")`,
+      );
+    } finally {
+      await closed.stop();
+    }
   }
 });
 
@@ -993,6 +1105,32 @@ await test("errors: a provider failure reaches the client as a fixed message and
       assert(
         /error/i.test(stream.text),
         `${framework}: the stream must report the failure as an error event`,
+      );
+      // The SDK client dispatches on `type` from the data line, so a thrown
+      // error must arrive as `{ type: "error", error: { code } }` on every
+      // adapter, not only on Hono.
+      const streamFrame = stream.text
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => {
+          try {
+            return JSON.parse(line.slice(5).trim()) as {
+              type?: unknown;
+              error?: { code?: unknown };
+              requestId?: unknown;
+            };
+          } catch {
+            return undefined;
+          }
+        })
+        .find((data) => data?.type === "error");
+      assert(
+        typeof streamFrame?.error?.code === "string",
+        `${framework}: the stream error event must be one the SDK client reads (type "error" with a code)`,
+      );
+      assert(
+        typeof streamFrame?.requestId === "string",
+        `${framework}: the stream error event carries the request id`,
       );
     } finally {
       await running.stop();

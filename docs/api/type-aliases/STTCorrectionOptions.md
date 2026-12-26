@@ -94,6 +94,18 @@ Default true. A second opinion is whole-utterance and keeps one pass.
 
 ---
 
+### wholeTranscript?
+
+> `optional` **wholeTranscript?**: `boolean`
+
+`transcribe()` only: correct a multi-segment transcript (diarized turns,
+a long file) as one text instead of segment by segment. The segments
+then keep the engine's text and only `text` carries the correction.
+Default: the instance's `stt.wholeTranscript`, then
+`NEUROLINK_STT_CORRECT_WHOLE`, then `false`.
+
+---
+
 ### transliterate?
 
 > `optional` **transliterate?**: `"latin"` \| `"native"`
@@ -162,3 +174,17 @@ context, so names, spellings and script stay consistent across a
 conversation. Streaming and `chunking: "utterances"` only. Default 0
 (off): a rewrite may copy context into its answer, which the added-words
 guard rejects, so it is opt-in until measured.
+
+---
+
+### format?
+
+> `optional` **format?**: [`STTFormatOptions`](STTFormatOptions.md)
+
+Dictation formatting: the text written the way it should be typed into
+the place it is going. Spoken commands ("new line", "bullet point",
+"dot slash") become formatting, and one model call (`format.smart`)
+writes numbers, addresses and terms in written form and lays the text
+out by its meaning. The result carries `formatted` (see
+`STTFormattedText`); `text` is never changed by this pass. Off unless
+given.

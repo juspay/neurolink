@@ -57,12 +57,16 @@ import "./helpers/credentialFreeEnv.js";
  * TokenUtils' safe defaults are another compiled internal table. Exact-row
  * precedence and malformed/opaque identifier controls require the same fixed
  * inputs; they are covered here without adding another determinism exception.
+ * The routing cases supply fixed primary routes to the compiled ModelRouter
+ * so unknown model IDs and their case variants reach fallback selection
+ * without depending on a provider returning an empty stream.
  *
  * Run: npx tsx test/continuous-test-suite-model-manifests.ts
  *      pnpm run test:model-manifests
  */
 
 import { existsSync } from "node:fs";
+import { ModelRouter } from "../dist/utils/modelRouter.js";
 import { fileURLToPath } from "node:url";
 import {
   assert,
@@ -216,6 +220,11 @@ await test("Claude 5.5 / 5.1 ids refuse forced tool choice; their predecessors a
     "claude-opus-5-5",
     "claude-fable-5-1",
     "claude-mythos-5-1",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "global.anthropic.claude-opus-5-6",
+    "sonnet-5.6",
+    "opus-5.6",
   ];
   const accepting = [
     "claude-sonnet-5",
@@ -248,6 +257,8 @@ await test("Disabled thinking maps to what each Claude model accepts", async () 
     ["claude-sonnet-5-5", "xhigh", "omit"],
     ["claude-sonnet-5-5", "max", "omit"],
     ["claude-opus-5-5", "low", "omit"],
+    ["claude-sonnet-5-6", undefined, "omit"],
+    ["claude-opus-5-6", "low", "omit"],
     ["claude-fable-5-1", undefined, "omit"],
     ["claude-sonnet-5", undefined, "keep"],
     ["claude-opus-5", "max", "keep"],
@@ -539,6 +550,9 @@ await test("geography-prefixed Bedrock ids resolve to their model's window", asy
     ["bedrock", "eu.anthropic.claude-opus-4-6-v1", 1_000_000],
     ["bedrock", "global.anthropic.claude-opus-5-5", 1_000_000],
     ["bedrock", "us-gov.anthropic.claude-sonnet-5-5", 1_000_000],
+    ["bedrock", "global.anthropic.claude-opus-5-6", 1_000_000],
+    ["bedrock", "us.anthropic.claude-sonnet-5-6", 1_000_000],
+    ["openai", "gpt-6.3-astra", 1_050_000],
     ["bedrock", "in.anthropic.claude-fable-5-1", 1_000_000],
     ["bedrock", "apac.amazon.nova-2-lite-v1:0", 1_000_000],
     ["bedrock", "us.meta.llama4-maverick-17b-instruct-v1:0", 1_000_000],
@@ -1181,6 +1195,56 @@ await test("manifest lookups never shadow more-specific legacy rows or bless fab
     ProviderImageAdapter.supportsVision("azure", "gpt-5-turbo") === false,
     "a fabricated model id borrowed vision from a manifest family prefix",
   );
+});
+
+await test("manifest speed checks economy before premium", async () => {
+  // The spelling of gemini contains mini, even for the Pro model.
+  for (const [id, expected] of [
+    ["gemini-2.5-pro", "fast"],
+    ["gemini-2.5-flash", "fast"],
+    ["claude-opus-4-6", "slow"],
+    ["claude-sonnet-4-6", "medium"],
+  ] as const) {
+    assertEqual(
+      MODEL_REGISTRY[id]?.performance.speed,
+      expected,
+      `Unexpected manifest-derived speed for ${id}`,
+    );
+  }
+});
+
+await test("fallback routing preserves case-sensitive model hints and configured routes", async () => {
+  const configs = ModelRouter.getAvailableModels();
+  for (const [model, expected] of [
+    ["custom-flash-preview", "fast"],
+    ["custom-mini-preview", "fast"],
+    ["custom-Flash-preview", "reasoning"],
+    ["custom-MINI-preview", "reasoning"],
+    ["custom-haiku", "reasoning"],
+    [configs.fast.fallback.model, "fast"],
+  ] as const) {
+    const primary = {
+      provider: configs.fast.fallback.provider,
+      model,
+      reasoning: "fixed primary route",
+      confidence: 0.8,
+    };
+    const fallback = ModelRouter.getFallbackRoute("hello", primary);
+    assertEqual(
+      fallback.model,
+      configs[expected].fallback.model,
+      `Unexpected default fallback for ${model}`,
+    );
+    const automatic = ModelRouter.getFallbackRoute("hello", primary, {
+      fallbackStrategy: "auto",
+    });
+    const opposite = expected === "fast" ? "reasoning" : "fast";
+    assertEqual(
+      automatic.model,
+      configs[opposite].fallback.model,
+      `Unexpected automatic fallback for ${model}`,
+    );
+  }
 });
 
 await test("a manifest-priced entry carries the legacy registry's deprecation flag", async () => {

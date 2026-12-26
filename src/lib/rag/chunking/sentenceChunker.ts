@@ -181,10 +181,9 @@ export class SentenceChunker implements Chunker {
 
     // Build regex pattern for sentence splitting
     // Look for sentence enders followed by whitespace or end of string
-    const pattern = new RegExp(
-      `([${sentenceEnders.map((e) => "\\" + e).join("")}]+)(?=\\s|$)`,
-      "g",
-    );
+    // The lookbehind starts a match only at the head of a run of enders.
+    const enders = `[${sentenceEnders.map((e) => "\\" + e).join("")}]`;
+    const pattern = new RegExp(`(?<!${enders})(${enders}+)(?=\\s|$)`, "g");
 
     let lastIndex = 0;
     let match: RegExpExecArray | null;

@@ -41,6 +41,17 @@ generic cancel (`Request was aborted.`) mid-loop. When the hard cap does
 fire, the error now carries the timer's own identity (`… timed out after …`)
 instead of that generic cancel shape.
 
+### Waiting for a person is not turn time
+
+A tool call that waits for a person pauses the turn's clocks: a HITL
+confirmation that is pending, or an external MCP server's `input_required`
+form that is with the handler set by `setMcpInputRequiredHandler`. For the
+wait, the whole-turn deadline, the stall watchdog, the stream windows set by
+`timeout` and the loop's per-tool bound (`toolTimeoutMs`) all stand still, and
+each resumes with the time that was left, not a fresh one. The reported
+elapsed time and the wrap-up lead leave the wait out too. The wait itself is
+bounded by the confirmation's own `hitl.timeout`, or by the handler.
+
 ### Defensive defaults
 
 When `turnTimeoutMs` is **unset**, each loop keeps its pre-existing behavior:

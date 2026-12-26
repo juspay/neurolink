@@ -63,6 +63,8 @@ import {
   resolveProxyBodyCaptureTarget,
 } from "../scripts/observability/proxy-telemetry-check.mjs";
 
+process.env.NEUROLINK_PROXY_BODY_CAPTURE = "true"; // body capture is opt-in
+
 const { test, runSuite } = defineSuite("Proxy Capture Pipeline", {
   offline: true,
 });
@@ -447,6 +449,24 @@ await test("shipped CLI stages private native migration without changing operato
     assertEqual(manifest.activationImplemented, false);
     assertEqual(manifest.operatorPolicy.enforced, false);
     assertEqual(manifest.operatorPolicy.diskQuotaBytes, 512 * 1024 * 1024);
+    // Body capture is opt-in: the default stage never turns it on.
+    const proxyEnv = await readFile(join(output, "proxy.env"), "utf8");
+    assert(!proxyEnv.includes("NEUROLINK_PROXY_BODY_CAPTURE"));
+    assert(!proxyEnv.includes("NEUROLINK_PROXY_OTLP_BODIES_ENDPOINT"));
+    assertEqual(manifest.operatorPolicy.captureBodies, false);
+    const optedIn = join(directory, "stage-bodies");
+    const withBodies = await runCLI([
+      ...args.map((value) => (value === output ? optedIn : value)),
+      "--capture-bodies",
+    ]);
+    assertEqual(withBodies.exitCode, 0, withBodies.stderr);
+    const optedInEnv = await readFile(join(optedIn, "proxy.env"), "utf8");
+    assert(optedInEnv.includes("NEUROLINK_PROXY_BODY_CAPTURE=true\n"));
+    assert(
+      optedInEnv.includes(
+        "NEUROLINK_PROXY_OTLP_BODIES_ENDPOINT=http://127.0.0.1:24319/v1/logs\n",
+      ),
+    );
     const refused = await runCLI(args);
     assert.notEqual(
       refused.exitCode,

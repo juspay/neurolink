@@ -1,0 +1,59 @@
+{
+  "_note": "Static expectations derived from the gateway clients and shared request builder. The schema cases reuse the recorded openai-compatible:mock-model request pair in provider-recovery-requests.json, inserting LiteLLM's streaming fields in wire order.",
+  "lite": {
+    "discovery": [
+      "GET /lite/v1/model/info",
+      "GET /lite/v1/models",
+      "GET /lite/v1/models",
+      "GET /lite/v1/models"
+    ],
+    "fallbacks": [
+      "openai/gpt-5.4",
+      "anthropic/claude-haiku-4-5-20251001",
+      "meta-llama/llama-3.1-8b-instruct",
+      "google/gemini-2.5-flash"
+    ],
+    "streamFields": "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":128000",
+    "sse": "{\"model\":\"mock-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":128000}",
+    "json": "{\"model\":\"mock-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":128000}",
+    "gemini": "{\"model\":\"google/gemini-2.5-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}",
+    "limited": "{\"model\":\"gateway-limit-probe\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":37}",
+    "embeddings": [
+      "{\"model\":\"gemini-embedding-001\",\"input\":\"one\"}",
+      "{\"model\":\"env-embedding\",\"input\":\"two\"}",
+      "{\"model\":\"explicit-embedding\",\"input\":[\"one\",\"two\"]}"
+    ],
+    "recovery": [
+      "POST /lite/v1/chat/completions",
+      "POST /lite/v1/chat/completions"
+    ],
+    "visibleFailure": ["POST /lite/v1/chat/completions"]
+  },
+  "router": {
+    "discovery": [
+      "GET /router/api/v1/models",
+      "GET /router/api/v1/models",
+      "GET /router/api/v1/models",
+      "GET /router/api/v1/models"
+    ],
+    "fallbacks": [
+      "anthropic/claude-3.7-sonnet",
+      "anthropic/claude-3-5-haiku",
+      "anthropic/claude-3-opus",
+      "openai/gpt-4o",
+      "openai/gpt-4o-mini",
+      "openai/gpt-4-turbo",
+      "google/gemini-2.0-flash",
+      "google/gemini-2.5-pro",
+      "meta-llama/llama-3.1-70b-instruct",
+      "meta-llama/llama-3.1-8b-instruct",
+      "mistralai/mistral-large",
+      "mistralai/mixtral-8x7b-instruct"
+    ],
+    "chat": "{\"model\":\"openai/gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+    "headers": {
+      "http-referer": "https://gateway.example.test",
+      "x-title": "Gateway characterization"
+    }
+  }
+}

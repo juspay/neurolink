@@ -36,6 +36,7 @@ import type {
   STTLocalAgreementState,
   STTResult,
   STTSpeechDetector,
+  STTStreamContext,
   STTStreamEngineRole,
   TranscribeStreamEvent,
   WordTiming,
@@ -359,6 +360,17 @@ function shiftWords(
   }));
 }
 
+/**
+ * Asks a frame source to finish without waiting for it. The call is deferred
+ * so a return() that throws synchronously cannot escape the caller, which may
+ * be an abort listener.
+ */
+function returnSource(iterator: AsyncIterator<Buffer | Uint8Array>): void {
+  void Promise.resolve()
+    .then(() => iterator.return?.())
+    .catch(() => undefined);
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -388,6 +400,14 @@ class ChunkedStreamSession {
   private readonly concurrency: number;
   private readonly finalRetries: number;
   private aborted = false;
+  /** Set when the caller's signal fired; unlike a consumer break, nothing more is wanted. */
+  private cancelled = false;
+  /** The caller's signal, read again at each dispatch: its listener is gone once the consumer leaves. */
+  private signal: AbortSignal | undefined;
+  /** Wakes a pump parked on a frame that will never come; set while it waits. */
+  private wake: (() => void) | undefined;
+  /** The source ended, failed or was asked to return: no return() is owed. */
+  private sourceSettled = false;
   /** Scores the stream for the endpointer when a speech detector is in use. */
   private scorer: SpeechFrameScorer | null = null;
   /** What found the utterances, as reported on events. */
@@ -423,18 +443,58 @@ class ChunkedStreamSession {
 
   async *events(
     frames: AsyncIterable<Buffer | Uint8Array>,
+    signal?: AbortSignal,
   ): AsyncGenerator<TranscribeStreamEvent> {
     const iterator = frames[Symbol.asyncIterator]();
+    this.signal = signal;
+    // On cancellation the pump may be parked on a frame that never comes, and
+    // a generator source only honours return() once that read settles. Stop
+    // here instead: close the queue so the drain ends, then return the source.
+    const onAbort = () => {
+      this.cancelled = true;
+      this.aborted = true;
+      this.queue.close();
+      this.wake?.();
+      this.releaseSource(iterator);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+    }
     void this.pump(iterator);
     try {
       yield* this.queue.drain();
     } finally {
-      // The consumer stopped early: stop pulling frames and let pending passes finish unseen.
+      signal?.removeEventListener("abort", onAbort);
+      // The consumer stopped early: stop pulling frames and let pending passes
+      // finish unseen. A pump parked on a read is woken so it can flush.
       if (!this.aborted) {
         this.aborted = true;
-        void Promise.resolve(iterator.return?.()).catch(() => undefined);
+        this.wake?.();
+        this.releaseSource(iterator);
       }
     }
+  }
+
+  /**
+   * Whether the caller cancelled: the abort listener saw it, or the signal
+   * fired after the consumer left and the listener was removed. A consumer
+   * that only stopped reading is not cancelled.
+   */
+  private isCancelled(): boolean {
+    return this.cancelled || this.signal?.aborted === true;
+  }
+
+  /**
+   * Asks the source to finish, once, and only while it is still open: a
+   * source that ended or failed is not returned, as `for await` would not.
+   */
+  private releaseSource(iterator: AsyncIterator<Buffer | Uint8Array>): void {
+    if (this.sourceSettled) {
+      return;
+    }
+    this.sourceSettled = true;
+    returnSource(iterator);
   }
 
   /**
@@ -471,23 +531,112 @@ class ChunkedStreamSession {
       : (this.options.engineLabel ?? "primary");
   }
 
+  /**
+   * The source's next frame, or `undefined` as soon as the session is
+   * aborted. A read that fails settles the source, so it is not asked to
+   * return afterwards.
+   */
+  private nextFrame(
+    iterator: AsyncIterator<Buffer | Uint8Array>,
+  ): Promise<IteratorResult<Buffer | Uint8Array> | undefined> {
+    if (this.aborted) {
+      return Promise.resolve(undefined);
+    }
+    return new Promise((resolve, reject) => {
+      const clear = () => {
+        // The pump may already be waiting on the next read.
+        if (this.wake === wake) {
+          this.wake = undefined;
+        }
+      };
+      const wake = () => {
+        clear();
+        resolve(undefined);
+      };
+      // Installed before the read starts: an abort fired inside next() must
+      // find it, or the pump would stay parked on a read that never settles.
+      this.wake = wake;
+      let read: Promise<IteratorResult<Buffer | Uint8Array>>;
+      try {
+        read = Promise.resolve(iterator.next());
+      } catch (error) {
+        clear();
+        this.sourceSettled = true;
+        reject(error);
+        return;
+      }
+      // The read stays pending after an abort; its late result is dropped.
+      read.catch(() => undefined);
+      if (this.aborted) {
+        wake();
+        return;
+      }
+      read
+        .then(resolve, (error: unknown) => {
+          this.sourceSettled = true;
+          reject(error);
+        })
+        .finally(clear);
+    });
+  }
+
+  /**
+   * Settles as `work` does, or with `undefined` as soon as the session is
+   * cancelled or the consumer leaves (both call the wake slot).
+   */
+  private untilWoken<T>(work: Promise<T>): Promise<T | undefined> {
+    return new Promise((resolve, reject) => {
+      const clear = () => {
+        if (this.wake === wake) {
+          this.wake = undefined;
+        }
+      };
+      const wake = () => {
+        clear();
+        resolve(undefined);
+      };
+      this.wake = wake;
+      work.then(
+        (value) => {
+          clear();
+          resolve(value);
+        },
+        (error: unknown) => {
+          clear();
+          reject(error);
+        },
+      );
+    });
+  }
+
   /** Reads frames until the source ends, then finalizes and closes the queue. */
   private async pump(
     iterator: AsyncIterator<Buffer | Uint8Array>,
   ): Promise<void> {
-    const fatal = await this.initDetector();
+    // Loading a detector can mean a download: a stream already stopped does
+    // not start it, and a cancellation stops the wait for it.
+    const fatal = this.aborted
+      ? undefined
+      : await this.untilWoken(this.initDetector());
+    if (this.isCancelled()) {
+      this.queue.close();
+      return;
+    }
     if (fatal !== undefined) {
       this.queue.push({ type: "error", message: fatal, recoverable: false });
       this.queue.close();
-      void Promise.resolve(iterator.return?.()).catch(() => undefined);
+      this.releaseSource(iterator);
       return;
     }
     let carry: number | null = null;
     let sourceError: unknown;
     try {
       while (!this.aborted) {
-        const next = await iterator.next();
-        if (next.done || this.aborted) {
+        const next = await this.nextFrame(iterator);
+        if (next?.done) {
+          this.sourceSettled = true;
+        }
+        if (!next || next.done || this.aborted) {
           break;
         }
         const bytes = next.value;
@@ -511,12 +660,21 @@ class ChunkedStreamSession {
         carry = total % 2 === 1 ? byteAt(total - 1) : null;
         if (this.scorer) {
           await this.scoreFrames(samples);
+          if (this.isCancelled()) {
+            // The frame held while cancel landed must not end an utterance.
+            break;
+          }
         }
         this.handle(this.endpointer.push(samples));
         this.maybeInterim();
       }
     } catch (err) {
       sourceError = err;
+    }
+    if (this.isCancelled()) {
+      // Cancelled: no flush, no new pass, and no wait on passes in flight.
+      this.queue.close();
+      return;
     }
     // Whatever was being said when the source ended (or failed) is still finalized.
     this.handle(this.endpointer.flush());
@@ -746,6 +904,13 @@ class ChunkedStreamSession {
     engine: STTStreamEngineRole = r.engine,
     pin: string | undefined = r.fallbackPin,
   ): Promise<{ res?: STTResult; err?: unknown }> {
+    // Every engine call goes through here (first try, retry, re-pin and
+    // fallback), so a cancelled stream starts none. A consumer that only
+    // stopped reading is not cancelled: its pending passes still finish. The
+    // signal itself is read too, as it may fire after the consumer left.
+    if (this.isCancelled()) {
+      return { err: new Error("transcription cancelled") };
+    }
     try {
       const res = await this.run(pcm, {
         utterance: r.u.id,
@@ -804,7 +969,14 @@ class ChunkedStreamSession {
     const hindiScore = s.primary?.scores?.find(
       (x) => langCode(x.language) === "hi",
     )?.score;
+    // Only over the engine's own top choice: a language the caller's
+    // `languagePreferences` chose (the result's language is then not the
+    // top-scored one) stands.
+    const ownChoice =
+      langCode(s.primary?.language) ===
+      langCode(s.primary?.scores?.[0]?.language);
     const primaryLang =
+      ownChoice &&
       topScore !== undefined &&
       hindiScore !== undefined &&
       topScore - hindiScore <= 0.05
@@ -1140,6 +1312,11 @@ class ChunkedStreamSession {
     let { res, err } = probing
       ? await this.probePass(r, pcm, isFinal)
       : await this.callEngine(r, pcm, isFinal, r.engine, pin);
+    if (this.isCancelled()) {
+      // Cancelled while the pass ran: its failure is the cancellation, so no
+      // retry, no takeover (and no false report of a failed primary), no event.
+      return { text: r.shown };
+    }
     // A file is not live: a final that failed (a timeout on a busy gateway)
     // is tried again rather than reported as silence.
     for (
@@ -1392,6 +1569,7 @@ export function chunkedTranscribeStream(
   frames: AsyncIterable<Buffer | Uint8Array>,
   run: STTChunkedRun,
   options: STTChunkedStreamOptions = {},
+  context?: STTStreamContext,
 ): AsyncIterable<TranscribeStreamEvent> {
-  return new ChunkedStreamSession(run, options).events(frames);
+  return new ChunkedStreamSession(run, options).events(frames, context?.signal);
 }

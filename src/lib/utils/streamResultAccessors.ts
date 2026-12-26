@@ -19,17 +19,26 @@
  * state.
  */
 
+import { carryTurnAttempt } from "./turnAttempt.js";
+
 /**
  * Re-apply every getter-defined accessor from `source` onto `target`,
  * in place. Plain data properties (arrays copied by reference, primitives)
  * are left untouched — an object spread already preserves those correctly,
  * since copying an array reference keeps observing later `.push()`es.
+ * Keys in `replaced` are ones the caller set on `target` on purpose (a
+ * wrapped `stream`), so the source's accessor never overwrites them.
  */
 export function preserveLiveStreamAccessors<T extends object>(
   source: T,
   target: T,
+  replaced: readonly string[] = [],
 ): T {
+  carryTurnAttempt(source, target);
   for (const key of Object.getOwnPropertyNames(source)) {
+    if (replaced.includes(key)) {
+      continue;
+    }
     const descriptor = Object.getOwnPropertyDescriptor(source, key);
     if (descriptor && typeof descriptor.get === "function") {
       Object.defineProperty(target, key, descriptor);

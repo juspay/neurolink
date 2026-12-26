@@ -681,6 +681,9 @@ async function agentApp({
       ? {
           name: "optional-authentication",
           order: 10,
+          // It identifies callers, so the agent routes treat the server as
+          // authenticating; anonymous callers still pass, which is the subject.
+          authenticates: true,
           handler: async (ctx, next) => {
             const bearer = ctx.headers["authorization"]?.match(/^Bearer (.+)$/);
             const user = bearer ? USERS[bearer[1]] : undefined;

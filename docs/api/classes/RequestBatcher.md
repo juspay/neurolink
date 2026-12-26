@@ -121,7 +121,7 @@ Set the batch executor function
 
 ### add()
 
-> **add**(`tool`, `args`, `serverId?`): `Promise`\<`T`\>
+> **add**(`tool`, `args`, `serverId?`, `runInContext?`): `Promise`\<`T`\>
 
 Add a request to the batch queue
 
@@ -138,6 +138,10 @@ Add a request to the batch queue
 ##### serverId?
 
 `string`
+
+##### runInContext?
+
+\<`R`\>(`fn`) => `R`
 
 #### Returns
 

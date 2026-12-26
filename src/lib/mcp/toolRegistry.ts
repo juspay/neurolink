@@ -13,6 +13,7 @@ import type {
   ExecutionContext,
   FileToolRootPolicy,
   UnknownRecord,
+  HITLApprovalTarget,
   HITLManager,
 } from "../types/index.js";
 import { MCPRegistry } from "./registry.js";
@@ -36,12 +37,15 @@ import {
   throwIfSignalAborted,
 } from "../utils/errorHandling.js";
 
-import { HITLError } from "../hitl/hitlErrors.js";
+import { HITLCancelledError, HITLError } from "../hitl/hitlErrors.js";
 import {
+  approvalTargetOf,
+  bindApprovalTarget,
   isRefusalResult,
   markRefusalResult,
   registeredToolAlwaysConfirmed,
   resolveToolCallConfirmation,
+  sameApprovalTarget,
 } from "../hitl/toolCallConfirmation.js";
 import { withSpan, tracers, ATTR } from "../telemetry/index.js";
 import { SpanStatusCode, type Span } from "@opentelemetry/api";
@@ -487,10 +491,21 @@ export class MCPToolRegistry extends MCPRegistry {
           span.setAttribute("tool.arguments_present", args !== undefined);
           span.setAttribute("tool.arguments_size", argsStr.length);
 
+          // The registration as it stands before anyone is asked: what a
+          // confirmation raised here is an approval of.
+          const askedAbout: HITLApprovalTarget = {
+            toolId,
+            info: tool,
+            implementation: toolImpl,
+            execute: toolImpl.execute,
+            name: tool.name,
+            serverId: tool.serverId,
+          };
+
           // HITL Safety Check. A call that NeuroLink.executeTool already gated
           // arrives with its decision recorded and is never asked again; a
           // direct caller without one is asked here.
-          const finalArgs = await this.confirmToolCall(
+          const confirmation = await this.confirmToolCall(
             toolName,
             args,
             tool.serverId,
@@ -501,6 +516,38 @@ export class MCPToolRegistry extends MCPRegistry {
 
           // A call cancelled during its confirmation must not start.
           throwIfSignalAborted(execContext.abortSignal);
+
+          const finalArgs = confirmation.args;
+
+          // An approval given here is bound to the call's state like a
+          // gate's: a retry with the same state after the tool was replaced
+          // is checked against what the human approved, not run unasked.
+          if (
+            confirmation.asked &&
+            execContext.hitlState &&
+            approvalTargetOf(execContext.hitlState) === undefined
+          ) {
+            bindApprovalTarget(execContext.hitlState, askedAbout);
+          }
+
+          // An approval is for the registration the human was asked about:
+          // the one a gate bound to the call's state, else the one this call
+          // resolved before its own confirmation. A tool registered again,
+          // removed or changed in place since is not run on that approval.
+          // A call nobody was asked about has no approval to protect, so a
+          // host that re-registers its tools per request does not cancel it.
+          const boundTarget = approvalTargetOf(execContext.hitlState);
+          if (
+            (boundTarget !== undefined || confirmation.asked) &&
+            !sameApprovalTarget(
+              boundTarget ?? askedAbout,
+              this.approvalTargetFor(toolName),
+            )
+          ) {
+            throw new HITLCancelledError(
+              `Tool '${toolName}' was registered again or changed after its confirmation; the call was not run`,
+            );
+          }
 
           // Execute the actual tool (with potentially modified arguments)
           registryLogger.debug(
@@ -731,11 +778,19 @@ export class MCPToolRegistry extends MCPRegistry {
     tool: ToolInfo | undefined;
     toolId: string;
   } {
-    let tool = this.tools.get(toolName);
     registryLogger.info(
       `🔍 [TOOL_LOOKUP] Direct lookup result for '${toolName}':`,
-      !!tool,
+      this.tools.has(toolName),
     );
+    return this.findToolEntry(toolName);
+  }
+
+  /** The entry `toolName` resolves to: by id first, then by its bare name. */
+  private findToolEntry(toolName: string): {
+    tool: ToolInfo | undefined;
+    toolId: string;
+  } {
+    let tool = this.tools.get(toolName);
 
     let toolId = toolName;
     if (!tool) {
@@ -756,6 +811,33 @@ export class MCPToolRegistry extends MCPRegistry {
     }
 
     return { tool, toolId };
+  }
+
+  /**
+   * The registration `toolName` resolves to right now, as an approval is
+   * bound to it (`bindApprovalTarget`): the entry, its implementation and
+   * that implementation's `execute`, with the name and server they carry.
+   * Undefined for an unknown, ambiguous or non-executable tool.
+   */
+  approvalTargetFor(toolName: string): HITLApprovalTarget | undefined {
+    let entry: { tool: ToolInfo | undefined; toolId: string };
+    try {
+      entry = this.findToolEntry(toolName);
+    } catch {
+      return undefined;
+    }
+    const implementation = this.toolImplementations.get(entry.toolId);
+    if (!entry.tool || !implementation) {
+      return undefined;
+    }
+    return {
+      toolId: entry.toolId,
+      info: entry.tool,
+      implementation,
+      execute: implementation.execute,
+      name: entry.tool.name,
+      serverId: entry.tool.serverId,
+    };
   }
 
   private createExecutionContext(context?: ExecutionContext): ExecutionContext {
@@ -786,7 +868,7 @@ export class MCPToolRegistry extends MCPRegistry {
     execContext: ExecutionContext,
     span: Span,
     canonicalName: string,
-  ): Promise<unknown> {
+  ): Promise<{ args: unknown; asked: boolean }> {
     const action = await resolveToolCallConfirmation(
       this.hitlManager,
       toolName,
@@ -813,7 +895,7 @@ export class MCPToolRegistry extends MCPRegistry {
     if (!action.run) {
       throw action.error;
     }
-    return action.args;
+    return { args: action.args, asked: action.asked === true };
   }
 
   /**

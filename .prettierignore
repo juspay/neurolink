@@ -81,3 +81,6 @@ examples/voice-bench/public/whistle/needle.js
 examples/voice-bench/public/config.js
 examples/voice-bench/samples/
 models/whistle/
+
+# Generated from the published turndown by scripts/vendor-turndown.ts
+src/lib/web/vendor/turndown.cjs

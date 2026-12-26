@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 import type {
+  CatalogChatProfile,
   CatalogEntry,
   DecideCatalogJson,
   ProviderCatalogJson,
@@ -18,6 +19,166 @@ import type {
 const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const KEBAB_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+const chatIdSchema = z.enum([
+  "azure",
+  "cohere",
+  "llamacpp",
+  "lm-studio",
+  "litellm",
+  "nvidia-nim",
+  "ollama",
+  "openai",
+  "openai-compatible",
+  "openrouter",
+]);
+
+const chatHookSchema = z.enum([
+  "azure.endpoint",
+  "cohere.embeddings",
+  "litellm.modelInfoToLimits",
+  "litellm.modelAccessDenied",
+  "litellm.embeddings",
+  "nvidia-nim.extraBody",
+  "nvidia-nim.stripRejectedField",
+  "ollama.embeddings",
+  "openai.embeddings",
+  "openai.imageGeneration",
+  "openrouter.modelCapabilities",
+]);
+
+const chatEnvSchema = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
+const chatValuePolicySchema = z.enum(["nullish", "nonempty", "trimmed"]);
+const chatResolutionSchema = z.strictObject({
+  credential: chatValuePolicySchema,
+  env: chatValuePolicySchema,
+});
+const chatModelSchema = z.string().regex(/\S/);
+
+const catalogChatProfileSchema = z
+  .strictObject({
+    $schema: z.string().optional(),
+    id: chatIdSchema,
+    rules: z.strictObject({
+      transport: z.literal("transport"),
+      routing: z.literal("routing").optional(),
+      families: z.literal("model-families").optional(),
+      request: z.literal("openai-chat"),
+      exclusions: z.literal("model-families").optional(),
+      reasoning: z.literal("openai-chat").optional(),
+      structured: z.literal("structured-output").optional(),
+      limits: z.literal("limits").optional(),
+      decode: z.literal("openai-chat"),
+      errors: chatIdSchema,
+      recover: z.literal("recovery").optional(),
+      discovery: z.literal("discovery").optional(),
+    }),
+    credentials: z.strictObject({
+      apiKey: chatResolutionSchema,
+      baseURL: chatResolutionSchema,
+      keySource: z.enum([
+        "validated",
+        "required",
+        "placeholder",
+        "required-pair",
+      ]),
+      urlSource: z.enum(["transport", "required-pair", "deployment"]),
+      normalize: z.enum(["canonical-openai-v1", "ensure-v1"]).optional(),
+      auth: z.enum(["bearer", "header"]),
+      refererEnv: chatEnvSchema.optional(),
+      titleEnv: chatEnvSchema.optional(),
+    }),
+    models: z.strictObject({
+      default: z.union([z.literal(""), chatModelSchema]).optional(),
+      env: chatEnvSchema.optional(),
+      fallbackModelName: chatModelSchema.optional(),
+      fallbackFrom: z.enum(["default", "rules"]).optional(),
+      fallbacks: z.array(chatModelSchema).min(1).optional(),
+      fallbacksEnv: chatEnvSchema.optional(),
+      embeddingDefault: chatModelSchema.optional(),
+      embeddingEnv: chatEnvSchema.optional(),
+    }),
+    request: z
+      .strictObject({
+        completionBudget: z
+          .enum(["maxCompletionTokens", "deployment-override"])
+          .optional(),
+        omitMaxTokensFor: z.literal("gemini25").optional(),
+        reasoningOffForTools: z.boolean().optional(),
+        structuredOutputWithTools: z.boolean().optional(),
+        streamingGenerateEnv: chatEnvSchema.optional(),
+        tools: z.enum(["model-config", "discovered"]).optional(),
+        timeoutEnv: chatEnvSchema.optional(),
+      })
+      .optional(),
+    discovery: z
+      .strictObject({
+        modelsCache: z.enum(["litellm.models", "openrouter.models"]).optional(),
+        modelInfoCache: z.literal("litellm.modelInfo").optional(),
+        configurationModel: z
+          .enum(["resolved-or-default", "resolved-or-fallback"])
+          .optional(),
+      })
+      .optional(),
+    validation: z
+      .enum(["api-key", "models", "models-without-placeholder"])
+      .optional(),
+    hooks: z.array(chatHookSchema).optional(),
+  })
+  .superRefine(({ id, rules, credentials, models, hooks, discovery }, ctx) => {
+    const issue = (path: (string | number)[], message: string): void => {
+      ctx.addIssue({ code: "custom", path, message });
+    };
+    if (rules.errors !== id) {
+      issue(["rules", "errors"], "error rules must belong to this provider");
+    }
+    if (
+      (credentials.keySource === "required-pair") !==
+      (credentials.urlSource === "required-pair")
+    ) {
+      issue(["credentials"], "required-pair applies to both the key and URL");
+    }
+    if (
+      models.fallbackModelName !== undefined &&
+      models.fallbackFrom !== undefined
+    ) {
+      issue(["models", "fallbackFrom"], "choose one fallback model source");
+    }
+    if (models.fallbackFrom === "rules" && id !== "ollama") {
+      issue(
+        ["models", "fallbackFrom"],
+        "this provider has no fallbackModel rule",
+      );
+    }
+    for (const field of ["modelsCache", "modelInfoCache"] as const) {
+      const key = discovery?.[field];
+      if (key && (!rules.discovery || !key.startsWith(`${id}.`))) {
+        issue(
+          ["discovery", field],
+          "cache needs this provider's discovery rules",
+        );
+      }
+    }
+    const seen = new Set<string>();
+    hooks?.forEach((hook, index) => {
+      if (!hook.startsWith(`${id}.`) || seen.has(hook)) {
+        issue(
+          ["hooks", index],
+          "hook must be unique and belong to this provider",
+        );
+      }
+      seen.add(hook);
+    });
+    if (
+      (credentials.urlSource === "deployment") !==
+      !!hooks?.includes("azure.endpoint")
+    ) {
+      issue(
+        ["credentials", "urlSource"],
+        "deployment and azure.endpoint require each other",
+      );
+    }
+  });
 
 const catalogPricingPerMTokSchema = z.strictObject({
   input: z.number(),
@@ -1194,6 +1355,20 @@ function carriesInferenceKinds(raw: unknown): boolean {
     raw !== null &&
     (raw as { inferenceKinds?: unknown }).inferenceKinds !== undefined
   );
+}
+
+/** Companion profiles never enter the catalog code generator or its entry union. */
+export function parseCatalogChatProfile(
+  raw: unknown,
+  sourcePath = "<in-memory chat profile>",
+): CatalogChatProfile {
+  const result = catalogChatProfileSchema.safeParse(raw);
+  if (!result.success) {
+    throw new Error(
+      `Invalid chat profile ${sourcePath}: ${describeIssues(result.error)}`,
+    );
+  }
+  return result.data;
 }
 
 export function parseCatalogEntry(

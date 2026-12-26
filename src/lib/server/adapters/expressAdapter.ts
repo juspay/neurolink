@@ -3,6 +3,7 @@
  * Server adapter implementation using Express framework
  */
 
+import { pipeline } from "node:stream/promises";
 import type { Express, NextFunction, Request, Response } from "express";
 import type { Socket } from "net";
 import type { NeuroLink } from "../../neurolink.js";
@@ -26,6 +27,11 @@ import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
+import {
+  toNodeStream,
+  toWireResponse,
+  withinDeadline,
+} from "../utils/wireResponse.js";
 import { createBoundedBodyParser } from "../utils/expressBody.js";
 import {
   isRawBodyContentType,
@@ -278,12 +284,19 @@ export class ExpressServerAdapter extends BaseServerAdapter {
         // `config.timeout` is answered 504 and its work aborted. Express used
         // to apply that timeout only to its own listen().
         const abort = this.attachRequestAbort(ctx, {
-          onClientClose: (listener) =>
-            res.on("close", () => {
+          onClientClose: (listener) => {
+            const gone = () => {
               if (!res.writableFinished) {
                 listener();
               }
-            }),
+            };
+            // Already closed if the client left while middleware ran.
+            if (res.destroyed) {
+              gone();
+            } else {
+              res.on("close", gone);
+            }
+          },
           applyTimeout: !route.streaming?.enabled,
         });
 
@@ -296,15 +309,49 @@ export class ExpressServerAdapter extends BaseServerAdapter {
         } satisfies ServerAdapterEvents["request"]);
 
         try {
+          if (route.streaming?.handlerFramed) {
+            const reply = toWireResponse(
+              // Only a route that is not a stream has a deadline.
+              await withinDeadline(route.handler(ctx), abort.deadline),
+              ctx.responseHeaders,
+            );
+            this.emit("response", {
+              requestId,
+              statusCode: reply.status,
+              duration: Date.now() - startTime,
+              timestamp: new Date(),
+            } satisfies ServerAdapterEvents["response"]);
+            res.status(reply.status);
+            reply.headers.forEach((value, key) => res.setHeader(key, value));
+            // `forEach` yields each cookie by itself, so the last one won.
+            const cookies = reply.headers.getSetCookie();
+            if (cookies.length > 0) {
+              res.setHeader("set-cookie", cookies);
+            }
+            if (!reply.body) {
+              res.end();
+              return;
+            }
+            // The reply has started; the deadline was for getting here.
+            abort.release();
+            res.flushHeaders();
+            // Rejects when the client leaves; the stream is cancelled by then.
+            await pipeline(toNodeStream(reply.body), res).catch(
+              () => undefined,
+            );
+            return;
+          }
+
           // Handle streaming if configured
           if (route.streaming?.enabled) {
             return this.handleStreamingResponse(res, ctx, route);
           }
 
           // Execute handler
-          const result = abort.deadline
-            ? await Promise.race([route.handler(ctx), abort.deadline])
-            : await route.handler(ctx);
+          const result = await withinDeadline(
+            route.handler(ctx),
+            abort.deadline,
+          );
           const duration = Date.now() - startTime;
 
           // A route that answers in its own wire format returns a web Response.
@@ -488,6 +535,28 @@ export class ExpressServerAdapter extends BaseServerAdapter {
     try {
       const result = await route.handler(ctx);
 
+      // A route that refuses (validation, the unauthenticated-execution
+      // check) returns an ErrorResponse rather than throwing. Send it as an
+      // error event in the shape Hono sends and the SDK client dispatches on
+      // (`type: "error"`), not as a `complete` result.
+      if (result && isErrorResponse(result)) {
+        res.write(`event: error\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            error: {
+              code: result.error.code,
+              message: result.error.message,
+              status: result.httpStatus ?? 500,
+            },
+            requestId: ctx.requestId,
+            timestamp: Date.now(),
+          })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+
       if (
         result &&
         typeof result === "object" &&
@@ -510,10 +579,14 @@ export class ExpressServerAdapter extends BaseServerAdapter {
       res.write(`event: error\n`);
       res.write(
         `data: ${JSON.stringify({
-          error: shaped.message,
-          code: shaped.code,
-          status: shaped.status,
+          type: "error",
+          error: {
+            code: shaped.code,
+            message: shaped.message,
+            status: shaped.status,
+          },
           requestId: ctx.requestId,
+          timestamp: Date.now(),
         })}\n\n`,
       );
       res.end();

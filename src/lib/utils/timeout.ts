@@ -7,6 +7,7 @@
 
 import type { TimeoutConfig, TimeoutResult } from "../types/index.js";
 import { TimeoutError as BaseTimeoutError } from "./async/withTimeout.js";
+import { registerTurnDeadline } from "./turnAttempt.js";
 
 /**
  * Custom error class for timeout operations.
@@ -489,7 +490,18 @@ export function createTimeoutController(
 
   const controller = new AbortController();
 
+  // The window is a clock a tool call can pause while it waits for a person
+  // (`pauseTurnDeadlines`): the wait is not the turn's time, and resuming
+  // keeps what was left. Pauses nest; the clock runs once all have resumed.
+  let remaining = timeoutMs;
+  let armedAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pauses = 0;
+  let cleaned = false;
+  let unregister: () => void = () => undefined;
+
   const fire = () => {
+    unregister();
     // NOTE: we cannot stamp the AI SDK's ai.streamText/ai.generateText span
     // from here — the setTimeout callback runs in the async context captured
     // at schedule time, which is BEFORE the AI SDK span exists. Instead we
@@ -508,10 +520,40 @@ export function createTimeoutController(
     );
   };
 
-  let timer = setTimeout(fire, timeoutMs);
+  const arm = () => {
+    armedAt = Date.now();
+    timer = setTimeout(fire, Math.max(0, remaining));
+  };
+
+  const pause = (): (() => void) => {
+    if (cleaned || controller.signal.aborted) {
+      return () => undefined;
+    }
+    if (pauses === 0) {
+      clearTimeout(timer);
+      remaining -= Date.now() - armedAt;
+    }
+    pauses++;
+    let resumed = false;
+    return () => {
+      if (resumed) {
+        return;
+      }
+      resumed = true;
+      pauses--;
+      if (pauses === 0 && !cleaned && !controller.signal.aborted) {
+        arm();
+      }
+    };
+  };
+
+  arm();
+  unregister = registerTurnDeadline(pause);
 
   const cleanup = () => {
+    cleaned = true;
     clearTimeout(timer);
+    unregister();
   };
 
   const reset = () => {
@@ -519,7 +561,11 @@ export function createTimeoutController(
       return;
     }
     clearTimeout(timer);
-    timer = setTimeout(fire, timeoutMs);
+    remaining = timeoutMs;
+    // Paused: the full window starts when the pause ends.
+    if (pauses === 0) {
+      arm();
+    }
   };
 
   return { controller, cleanup, reset, timeoutMs };

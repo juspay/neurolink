@@ -19,6 +19,7 @@ import { NeuroLinkError, isAbortError } from "./errorHandling.js";
 import { logger } from "./logger.js";
 import { APICallError } from "./generationErrors.js";
 import { parseRetryAfterMs } from "./retryAfter.js";
+import { ownedPrefix } from "./ownedString.js";
 
 /** Maximum number of retry attempts after the initial call (total = 1 + MAX_PROVIDER_RETRIES). */
 export const MAX_PROVIDER_RETRIES = 2;
@@ -393,7 +394,7 @@ export async function withProviderRetry<T>(
         "retry.attempt": attempt + 1,
         "retry.delay_ms": delay,
         ...(statusCode !== undefined && { "retry.status_code": statusCode }),
-        "retry.error": errorMessage.slice(0, 256),
+        "retry.error": ownedPrefix(errorMessage, 256),
       });
 
       logger.warn(

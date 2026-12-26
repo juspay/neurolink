@@ -4,7 +4,11 @@ import type { Tool } from "./tools.js";
 import type { GenerateStopReason } from "./generate.js";
 import type { UnknownRecord } from "./common.js";
 import type { AnthropicSamplingParams } from "./providers.js";
-import type { GenerationOperation, GenerationRecord } from "./observability.js";
+import type {
+  AssistantToolCall,
+  GenerationOperation,
+  GenerationRecord,
+} from "./observability.js";
 import type {
   CollectedChunkResult,
   NativeFunctionCall,
@@ -66,6 +70,13 @@ export type AgenticLoopStepResult<TRaw = unknown> = {
   rawStopReason: string | undefined;
   /** Model the response says served it, when the API reports one. */
   model?: string;
+  /**
+   * The step's tool calls as the provider sent them, for the generation span
+   * only. Set by an adapter whose `toolCalls` differ from the wire: parsed
+   * arguments in place of a raw string that was not valid JSON, or calls it
+   * chose not to run. Left out, the span records `toolCalls`.
+   */
+  observedToolCalls?: AssistantToolCall[];
   /** Adapter-private accumulated response data needed by buildToolResultMessages
    *  (e.g. Anthropic's ordered content blocks, Gemini's rawResponseParts). */
   raw: TRaw;
@@ -75,6 +86,9 @@ export type AgenticLoopToolCallResult = AgenticLoopToolCall & {
   output: unknown;
   error?: string;
   permanentlyFailed?: boolean;
+  /** Set only when the adapter turned `toolDispatch.recordToolTiming` on. */
+  startTime?: Date;
+  endTime?: Date;
 };
 
 export type AgenticLoopStepRequest = {
@@ -144,6 +158,55 @@ export type AgenticLoopToolFailureBreaker = {
 };
 
 /**
+ * Opt-in changes to how the engine dispatches a step's tool calls. Every field
+ * is off by default, so an adapter that sets none behaves exactly as before.
+ *
+ * They exist for a `generate()` path moving onto the engine from the native
+ * generate loop, which did each of these things: an adapter turns on the ones
+ * its callers already rely on rather than changing what they observe.
+ */
+export type AgenticLoopToolDispatchHooks = {
+  /**
+   * Check a call's input before the tool runs. Returns the input to run with
+   * (a validator may convert it, such as a date string into a `Date`), or an
+   * `error` that refuses the call: the tool does not run and the model gets
+   * the error as the tool's result. The input it returns is what the call's
+   * execution record and tool result carry. A hook that throws refuses that
+   * call.
+   */
+  readonly validateInput?: (
+    tool: { execute?: unknown },
+    args: Record<string, unknown>,
+    call: AgenticLoopToolCall,
+  ) => Promise<{ input: unknown; error?: string }>;
+  /**
+   * Told about a call the engine refused before running it: a tool that does
+   * not exist, or input `validateInput` rejected. Not called for a tool that
+   * ran and failed.
+   */
+  readonly onRejectedCall?: (
+    name: string,
+    error: string,
+    toolCallId: string,
+  ) => void;
+  /**
+   * A tool that throws goes back to the model as `{ error }` rather than
+   * `{ error, status: "failed" }`.
+   */
+  readonly bareFailurePayload?: boolean;
+  /**
+   * No per-tool deadline unless the caller set `toolTimeoutMs`. Without this
+   * the engine's default deadline applies when the caller set none.
+   */
+  readonly noDefaultToolTimeout?: boolean;
+  /**
+   * Record when each call started and ended, on its `toolExecutions` entry and
+   * on the tool result handed to `buildToolResultMessages`.
+   */
+  readonly recordToolTiming?: boolean;
+};
+
+/**
  * DESIGN DECISION — mid-turn tool-discovery hydration (Plan 08 blocker 2,
  * Task 7): resolved by the single optional `resolveToolOnMiss` field below,
  * NOT by a broader `dispatchTools?` full-dispatch override. A full-dispatch
@@ -203,6 +266,13 @@ export type AgenticLoopAdapter<TConversation = unknown, TRaw = unknown> = {
   // behaviour rather than a second, weaker one inside the engine.
   /** Set only for adapter instances whose client has the TOOL_NOT_FOUND strike breaker today: both Gemini adapters (AI Studio, Vertex+Gemini) AND the Vertex+Claude call to createAnthropicLoopAdapter — NOT the native-Anthropic call to that same factory, and not Bedrock. See Verified Fact 4. */
   readonly toolFailureBreaker?: AgenticLoopToolFailureBreaker;
+  /** Opt-in tool-dispatch behaviours; see `AgenticLoopToolDispatchHooks`. */
+  readonly toolDispatch?: AgenticLoopToolDispatchHooks;
+  /**
+   * The adapter's `executeStep` retries its own request, so the engine does
+   * not wrap it in a second retry. Off by default: the engine retries.
+   */
+  readonly ownsStepRetry?: boolean;
   /**
    * Append a planning nudge to the conversation, in the provider's own message
    * type. Supplied only by adapters whose caller can pass a step-boundary
@@ -799,6 +869,9 @@ export type AgenticLoopResult<TConversation> = {
     input: Record<string, unknown>;
     output: unknown;
     error?: string;
+    /** Set only when the adapter turned `toolDispatch.recordToolTiming` on. */
+    startTime?: Date;
+    endTime?: Date;
   }>;
   usage: AgenticLoopUsage;
   finishReason: string;

@@ -27,6 +27,10 @@
  */
 
 import { withTimeout } from "../utils/errorHandling.js";
+import {
+  isStrictCredentials,
+  scopedCredentials,
+} from "../utils/credentialPolicy.js";
 import type {
   ImageGenConfig,
   ImageGenOptions,
@@ -71,7 +75,13 @@ import {
  */
 export class ImageGenService {
   private config: ImageGenConfig;
-  private neurolinkInstance: NeuroLinkInstance | null = null;
+  /**
+   * One internal instance per strictness. The instance is built with an
+   * explicit `strictCredentials` and the service's own `credentials`, never
+   * with whatever call first reached the service: a cached helper that
+   * inherited one tenant's credentials would serve them to the next.
+   */
+  private readonly neurolinkInstances = new Map<boolean, NeuroLinkInstance>();
   private instanceId: string;
 
   /**
@@ -93,16 +103,20 @@ export class ImageGenService {
    *
    * @returns NeuroLink instance for image generation
    */
-  private async getNeuroLink(): Promise<NeuroLinkInstance> {
-    if (!this.neurolinkInstance) {
+  private async getNeuroLink(strict: boolean): Promise<NeuroLinkInstance> {
+    let instance = this.neurolinkInstances.get(strict);
+    if (!instance) {
       // Dynamically import to avoid circular dependencies
       const { NeuroLink } = await import("../neurolink.js");
-      this.neurolinkInstance = new NeuroLink({
+      instance = new NeuroLink({
         conversationMemory: { enabled: false },
         enableOrchestration: false,
+        strictCredentials: strict,
+        credentials: this.config.credentials,
       }) as NeuroLinkInstance;
+      this.neurolinkInstances.set(strict, instance);
     }
-    return this.neurolinkInstance;
+    return instance;
   }
 
   /**
@@ -148,7 +162,15 @@ export class ImageGenService {
     }
 
     try {
-      const neurolink = await this.getNeuroLink();
+      // Strict when configured so, else exactly when the surrounding
+      // NeuroLink call (an image tool call) is. The caller's credentials are
+      // the request's, else that surrounding call's; the internal instance
+      // merges them over the service's own.
+      const strict = this.config.strictCredentials ?? isStrictCredentials();
+      const callCredentials =
+        options.credentials ??
+        (this.config.credentials ? undefined : scopedCredentials());
+      const neurolink = await this.getNeuroLink(strict);
 
       // Build enhanced prompt with style and negative prompt
       let enhancedPrompt = options.prompt;
@@ -194,6 +216,10 @@ export class ImageGenService {
           options.temperature ?? this.config.defaultTemperature ?? 0.75,
         timeout: this.config.timeout,
       };
+
+      if (callCredentials) {
+        generateParams.credentials = callCredentials;
+      }
 
       // Add region if specified (for Vertex AI)
       if (region) {

@@ -1,6 +1,6 @@
 {
-  "provider": ["litellm", "litellm"],
-  "model": ["open-fast-sa", "open-large-sa"],
+  "provider": ["anthropic", "anthropic"],
+  "model": ["claude-sonnet-5-5", "claude-haiku-5-5"],
   "maxSteps": 120,
   "userId": "neurolink-repo",
   "systemPrompt": "You are Yama, the pull-request review agent for the NeuroLink repository. You run inside .yama/; the repository root is the parent directory (../). Use your tools, skills and memory; be concrete and cite files and lines.",
@@ -23,8 +23,9 @@
     "threshold": 0.8
   },
   "summarization": {
-    "provider": "litellm",
-    "model": "open-fast-sa"
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+    "timeoutMs": 120000
   },
   "memory": {
     "path": "memory/hippocampus.sqlite",

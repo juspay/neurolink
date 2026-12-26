@@ -1,4 +1,8 @@
 import { embeddingKind } from "../rules/topicRules.js";
+import {
+  credentialEnv,
+  requireStrictCredential,
+} from "../../utils/credentialPolicy.js";
 import type {
   Tool as BedrockTool,
   ContentBlock,
@@ -16,11 +20,14 @@ import path from "path";
 import type { AIProviderName } from "../../constants/enums.js";
 import { createAnalytics } from "../../core/analytics.js";
 import { BaseProvider } from "../../core/baseProvider.js";
+import { collectEmbedding, collectEmbeddings } from "../../core/runEmbed.js";
 import { DEFAULT_MAX_STEPS } from "../../core/constants.js";
 import { runAgenticLoop } from "../../core/loopEngine.js";
 import { resolveToolExecutionRecords } from "../../core/toolExecutionRecorder.js";
+import { extractIsErrorTextFromContent } from "../../utils/toolResultStatus.js";
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { composeAbortSignals } from "../../utils/timeout.js";
+import { createBedrockDialect } from "./dialect.js";
 import { createBedrockLoopAdapter } from "./loopAdapter.js";
 import {
   bedrockChunksToV3Stream,
@@ -35,8 +42,9 @@ import type { NeuroLink } from "../../neurolink.js";
 import type {
   AgenticLoopChunk,
   AgenticLoopResult,
-  AgenticLoopStepRequest,
   AgenticLoopUsage,
+  NativeLoopTurn,
+  EmbedCallOptions,
   EmbedInput,
   JsonValue,
   LanguageModelV3,
@@ -63,7 +71,6 @@ import { isAbortError, withTimeout } from "../../utils/errorHandling.js";
 import { abortSignalOf, pauseDeadlineOf } from "../../utils/async/index.js";
 import { ImageProcessor } from "../../utils/imageProcessor.js";
 import { logger } from "../../utils/logger.js";
-import { resolveSamplingParams } from "../../models/modelRegistry.js";
 import { buildMultimodalMessagesArray } from "../../utils/messageBuilder.js";
 import { buildMultimodalOptions } from "../../utils/multimodalOptionsBuilder.js";
 import { convertZodToJsonSchema } from "../../utils/schemaConversion.js";
@@ -73,10 +80,9 @@ import { bedrockTracer } from "./constants.js";
 import { loadBedrockControl } from "./utils.js";
 import { classifyWithProviderRules } from "../rules/errorRules.js";
 import { getProviderErrorRules } from "../rules/registry.js";
-import { getRequestDefault } from "../rules/requestDefaults.js";
+import { getDefaultModel } from "../rules/fallbackModel.js";
 
 const BEDROCK_ERROR_RULES = getProviderErrorRules("bedrock");
-const DEFAULT_TEMPERATURE = getRequestDefault("bedrock", "temperature");
 
 /**
  * The only image formats Nova Multimodal Embeddings accepts.
@@ -114,6 +120,16 @@ export class AmazonBedrockProvider extends BaseProvider {
   private bedrockClient: BedrockRuntimeClient;
   private conversationHistory: BedrockMessage[] = [];
   private region: string;
+  /**
+   * The caller's static AWS credentials, kept so the control-plane clients
+   * below sign with them too instead of falling back to the SDK's default
+   * chain (environment, shared config files, instance metadata).
+   */
+  private readonly staticCredentials?: {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+  };
 
   /**
    * Parse the region segment from a Bedrock ARN.
@@ -145,6 +161,27 @@ export class AmazonBedrockProvider extends BaseProvider {
   ) {
     super(modelName, "bedrock" as AIProviderName, neurolink);
 
+    // Strict credentials: the SDK's default chain is the host's identity.
+    requireStrictCredential(
+      "bedrock",
+      "credentials.bedrock.accessKeyId",
+      credentials?.accessKeyId,
+    );
+    requireStrictCredential(
+      "bedrock",
+      "credentials.bedrock.secretAccessKey",
+      credentials?.secretAccessKey,
+    );
+    if (credentials?.accessKeyId && credentials?.secretAccessKey) {
+      this.staticCredentials = {
+        accessKeyId: credentials.accessKeyId,
+        secretAccessKey: credentials.secretAccessKey,
+        ...(credentials.sessionToken
+          ? { sessionToken: credentials.sessionToken }
+          : {}),
+      };
+    }
+
     // When the model is given as a Bedrock ARN (e.g. an inference profile
     // like `arn:aws:bedrock:us-east-1:123:inference-profile/foo`), Bedrock
     // requires the runtime client's region to match the region embedded
@@ -167,7 +204,7 @@ export class AmazonBedrockProvider extends BaseProvider {
 
     // Log environment variables for debugging
     logger.debug(
-      `[AmazonBedrockProvider] Environment check: AWS_REGION=${process.env.AWS_REGION || "undefined"}, AWS_ACCESS_KEY_ID=${process.env.AWS_ACCESS_KEY_ID ? "SET" : "undefined"}, AWS_SECRET_ACCESS_KEY=${process.env.AWS_SECRET_ACCESS_KEY ? "SET" : "undefined"}`,
+      `[AmazonBedrockProvider] Environment check: AWS_REGION=${process.env.AWS_REGION || "undefined"}, AWS_ACCESS_KEY_ID=${credentialEnv("AWS_ACCESS_KEY_ID") ? "SET" : "undefined"}, AWS_SECRET_ACCESS_KEY=${credentialEnv("AWS_SECRET_ACCESS_KEY") ? "SET" : "undefined"}`,
     );
 
     try {
@@ -218,6 +255,9 @@ export class AmazonBedrockProvider extends BaseProvider {
       await loadBedrockControl();
     const bedrockClient = new BedrockClient({
       region: this.region,
+      ...(this.staticCredentials
+        ? { credentials: this.staticCredentials }
+        : {}),
     });
 
     try {
@@ -244,9 +284,9 @@ export class AmazonBedrockProvider extends BaseProvider {
           error: errorMessage,
           errorType:
             error instanceof Error ? error.constructor.name : "Unknown",
-          region: process.env.AWS_REGION || "us-east-1",
-          hasAccessKey: !!process.env.AWS_ACCESS_KEY_ID,
-          hasSecretKey: !!process.env.AWS_SECRET_ACCESS_KEY,
+          region: this.region,
+          hasAccessKey: !!credentialEnv("AWS_ACCESS_KEY_ID"),
+          hasSecretKey: !!credentialEnv("AWS_SECRET_ACCESS_KEY"),
         },
       );
       // Don't throw here - let the actual usage fail with better context
@@ -269,7 +309,7 @@ export class AmazonBedrockProvider extends BaseProvider {
   }
 
   public getDefaultModel(): string {
-    return process.env.BEDROCK_MODEL || "anthropic.claude-sonnet-4-6";
+    return process.env.BEDROCK_MODEL || getDefaultModel("bedrock");
   }
 
   /**
@@ -454,7 +494,7 @@ export class AmazonBedrockProvider extends BaseProvider {
       // tool: a name the model invented (TOOL_NOT_FOUND), one the breaker had
       // already given up on (TOOL_PERMANENTLY_FAILED), and one that threw.
       // Exactly those carry `error`; a call that reached the tool and got a
-      // value back does not. That is the same line `nativeGenerateLoop` draws
+      // value back does not. That is the same line `generateOnEngine` draws
       // — its `toolsUsed.push(name)` sits inside the try, after the guarded
       // call returns — so filtering here makes Bedrock's generate path report
       // what every other generate path reports, instead of inflating
@@ -497,6 +537,74 @@ export class AmazonBedrockProvider extends BaseProvider {
     return generateResult;
   }
 
+  private async prepareBedrockTurn(
+    options: TextGenerationOptions | StreamOptions,
+    operation: "generate" | "stream",
+    firstStepSent?: () => void,
+  ) {
+    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
+    const tools = await this.resolveTurnTools(
+      options.tools,
+      options.disableTools,
+    );
+    const toolConfig = this.formatToolsForBedrock(tools);
+    const dialect = createBedrockDialect(
+      this.providerName,
+      this.modelName || this.getDefaultModel(),
+      operation,
+      options,
+    );
+
+    // Each middleware invocation can supply a different prompt and sampling.
+    const runTurn = (
+      conversation: BedrockMessage[],
+      system: string,
+      maxTokens: number | undefined,
+      temperature: number | undefined,
+      signal: AbortSignal | undefined,
+    ): NativeLoopTurn<BedrockMessage[]> => {
+      const adapter = createBedrockLoopAdapter({
+        client: this.bedrockClient,
+        streaming: dialect.streaming,
+        region: this.region,
+        maxSteps,
+        buildCommandInput: (conv) =>
+          dialect.buildCommandInput(
+            this.modelName || this.getDefaultModel(),
+            this.convertToAWSMessages(conv),
+            system,
+            maxTokens,
+            temperature,
+            toolConfig,
+          ),
+      });
+      if (firstStepSent) {
+        const executeStep = adapter.executeStep.bind(adapter);
+        adapter.executeStep = async (request, channel, stepSignal) => {
+          const result = await executeStep(request, channel, stepSignal);
+          firstStepSent();
+          return result;
+        };
+      }
+      return runAgenticLoop(adapter, conversation, {
+        operation,
+        tools: this.toEngineTools(tools),
+        abortSignal: signal,
+        // The engine owns the per-tool deadline, including an explicit null.
+        ...(options.toolTimeoutMs !== undefined
+          ? { toolTimeoutMs: options.toolTimeoutMs }
+          : {}),
+      });
+    };
+
+    return {
+      toolConfig,
+      sampling: dialect.sampling,
+      systemPromptText: dialect.systemPromptText,
+      runTurn,
+    };
+  }
+
   private async conversationLoop(options: TextGenerationOptions): Promise<{
     text: string;
     usage: {
@@ -515,70 +623,10 @@ export class AmazonBedrockProvider extends BaseProvider {
      */
     toolExecutions: AgenticLoopResult<BedrockMessage[]>["toolExecutions"];
   }> {
-    // The step cap is now the same `maxSteps || DEFAULT_MAX_STEPS` the
-    // streaming path has always used. It used to be a hardcoded 10 that
-    // ignored the caller's maxSteps entirely, and reaching it threw — which
-    // then propagated into NeuroLink's provider-level retry and ran the whole
-    // turn twice more, so a runaway tool loop cost thirty billed calls. The
-    // engine stops at the cap and returns what the turn produced.
-    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
-    const tools = await this.resolveTurnTools(
-      options.tools,
-      options.disableTools,
-    );
-    const toolConfig = this.formatToolsForBedrock(tools);
-    const sampling = resolveSamplingParams(
-      this.providerName,
-      this.modelName || this.getDefaultModel(),
-      { temperature: options.temperature ?? DEFAULT_TEMPERATURE },
-      "bedrock.converse",
-    );
-
-    const systemPromptText =
-      options.systemPrompt ||
-      "You are a helpful assistant with access to external tools. Use tools when necessary to provide accurate information.";
-
-    // Builds a fresh adapter per turn — the generate model's `doGenerate` may
-    // run this more than once is never true today (one call per turn), but a
-    // fresh adapter keeps `buildCommandInput` closed over the exact
-    // (possibly middleware-transformed) system/conversation/sampling for
-    // that call, rather than the outer ones.
-    const runTurn = (
-      conversation: BedrockMessage[],
-      system: string,
-      maxTokens: number | undefined,
-      temperature: number | undefined,
-      signal: AbortSignal | undefined,
-    ): Promise<AgenticLoopResult<BedrockMessage[]>> => {
-      const adapter = createBedrockLoopAdapter({
-        client: this.bedrockClient,
-        streaming: false,
-        region: this.region,
-        maxSteps,
-        buildCommandInput: (conv) => ({
-          modelId: this.modelName || this.getDefaultModel(),
-          messages: this.convertToAWSMessages(conv),
-          // Converse rejects a blank block; transformParams may empty this.
-          ...(system ? { system: [{ text: system }] } : {}),
-          inferenceConfig: {
-            maxTokens,
-            ...(temperature !== undefined && { temperature }),
-          },
-          ...(toolConfig ? { toolConfig } : {}),
-        }),
-      });
-      const { resultPromise } = runAgenticLoop(adapter, conversation, {
-        operation: "generate",
-        tools: this.toEngineTools(tools),
-        abortSignal: signal,
-        // `toEngineTools` adds no deadline of its own, so this is the only
-        // per-tool bound on the turn. The engine defaults when it is absent.
-        ...(options.toolTimeoutMs !== undefined
-          ? { toolTimeoutMs: options.toolTimeoutMs }
-          : {}),
-      });
-      return resultPromise;
-    };
+    const turn = await this.prepareBedrockTurn(options, "generate");
+    const { toolConfig, sampling, systemPromptText } = turn;
+    const runTurn = (...args: Parameters<typeof turn.runTurn>) =>
+      turn.runTurn(...args).resultPromise;
 
     try {
       const initialConversation = this.conversationHistory;
@@ -1674,25 +1722,6 @@ export class AmazonBedrockProvider extends BaseProvider {
     options: StreamOptions,
   ): Promise<StreamResult> {
     const startTime = Date.now();
-    const maxSteps = options.maxSteps || DEFAULT_MAX_STEPS;
-
-    // Resolved once for the whole turn. Bedrock has no mid-turn tool
-    // discovery, so nothing here would need re-resolving per step.
-    const tools = await this.resolveTurnTools(
-      options.tools,
-      options.disableTools,
-    );
-    const toolConfig = this.formatToolsForBedrock(tools);
-    const sampling = resolveSamplingParams(
-      this.providerName,
-      this.modelName || this.getDefaultModel(),
-      { temperature: options.temperature ?? DEFAULT_TEMPERATURE },
-      "bedrock.converseStream",
-    );
-
-    const systemPromptText =
-      options.systemPrompt ||
-      "You are a helpful assistant with access to external tools. Use tools when necessary to provide accurate information.";
 
     // executeStream() falls back to non-streaming generate() when the first
     // call fails on permissions, and that only works if the failure reaches it
@@ -1741,60 +1770,8 @@ export class AmazonBedrockProvider extends BaseProvider {
       }
     };
 
-    const runTurn = (
-      conversation: BedrockMessage[],
-      system: string,
-      maxTokens: number | undefined,
-      temperature: number | undefined,
-      signal: AbortSignal | undefined,
-    ): {
-      stream: AsyncIterable<AgenticLoopChunk>;
-      resultPromise: Promise<AgenticLoopResult<BedrockMessage[]>>;
-    } => {
-      const baseAdapter = createBedrockLoopAdapter({
-        client: this.bedrockClient,
-        streaming: true,
-        region: this.region,
-        maxSteps,
-        buildCommandInput: (conv) => ({
-          modelId: this.modelName || this.getDefaultModel(),
-          messages: this.convertToAWSMessages(conv),
-          // Converse rejects a blank block; transformParams may empty this.
-          ...(system ? { system: [{ text: system }] } : {}),
-          inferenceConfig: {
-            maxTokens,
-            ...(temperature !== undefined && { temperature }),
-          },
-          ...(toolConfig ? { toolConfig } : {}),
-        }),
-      });
-      const adapter = {
-        ...baseAdapter,
-        executeStep: async (
-          request: AgenticLoopStepRequest,
-          channel: { push(chunk: { content: string }): void },
-          signal: AbortSignal,
-        ) => {
-          const stepResult = await baseAdapter.executeStep(
-            request,
-            channel,
-            signal,
-          );
-          firstStepSent();
-          return stepResult;
-        },
-      };
-      return runAgenticLoop(adapter, conversation, {
-        operation: "stream",
-        tools: this.toEngineTools(tools),
-        abortSignal: signal,
-        // `toEngineTools` adds no deadline of its own, so this is the only
-        // per-tool bound on the turn. The engine defaults when it is absent.
-        ...(options.toolTimeoutMs !== undefined
-          ? { toolTimeoutMs: options.toolTimeoutMs }
-          : {}),
-      });
-    };
+    const { toolConfig, sampling, systemPromptText, runTurn } =
+      await this.prepareBedrockTurn(options, "stream", firstStepSent);
 
     const initialConversation = this.conversationHistory;
 
@@ -1856,7 +1833,33 @@ export class AmazonBedrockProvider extends BaseProvider {
     // `result.stream` would otherwise wait forever, because the generator
     // body — and its finally block — never runs. Resolving twice is
     // harmless; the first call wins.
+    // The tools the turn ran, readable by the caller once the turn ends (a
+    // capped tool-only turn is answered from what they returned).
+    let completedExecutions: StreamResult["toolExecutions"];
     void settled.then((outcome) => {
+      const endedAt = Date.now();
+      completedExecutions = outcome.result?.toolExecutions?.map((e) => ({
+        // `name` and `toolName` too: the agent's records read those.
+        name: e.name,
+        toolName: e.name,
+        input: e.input,
+        output: e.output,
+        tool: e.name,
+        // `startedAt` too: the agent's records read that name.
+        startedAt: startTime,
+        startTime,
+        endTime: endedAt,
+        duration: endedAt - startTime,
+        // A failure the tool returned (`isError: true`) is a failure too, as
+        // the tools wrapper reads it for `tool:end`. The loop records the
+        // returned value serialized, so the check reads the JSON text.
+        success:
+          e.error === undefined &&
+          extractIsErrorTextFromContent(e.output) === undefined,
+        result: e.output,
+        ...(e.error !== undefined && { error: e.error }),
+        executionId: e.id,
+      }));
       resolveAnalytics(
         createAnalytics(
           this.providerName,
@@ -1962,6 +1965,9 @@ export class AmazonBedrockProvider extends BaseProvider {
       provider: this.getProviderName(),
       analytics: analyticsPromise,
       metadata,
+      get toolExecutions() {
+        return completedExecutions;
+      },
     };
   }
 
@@ -1977,8 +1983,13 @@ export class AmazonBedrockProvider extends BaseProvider {
     // Use simple configuration like working example - no custom proxy handler
     const { BedrockClient, ListFoundationModelsCommand } =
       await loadBedrockControl();
+    // The provider's resolved region (the call's, else the environment's),
+    // so the check talks to the account and region the calls use.
     const healthCheckClient = new BedrockClient({
-      region: process.env.AWS_REGION || "us-east-1",
+      region: this.region,
+      ...(this.staticCredentials
+        ? { credentials: this.staticCredentials }
+        : {}),
     });
 
     try {
@@ -2068,9 +2079,24 @@ export class AmazonBedrockProvider extends BaseProvider {
   async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[]> {
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
+  }
+
+  private async executeEmbedding(
+    input: string | EmbedInput,
+    modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
-    const embedding = await this.requestEmbedding(input, embeddingModelName);
+    const embedding = await this.requestEmbedding(
+      input,
+      embeddingModelName,
+      abortSignal,
+    );
     if (!embedding || embedding.length === 0) {
       throw new ProviderError(
         "No embedding returned from Bedrock",
@@ -2097,6 +2123,7 @@ export class AmazonBedrockProvider extends BaseProvider {
   private async requestEmbedding(
     input: string | EmbedInput,
     embeddingModelName: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[] | undefined> {
     // Normalize input to EmbedInput shape
     const embedInput = typeof input === "string" ? { text: input } : input;
@@ -2213,7 +2240,10 @@ export class AmazonBedrockProvider extends BaseProvider {
       });
 
       const response = await withTimeout(
-        this.bedrockClient.send(command),
+        this.bedrockClient.send(
+          command,
+          abortSignal ? { abortSignal } : undefined,
+        ),
         60_000,
         new Error("Bedrock embedding API call timed out"),
       );
@@ -2247,7 +2277,21 @@ export class AmazonBedrockProvider extends BaseProvider {
    * @param modelName - The embedding model to use (default: amazon.titan-embed-text-v2:0)
    * @returns Promise resolving to an array of embedding vectors
    */
-  async embedMany(texts: string[], modelName?: string): Promise<number[][]> {
+  async embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
+  }
+
+  private async executeEmbeddings(
+    texts: string[],
+    modelName?: string,
+    abortSignal?: AbortSignal,
+  ): Promise<number[][]> {
     const embeddingModelName = modelName || this.getDefaultEmbeddingModel();
 
     logger.debug("Generating batch embeddings", {
@@ -2259,7 +2303,9 @@ export class AmazonBedrockProvider extends BaseProvider {
     let rows: Array<number[] | undefined>;
     try {
       rows = await Promise.all(
-        texts.map((text) => this.requestEmbedding(text, embeddingModelName)),
+        texts.map((text) =>
+          this.requestEmbedding(text, embeddingModelName, abortSignal),
+        ),
       );
     } catch (error) {
       logger.error("Batch embedding generation failed", {

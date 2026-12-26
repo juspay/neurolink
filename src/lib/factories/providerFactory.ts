@@ -11,10 +11,20 @@ import type {
 import { logger } from "../utils/logger.js";
 import { suggestClosest } from "../utils/stringDistance.js";
 import {
+  assertCallerKeyGoesWithDestination,
+  assertStrictProviderCredentials,
+  bindProviderToCredentialPolicy,
+  findMissingCredentialError,
+  isStrictCredentials,
+  runWithCredentialPolicy,
+  scopedCredentials as ambientCredentials,
+} from "../utils/credentialPolicy.js";
+import {
   PROVIDER_DESCRIPTORS,
   PROVIDER_DESCRIPTORS_BY_NAME,
   PROVIDER_ALIAS_INDEX,
 } from "./providerDescriptors.js";
+import { getFactoryDefaultModel } from "../providers/rules/fallbackModel.js";
 
 // Pure factory pattern with no hardcoded imports
 // All providers loaded dynamically via registry to avoid circular dependencies
@@ -105,6 +115,36 @@ export class ProviderFactory {
     region?: string,
     credentials?: NeurolinkCredentials,
   ): Promise<AIProvider> {
+    // A strict instance stays strict even when this is reached outside the
+    // scope its entry points set (a background loop, a detached callback).
+    const instancePolicy = sdk?.credentialPolicyFor?.(credentials);
+    if (instancePolicy?.strict && !isStrictCredentials()) {
+      return runWithCredentialPolicy(instancePolicy, () =>
+        ProviderFactory.createProviderInScope(
+          providerName,
+          modelName,
+          sdk,
+          region,
+          credentials,
+        ),
+      );
+    }
+    return ProviderFactory.createProviderInScope(
+      providerName,
+      modelName,
+      sdk,
+      region,
+      credentials,
+    );
+  }
+
+  private static async createProviderInScope(
+    providerName?: AIProviderName | string,
+    modelName?: string,
+    sdk?: NeuroLink,
+    region?: string,
+    credentials?: NeurolinkCredentials,
+  ): Promise<AIProvider> {
     // Note: Providers are registered explicitly by ProviderRegistry to avoid circular dependencies
 
     // Use environment variable or default if not specified
@@ -136,8 +176,7 @@ export class ProviderFactory {
         // "gpt-4o"), and capability lookups resolve through them, but the id
         // actually sent to the provider did not — so `generate({ model:
         // "gpt4o" })` put the alias on the wire and the provider 404'd.
-        // Imported lazily: the registry is a large module and this is the only
-        // thing on the construction path that needs it.
+        // Imported lazily: only this construction path needs the large registry.
         const { resolveProviderModelAlias } =
           await import("../models/modelRegistry.js");
         const canonicalProvider =
@@ -158,8 +197,8 @@ export class ProviderFactory {
       if (!model) {
         // Check for provider-specific environment variables
         if (resolvedProviderName.toLowerCase().includes("vertex")) {
-          // Use gemini-3.8-flash as default - gemini-2.5-flash has a scheduled Vertex retirement date of 2026-10-20 (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions)
-          model = process.env.VERTEX_MODEL || "gemini-3.8-flash";
+          // vertex.json factoryDefaultModel, not the registered default. See https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions
+          model = process.env.VERTEX_MODEL || getFactoryDefaultModel("vertex");
         } else if (resolvedProviderName.toLowerCase().includes("bedrock")) {
           model = process.env.BEDROCK_MODEL || process.env.BEDROCK_MODEL_ID;
         }
@@ -169,12 +208,33 @@ export class ProviderFactory {
 
       const credKey = resolveCredentialKey(normalizedName);
 
+      // A caller that passes no credentials inside a strict call (an internal
+      // helper, a tool run by the call) takes the ones of that call: it may
+      // not read the environment. Outside strict mode it keeps the
+      // environment, as it always has.
+      const effectiveCredentials =
+        credentials ??
+        (isStrictCredentials() ? ambientCredentials() : undefined);
+
       // Extract provider-scoped credential slice (e.g. credentials.openai for OpenAI)
-      const scopedCredentials = credentials
-        ? ((credentials as Record<string, unknown>)[credKey] as
+      const scopedCredentials = effectiveCredentials
+        ? ((effectiveCredentials as Record<string, unknown>)[credKey] as
             | Record<string, unknown>
             | undefined)
         : undefined;
+
+      // Strict mode: the provider's credentials must have been supplied. This
+      // is the one gate every provider — hand-written or catalog — passes
+      // through, and it runs before any constructor can reach for the
+      // environment. A provider registered without a descriptor is the
+      // host's own code and is not gated.
+      const strictDescriptor = ProviderFactory.getDescriptor(normalizedName);
+      if (strictDescriptor) {
+        assertStrictProviderCredentials(strictDescriptor, scopedCredentials);
+      }
+      // In any mode: a call that named this provider's destination without
+      // its own key does not get a provider holding someone else's key.
+      assertCallerKeyGoesWithDestination(normalizedName, scopedCredentials);
 
       if (typeof registration.constructor !== "function") {
         throw new Error(
@@ -211,8 +271,13 @@ export class ProviderFactory {
       const result =
         factoryResult instanceof Promise ? await factoryResult : factoryResult;
 
-      return result;
+      return bindProviderToCredentialPolicy(result);
     } catch (error) {
+      // A missing credential is the caller's to act on: keep its type.
+      const missingCredential = findMissingCredentialError(error);
+      if (missingCredential) {
+        throw missingCredential;
+      }
       logger.error(`Failed to create provider ${resolvedProviderName}:`, error);
       throw new Error(
         `Failed to create provider ${resolvedProviderName}: ${error}`,

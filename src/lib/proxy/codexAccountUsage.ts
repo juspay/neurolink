@@ -22,6 +22,7 @@ import type {
   AccountQuota,
   AccountQuotaWindow,
   CodexRateLimitWindow,
+  CodexWindowClass,
   CodexRateLimits,
   CodexUsageFetchResult,
   CodexUsageResponse,
@@ -188,6 +189,40 @@ function toQuotaWindow(
   };
 }
 
+/** Windows of a day or longer are the weekly limit; shorter ones are the 5h session. */
+const WEEKLY_MIN_WINDOW_SECONDS = 24 * 60 * 60;
+/** A reset further out than the 5h session plus slack cannot belong to the session window. */
+const SESSION_MAX_RESET_SECONDS = 5 * 60 * 60 + 10 * 60;
+
+/**
+ * Classify one window by its length. The stated length wins; without one, a
+ * reset too far away to be a 5h window is weekly. Returns null when the
+ * window gives no evidence either way.
+ */
+function classifyCodexWindow(
+  window: CodexRateLimitWindow | null,
+  nowSeconds: number,
+): CodexWindowClass | null {
+  if (!window) {
+    return null;
+  }
+  const lengthSeconds =
+    typeof window.window_minutes === "number" && window.window_minutes > 0
+      ? window.window_minutes * 60
+      : typeof window.limit_window_seconds === "number" &&
+          window.limit_window_seconds > 0
+        ? window.limit_window_seconds
+        : null;
+  if (lengthSeconds !== null && Number.isFinite(lengthSeconds)) {
+    return lengthSeconds >= WEEKLY_MIN_WINDOW_SECONDS ? "weekly" : "session";
+  }
+  const resetAt = windowResetEpochSeconds(window, nowSeconds);
+  if (resetAt > 0 && resetAt - nowSeconds > SESSION_MAX_RESET_SECONDS) {
+    return "weekly";
+  }
+  return null;
+}
+
 /** Normalise a Codex rate-limit block into the shared AccountQuota shape. */
 export function codexRateLimitsToQuota(
   rateLimits: CodexRateLimits | null | undefined,
@@ -196,24 +231,52 @@ export function codexRateLimitsToQuota(
   const nowSeconds = Math.floor(now / 1000);
   const primary = rateLimits?.primary ?? null;
   const secondary = rateLimits?.secondary ?? null;
+  // Label by window length, not slot: the backend can report only the weekly
+  // window in the primary slot. A window that gives no evidence takes the
+  // class its sibling left free; slots decide only when neither window gives
+  // evidence or both claim the same class.
+  const primaryKnown = classifyCodexWindow(primary, nowSeconds);
+  const secondaryKnown = classifyCodexWindow(secondary, nowSeconds);
+  const other = (known: CodexWindowClass): CodexWindowClass =>
+    known === "session" ? "weekly" : "session";
+  let primaryClass: CodexWindowClass =
+    primaryKnown ?? (secondaryKnown ? other(secondaryKnown) : "session");
+  let secondaryClass: CodexWindowClass =
+    secondaryKnown ?? (primaryKnown ? other(primaryKnown) : "weekly");
+  if (primary && secondary && primaryClass === secondaryClass) {
+    primaryClass = "session";
+    secondaryClass = "weekly";
+  }
+  const sessionSource =
+    primary && primaryClass === "session"
+      ? primary
+      : secondary && secondaryClass === "session"
+        ? secondary
+        : null;
+  const weeklySource =
+    secondary && secondaryClass === "weekly"
+      ? secondary
+      : primary && primaryClass === "weekly"
+        ? primary
+        : null;
   const windows: AccountQuotaWindow[] = [];
-  const primaryWindow = toQuotaWindow(
+  const sessionWindow = toQuotaWindow(
     "session",
     "session",
-    primary,
+    sessionSource,
     nowSeconds,
   );
-  const secondaryWindow = toQuotaWindow(
+  const weeklyWindow = toQuotaWindow(
     "weekly_all",
     "weekly",
-    secondary,
+    weeklySource,
     nowSeconds,
   );
-  if (primaryWindow) {
-    windows.push(primaryWindow);
+  if (sessionWindow) {
+    windows.push(sessionWindow);
   }
-  if (secondaryWindow) {
-    windows.push(secondaryWindow);
+  if (weeklyWindow) {
+    windows.push(weeklyWindow);
   }
   return {
     unifiedStatus:
@@ -222,18 +285,18 @@ export function codexRateLimitsToQuota(
         : rateLimits?.allowed === true
           ? "allowed"
           : "unknown",
-    ...(primary
+    ...(sessionSource
       ? {
-          sessionUsed: toFraction(primary.used_percent),
-          sessionStatus: deriveWindowStatus(primary.used_percent),
-          sessionResetAt: windowResetEpochSeconds(primary, nowSeconds),
+          sessionUsed: toFraction(sessionSource.used_percent),
+          sessionStatus: deriveWindowStatus(sessionSource.used_percent),
+          sessionResetAt: windowResetEpochSeconds(sessionSource, nowSeconds),
         }
       : {}),
-    ...(secondary
+    ...(weeklySource
       ? {
-          weeklyUsed: toFraction(secondary.used_percent),
-          weeklyStatus: deriveWindowStatus(secondary.used_percent),
-          weeklyResetAt: windowResetEpochSeconds(secondary, nowSeconds),
+          weeklyUsed: toFraction(weeklySource.used_percent),
+          weeklyStatus: deriveWindowStatus(weeklySource.used_percent),
+          weeklyResetAt: windowResetEpochSeconds(weeklySource, nowSeconds),
         }
       : {}),
     // Codex has no overage/fallback concept; keep neutral defaults.

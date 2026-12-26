@@ -287,9 +287,8 @@ import {
   mapGeminiFinishReason,
 } from "../src/lib/providers/googleNativeGemini3/index.js";
 
-import { OpenAICompatibleProvider } from "../src/lib/providers/openaiCompatible/index.js";
-import { OpenAIProvider } from "../src/lib/providers/openAI/index.js";
-import { LiteLLMProvider } from "../src/lib/providers/litellm/index.js";
+import { createChatProvider } from "../src/lib/providers/configuredOpenAICompat.js";
+import { clearLiteLLMModelsCache } from "../src/lib/providers/catalog/chat/hooks/litellmDiscovery.js";
 import { ModelAccessDeniedError } from "../src/lib/types/index.js";
 
 import {
@@ -4446,9 +4445,9 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4528,9 +4527,9 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4584,7 +4583,7 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAIProvider("gpt-4o", undefined, undefined, {
+        const provider = createChatProvider("openai", "gpt-4o", undefined, {
           apiKey: "k",
         });
         const model = (await provider["getAISDKModel"]()) as unknown as {
@@ -4656,9 +4655,9 @@ exit 127
           unit: z.enum(["c", "f"]).optional(),
         });
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4733,9 +4732,9 @@ exit 127
             },
           )) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4810,9 +4809,9 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4883,9 +4882,9 @@ exit 127
             headers: { "content-type": "application/json" },
           })) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -4952,9 +4951,9 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5021,8 +5020,8 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
-          undefined,
+        const provider = createChatProvider(
+          "openai-compatible",
           undefined,
           undefined,
           { apiKey: "k", baseURL: "http://host/api/v1" },
@@ -5059,9 +5058,9 @@ exit 127
           );
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "secret-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5131,9 +5130,9 @@ exit 127
         }) as typeof fetch;
 
         // Empty modelName triggers the auto-discovery path.
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "",
-          undefined,
           undefined,
           {
             apiKey: "k",
@@ -5196,9 +5195,9 @@ exit 127
           });
         }) as typeof fetch;
 
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5259,9 +5258,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5310,9 +5309,9 @@ exit 127
           });
           return new Response("{}", { status: 200 });
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5349,9 +5348,9 @@ exit 127
         globalThis.fetch = (async () => {
           throw new Error("not reachable in this test");
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5407,9 +5406,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5540,9 +5539,9 @@ exit 127
             headers: { "content-type": "text/event-stream" },
           });
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5663,9 +5662,9 @@ exit 127
             headers: { "content-type": "text/event-stream" },
           });
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5743,9 +5742,9 @@ exit 127
             headers: { "content-type": "text/event-stream" },
           });
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5931,9 +5930,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -5978,9 +5977,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -6041,9 +6040,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -6117,9 +6116,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "override-key", baseURL: "http://override.local/v1" },
         );
@@ -6147,9 +6146,9 @@ exit 127
         globalThis.fetch = (async () => {
           throw new TypeError("fetch failed: ECONNREFUSED");
         }) as typeof fetch;
-        const provider = new OpenAICompatibleProvider(
+        const provider = createChatProvider(
+          "openai-compatible",
           "test-model",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local/v1" },
         );
@@ -6206,9 +6205,9 @@ exit 127
             { status: 200, headers: { "content-type": "text/event-stream" } },
           );
         }) as typeof fetch;
-        const provider = new LiteLLMProvider(
+        const provider = createChatProvider(
+          "litellm",
           "openai/gpt-4o-mini",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local" },
         );
@@ -6264,9 +6263,9 @@ exit 127
             { status: 200, headers: { "content-type": "text/event-stream" } },
           );
         }) as typeof fetch;
-        const provider = new LiteLLMProvider(
+        const provider = createChatProvider(
+          "litellm",
           "google/gemini-2.5-flash",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local" },
         );
@@ -6287,9 +6286,9 @@ exit 127
     name: "litellm.formatProviderError surfaces ModelAccessDeniedError on team allowlist 403",
     category: "litellm",
     fn: async () => {
-      const provider = new LiteLLMProvider(
+      const provider = createChatProvider(
+        "litellm",
         "anthropic/claude-3-5-sonnet",
-        undefined,
         undefined,
         { apiKey: "k", baseURL: "http://fake.local" },
       );
@@ -6336,9 +6335,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new LiteLLMProvider(
+        const provider = createChatProvider(
+          "litellm",
           "openai/gpt-4o-mini",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local" },
         );
@@ -6378,9 +6377,9 @@ exit 127
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }) as typeof fetch;
-        const provider = new LiteLLMProvider(
+        const provider = createChatProvider(
+          "litellm",
           "openai/gpt-4o-mini",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local" },
         );
@@ -6412,15 +6411,10 @@ exit 127
         }) as typeof fetch;
         process.env.LITELLM_FALLBACK_MODELS =
           "alpha/one, beta/two , gamma/three";
-        // bust the static cache via reflection so the fallback path runs
-        (LiteLLMProvider as unknown as { modelsCache: string[] }).modelsCache =
-          [];
-        (
-          LiteLLMProvider as unknown as { modelsCacheTime: number }
-        ).modelsCacheTime = 0;
-        const provider = new LiteLLMProvider(
+        clearLiteLLMModelsCache();
+        const provider = createChatProvider(
+          "litellm",
           "openai/gpt-4o-mini",
-          undefined,
           undefined,
           { apiKey: "k", baseURL: "http://fake.local" },
         );
@@ -6438,12 +6432,7 @@ exit 127
         } else {
           process.env.LITELLM_FALLBACK_MODELS = originalFallback;
         }
-        // restore cache to clean state for subsequent tests
-        (LiteLLMProvider as unknown as { modelsCache: string[] }).modelsCache =
-          [];
-        (
-          LiteLLMProvider as unknown as { modelsCacheTime: number }
-        ).modelsCacheTime = 0;
+        clearLiteLLMModelsCache();
       }
     },
   },

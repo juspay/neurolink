@@ -4,6 +4,15 @@
   "descriptors": [
     {
       "name": "bedrock",
+      "native": {
+        "wire": "bedrock-converse",
+        "generate": "json",
+        "stream": "stream",
+        "system": "system-blocks",
+        "transportHook": "bedrock.converse",
+        "historyHook": "bedrock.converseHistory"
+      },
+      "hooks": ["bedrock.healthConfig"],
       "defaultHealthSweepPriority": 5,
       "autoSelectPreference": 7,
       "aliases": ["aws"],
@@ -33,6 +42,7 @@
     },
     {
       "name": "openai",
+      "hooks": ["openai.modelsEndpoint"],
       "defaultHealthSweepPriority": 4,
       "autoSelectPreference": 3,
       "aliases": ["gpt", "chatgpt"],
@@ -87,6 +97,30 @@
     },
     {
       "name": "vertex",
+      "native": {
+        "wire": "gemini",
+        "generate": "stream",
+        "stream": "stream",
+        "system": "systemInstruction",
+        "transportHook": "vertex.generateContent",
+        "historyHook": "vertex.geminiHistory",
+        "overrides": [
+          {
+            "family": "claudeRoutedOnVertex",
+            "wire": "anthropic-messages",
+            "generate": "json",
+            "stream": "stream",
+            "system": "system",
+            "transportHook": "vertex.messages",
+            "historyHook": "vertex.claudeHistory"
+          }
+        ]
+      },
+      "hooks": [
+        "vertex.healthConfig",
+        "vertex.healthAuthentication",
+        "vertex.dualModelAdvice"
+      ],
       "defaultHealthSweepPriority": 1,
       "autoSelectPreference": 5,
       "aliases": ["googleVertex"],
@@ -124,6 +158,14 @@
     },
     {
       "name": "anthropic",
+      "native": {
+        "wire": "anthropic-messages",
+        "generate": "json",
+        "stream": "stream",
+        "system": "system",
+        "transportHook": "anthropic.messages",
+        "historyHook": "anthropic.messageHistory"
+      },
       "defaultHealthSweepPriority": 3,
       "autoSelectPreference": 4,
       "aliases": ["claude"],
@@ -151,6 +193,7 @@
     },
     {
       "name": "azure",
+      "hooks": ["azure.healthConfig"],
       "defaultHealthSweepPriority": 6,
       "autoSelectPreference": 8,
       "aliases": ["azureOpenai"],
@@ -180,6 +223,14 @@
     },
     {
       "name": "google-ai",
+      "native": {
+        "wire": "gemini",
+        "generate": "stream",
+        "stream": "stream",
+        "system": "systemInstruction",
+        "transportHook": "google-ai.generateContent",
+        "historyHook": "google-ai.geminiHistory"
+      },
       "defaultHealthSweepPriority": 2,
       "autoSelectPreference": 6,
       "aliases": ["googleAiStudio", "google", "gemini", "google-ai-studio"],
@@ -229,11 +280,23 @@
         "hooks": "ollama.serviceDiagnostic checks the local service and the pulled model before a call; ollama.streamToolGate turns tools off on stream() for models the model configuration marks as tool-less.",
         "availabilityProbe": "Availability is asked of the running service, for the model in envVars.model or defaultModel, instead of read from environment variables."
       },
-      "hooks": ["ollama.serviceDiagnostic", "ollama.streamToolGate"],
+      "hooks": [
+        "ollama.serviceDiagnostic",
+        "ollama.streamToolGate",
+        "ollama.healthConfig",
+        "ollama.tagsEndpoint",
+        "ollama.modelAvailability"
+      ],
       "availabilityProbe": "service"
     },
     {
       "name": "litellm",
+      "hooks": [
+        "litellm.healthConfig",
+        "litellm.modelsEndpoint",
+        "litellm.connectivityHeaders",
+        "litellm.modelAvailability"
+      ],
       "defaultHealthSweepPriority": 7,
       "autoSelectPreference": 1,
       "aliases": [],
@@ -265,6 +328,14 @@
     },
     {
       "name": "sagemaker",
+      "native": {
+        "wire": "hf-tgi",
+        "generate": "json",
+        "stream": "stream-or-synthetic",
+        "system": "inputs",
+        "transportHook": "sagemaker.invokeEndpoint",
+        "historyHook": "sagemaker.flattenPrompt"
+      },
       "aliases": ["aws-sagemaker"],
       "credentialsKey": "sagemaker",
       "envVars": {
@@ -574,9 +645,99 @@
     "traitLists": "Labels the MCP provider report shows. Lists, not descriptor fields, so they can name catalog providers too. openWeights: providers that serve open-weight models; LM Studio and llama.cpp were missing from the hand-written check. noTextOutput: embedding and image providers; the report says they do not stream, without changing the inference kinds that the fallback chain and the health sweep read.",
     "hooks": "Named code hooks, as <provider>.<hook>. Shared code asks whether a descriptor lists a hook instead of comparing provider names."
   },
+  "modelEnvGroups": [
+    {
+      "match": ["bedrock"],
+      "label": "Bedrock",
+      "vars": ["BEDROCK_MODEL", "BEDROCK_MODEL_ID"]
+    },
+    { "match": ["vertex"], "label": "Vertex", "vars": ["VERTEX_MODEL"] },
+    {
+      "match": ["azure"],
+      "label": "Azure",
+      "vars": [
+        "AZURE_OPENAI_MODEL",
+        "AZURE_OPENAI_DEPLOYMENT",
+        "AZURE_OPENAI_DEPLOYMENT_ID"
+      ]
+    },
+    {
+      "match": ["openai", "gpt", "chatgpt", "openai-compat"],
+      "label": "OpenAI",
+      "vars": ["OPENAI_MODEL"]
+    },
+    {
+      "match": ["anthropic", "claude", "anthropic-claude"],
+      "label": "Anthropic",
+      "vars": ["ANTHROPIC_MODEL"]
+    },
+    {
+      "match": ["google", "gemini"],
+      "label": "Google AI",
+      "vars": ["GOOGLE_AI_MODEL"]
+    },
+    { "match": ["mistral"], "label": "Mistral", "vars": ["MISTRAL_MODEL"] },
+    { "match": ["ollama"], "label": "Ollama", "vars": ["OLLAMA_MODEL"] },
+    { "match": ["litellm"], "label": "LiteLLM", "vars": ["LITELLM_MODEL"] }
+  ],
   "traitLists": {
     "costEfficient": ["google-ai", "vertex", "huggingface", "ollama"],
     "openWeights": ["huggingface", "ollama", "lm-studio", "llamacpp"],
-    "noTextOutput": ["voyage", "jina", "stability", "ideogram", "recraft"]
+    "noTextOutput": ["voyage", "jina", "stability", "ideogram", "recraft"],
+    "geminiSchemaExclusion": ["google-ai"],
+    "geminiSchemaUnlessClaude": ["vertex"],
+    "nativeMessagesSchemaExclusion": ["anthropic", "bedrock"],
+    "healthKeyBypass": ["ollama", "bedrock", "litellm"],
+    "canonicalLimitLookup": ["bedrock"],
+    "stripAnthropicPricingPrefix": ["bedrock", "amazonbedrock"],
+    "geminiPricingFallback": ["vertex"],
+    "openaiImageDataUri": ["openai"],
+    "googleImageBase64": ["google-ai", "google"],
+    "anthropicImageBase64": ["anthropic"],
+    "vertexImageBase64": ["vertex"],
+    "familyImageLimits": ["vertex"],
+    "proxyVisionBypass": ["anthropic"],
+    "handVisionModels": ["mistral"],
+    "conversePdf": ["bedrock"],
+    "studioVideo": ["google-ai"],
+    "vertexVideo": ["vertex"],
+    "defaultVeoModel": ["vertex"],
+    "perplexityAttribution": ["perplexity"],
+    "proxyMessages": ["anthropic"],
+    "proxyVertex": ["vertex"],
+    "proxyCodex": ["codex"],
+    "proxyOmitThinking": ["litellm"],
+    "proxyGeminiThinkingOnly": ["vertex"],
+    "proxyDropOpenLargeImages": ["litellm"],
+    "handSetup": ["mistral"],
+    "setupHandlers": [
+      "google-ai",
+      "openai",
+      "anthropic",
+      "azure",
+      "bedrock",
+      "vertex",
+      "huggingface",
+      "mistral",
+      "openrouter"
+    ],
+    "configHandlers": [
+      "openai",
+      "bedrock",
+      "vertex",
+      "anthropic",
+      "azure",
+      "google-ai",
+      "huggingface",
+      "ollama",
+      "mistral"
+    ],
+    "setupAnthropicHint": ["anthropic"],
+    "setupHuggingFaceHint": ["huggingface"],
+    "subscriptionLogin": ["anthropic-subscription"],
+    "anthropicLogin": ["anthropic", "anthropic-subscription"],
+    "grokMessages": ["anthropic", "claude"],
+    "grokVertex": ["vertex", "google", "google-ai", "gemini"],
+    "grokOpenAI": ["openai"]
   }
 }

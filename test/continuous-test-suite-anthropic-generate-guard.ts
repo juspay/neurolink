@@ -255,4 +255,63 @@ await test("generate() classifies a tool schema whose default self-references th
     }
   }
 });
+await test("generate() fails on a successful Anthropic message that carries no usage, instead of reporting zero tokens", async () => {
+  // On release this response threw at `response.usage.cache_read_input_tokens`.
+  // Reporting it as zero tokens would silently understate token and cost
+  // accounting, with nothing the caller could tell apart from real usage.
+  const server = await startScriptedChatServer([
+    {
+      id: "msg_no_usage",
+      type: "message",
+      role: "assistant",
+      model: "claude-sonnet-4-20250514",
+      content: [{ type: "text", text: "answer" }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+    },
+  ]);
+  const old = {
+    url: process.env.ANTHROPIC_BASE_URL,
+    key: process.env.ANTHROPIC_API_KEY,
+  };
+  process.env.ANTHROPIC_BASE_URL = server.baseURL.replace(/\/v1$/, "");
+  process.env.ANTHROPIC_API_KEY = "sk-ant-offline-fixture";
+  const sdk = new NeuroLink();
+  try {
+    const failure: unknown = await sdk
+      .generate({
+        input: { text: "hello" },
+        provider: "anthropic",
+        model: "claude-sonnet-4-20250514",
+        maxTokens: 64,
+        disableTools: true,
+        disableInternalFallback: true,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    assert.ok(failure !== undefined, "a response without usage resolved");
+    // The named guard, not any other failure on the way (such as the old
+    // TypeError from reading a property of the missing object).
+    assert.match(
+      failure instanceof Error ? failure.message : String(failure),
+      /Anthropic message response has no usage/,
+      "the call did not fail on the missing usage",
+    );
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+    if (old.url === undefined) {
+      delete process.env.ANTHROPIC_BASE_URL;
+    } else {
+      process.env.ANTHROPIC_BASE_URL = old.url;
+    }
+    if (old.key === undefined) {
+      delete process.env.ANTHROPIC_API_KEY;
+    } else {
+      process.env.ANTHROPIC_API_KEY = old.key;
+    }
+  }
+});
 await runSuite();

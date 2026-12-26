@@ -47,19 +47,20 @@ These are non-negotiable. Violating them breaks the build or introduces bugs.
 
 Rule 15's determinism exception is the `allow` list on `neurolink/e2e-tests-only` in `eslint.config.js`. Adding a file to it is a review decision, and the file's own header must say what determinism buys — it is not a way to silence the rule. (A closed "Grandfathered" block of legacy suites near the end of the list is exempt from the header requirement and must not grow.) The rule ignores type-only imports (`import type`, and `{ type A }` where every specifier is type-only) because they are erased and assert nothing.
 
-| Rule     | ESLint rule                               |
-| -------- | ----------------------------------------- |
-| 2        | `neurolink/no-local-type-alias`           |
-| 6        | `neurolink/format-provider-error-returns` |
-| 7        | `neurolink/no-interface`                  |
-| 8        | `neurolink/no-types-suffix-filename`      |
-| 9        | `neurolink/unique-type-names`             |
-| 10       | `neurolink/types-barrel-exports-only`     |
-| 11 & 11b | `neurolink/no-local-types-folder`         |
-| 12       | `neurolink/no-type-export-outside-types`  |
-| 13       | `neurolink/barrel-type-imports`           |
-| 14       | `no-restricted-syntax` (AST selectors)    |
-| 15       | `neurolink/e2e-tests-only`                |
+| Rule      | ESLint rule                               |
+| --------- | ----------------------------------------- |
+| 2         | `neurolink/no-local-type-alias`           |
+| 6         | `neurolink/format-provider-error-returns` |
+| 7         | `neurolink/no-interface`                  |
+| 8         | `neurolink/no-types-suffix-filename`      |
+| 9         | `neurolink/unique-type-names`             |
+| 10        | `neurolink/types-barrel-exports-only`     |
+| 11 & 11b  | `neurolink/no-local-types-folder`         |
+| 12        | `neurolink/no-type-export-outside-types`  |
+| 13        | `neurolink/barrel-type-imports`           |
+| 14        | `no-restricted-syntax` (AST selectors)    |
+| 15        | `neurolink/e2e-tests-only`                |
+| Providers | `neurolink/no-provider-name-comparisons`  |
 
 ---
 

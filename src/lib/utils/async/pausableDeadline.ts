@@ -7,6 +7,7 @@
  * that was left, never a fresh one.
  */
 
+import { MAX_TIMER_MS } from "../../constants/timeouts.js";
 import type { PauseDeadline, PausableDeadline } from "../../types/index.js";
 
 /**
@@ -20,11 +21,13 @@ import type { PauseDeadline, PausableDeadline } from "../../types/index.js";
  *   that arrives later re-arms nothing.
  *
  * The timer is deliberately not unref'd: while a call is in flight it may be
- * the only thing that will end a wedged tool.
+ * the only thing that will end a wedged tool. A whole-turn clock, which must
+ * never hold the process open, asks for an unref'd one (`options.unref`).
  */
 export function createPausableDeadline(
   ms: number,
   onExpire: () => void,
+  options: { unref?: boolean } = {},
 ): PausableDeadline {
   let remaining = ms;
   let armedAt = 0;
@@ -40,8 +43,13 @@ export function createPausableDeadline(
         ended = true;
         onExpire();
       },
-      Math.max(0, remaining),
+      // Node fires a delay above 2^31-1 ms after about 1 ms; clamp to the
+      // largest delay a timer can hold, as \`withTimeout\` does.
+      Math.min(MAX_TIMER_MS, Math.max(0, remaining)),
     );
+    if (options.unref) {
+      timer.unref?.();
+    }
   };
 
   const pause: PauseDeadline = () => {

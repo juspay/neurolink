@@ -24,8 +24,12 @@
  *                                            src/lib/utils/logSanitize.ts (use sanitizeForLog).
  *   neurolink/provider-typed-errors       → `formatProviderError` in src/lib/providers/ returns a
  *                                            typed error, never a plain `new Error(...)`.
+ *   neurolink/no-provider-name-comparisons → Shared code uses provider descriptors for selection.
  *   neurolink/provider-base-class         → Provider classes in src/lib/providers/ extend
  *                                            BaseProvider or a recognised provider base class.
+ *   neurolink/no-direct-credential-env    → No direct `process.env` access to a secret-like
+ *                                            variable in src/lib/ (use credentialEnv, so
+ *                                            `strictCredentials` holds).
  */
 
 "use strict";
@@ -44,6 +48,8 @@ module.exports = {
     "no-inline-secret-regex": require("./no-inline-secret-regex.cjs"),
     "provider-typed-errors": require("./provider-typed-errors.cjs"),
     "provider-base-class": require("./provider-base-class.cjs"),
+    "no-provider-name-comparisons": require("./no-provider-name-comparisons.cjs"),
     "e2e-tests-only": require("./e2e-tests-only.cjs"),
+    "no-direct-credential-env": require("./no-direct-credential-env.cjs"),
   },
 };

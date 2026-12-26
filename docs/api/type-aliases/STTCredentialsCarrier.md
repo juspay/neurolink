@@ -6,13 +6,8 @@
 
 # Type Alias: STTCredentialsCarrier
 
-> **STTCredentialsCarrier** = `object`
+> **STTCredentialsCarrier** = [`NeurolinkCredentials`](NeurolinkCredentials.md)
 
-Only the `stt` slice is read here; it is typed loosely so this file does
-not have to import `NeurolinkCredentials` (which imports this file).
-
-## Properties
-
-### stt?
-
-> `optional` **stt?**: [`STTCredentials`](STTCredentials.md)
+The credentials of a transcription: the `stt` slice for the engines, and
+the text-provider slices (`openai`, `anthropic`, ...) that the rewrite,
+decision and output passes of the same call use.

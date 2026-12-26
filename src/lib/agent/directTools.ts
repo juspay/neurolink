@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -27,13 +28,15 @@ import {
   resolveWithinRoot,
 } from "../utils/pathSandbox.js";
 import { TIMEOUTS } from "../constants/timeouts.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const MAX_OUTPUT_BYTES = 102400; // 100KB
 
 function truncateOutput(output: string): string {
   if (output.length > MAX_OUTPUT_BYTES) {
     return (
-      output.slice(0, MAX_OUTPUT_BYTES) + "\n... [output truncated at 100KB]"
+      ownedPrefix(output, MAX_OUTPUT_BYTES) +
+      "\n... [output truncated at 100KB]"
     );
   }
   return output;
@@ -935,7 +938,7 @@ const policyFreeTools = {
     }),
     execute: async ({ query, maxResults = 3, maxWords = 50 }) => {
       try {
-        const hasCredentials = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+        const hasCredentials = credentialEnv("GOOGLE_APPLICATION_CREDENTIALS");
         const hasProjectId = process.env.GOOGLE_VERTEX_PROJECT;
         const projectLocation = resolveWebsearchLocation();
 

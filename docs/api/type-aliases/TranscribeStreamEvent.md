@@ -6,7 +6,7 @@
 
 # Type Alias: TranscribeStreamEvent
 
-> **TranscribeStreamEvent** = \{ `type`: `"interim"`; `utterance`: `number`; `text`: `string`; `committed`: `string`; `tail`: `string`; `seconds`: `number`; `latencyMs`: `number`; `engine`: `string`; \} \| \{ `type`: `"language"`; `utterance`: `number`; `language`: `string`; `detected`: `boolean`; `scores?`: [`STTLanguageScore`](STTLanguageScore.md)[]; \} \| \{ `type`: `"final"`; `utterance`: `number`; `text`: `string`; `segment`: [`TranscriptionSegment`](TranscriptionSegment.md); `words?`: [`WordTiming`](WordTiming.md)[]; `language?`: `string`; `languageDetected?`: `boolean`; `engine`: `string`; `fallbackUsed?`: `boolean`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; `alternative?`: \{ `engine`: `string`; `text`: `string`; \}; \} \| \{ `type`: `"correcting"`; `utterance`: `number`; `text`: `string`; \} \| \{ `type`: `"corrected"`; `utterance`: `number`; `raw`: `string`; `text`: `string`; `decisions`: [`STTDecisionRecord`](STTDecisionRecord.md)[]; `steps`: `string`[]; `timings`: [`TranscribeTimings`](TranscribeTimings.md); \} \| \{ `type`: `"output"`; `utterance`: `number`; `language`: `string`; `text`: `string`; `status`: [`STTOutputStatus`](STTOutputStatus.md); `basedOn`: `"final"` \| `"corrected"`; `ms`: `number`; `reason?`: `string`; \} \| \{ `type`: `"silence"`; `utterance`: `number`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; \} \| \{ `type`: `"error"`; `utterance?`: `number`; `message`: `string`; `recoverable`: `boolean`; \}
+> **TranscribeStreamEvent** = \{ `type`: `"interim"`; `utterance`: `number`; `text`: `string`; `committed`: `string`; `tail`: `string`; `seconds`: `number`; `latencyMs`: `number`; `engine`: `string`; \} \| \{ `type`: `"language"`; `utterance`: `number`; `language`: `string`; `detected`: `boolean`; `scores?`: [`STTLanguageScore`](STTLanguageScore.md)[]; \} \| \{ `type`: `"final"`; `utterance`: `number`; `text`: `string`; `segment`: [`TranscriptionSegment`](TranscriptionSegment.md); `words?`: [`WordTiming`](WordTiming.md)[]; `language?`: `string`; `languageDetected?`: `boolean`; `engine`: `string`; `fallbackUsed?`: `boolean`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; `alternative?`: \{ `engine`: `string`; `text`: `string`; \}; `formatted?`: [`STTFormattedText`](STTFormattedText.md); \} \| \{ `type`: `"correcting"`; `utterance`: `number`; `text`: `string`; \} \| \{ `type`: `"corrected"`; `utterance`: `number`; `raw`: `string`; `text`: `string`; `decisions`: [`STTDecisionRecord`](STTDecisionRecord.md)[]; `steps`: `string`[]; `timings`: [`TranscribeTimings`](TranscribeTimings.md); `formatted?`: [`STTFormattedText`](STTFormattedText.md); `passes?`: [`STTPassReport`](STTPassReport.md)[]; \} \| \{ `type`: `"document"`; `utterance?`: `undefined`; `text`: `string`; `typed`: `string`; `status`: [`STTPassStatus`](STTPassStatus.md); `changed`: `boolean`; `utterances`: `number`[]; `target?`: [`STTFormatTarget`](STTFormatTarget.md); `reason?`: `string`; `steps`: `string`[]; `ms`: `number`; `report`: [`STTPassReport`](STTPassReport.md); \} \| \{ `type`: `"output"`; `utterance`: `number`; `language`: `string`; `text`: `string`; `status`: [`STTOutputStatus`](STTOutputStatus.md); `basedOn`: `"final"` \| `"corrected"`; `ms`: `number`; `reason?`: `string`; \} \| \{ `type`: `"silence"`; `utterance`: `number`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; \} \| \{ `type`: `"error"`; `utterance?`: `number`; `message`: `string`; `recoverable`: `boolean`; `code?`: `string`; `missingCredentials?`: [`STTCredentialSkippedPass`](STTCredentialSkippedPass.md)[]; \}
 
 ## Union Members
 
@@ -62,7 +62,7 @@ The rest, still subject to change.
 
 ### Type Literal
 
-\{ `type`: `"final"`; `utterance`: `number`; `text`: `string`; `segment`: [`TranscriptionSegment`](TranscriptionSegment.md); `words?`: [`WordTiming`](WordTiming.md)[]; `language?`: `string`; `languageDetected?`: `boolean`; `engine`: `string`; `fallbackUsed?`: `boolean`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; `alternative?`: \{ `engine`: `string`; `text`: `string`; \}; \}
+\{ `type`: `"final"`; `utterance`: `number`; `text`: `string`; `segment`: [`TranscriptionSegment`](TranscriptionSegment.md); `words?`: [`WordTiming`](WordTiming.md)[]; `language?`: `string`; `languageDetected?`: `boolean`; `engine`: `string`; `fallbackUsed?`: `boolean`; `seconds`: `number`; `vad?`: `string`; `speechSeconds?`: `number`; `alternative?`: \{ `engine`: `string`; `text`: `string`; \}; `formatted?`: [`STTFormattedText`](STTFormattedText.md); \}
 
 #### type
 
@@ -132,6 +132,14 @@ is reconciled from both readings (`secondOpinion: "auto"`).
 
 > **text**: `string`
 
+#### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+With `correction.format`: the rule-based formatting of this text (no
+model), as a preview. The `corrected` event that follows carries
+the settled one, and its `join` is the one to type by.
+
 ---
 
 ### Type Literal
@@ -156,7 +164,121 @@ Partial text of the streamed rewrite, in order.
 
 ### Type Literal
 
-\{ `type`: `"corrected"`; `utterance`: `number`; `raw`: `string`; `text`: `string`; `decisions`: [`STTDecisionRecord`](STTDecisionRecord.md)[]; `steps`: `string`[]; `timings`: [`TranscribeTimings`](TranscribeTimings.md); \}
+\{ `type`: `"corrected"`; `utterance`: `number`; `raw`: `string`; `text`: `string`; `decisions`: [`STTDecisionRecord`](STTDecisionRecord.md)[]; `steps`: `string`[]; `timings`: [`TranscribeTimings`](TranscribeTimings.md); `formatted?`: [`STTFormattedText`](STTFormattedText.md); `passes?`: [`STTPassReport`](STTPassReport.md)[]; \}
+
+#### type
+
+> **type**: `"corrected"`
+
+#### utterance
+
+> **utterance**: `number`
+
+#### raw
+
+> **raw**: `string`
+
+#### text
+
+> **text**: `string`
+
+#### decisions
+
+> **decisions**: [`STTDecisionRecord`](STTDecisionRecord.md)[]
+
+#### steps
+
+> **steps**: `string`[]
+
+#### timings
+
+> **timings**: [`TranscribeTimings`](TranscribeTimings.md)
+
+#### formatted?
+
+> `optional` **formatted?**: [`STTFormattedText`](STTFormattedText.md)
+
+With `correction.format`: what to type at the cursor (`insert`) and how it joins the text before it.
+
+#### passes?
+
+> `optional` **passes?**: [`STTPassReport`](STTPassReport.md)[]
+
+With `correction.format`: what the formatting pass did for this utterance.
+
+---
+
+### Type Literal
+
+\{ `type`: `"document"`; `utterance?`: `undefined`; `text`: `string`; `typed`: `string`; `status`: [`STTPassStatus`](STTPassStatus.md); `changed`: `boolean`; `utterances`: `number`[]; `target?`: [`STTFormatTarget`](STTFormatTarget.md); `reason?`: `string`; `steps`: `string`[]; `ms`: `number`; `report`: [`STTPassReport`](STTPassReport.md); \}
+
+#### type
+
+> **type**: `"document"`
+
+With `document`: the whole dictation read again as one text, sent
+once after the last utterance has settled. `text` is the re-read
+text when `changed`, else `typed`. `status` is `"ok"` when the model
+answered and its text passed the guards (changed or not),
+`"skipped"` when there was nothing to re-read, the decision model
+said it reads right, or no credentials were given, and `"error"`
+when the call failed, timed out or its answer was refused; the
+utterances then stand as they were.
+
+A client that typed the utterances replaces them with `text` only
+when `changed` is true and its own buffer still equals `typed`.
+
+#### utterance?
+
+> `optional` **utterance?**: `undefined`
+
+Never set: the event belongs to no one utterance.
+
+#### text
+
+> **text**: `string`
+
+#### typed
+
+> **typed**: `string`
+
+The utterances as they were sent, joined: what `text` replaces.
+
+#### status
+
+> **status**: [`STTPassStatus`](STTPassStatus.md)
+
+#### changed
+
+> **changed**: `boolean`
+
+#### utterances
+
+> **utterances**: `number`[]
+
+The utterances it covers, in order.
+
+#### target?
+
+> `optional` **target?**: [`STTFormatTarget`](STTFormatTarget.md)
+
+The target the text was laid out for, with `correction.format`.
+
+#### reason?
+
+> `optional` **reason?**: `string`
+
+#### steps
+
+> **steps**: `string`[]
+
+#### ms
+
+> **ms**: `number`
+
+#### report
+
+> **report**: [`STTPassReport`](STTPassReport.md)
 
 ---
 
@@ -231,7 +353,7 @@ An utterance no engine could read; its audio length is reported so nothing disap
 
 ### Type Literal
 
-\{ `type`: `"error"`; `utterance?`: `number`; `message`: `string`; `recoverable`: `boolean`; \}
+\{ `type`: `"error"`; `utterance?`: `number`; `message`: `string`; `recoverable`: `boolean`; `code?`: `string`; `missingCredentials?`: [`STTCredentialSkippedPass`](STTCredentialSkippedPass.md)[]; \}
 
 #### type
 
@@ -250,3 +372,15 @@ An utterance no engine could read; its audio length is reported so nothing disap
 > **recoverable**: `boolean`
 
 `true` when the stream continues with the next utterance.
+
+#### code?
+
+> `optional` **code?**: `string`
+
+`"MISSING_CREDENTIAL"` on the one event a strict instance emits at
+the end of a stream whose correction passes were skipped for want of
+credentials; `missingCredentials` then names the passes.
+
+#### missingCredentials?
+
+> `optional` **missingCredentials?**: [`STTCredentialSkippedPass`](STTCredentialSkippedPass.md)[]

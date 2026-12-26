@@ -78,3 +78,12 @@ Always includes both `tool` and `toolName` for backward compatibility.
 > `optional` **toolCallId?**: `string`
 
 The model's tool-call id when the loop supplied one, for pairing start/end.
+
+---
+
+### sessionId?
+
+> `optional` **sessionId?**: `string`
+
+The `context.sessionId` of the generate() or stream() turn that ran the
+tool. Absent when the turn has no session id, or the tool ran outside one.

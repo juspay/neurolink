@@ -351,6 +351,10 @@ jobs:
           echo "🔍 Verifying no banned packages leaked into production dependencies..."
           pnpm run check:deps
 
+      - name: 📦 Check the vendored turndown copy
+        if: matrix.group == 'validate'
+        run: pnpm run check:vendor
+
   # Everything `test` checks against the built package. It used to be the
   # `types` group of test-shards; it is its own job so that lint and validate
   # start at once instead of waiting for the build they never read.
@@ -636,6 +640,10 @@ jobs:
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:sagemaker-streaming
 
+      - name: SageMaker generate (local stand-in, no API keys required)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:sagemaker-generate
+
       - name: Anthropic loop characterization (local SSE stand-in, no API keys required)
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:anthropic-loop-characterization
@@ -663,6 +671,38 @@ jobs:
       - name: HITL documented configuration (README examples against the built SDK, no credentials)
         if: matrix.group == 'hitl-loops'
         run: pnpm run test:hitl:documented-config
+
+      - name: HITL approval gate (one approval runs exactly the approved arguments; a new call asks again; local stand-ins, no credentials)
+        if: matrix.group == 'rules-mcp'
+        run: pnpm run test:hitl:approval-gate
+
+      - name: MCP call hooks (call meta and input-required handlers carry the turn's ids; local MCP server, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:mcp:call-hooks
+
+      - name: Server-support exports (every name a host server needs, imported through the exports map, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:server-support-exports
+
+      - name: Event session id (turn events carry the turn's session id, concurrent turns included; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:event-session-id
+
+      - name: Transcribe configuration (constructor stt defaults, precedence and strict credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:transcribe:config
+
+      - name: Strict credentials (a strict instance never reads the host's keys; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:strict
+
+      - name: Media credentials (per-call TTS, realtime, image, music and avatar credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:media
+
+      - name: Credential routing (workflows, Vertex and Azure take the call's credentials; local stand-ins, no credentials)
+        if: matrix.group == 'hitl-loops'
+        run: pnpm run test:credentials:routing
 
       - name: Proxy telemetry accuracy (isolated storage faults and HTTP fixtures)
         if: matrix.group == 'proxy-agents'
@@ -981,6 +1021,10 @@ jobs:
           pnpm run test:package-declarations
           pnpm run test:realtime-voice
           pnpm run test:image-exif
+          pnpm run test:middleware-resend-contract
+          pnpm run test:middleware-replay-recorder
+          pnpm run test:openai-responses-translator
+          pnpm run test:transcribe:dictation
 
   # There is deliberately no action smoke-test job here. The one that used to
   # sit in this file (commented out) ran the action against a live provider key
@@ -1470,6 +1514,7 @@ jobs:
             test:openai-compat-streaming-retry@16
             test:litellm-sse-step-cap@10
             test:servers@16
+            test:server-proxy-stream@10
             test:agent-input-guard@17
             test:proxy-image-input@40
             test:body-limits@13
@@ -1831,6 +1876,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # update-major-tag.yml moves the floating major tag (v13) after a release.
+      # If that lands between this checkout and semantic-release's own
+      # `git fetch --tags`, the fetch stops with "would clobber existing tag".
+      # semantic-release needs only the version tags.
+      - name: Drop floating major tags
+        run: git tag --list 'v[0-9]*' | { grep -E '^v[0-9]+$' || true; } | xargs -r git tag --delete
 
       - name: Validate semantic-release configuration
         run: |

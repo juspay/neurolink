@@ -874,10 +874,29 @@ async function runDescriptorTests(
       ProviderHealthChecker.getProviderHealthEndpoint("anthropic") === null,
       "anthropic should have no probe endpoint",
     );
-    assert(
-      typeof ProviderHealthChecker.getProviderHealthEndpoint("openai") ===
-        "string",
-      "openai should have a probe endpoint",
+    for (const name of ["openai", "GPT", "chatgpt"]) {
+      assertEqual(
+        ProviderHealthChecker.getProviderHealthEndpoint(name),
+        "https://api.openai.com/v1/models",
+        "OpenAI aliases must retain the fixed models endpoint",
+      );
+    }
+    for (const name of ["sagemaker", "aws-sagemaker", "unknown"]) {
+      assertEqual(
+        ProviderHealthChecker.getProviderHealthEndpoint(name),
+        null,
+        "health checks must not turn live generation into a connectivity probe",
+      );
+    }
+    assertEqual(
+      ProviderHealthChecker.validateApiKeyFormat("vertex", "plain-value"),
+      false,
+      "canonical Vertex credentials retain their format check",
+    );
+    assertEqual(
+      ProviderHealthChecker.validateApiKeyFormat("googleVertex", "plain-value"),
+      true,
+      "an alias must not acquire the literal Vertex authentication branch",
     );
   });
 
@@ -2091,6 +2110,9 @@ async function runDescriptorTests(
     url: string;
     hits: () => number;
     paths: () => string[];
+    methods: () => string[];
+    headersMatch: () => boolean;
+    setHeadMode: (mode: "normal" | "fallback" | "slow") => void;
     setHealthy: (healthy: boolean) => void;
     close: () => Promise<void>;
   };
@@ -2106,10 +2128,32 @@ async function runDescriptorTests(
   ): Promise<FakeUpstream> {
     let hitCount = 0;
     const requestPaths: string[] = [];
+    const requestMethods: string[] = [];
+    let headersMatch = true;
+    let headMode: "normal" | "fallback" | "slow" = "normal";
     let healthy = true;
     const server: Server = createServer((req, res) => {
       hitCount++;
       requestPaths.push(req.url ?? "");
+      requestMethods.push(req.method ?? "");
+      headersMatch &&=
+        kind === "litellm"
+          ? req.headers.authorization === "Bearer suite-health-key"
+          : req.headers.authorization === undefined;
+      if (req.method === "HEAD") {
+        headersMatch &&=
+          req.headers["user-agent"] === "NeuroLink-HealthCheck/1.0";
+        if (headMode === "fallback") {
+          res.writeHead(405);
+          res.end();
+          return;
+        }
+        if (headMode === "slow") {
+          const timer = setTimeout(() => res.end(), 2000);
+          res.once("close", () => clearTimeout(timer));
+          return;
+        }
+      }
       if (!healthy) {
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "suite-injected failure" }));
@@ -2135,6 +2179,11 @@ async function runDescriptorTests(
       url: `http://127.0.0.1:${address.port}`,
       hits: () => hitCount,
       paths: () => [...requestPaths],
+      methods: () => [...requestMethods],
+      headersMatch: () => headersMatch,
+      setHeadMode: (mode) => {
+        headMode = mode;
+      },
       setHealthy: (value: boolean) => {
         healthy = value;
       },
@@ -2267,10 +2316,141 @@ async function runDescriptorTests(
     }
   });
 
+  const { ProviderHealthChecker } =
+    await import("../dist/utils/providerHealth.js");
+  const { AIProviderName } = await import("../dist/index.js");
+
+  for (const kind of ["litellm", "ollama"] as const) {
+    await test(`${kind}: health probes preserve the native URL, headers and HEAD fallback`, async () => {
+      const upstream = await startFakeUpstream(kind);
+      const provider =
+        kind === "ollama" ? AIProviderName.OLLAMA : AIProviderName.LITELLM;
+      const path = kind === "ollama" ? "/api/tags" : "/v1/models";
+      upstream.setHeadMode("fallback");
+      ProviderHealthChecker.clearHealthCache();
+      try {
+        await withEnv(
+          {
+            OLLAMA_BASE_URL: `${upstream.url}/v1`,
+            OLLAMA_MODEL: OLLAMA_TEST_MODEL,
+            LITELLM_BASE_URL: `${upstream.url}/prefix`,
+            LITELLM_MODEL: LITELLM_TEST_MODEL,
+            LITELLM_API_KEY: "suite-health-key",
+          },
+          async () => {
+            assertEqual(
+              ProviderHealthChecker.getProviderHealthEndpoint(
+                kind === "ollama" ? "LOCAL" : "LITELLM",
+              ),
+              `${upstream.url}${path}`,
+              "endpoint lookup must resolve aliases and case before dispatch",
+            );
+            const status = await ProviderHealthChecker.checkProviderHealth(
+              provider,
+              { cacheResults: false, includeConnectivityTest: true },
+            );
+            assert(status.isHealthy, "both health probes must succeed");
+            assertEqual(
+              upstream.methods().join(","),
+              "GET,HEAD,GET",
+              "runtime GET must precede HEAD and its 405 fallback",
+            );
+            assert(
+              upstream.paths().every((value) => value === path),
+              "all probes must use the native discovery path",
+            );
+            assert(upstream.headersMatch(), "probe headers changed");
+
+            const missing =
+              await ProviderHealthChecker.checkFallbackProviderAvailability(
+                provider,
+                "suite-missing-model",
+              );
+            assertEqual(missing.available, false, "missing model was accepted");
+            assertEqual(
+              missing.reason,
+              kind === "ollama"
+                ? "Configured Ollama model 'suite-missing-model' is not installed"
+                : "Configured LiteLLM model 'suite-missing-model' is not exposed by the proxy",
+              "model availability diagnostic changed",
+            );
+            assertEqual(
+              upstream.methods().join(","),
+              "GET,HEAD,GET,GET",
+              "fallback availability must issue exactly one discovery request",
+            );
+          },
+        );
+      } finally {
+        await upstream.close();
+        ProviderHealthChecker.clearHealthCache();
+      }
+    });
+  }
+
+  await test("LiteLLM connectivity honors the caller timeout after a successful runtime probe", async () => {
+    const upstream = await startFakeUpstream("litellm");
+    upstream.setHeadMode("slow");
+    ProviderHealthChecker.clearHealthCache();
+    try {
+      await withEnv(
+        {
+          LITELLM_BASE_URL: upstream.url,
+          LITELLM_MODEL: LITELLM_TEST_MODEL,
+          LITELLM_API_KEY: "suite-health-key",
+        },
+        async () => {
+          const status = await ProviderHealthChecker.checkProviderHealth(
+            AIProviderName.LITELLM,
+            {
+              cacheResults: false,
+              includeConnectivityTest: true,
+              timeout: 500,
+            },
+          );
+          assert(status.isConfigured, "the runtime GET must succeed");
+          assertEqual(
+            upstream.methods().join(","),
+            "GET,HEAD",
+            "a timed-out HEAD must not trigger a GET fallback",
+          );
+          assert(
+            status.configurationIssues.includes(
+              "Connectivity test timed out after 500ms",
+            ),
+            "connectivity must report the caller's timeout",
+          );
+        },
+      );
+    } finally {
+      await upstream.close();
+      ProviderHealthChecker.clearHealthCache();
+    }
+  });
+
+  await test("health connectivity never invokes SageMaker live generation", async () => {
+    const upstream = await startFakeUpstream("litellm");
+    ProviderHealthChecker.clearHealthCache();
+    try {
+      await withEnv({ SAGEMAKER_ENDPOINT: upstream.url }, async () => {
+        const status = await ProviderHealthChecker.checkProviderHealth(
+          AIProviderName.SAGEMAKER,
+          { cacheResults: false, includeConnectivityTest: true },
+        );
+        assertEqual(
+          status.warning,
+          "No connectivity test available for this provider",
+          "live generation must remain outside health connectivity checks",
+        );
+        assertEqual(upstream.hits(), 0, "unexpected SageMaker request");
+      });
+    } finally {
+      await upstream.close();
+      ProviderHealthChecker.clearHealthCache();
+    }
+  });
+
   await test("checkProviderHealth(litellm): failing upstream trips the breaker after threshold, then stops probing (default options)", async () => {
-    const { ProviderHealthChecker } =
-      await import("../dist/utils/providerHealth.js");
-    const { AIProviderName } = await import("../dist/index.js");
     const upstream = await startFakeUpstream("litellm");
     upstream.setHealthy(false);
     ProviderHealthChecker.clearHealthCache();

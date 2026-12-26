@@ -39,10 +39,8 @@
  */
 
 import { defineSuite, assert, assertEqual } from "./helpers/harness.js";
-import {
-  resolveStepToolChoice,
-  runNativeGenerateLoop,
-} from "../src/lib/core/nativeGenerateLoop.js";
+import { resolveStepToolChoice } from "../src/lib/core/generateStepHelpers.js";
+import { runGenerateOnEngine } from "../src/lib/core/generateOnEngine.js";
 import { z } from "zod";
 import { z as z3 } from "zod/v3";
 import { logger } from "../src/lib/utils/logger.js";
@@ -444,7 +442,7 @@ void runSuite(async () => {
           };
     };
     const { warnings } = await captureWarnings(() =>
-      runNativeGenerateLoop(
+      runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -566,7 +564,7 @@ void runSuite(async () => {
             usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
           };
     const { warnings } = await captureWarnings(() =>
-      runNativeGenerateLoop(
+      runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -638,7 +636,7 @@ void runSuite(async () => {
               finishReason: { unified: "stop" },
               usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
             };
-      await runNativeGenerateLoop(
+      await runGenerateOnEngine(
         {
           provider: "probe",
           doGenerate,
@@ -705,7 +703,7 @@ void runSuite(async () => {
             finishReason: { unified: "stop" },
             usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
           };
-    await runNativeGenerateLoop(
+    await runGenerateOnEngine(
       {
         provider: "probe",
         doGenerate,
@@ -922,7 +920,7 @@ void runSuite(async () => {
       execute: async () => ({ ok: true }),
     };
     const { validateToolInput } =
-      await import("../src/lib/core/nativeGenerateLoop.js");
+      await import("../src/lib/core/generateStepHelpers.js");
     const owner = new Account("a-1");
     const validated = await validateToolInput(record.date_tool as Tool, {
       owner,
@@ -1023,7 +1021,7 @@ void runSuite(async () => {
 
   await test("generate loop: an unrelated throwing getter on the input does not reject a convertible date", async () => {
     const { validateToolInput } =
-      await import("../src/lib/core/nativeGenerateLoop.js");
+      await import("../src/lib/core/generateStepHelpers.js");
     const input: Record<string, unknown> = { day: "2026-11-07T10:00:00Z" };
     Object.defineProperty(input, "trap", {
       enumerable: true,
@@ -1099,7 +1097,7 @@ void runSuite(async () => {
 
   await test("generate loop: a frozen property on the input does not stop a date conversion", async () => {
     const { validateToolInput } =
-      await import("../src/lib/core/nativeGenerateLoop.js");
+      await import("../src/lib/core/generateStepHelpers.js");
     const input = Object.freeze({
       day: "2026-11-07T10:00:00Z",
       note: "x",
@@ -1119,7 +1117,7 @@ void runSuite(async () => {
 
   await test("generate loop: validating an input leaves the caller's date strings unchanged, whether it passes or fails", async () => {
     const { validateToolInput } =
-      await import("../src/lib/core/nativeGenerateLoop.js");
+      await import("../src/lib/core/generateStepHelpers.js");
     const tool = {
       inputSchema: z.object({
         day: z.date(),
@@ -1276,7 +1274,7 @@ void runSuite(async () => {
 
   await test("generate loop: an array with a throwing iterator is still converted", async () => {
     const { validateToolInput } =
-      await import("../src/lib/core/nativeGenerateLoop.js");
+      await import("../src/lib/core/generateStepHelpers.js");
     const days: string[] = ["2026-11-07T10:00:00Z"];
     Object.defineProperty(days, Symbol.iterator, {
       get() {

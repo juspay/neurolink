@@ -60,7 +60,7 @@
     "Broad AI provider support through one unified API",
     "Voice (TTS, STT, realtime) across supported providers",
     "Stream responses with built-in tool calling",
-    "MCP integration with 58+ external servers",
+    "Connect any MCP server from code or a .mcp-config.json file",
     "Multimodal support — images, PDFs, 50+ file types",
     "Type-safe SDK with full TypeScript coverage",
   ];

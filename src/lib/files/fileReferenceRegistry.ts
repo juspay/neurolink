@@ -46,6 +46,7 @@ import {
 } from "../utils/mimeTypeHints.js";
 import { StreamingReader } from "./streamingReader.js";
 import { SIZE_TIER_THRESHOLDS } from "../types/index.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /** Default maximum files in registry before LRU eviction */
 const DEFAULT_MAX_FILES = 100;
@@ -1168,8 +1169,8 @@ export class FileReferenceRegistry {
           const lastNewline = extractedText.lastIndexOf("\n", previewChars);
           ref.preview =
             lastNewline > previewChars * 0.8
-              ? extractedText.substring(0, lastNewline)
-              : extractedText.substring(0, previewChars) + "\n...[truncated]";
+              ? ownedPrefix(extractedText, lastNewline)
+              : ownedPrefix(extractedText, previewChars) + "\n...[truncated]";
         }
         logger.info(
           `[FileReferenceRegistry] On-demand processed "${ref.filename}" ` +
@@ -1468,9 +1469,9 @@ export class FileReferenceRegistry {
       // Break at line boundary
       const lastNewline = text.lastIndexOf("\n", maxChars);
       if (lastNewline > maxChars * 0.8) {
-        return text.substring(0, lastNewline);
+        return ownedPrefix(text, lastNewline);
       }
-      return text.substring(0, maxChars) + "\n...[truncated]";
+      return ownedPrefix(text, maxChars) + "\n...[truncated]";
     }
 
     // Binary types: type-specific preview

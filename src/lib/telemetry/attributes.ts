@@ -17,6 +17,7 @@ import {
   redactSensitiveEntry,
 } from "./spanSanitizer.js";
 import { capStrings, stringify } from "./spanSerialization.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 export const ATTR = {
   // GenAI standard (OpenTelemetry semantic conventions)
@@ -472,7 +473,7 @@ export function spanJsonAttribute(
   if (serialized.length > maxChars) {
     const truncationSuffix = `...[truncated ${serialized.length - maxChars} chars]`;
     const keepLength = Math.max(0, maxChars - truncationSuffix.length);
-    return `${serialized.slice(0, keepLength)}${truncationSuffix}`;
+    return `${ownedPrefix(serialized, keepLength)}${truncationSuffix}`;
   }
   return serialized;
 }
@@ -593,7 +594,7 @@ export function spanModelRequestAttribute(
     }
     let keep = budget;
     for (let attempt = 0; attempt < 12 && keep > 0; attempt++) {
-      const candidate = `${text.slice(0, keep)}...[truncated ${text.length - keep} chars]`;
+      const candidate = `${ownedPrefix(text, keep)}...[truncated ${text.length - keep} chars]`;
       const size = jsonLength(candidate);
       if (size <= budget) {
         return candidate;

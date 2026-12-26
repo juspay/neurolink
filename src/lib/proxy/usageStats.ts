@@ -35,6 +35,7 @@ import type {
 import { AsyncMutex } from "../utils/asyncMutex.js";
 import { redactUrlsInText, sanitizeForLog } from "../utils/logSanitize.js";
 import { writeJsonSnapshotAtomically } from "./snapshotPersistence.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const DEFAULT_FLUSH_INTERVAL_MS = 1_000;
@@ -181,8 +182,9 @@ function terminalErrorsPathForStats(filePath: string): string {
 }
 
 function clipTerminalErrorField(value: string | undefined): string | undefined {
-  const clipped = value?.slice(0, MAX_TERMINAL_ERROR_FIELD_LENGTH);
-  return clipped ? clipped : undefined;
+  return value
+    ? ownedPrefix(value, MAX_TERMINAL_ERROR_FIELD_LENGTH)
+    : undefined;
 }
 
 function stripTerminalErrorControlCharacters(value: string): string {

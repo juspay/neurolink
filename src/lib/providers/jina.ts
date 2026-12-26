@@ -1,11 +1,14 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { JinaModels } from "../constants/enums.js";
 import { BaseProvider } from "../core/baseProvider.js";
+import { collectEmbedding, collectEmbeddings } from "../core/runEmbed.js";
 import { isNeuroLink } from "../neurolink.js";
 import { parseIndexedEmbeddingsResponse } from "./embeddingResponseParsing.js";
 import { createProxyFetch } from "../proxy/proxyFetch.js";
 import type {
+  EmbedCallOptions,
   EmbedInput,
   JinaEmbeddingsResponse,
   JinaRerankResponse,
@@ -65,7 +68,7 @@ export class JinaProvider extends BaseProvider {
       overrideKey && overrideKey.length > 0 ? overrideKey : getJinaApiKey();
     this.baseURL =
       credentials?.baseURL ??
-      process.env.JINA_BASE_URL ??
+      credentialEnv("JINA_BASE_URL") ??
       JINA_DEFAULT_BASE_URL;
     this.proxyFetch = createProxyFetch();
 
@@ -146,6 +149,17 @@ export class JinaProvider extends BaseProvider {
   override async embed(
     input: string | EmbedInput,
     modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[]> {
+    return collectEmbedding(() =>
+      this.executeEmbedding(input, modelName, callOptions?.abortSignal),
+    );
+  }
+
+  private async executeEmbedding(
+    input: string | EmbedInput,
+    modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[]> {
     if (typeof input !== "string" && input.image) {
       throw new ProviderError(
@@ -155,7 +169,7 @@ export class JinaProvider extends BaseProvider {
     }
 
     const text = typeof input === "string" ? input : (input.text ?? "");
-    const vectors = await this.callEmbeddings([text], modelName);
+    const vectors = await this.callEmbeddings([text], modelName, abortSignal);
     if (!vectors[0]) {
       throw new Error("Jina AI returned no embedding for the provided text");
     }
@@ -165,11 +179,22 @@ export class JinaProvider extends BaseProvider {
   override async embedMany(
     texts: string[],
     modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    return collectEmbeddings(() =>
+      this.executeEmbeddings(texts, modelName, callOptions?.abortSignal),
+    );
+  }
+
+  private async executeEmbeddings(
+    texts: string[],
+    modelName?: string,
+    abortSignal?: AbortSignal,
   ): Promise<number[][]> {
     if (texts.length === 0) {
       return [];
     }
-    return this.callEmbeddings(texts, modelName);
+    return this.callEmbeddings(texts, modelName, abortSignal);
   }
 
   /**
@@ -255,8 +280,10 @@ export class JinaProvider extends BaseProvider {
   private async callEmbeddings(
     inputs: string[],
     modelName?: string,
+    abortSignal?: AbortSignal,
     credentials?: NeurolinkCredentials["jina"],
   ): Promise<number[][]> {
+    abortSignal?.throwIfAborted();
     const model = modelName ?? this.modelName;
 
     // Resolve per-call credentials first, then fall back to instance-level.
@@ -278,9 +305,14 @@ export class JinaProvider extends BaseProvider {
           input: inputs,
           model,
         }),
-        signal: controller.signal,
+        signal: abortSignal
+          ? AbortSignal.any([abortSignal, controller.signal])
+          : controller.signal,
       });
     } catch (err: unknown) {
+      if (abortSignal?.aborted) {
+        throw this.formatProviderError(err);
+      }
       if (err instanceof Error && err.name === "AbortError") {
         throw this.formatProviderError(
           new Error(

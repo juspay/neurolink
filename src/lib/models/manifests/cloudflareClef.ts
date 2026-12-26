@@ -1,4 +1,5 @@
 import type { ProviderModelManifest } from "../../types/index.js";
+import { aliasesOfManifestModel } from "../../providers/rules/modelFacts.js";
 
 /**
  * Cloudflare Clef on Workers AI — the `decide` inference type, not text
@@ -28,7 +29,7 @@ export const cloudflareClefManifest: ProviderModelManifest = {
       functionCalling: false,
     },
     clef: {
-      aliases: ["@cf/cloudflare/clef"],
+      aliases: aliasesOfManifestModel("cloudflare-clef", "clef"),
       displayName: "Cloudflare Clef (27B)",
       contextWindow: 65_536,
       maxOutputTokens: 256,
@@ -36,7 +37,7 @@ export const cloudflareClefManifest: ProviderModelManifest = {
       functionCalling: false,
     },
     "clef-flash": {
-      aliases: ["@cf/cloudflare/clef-flash"],
+      aliases: aliasesOfManifestModel("cloudflare-clef", "clef-flash"),
       displayName: "Cloudflare Clef-flash (9B)",
       contextWindow: 24_576,
       maxOutputTokens: 256,

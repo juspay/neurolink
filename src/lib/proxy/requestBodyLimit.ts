@@ -13,7 +13,7 @@ import {
   RawBodyTooLargeError,
   readBoundedRequestBody,
   tryParseByteLimit,
-} from "../server/utils/rawBody.js";
+} from "../utils/rawBody.js";
 import { logger } from "../utils/logger.js";
 
 /**

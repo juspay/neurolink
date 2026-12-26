@@ -398,6 +398,14 @@
     },
     {
       "file": "src/lib/neurolink.ts",
+      "symbol": "embeddingProvider",
+      "kind": "build",
+      "match": "AIProviderFactory.createProvider(options.provider,options.model",
+      "reason": "embedding-only",
+      "note": "run({ kind: \"embed\" }) builds the provider only to call embed() or embedMany() on it; no generate() or stream()."
+    },
+    {
+      "file": "src/lib/neurolink.ts",
       "symbol": "buildToolRoutingEmbedFn",
       "kind": "build",
       "match": "AIProviderFactory.createProvider(embProviderName,embeddingCf",
@@ -488,7 +496,7 @@
       "file": "src/lib/neurolink.ts",
       "symbol": "getMemoryCondenser",
       "kind": "build",
-      "match": "new NeuroLink({...(credentials ?{credentials}:{}),conversati",
+      "match": "new NeuroLink({...(credentials ?{credentials}:{}),strictCr",
       "reason": "disableTools",
       "note": "The memory condenser's NeuroLink instance: reached only through the condenser handle, which forces disableTools: true."
     },
@@ -802,7 +810,7 @@
       "file": "src/lib/workflow/core/ensembleExecutor.ts",
       "symbol": "createProvider",
       "kind": "build",
-      "match": "AIProviderFactory.createProvider(model.provider,model.model)",
+      "match": "AIProviderFactory.createProvider(model.provider,model.model,",
       "reason": "disableTools",
       "note": "The ensemble's createProvider helper: its only caller, executeModel, passes disableTools: true."
     },
@@ -826,7 +834,7 @@
       "file": "src/lib/workflow/core/judgeScorer.ts",
       "symbol": "executeSingleJudge",
       "kind": "build",
-      "match": "AIProviderFactory.createProvider(judge.provider,judge.model)",
+      "match": "AIProviderFactory.createProvider(judge.provider,judge.model,",
       "reason": "disableTools",
       "note": "A workflow judge: its generate call passes disableTools: true."
     },

@@ -7,21 +7,29 @@
  * @module utils/sttProcessor
  */
 
+import { spanErrorMessage } from "./logSanitize.js";
 import { logger } from "./logger.js";
 import { buildSpeakerTurns, listSpeakers } from "./speakerTurns.js";
 import type {
+  STTCallContext,
   STTCredentials,
   STTOptions,
   STTResult,
   STTHandler,
 } from "../types/index.js";
 import {
+  assertStrictSTTCredentials,
   getSTTProviderDescriptor,
   resolveCallSTTEndpoints,
 } from "../factories/sttDescriptors.js";
 import { STT_ERROR_CODES } from "../types/index.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { STTError } from "../voice/errors.js";
+import {
+  isMissingCredentialError,
+  isStrictCredentials,
+  missingCredentialError,
+} from "./credentialPolicy.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
 import {
   SpanSerializer,
@@ -111,6 +119,47 @@ export class STTProcessor {
   }
 
   /**
+   * Handlers built from the host's `NEUROLINK_STT_ENDPOINTS`. They hold the
+   * host's base URLs and keys, so a `strictCredentials` call never uses one.
+   */
+  private static readonly hostEndpointHandlers = new WeakSet<STTHandler>();
+
+  /** Register the handler of an endpoint named in the host's environment. */
+  static registerHostEndpointHandler(
+    providerName: string,
+    handler: STTHandler,
+  ): void {
+    this.hostEndpointHandlers.add(handler);
+    this.registerHandler(providerName, handler);
+  }
+
+  /**
+   * The registered handler a call may use. The same as {@link getHandler},
+   * except inside a `strictCredentials` call, where a handler built from the
+   * host's environment is refused: a shipped provider without the caller's
+   * own slice, and an endpoint that only `NEUROLINK_STT_ENDPOINTS` names,
+   * throw the missing-credential error instead of reaching the host's server.
+   */
+  static getHandlerForCall(
+    providerName: string,
+    credentials?: STTCredentials,
+  ): STTHandler | undefined {
+    assertStrictSTTCredentials(providerName, credentials);
+    const handler = this.registry.get(providerName);
+    if (
+      handler &&
+      isStrictCredentials() &&
+      this.hostEndpointHandlers.has(handler)
+    ) {
+      throw missingCredentialError(
+        providerName,
+        `credentials.stt.endpoints.${providerName.trim().toLowerCase()}`,
+      );
+    }
+    return handler;
+  }
+
+  /**
    * The handler a call should use. A credentials slice for a shipped
    * provider builds a fresh handler for this call; otherwise the registered
    * one is used, and a shipped provider that was never registered (its key
@@ -156,7 +205,7 @@ export class STTProcessor {
         owned: true,
       };
     }
-    const registered = this.getHandler(provider);
+    const registered = this.getHandlerForCall(provider, credentials);
     if (registered || !descriptor) {
       return { handler: registered, owned: false };
     }
@@ -230,6 +279,10 @@ export class STTProcessor {
    *   is built from that slice (environment as fallback) for this call alone,
    *   instead of the registry's shared instance: per-call beats instance
    *   beats environment, exactly as for text providers.
+   * @param context - Handed to the handler. A `signal` already aborted rejects
+   *   with its reason without calling the handler; if the handler fails after
+   *   it aborts, the rejection is that reason. A handler that ignores it runs
+   *   to the end, and its result is returned.
    * @returns Transcription result with text and metadata
    * @throws STTError if validation fails or provider not supported/configured
    *
@@ -249,6 +302,7 @@ export class STTProcessor {
     provider: string,
     options: STTOptions,
     credentials?: STTCredentials,
+    context?: STTCallContext,
   ): Promise<STTResult> {
     // Create span early so preflight failures are captured
     const span = SpanSerializer.createSpan(SpanType.STT, "stt.transcribe", {
@@ -377,8 +431,10 @@ export class STTProcessor {
           ? { ...options, speakerDiarization: true }
           : options;
 
-      // 5. Call handler.transcribe() - providers handle their own timeouts
-      const result = await handler.transcribe(audio, handlerOptions);
+      // 5. Call handler.transcribe() - providers handle their own timeouts.
+      // A cancel may have landed while the handler was resolved.
+      context?.signal?.throwIfAborted();
+      const result = await handler.transcribe(audio, handlerOptions, context);
 
       // 6. Post-processing: enrich result with provider metadata, and give
       // every diarizing provider the same shape. Providers label speakers in
@@ -425,16 +481,25 @@ export class STTProcessor {
       // 8. Return STTResult with text, confidence, metadata
       return enrichedResult;
     } catch (err: unknown) {
-      // Record error span
+      // A cancelled call is recorded as one, not as a failure of the engine.
+      // A live stream's `abortSignal` also fires on teardown, so its context,
+      // which only the caller's cancel aborts, decides when there is one.
+      const cancelled = context
+        ? context.signal?.aborted
+        : options.abortSignal?.aborted;
       const endedSpan = SpanSerializer.endSpan(
         span,
-        SpanStatus.ERROR,
-        err instanceof Error ? err.message : String(err),
+        cancelled ? SpanStatus.WARNING : SpanStatus.ERROR,
+        cancelled ? "cancelled" : spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(endedSpan);
 
-      // Re-throw STTError as-is
-      if (err instanceof STTError) {
+      // A cancelled call is not the engine's failure: nothing to log or wrap.
+      context?.signal?.throwIfAborted();
+
+      // Re-throw STTError as-is, and a strict instance's missing-credential
+      // refusal with its own code: no engine was contacted, nothing failed.
+      if (err instanceof STTError || isMissingCredentialError(err)) {
         throw err;
       }
 

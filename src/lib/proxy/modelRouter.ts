@@ -1,3 +1,5 @@
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import type {
   FallbackEntry,
   ModelMapping,
@@ -55,17 +57,20 @@ export class ModelRouter {
     if (this.passthrough.has(requestedModel)) {
       return { provider: "anthropic", model: requestedModel };
     }
-    if (requestedModel.startsWith("gemini-")) {
+    if (inModelFamily("geminiId", requestedModel)) {
       return { provider: "vertex", model: requestedModel };
     }
-    if (requestedModel.startsWith("claude-")) {
+    if (inModelFamily("claudeId", requestedModel)) {
       return { provider: "anthropic", model: requestedModel };
     }
     return { provider: null, model: requestedModel };
   }
 
   isClaudeTarget(requestedModel: string): boolean {
-    return this.resolve(requestedModel).provider === "anthropic";
+    return matchesProviderTrait(
+      this.resolve(requestedModel).provider ?? undefined,
+      "proxyMessages",
+    );
   }
 
   getFallbackChain(): FallbackEntry[] {

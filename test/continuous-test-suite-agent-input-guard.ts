@@ -128,6 +128,10 @@ async function buildApp(agent?: {
   await adapter.initialize();
   registerAllRoutes(adapter, "/api", {
     enableSwagger: true,
+    // The subject is the attachment guard, which sits behind the
+    // unauthenticated-execution refusal (GHSA-3x5m); open the gate so the
+    // guard is what answers.
+    allowUnauthenticated: true,
     ...(agent ? { agent } : {}),
   });
   return adapter.getFrameworkInstance() as HonoLike;

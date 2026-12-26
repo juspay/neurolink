@@ -8,6 +8,7 @@
  * checks only the URL it is handed; the server needs its own egress policy.
  */
 
+import { credentialEnv } from "../../utils/credentialPolicy.js";
 import type {
   WebFetcher,
   WebFetcherOptions,
@@ -43,8 +44,8 @@ function toMarkdown(value: unknown): string | undefined {
 }
 
 export function createCrawl4aiFetcher(options: WebFetcherOptions): WebFetcher {
-  const configured = options.baseUrl ?? process.env.CRAWL4AI_URL;
-  const token = options.apiKey ?? process.env.CRAWL4AI_API_TOKEN;
+  const configured = options.baseUrl ?? credentialEnv("CRAWL4AI_URL");
+  const token = options.apiKey ?? credentialEnv("CRAWL4AI_API_TOKEN");
   return {
     name: "crawl4ai",
     async fetch(request: WebFetcherRequest): Promise<WebFetcherResponse> {

@@ -7,6 +7,10 @@ import { SpanStatusCode } from "@opentelemetry/api";
 import { AIProviderFactory } from "../../core/factory.js";
 import { logger } from "../../utils/logger.js";
 import {
+  withWorkflowCredentials,
+  workflowCredentials,
+} from "../utils/workflowCredentials.js";
+import {
   SpanSerializer,
   SpanType,
   SpanStatus,
@@ -25,6 +29,7 @@ import type {
   JudgeScoreResult,
 } from "../../types/index.js";
 import { WorkflowError } from "../../types/index.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 const functionTag = "JudgeScorer";
 
 // ============================================================================
@@ -51,7 +56,10 @@ export async function scoreEnsemble(
           options.judges.length > 1 ? "multi-judge" : "single-judge",
       },
     },
-    async (otelSpan) => scoreEnsembleInner(options, otelSpan),
+    async (otelSpan) =>
+      withWorkflowCredentials(options, () =>
+        scoreEnsembleInner(options, otelSpan),
+      ),
   );
 }
 
@@ -217,9 +225,15 @@ async function executeSingleJudge(
   );
 
   // Execute judge
+  // The caller's credentials, not the host environment's: see
+  // workflow/utils/workflowCredentials.ts.
   const provider = await AIProviderFactory.createProvider(
     judge.provider,
     judge.model,
+    true,
+    undefined,
+    undefined,
+    workflowCredentials(),
   );
 
   const result = await provider.generate({
@@ -574,7 +588,7 @@ function truncateReasoning(reasoning: string): string {
   if (reasoning.length <= MAX_REASONING_LENGTH) {
     return reasoning;
   }
-  return reasoning.substring(0, MAX_REASONING_LENGTH - 3) + "...";
+  return ownedPrefix(reasoning, MAX_REASONING_LENGTH - 3) + "...";
 }
 
 /**

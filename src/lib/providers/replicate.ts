@@ -26,6 +26,11 @@ import { withGeneration } from "../telemetry/withSpan.js";
 import { logger } from "../utils/logger.js";
 import { ERROR_CODES, NeuroLinkError } from "../utils/errorHandling.js";
 import {
+  composeAbortSignalsScoped,
+  createTimeoutController,
+  TimeoutError,
+} from "../utils/timeout.js";
+import {
   createReplicateConfig,
   getProviderModel,
   validateApiKey,
@@ -63,6 +68,18 @@ function flattenReplicateOutput(output: unknown): string {
       .join("");
   }
   return "";
+}
+
+/**
+ * The `timeout` the caller gave. The one generate() picks for a large context
+ * does not count: ending a prediction early loses work that is still billed.
+ */
+function callerTimeout(
+  options: TextGenerationOptions,
+): TextGenerationOptions["timeout"] {
+  return options.timeout === options.automaticTimeoutMs
+    ? undefined
+    : options.timeout;
 }
 
 /**
@@ -227,7 +244,7 @@ export class ReplicateProvider extends BaseProvider {
       maxTokens: options.maxTokens,
       temperature: options.temperature,
       abortSignal: options.abortSignal,
-      timeout: options.timeout,
+      timeout: callerTimeout(options),
     });
 
     // Collect all chunks from the single-chunk stream
@@ -249,6 +266,38 @@ export class ReplicateProvider extends BaseProvider {
       `[ReplicateProvider] generate() complete in ${Date.now() - startTime}ms — ${content.length} chars`,
     );
     return result;
+  }
+
+  /**
+   * Run one prediction under the caller's `timeout` and `abortSignal`. When
+   * the timer is what ended it, the caller gets the `TimeoutError`, not the
+   * abort the transport saw.
+   */
+  private async predictWithin(
+    auth: Parameters<typeof predict>[0],
+    input: Parameters<typeof predict>[1],
+    options: Pick<TextGenerationOptions, "timeout" | "abortSignal">,
+  ): ReturnType<typeof predict> {
+    const timer = createTimeoutController(
+      options.timeout,
+      this.providerName,
+      "generate",
+    );
+    const composed = composeAbortSignalsScoped(
+      options.abortSignal,
+      timer?.controller.signal,
+    );
+    try {
+      return await predict(auth, input, { abortSignal: composed.signal });
+    } catch (error) {
+      if (timer?.controller.signal.aborted && !options.abortSignal?.aborted) {
+        throw timer.controller.signal.reason;
+      }
+      throw error;
+    } finally {
+      timer?.cleanup();
+      composed.dispose();
+    }
   }
 
   protected async executeStream(
@@ -317,13 +366,13 @@ export class ReplicateProvider extends BaseProvider {
           input: { prompt },
         },
         async (span) => {
-          const settled = await predict(
+          const settled = await this.predictWithin(
             auth,
             {
               model: this.modelName,
               input: replicateInput,
             },
-            { abortSignal: options.abortSignal },
+            options,
           );
           observeGeneration(span, {
             ...call,
@@ -429,13 +478,16 @@ export class ReplicateProvider extends BaseProvider {
 
     let prediction: Awaited<ReturnType<typeof predict>>;
     try {
-      prediction = await predict(
+      prediction = await this.predictWithin(
         auth,
         {
           model: this.modelName,
           input: replicateInput,
         },
-        { abortSignal: options.abortSignal },
+        {
+          abortSignal: options.abortSignal,
+          timeout: callerTimeout(options),
+        },
       );
     } catch (err) {
       throw this.handleProviderError(err);
@@ -463,6 +515,10 @@ export class ReplicateProvider extends BaseProvider {
   }
 
   protected formatProviderError(error: unknown): Error {
+    // The caller's own `timeout` lapsed: keep the error's identity.
+    if (error instanceof TimeoutError) {
+      return error;
+    }
     const message =
       error instanceof Error
         ? error.message

@@ -166,6 +166,62 @@ await test("a SageMaker stream yields the endpoint's text instead of a not-imple
   }
 });
 
+await test("a stream the endpoint refuses falls back to one JSON request with the same inputs and budget", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = await startStandIn((index, requestBody) => {
+    bodies.push(JSON.parse(requestBody) as Record<string, unknown>);
+    return index === 0
+      ? {
+          status: 400,
+          body: JSON.stringify({ message: "streaming is not supported" }),
+        }
+      : {
+          status: 200,
+          body: JSON.stringify([{ generated_text: "fallback answer" }]),
+        };
+  });
+  const restoreEnv = withoutAwsEnv();
+  try {
+    const nl = new NeuroLink();
+    const result = await nl.stream({
+      input: { text: "hi" },
+      provider: "sagemaker",
+      maxTokens: 32,
+      disableTools: true,
+      credentials: credentialsFor(server.port),
+    });
+    let text = "";
+    for await (const chunk of result.stream) {
+      text += ("content" in chunk ? chunk.content : undefined) ?? "";
+    }
+    assert(text.includes("fallback answer"), "the fallback text was lost");
+    assert(bodies.length === 2, "expected one streaming and one JSON request");
+    const [streamed, fallback] = bodies;
+    const streamedParameters = streamed.parameters as Record<string, unknown>;
+    const fallbackParameters = fallback.parameters as Record<string, unknown>;
+    assert(
+      streamedParameters.stream === true,
+      "the first request did not ask to stream",
+    );
+    assert(
+      fallbackParameters.stream === undefined,
+      "the JSON fallback still asked to stream",
+    );
+    assert(
+      streamed.inputs === fallback.inputs,
+      "the fallback changed the prompt",
+    );
+    assert(
+      streamedParameters.max_new_tokens === 32 &&
+        fallbackParameters.max_new_tokens === 32,
+      "the token budget changed between the two requests",
+    );
+  } finally {
+    restoreEnv();
+    await server.close();
+  }
+});
+
 await test("the not-implemented stub is gone from the streaming path", async () => {
   // Pinned separately from the happy path because the stub used to throw
   // before any request was made. Reaching the endpoint at all is the proof
@@ -589,6 +645,97 @@ await test("generate executes SageMaker tool calls and replays their result", as
       "multi-step usage was not accumulated",
     );
   } finally {
+    await sdk.shutdown();
+    restoreEnv();
+    await server.close();
+  }
+});
+
+await test("generate raises tool:start and tool:end for a SageMaker tool, and for a call to a tool that does not exist", async () => {
+  // The provider was built without the SDK instance, so nothing reached the
+  // SDK's event emitter: a caller counting tool calls saw none.
+  const server = await startStandIn((i) =>
+    i === 0
+      ? {
+          status: 200,
+          body: JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "call_real",
+                      type: "function",
+                      function: { name: "lookup", arguments: '{"key":"item"}' },
+                    },
+                    {
+                      id: "call_ghost",
+                      type: "function",
+                      function: { name: "ghost_tool", arguments: "{}" },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          }),
+        }
+      : { status: 200, body: JSON.stringify({ generated_text: "DONE" }) },
+  );
+  const restoreEnv = withoutAwsEnv();
+  const sdk = new NeuroLink();
+  const events: string[] = [];
+  const emitter = sdk.getEventEmitter();
+  const record =
+    (kind: string) =>
+    (...args: unknown[]) => {
+      const payload = (args[0] ?? {}) as {
+        toolName?: string;
+        success?: boolean;
+      };
+      events.push(
+        `${kind}:${payload.toolName}${kind === "end" ? `:${payload.success}` : ""}`,
+      );
+    };
+  const onStart = record("start");
+  const onEnd = record("end");
+  emitter.on("tool:start", onStart);
+  emitter.on("tool:end", onEnd);
+  try {
+    const result = await sdk.generate({
+      input: { text: "lookup item" },
+      provider: "sagemaker",
+      model: "test-endpoint",
+      disableInternalFallback: true,
+      maxSteps: 3,
+      credentials: credentialsFor(server.port),
+      tools: {
+        lookup: tool({
+          description: "Lookup item",
+          inputSchema: z.object({ key: z.string() }),
+          execute: async () => "FOUND",
+        }),
+      },
+    });
+    assert(
+      server.requests === 2 && result.content === "DONE",
+      "precondition: the turn was not one tool step and one answer step",
+    );
+    const of = (name: string) =>
+      events.filter((event) => event.split(":")[1] === name);
+    assert(
+      of("lookup").join(",") === "start:lookup,end:lookup:true",
+      `the tool that ran raised ${of("lookup").length} events, not one start and one successful end`,
+    );
+    assert(
+      of("ghost_tool").join(",") === "start:ghost_tool,end:ghost_tool:false",
+      `the call to a missing tool raised ${of("ghost_tool").length} events, not one start and one failed end`,
+    );
+  } finally {
+    emitter.off("tool:start", onStart);
+    emitter.off("tool:end", onEnd);
     await sdk.shutdown();
     restoreEnv();
     await server.close();

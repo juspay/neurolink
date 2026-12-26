@@ -1,6 +1,17 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "sagemaker",
+  "requestFields": {
+    "maxTokens": "max_new_tokens",
+    "temperature": "temperature",
+    "topP": "top_p",
+    "stopSequences": "stop",
+    "toolSchema": "parameters"
+  },
+  "requestDefaults": {
+    "temperature": 0.7,
+    "topP": 0.9
+  },
   "finishReasons": {
     "endpoint": {
       "map": {

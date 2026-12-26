@@ -1,6 +1,8 @@
 {
   "$schema": "./provider-rules.schema.json",
   "id": "bedrock",
+  "defaultModel": "anthropic.claude-sonnet-4-6",
+  "defaultModelNote": "The model used when neither the call nor BEDROCK_MODEL or BEDROCK_MODEL_ID names one.",
   "errors": {
     "useDefaults": false,
     "rules": [
@@ -40,9 +42,23 @@
     }
   },
   "requestDefaults": {
-    "temperature": 0.7
+    "temperature": 0.7,
+    "systemPrompt": "You are a helpful assistant with access to external tools. Use tools when necessary to provide accurate information."
   },
   "requestDefaultNotes": {
-    "temperature": "Sent on Converse and ConverseStream when the caller gives no temperature."
+    "temperature": "Sent on Converse and ConverseStream when the caller gives no temperature.",
+    "systemPrompt": "Used for an absent or empty caller prompt before middleware runs."
+  },
+  "requestFields": {
+    "maxTokens": "maxTokens",
+    "temperature": "temperature",
+    "topP": "topP",
+    "stopSequences": "stopSequences"
+  },
+  "requestFieldNotes": {
+    "maxTokens": "Converse inferenceConfig retains this key even when its value is undefined.",
+    "temperature": "Omitted when sampling resolution returns undefined.",
+    "topP": "Converse field name required by the shared mapping. The existing turn does not send it.",
+    "stopSequences": "Converse field name required by the shared mapping. The existing turn does not send it."
   }
 }

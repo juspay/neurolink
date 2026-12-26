@@ -13,7 +13,11 @@ import type {
 // `LanguageModelMiddleware` is both re-exported (for consumers) and used as a
 // constraint in `NeuroLinkMiddleware` below — aliasing the local binding keeps
 // the two roles textually distinct.
-import type { LanguageModelMiddleware as BaseLanguageModelMiddleware } from "./aiCompat.js";
+import type {
+  LanguageModelMiddleware as BaseLanguageModelMiddleware,
+  LanguageModelV3CallOptions as ReplayCallOptions,
+  LanguageModelV3ToolChoice as ReplayToolChoice,
+} from "./aiCompat.js";
 export type { LanguageModelMiddleware } from "./aiCompat.js";
 export type {
   LanguageModelV3,
@@ -48,6 +52,29 @@ export type NeuroLinkMiddlewareMetadata = {
   defaultEnabled?: boolean;
   /** Configuration schema for the middleware */
   configSchema?: Record<string, unknown>;
+  /**
+   * Opt in to having this middleware's `transformParams` edits recorded and
+   * replayed when a schema request is sent again: on generate()'s and
+   * stream()'s resend, and on a structured-output re-ask's resend, after a
+   * provider rejects `response_format`, the recorded edits are applied to this
+   * layer's input instead of calling `transformParams` a second time.
+   * stream() also sends these layers' tool and `toolChoice` edits, on every
+   * request of the streamed turn including the first; it does not send those
+   * of a layer that did not opt in.
+   * Edits to `providerOptions`, `headers`, `abortSignal` or `responseFormat`
+   * are not replayed (a warning names them). A layer with
+   * duplicate tool names in its input or output keeps no record and runs
+   * again on the resend, as does one whose input on the resend has duplicate
+   * names; stream() does not send the tool or `toolChoice` edits of a layer
+   * that keeps no record. Node only; in the browser build the layer runs again
+   * on the resend, as before, and stream() does not send its tool or
+   * `toolChoice` edits. A wrapper must call `doGenerate` or `doStream` in the
+   * same async context it was called in; work queued from another context may
+   * lose or mix replay records.
+   * Only valid for a middleware that defines no `wrapGenerate` or
+   * `wrapStream`; registration rejects the combination.
+   */
+  schemaResend?: "replay-transform";
 };
 
 /**
@@ -57,6 +84,62 @@ export type NeuroLinkMiddlewareMetadata = {
 export type NeuroLinkMiddleware = BaseLanguageModelMiddleware & {
   /** Middleware metadata */
   readonly metadata: NeuroLinkMiddlewareMetadata;
+};
+
+/** One tool declaration as it appears in V3 call options. */
+export type MiddlewareReplayTool = NonNullable<
+  ReplayCallOptions["tools"]
+>[number];
+
+/** The sampling fields a replay record tracks. */
+export type MiddlewareReplaySamplingField =
+  | "maxOutputTokens"
+  | "temperature"
+  | "topP"
+  | "seed"
+  | "presencePenalty"
+  | "frequencyPenalty"
+  | "stopSequences";
+
+/** A recorded change to one optional call option: set to a value, or cleared. */
+export type MiddlewareReplayChange<T> =
+  | { readonly kind: "set"; readonly value: T }
+  | { readonly kind: "cleared" };
+
+/**
+ * What one opted-in layer's `transformParams` changed, compared with that
+ * layer's own input. Tools are keyed by registry name; a reorder is not a
+ * change, and equal values are no change.
+ */
+export type MiddlewareReplayRecord = {
+  readonly layerId: string;
+  readonly tools: {
+    readonly added: readonly MiddlewareReplayTool[];
+    readonly removed: readonly string[];
+    readonly replaced: readonly MiddlewareReplayTool[];
+    /**
+     * Set when the layer returned no tool list at all where its input had
+     * one, so a replay hands inner layers no list rather than an empty one.
+     */
+    readonly cleared?: true;
+  };
+  readonly toolChoice?: MiddlewareReplayChange<ReplayToolChoice>;
+  /**
+   * Set when the layer changed the prompt, or the prompt could not be copied or
+   * read to tell: one holding a class instance, a function or a getter cannot
+   * be. The change itself is not recorded:
+   * a resend that must keep it starts from the prompt the request carried.
+   */
+  readonly promptChanged?: true;
+  readonly sampling: {
+    readonly maxOutputTokens?: MiddlewareReplayChange<number>;
+    readonly temperature?: MiddlewareReplayChange<number>;
+    readonly topP?: MiddlewareReplayChange<number>;
+    readonly seed?: MiddlewareReplayChange<number>;
+    readonly presencePenalty?: MiddlewareReplayChange<number>;
+    readonly frequencyPenalty?: MiddlewareReplayChange<number>;
+    readonly stopSequences?: MiddlewareReplayChange<readonly string[]>;
+  };
 };
 
 /**

@@ -493,8 +493,11 @@ export function htmlToMarkdown(html: string): string {
   if (!html || !html.trim()) {
     return "";
   }
-  return renderBlocks(parseHtml(html))
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return (
+    renderBlocks(parseHtml(html))
+      // Starts only at the head of a run, so a long run is scanned once.
+      .replace(/(?<![ \t])[ \t]+$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
 }

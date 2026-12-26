@@ -52,7 +52,13 @@ export function parseRobotsTxt(body: string, token: string): WebRobotsRules {
   let lastWasAgent = false;
 
   for (const rawLine of body.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, "").trim();
+    // A comment runs to the end of the line. `.` stops at a lone CR, so match
+    // every `#` run once and drop only the one that reaches the end.
+    const line = rawLine
+      .replace(/#.*/g, (comment, offset: number) =>
+        offset + comment.length === rawLine.length ? "" : comment,
+      )
+      .trim();
     const sep = line.indexOf(":");
     if (sep <= 0) {
       continue;

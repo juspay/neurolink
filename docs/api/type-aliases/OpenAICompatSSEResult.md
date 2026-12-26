@@ -55,3 +55,83 @@ Response id from the first stream chunk that carried one.
 > `optional` **model?**: `string`
 
 Served model from the first stream chunk that carried one.
+
+---
+
+### deliveredText?
+
+> `optional` **deliveredText?**: `string`
+
+The step's text as the caller received it, when model middleware
+forwarded something other than the provider's `text` (a redaction in
+`wrapStream`). The turn's answer is this text; the loop's own decisions
+still read the provider's `text`.
+
+---
+
+### deliveredReasoning?
+
+> `optional` **deliveredReasoning?**: `string`
+
+The step's reasoning as a generate() middleware returned it, when that
+differs from the provider's `reasoning`. An empty string is a removal.
+The next request replays this reasoning, not the provider's.
+
+---
+
+### auxiliaryUsage?
+
+> `optional` **auxiliaryUsage?**: [`OpenAICompatUsage`](OpenAICompatUsage.md)
+
+Usage of requests a middleware made on the way (a `doGenerate` awaited in
+`wrapStream`), already inside `usage`; the loop adds it to the provider
+requests it counted itself.
+
+---
+
+### requestBody?
+
+> `optional` **requestBody?**: `Record`\<`string`, `unknown`\>
+
+The request body the step sent, for generate() middleware; never streamed.
+
+---
+
+### responseBody?
+
+> `optional` **responseBody?**: `unknown`
+
+The JSON-wire response body, for generate() middleware; never streamed.
+
+---
+
+### requestFormat?
+
+> `optional` **requestFormat?**: [`OpenAICompatResponseFormat`](OpenAICompatResponseFormat.md)
+
+The `response_format` the request that produced this reply carried.
+
+---
+
+### requestHadTools?
+
+> `optional` **requestHadTools?**: `boolean`
+
+Whether the request that produced this reply declared any tool.
+
+---
+
+### responsesTurn?
+
+> `optional` **responsesTurn?**: [`OpenAIResponsesTurn`](OpenAIResponsesTurn.md)
+
+Responses API only: what the next request must send back for this turn.
+
+---
+
+### sentOverrides?
+
+> `optional` **sentOverrides?**: [`OpenAICompatSentOverrides`](OpenAICompatSentOverrides.md)
+
+With model middleware: what the request that produced this reply sent in
+place of the loop's own, for the next step's context guard.

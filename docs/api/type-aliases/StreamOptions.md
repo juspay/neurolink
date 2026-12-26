@@ -642,9 +642,12 @@ How stored tool steps are replayed into the prompt. See GenerateOptions.replayTo
 
 > `optional` **prepareStep?**: (`options`) => `PromiseLike`\<\{ `toolChoice?`: [`ToolChoice`](ToolChoice.md)\<`Record`\<`string`, [`Tool`](Tool.md)\>\>; `activeTools?`: `Record`\<`string`, [`Tool`](Tool.md)\>; \} \| `undefined`\>
 
-Optional callback that runs before each stream step in a multi-step generation.
-Only a returned `toolChoice` is honoured (for that step); `activeTools` is
-accepted but ignored. See GenerateOptions.prepareStep.
+Optional callback that runs before each stream step whose tool list,
+before any model middleware runs, is not empty (a request with
+`maxSteps: 1` and a declared tool runs it too; the trigger is that list,
+not the request finally sent). Only
+a returned `toolChoice` is honoured; `activeTools` is accepted but
+ignored. See GenerateOptions.prepareStep.
 
 #### Parameters
 
@@ -941,7 +944,9 @@ BZ-1341: Override fallback model name (takes precedence over env/model config).
 
 > `optional` **onFinish?**: [`OnFinishCallback`](OnFinishCallback.md)
 
-Callback invoked when streaming completes successfully.
+Callback invoked once, when the whole stream completes successfully, with
+the turn's text (and usage and finish reason when the stream carries them),
+after the last step of a turn that runs tools.
 
 ---
 

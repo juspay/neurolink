@@ -39,6 +39,7 @@
 import "dotenv/config";
 import sharp from "sharp";
 import { defineSuite, assert } from "./helpers/harness.js";
+import { installMockFetch } from "./utils/mockFetch.js";
 import {
   startMockChatServer,
   mockOpenAICredentials,
@@ -177,6 +178,136 @@ async function runStreamAndCapture(
     await streamAndCaptureBody(server, tiff, outputFormat),
   );
 }
+
+await test("a dated Mistral Small variant retains the hand-maintained vision match", async () => {
+  const server = await startMockChatServer();
+  try {
+    const image = await sharp(await makeTiffFixture())
+      .png()
+      .toBuffer();
+    const model = "mistral-small-9912";
+    const nl = new NeuroLink();
+    await nl.generate({
+      provider: "mistral",
+      model,
+      input: { text: "describe", images: [image] },
+      credentials: {
+        mistral: { apiKey: "test-mistral", baseURL: server.baseURL },
+      },
+      disableTools: true,
+      disableInternalFallback: true,
+      timeout: 30_000,
+    });
+    const body = server.getLastRequestBody() ?? "";
+    assert(server.wasCalled(), "the Mistral request must reach the mock");
+    assert(
+      JSON.parse(body).model === model,
+      "the requested model must survive",
+    );
+    assert(
+      extractImageDataUrl(body).startsWith("data:image/png;base64,"),
+      "the dated Mistral model must receive a PNG image part",
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+await test("an Anthropic proxy accepts an image for an upstream-only model", async () => {
+  // The provider's fetch honours the ambient proxy settings, and the mock
+  // host would be sent to a real proxy instead of the mock. Clear every
+  // proxy variable for this case and put each one back afterwards.
+  const touched = [
+    "ANTHROPIC_BASE_URL",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "SOCKS_PROXY",
+    "socks_proxy",
+  ];
+  const previous = new Map(touched.map((key) => [key, process.env[key]]));
+  const baseURL = "https://mock-vision-proxy.test";
+  const model = "upstream-vision-custom";
+  const handle = installMockFetch([
+    {
+      method: "POST",
+      url: "mock-vision-proxy.test/v1/messages",
+      respond: {
+        status: 200,
+        json: {
+          id: "msg_vision_mock",
+          type: "message",
+          role: "assistant",
+          model,
+          content: [{ type: "text", text: "described" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 5, output_tokens: 5 },
+        },
+      },
+    },
+  ]);
+  try {
+    for (const key of touched.slice(1)) {
+      delete process.env[key];
+    }
+    process.env.ANTHROPIC_BASE_URL = baseURL;
+    const image = await sharp(await makeTiffFixture())
+      .png()
+      .toBuffer();
+    const nl = new NeuroLink();
+    await nl.generate({
+      provider: "anthropic",
+      model,
+      input: { text: "describe", images: [image] },
+      credentials: { anthropic: { apiKey: "test-anthropic", baseURL } },
+      disableTools: true,
+      disableInternalFallback: true,
+      timeout: 30_000,
+    });
+    const calls = handle.calls.filter((call) =>
+      call.url.includes("mock-vision-proxy.test/v1/messages"),
+    );
+    assert(calls.length === 1, "the proxy must receive exactly one request");
+    const body = calls[0].bodyJson as {
+      model?: string;
+      messages?: Array<{
+        role?: string;
+        content?: Array<{
+          type?: string;
+          source?: { type?: string; media_type?: string; data?: string };
+        }>;
+      }>;
+    };
+    assert(body.model === model, "the proxy must receive the upstream model");
+    const parts = body.messages?.find(
+      (message) => message.role === "user",
+    )?.content;
+    assert(
+      Array.isArray(parts) &&
+        parts.some(
+          (part) =>
+            part.type === "image" &&
+            part.source?.type === "base64" &&
+            part.source.media_type === "image/png" &&
+            Boolean(part.source.data),
+        ),
+      "the proxy request must carry a base64 PNG image block",
+    );
+  } finally {
+    handle.unset();
+    for (const [key, value] of previous) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+});
 
 await test("an explicit outputFormat: jpeg reaches the wire as real JPEG bytes", async () => {
   const tiff = await makeTiffFixture();

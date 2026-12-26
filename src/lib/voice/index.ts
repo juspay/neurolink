@@ -19,7 +19,9 @@
  * @module voice
  */
 
+import { engineGateFor } from "./engineGate.js";
 import type {
+  MediaCredentialFactory,
   RealtimeHandler,
   STTCredentials,
   STTEndpointConfig,
@@ -28,11 +30,13 @@ import type {
 } from "../types/index.js";
 import { MEDIA_HANDLER_CATALOG } from "../factories/mediaHandlerCatalog.js";
 import {
+  assertStrictSTTCredentials,
   resolveCallSTTEndpoints,
   resolveSTTEndpoints,
   resolveSTTProviderName,
 } from "../factories/sttDescriptors.js";
 import { logger } from "../utils/logger.js";
+import { withHostCredentialEnv } from "../utils/mediaCredentials.js";
 import { STTProcessor } from "../utils/sttProcessor.js";
 import { TTSProcessor } from "../utils/ttsProcessor.js";
 import { GoogleTTSHandler } from "../adapters/tts/googleTTSHandler.js";
@@ -205,6 +209,47 @@ const TTS_HANDLER_FACTORIES: Readonly<Record<string, () => TTSHandler>> = {
   cartesia: () => new CartesiaTTS(),
 };
 
+/**
+ * How each TTS provider is built from the caller's `credentials.tts` slice,
+ * for a call that brings its own credentials or runs under
+ * `strictCredentials` (see `utils/mediaCredentials.ts`).
+ */
+const TTS_CREDENTIAL_FACTORIES: Readonly<
+  Record<string, MediaCredentialFactory<TTSHandler>>
+> = {
+  "google-ai": {
+    sliceKey: "google",
+    // Strict mode takes the key's JSON text only: a `credentialsPath` names
+    // a file on the host's disk, which can be the host's own account.
+    required: [["serviceAccountKey"]],
+    create: (slice) => new GoogleTTSHandler(slice ?? {}),
+  },
+  "openai-tts": {
+    sliceKey: "openai",
+    create: (slice) => new OpenAITTS(slice ?? {}),
+  },
+  elevenlabs: {
+    sliceKey: "elevenlabs",
+    create: (slice) => new ElevenLabsTTS(slice ?? {}),
+  },
+  "azure-tts": {
+    sliceKey: "azure",
+    create: (slice) => new AzureTTS(slice ?? {}),
+  },
+  "fish-audio": {
+    sliceKey: "fishAudio",
+    create: (slice) => new FishAudioTTS(slice ?? {}),
+  },
+  sixtydb: {
+    sliceKey: "sixtydb",
+    create: (slice) => new SixtyDBTTS(slice ?? {}),
+  },
+  cartesia: {
+    sliceKey: "cartesia",
+    create: (slice) => new CartesiaTTS(slice ?? {}),
+  },
+};
+
 const TTS_HANDLER_CANDIDATES: ReadonlyArray<{
   readonly name: string;
   readonly aliases?: readonly string[];
@@ -270,11 +315,23 @@ export function createSTTHandler(
 ): STTHandler {
   // A named endpoint in the caller's credentials wins over everything and
   // never touches the shared registry.
-  const endpoint =
-    resolveCallSTTEndpoints(credentials)[provider.trim().toLowerCase()];
+  const endpoints = resolveCallSTTEndpoints(credentials);
+  // Every endpoint's limit counts, whichever handler is chosen: two names for
+  // one server, or `whisper` pointed at a named endpoint's server, hold to
+  // the lowest limit given for it.
+  for (const sibling of Object.values(endpoints)) {
+    if (sibling.maxConcurrent !== undefined) {
+      engineGateFor(sibling.baseURL, sibling.maxConcurrent);
+    }
+  }
+  const endpoint = endpoints[provider.trim().toLowerCase()];
   if (endpoint) {
     return endpointHandler(endpoint);
   }
+  // The same gate as the shared-handler path: in a strict scope a slice
+  // without its key is MISSING_CREDENTIAL here too, not a handler that later
+  // reports PROVIDER_NOT_CONFIGURED.
+  assertStrictSTTCredentials(provider, credentials);
   const canonical = resolveSTTProviderName(provider);
   const factory = canonical ? STT_HANDLER_FACTORIES[canonical] : undefined;
   if (!factory) {
@@ -291,6 +348,20 @@ const REALTIME_HANDLER_FACTORIES: Readonly<
 > = {
   "openai-realtime": () => new OpenAIRealtime(),
   "gemini-live": () => new GeminiLive(),
+};
+
+/** The realtime counterpart of `TTS_CREDENTIAL_FACTORIES` (`credentials.realtime`). */
+const REALTIME_CREDENTIAL_FACTORIES: Readonly<
+  Record<string, MediaCredentialFactory<RealtimeHandler>>
+> = {
+  "openai-realtime": {
+    sliceKey: "openai",
+    create: (slice) => new OpenAIRealtime(slice ?? {}),
+  },
+  "gemini-live": {
+    sliceKey: "gemini",
+    create: (slice) => new GeminiLive(slice ?? {}),
+  },
 };
 
 const REALTIME_HANDLER_CANDIDATES: ReadonlyArray<{
@@ -370,14 +441,51 @@ function registerCandidates<H extends { isConfigured(): boolean }>(
  * present in the environment. Safe to call multiple times.
  */
 export function registerDefaultTTSHandlers(): void {
-  registerCandidates(
-    TTS_HANDLER_CANDIDATES,
-    (name) => TTSProcessor.supports(name),
-    (name) => TTSProcessor.getHandler(name),
-    (name, handler) => TTSProcessor.registerHandler(name, handler),
-    "voice/tts",
-    true,
+  registerTTSCredentialFactories();
+  // The shared handlers are the host's, built from its environment whatever
+  // call happens to trigger registration.
+  withHostCredentialEnv(() =>
+    registerCandidates(
+      TTS_HANDLER_CANDIDATES,
+      (name) => TTSProcessor.supports(name),
+      (name) => TTSProcessor.getHandler(name),
+      (name, handler) => TTSProcessor.registerHandler(name, handler),
+      "voice/tts",
+      true,
+    ),
   );
+}
+
+/**
+ * Register how each TTS provider is built from a `credentials.tts` slice.
+ * Idempotent, and registers no shared handler.
+ */
+export function registerTTSCredentialFactories(): void {
+  for (const { name, aliases } of TTS_HANDLER_CANDIDATES) {
+    const factory = TTS_CREDENTIAL_FACTORIES[name];
+    if (factory) {
+      TTSProcessor.registerCredentialFactory(
+        [name, ...(aliases ?? [])],
+        factory,
+      );
+    }
+  }
+}
+
+/**
+ * Register how each realtime provider is built from a `credentials.realtime`
+ * slice. Idempotent, and registers no shared handler.
+ */
+export function registerRealtimeCredentialFactories(): void {
+  for (const { name, aliases } of REALTIME_HANDLER_CANDIDATES) {
+    const factory = REALTIME_CREDENTIAL_FACTORIES[name];
+    if (factory) {
+      RealtimeProcessor.registerCredentialFactory(
+        [name, ...(aliases ?? [])],
+        factory,
+      );
+    }
+  }
 }
 
 /**
@@ -392,25 +500,35 @@ export function registerDefaultTTSHandlers(): void {
  * time by `STTProcessor.resolveHandler` / `createSTTHandler` instead.
  */
 export function registerDefaultSTTHandlers(): void {
-  registerCandidates(
-    STT_HANDLER_CANDIDATES.map((candidate) => ({
-      name: candidate.name,
-      aliases: candidate.aliases,
-      factory: () => candidate.factory(),
-    })),
-    (name) => STTProcessor.supports(name),
-    (name) => STTProcessor.getHandler(name),
-    (name, handler) => STTProcessor.registerHandler(name, handler),
-    "voice/stt",
-    (name) => !ALWAYS_REGISTERED_STT.has(name),
-  );
-  // Named OpenAI-compatible endpoints become providers of their own, so two
-  // self-hosted engines can be told apart and used as each other's fallback.
-  for (const [name, endpoint] of Object.entries(resolveSTTEndpoints())) {
-    if (!STTProcessor.supports(name)) {
-      STTProcessor.registerHandler(name, endpointHandler(endpoint));
+  // The registry is shared by every instance and the first transcription of
+  // a process may be a strict one, so registration always reads the host's
+  // environment. A strict call never uses what it registers from it: the
+  // shipped providers are refused by `assertStrictSTTCredentials`, the
+  // environment's endpoints by `STTProcessor.getHandlerForCall`.
+  withHostCredentialEnv(() => {
+    registerCandidates(
+      STT_HANDLER_CANDIDATES.map((candidate) => ({
+        name: candidate.name,
+        aliases: candidate.aliases,
+        factory: () => candidate.factory(),
+      })),
+      (name) => STTProcessor.supports(name),
+      (name) => STTProcessor.getHandler(name),
+      (name, handler) => STTProcessor.registerHandler(name, handler),
+      "voice/stt",
+      (name) => !ALWAYS_REGISTERED_STT.has(name),
+    );
+    // Named OpenAI-compatible endpoints become providers of their own, so two
+    // self-hosted engines can be told apart and used as each other's fallback.
+    for (const [name, endpoint] of Object.entries(resolveSTTEndpoints())) {
+      if (!STTProcessor.supports(name)) {
+        STTProcessor.registerHostEndpointHandler(
+          name,
+          endpointHandler(endpoint),
+        );
+      }
     }
-  }
+  });
 }
 
 /** The OpenAI-compatible handler for one named endpoint. */
@@ -425,6 +543,10 @@ function endpointHandler(endpoint: STTEndpointConfig): OpenAISTT {
     priorLanguageForm: endpoint.priorLanguageForm,
     lidModel: endpoint.lidModel,
     vocabularyPrompt: endpoint.vocabularyPrompt,
+    languagePreferences: endpoint.languagePreferences,
+    ...(endpoint.maxConcurrent !== undefined
+      ? { maxConcurrent: endpoint.maxConcurrent }
+      : {}),
   });
 }
 
@@ -434,12 +556,15 @@ function endpointHandler(endpoint: STTEndpointConfig): OpenAISTT {
  * supplied per-call; missing creds surface when `connect()` is invoked.
  */
 export function registerDefaultRealtimeHandlers(): void {
-  registerCandidates(
-    REALTIME_HANDLER_CANDIDATES,
-    (name) => RealtimeProcessor.supports(name),
-    (name) => RealtimeProcessor.getHandler(name),
-    (name, handler) => RealtimeProcessor.registerHandler(name, handler),
-    "voice/realtime",
-    false,
+  registerRealtimeCredentialFactories();
+  withHostCredentialEnv(() =>
+    registerCandidates(
+      REALTIME_HANDLER_CANDIDATES,
+      (name) => RealtimeProcessor.supports(name),
+      (name) => RealtimeProcessor.getHandler(name),
+      (name, handler) => RealtimeProcessor.registerHandler(name, handler),
+      "voice/realtime",
+      false,
+    ),
   );
 }

@@ -4,6 +4,11 @@ import type {
   STTProviderDescriptor,
 } from "../types/index.js";
 import { logger } from "../utils/logger.js";
+import {
+  credentialEnv,
+  isStrictCredentials,
+  missingCredentialError,
+} from "../utils/credentialPolicy.js";
 
 /**
  * Every shipped speech-to-text provider — the single source of truth for its
@@ -182,7 +187,13 @@ function sliceConfigures(
   if (!slice) {
     return false;
   }
-  if (hasValue(slice.apiKey) || hasValue(slice.credentialsPath)) {
+  if (hasValue(slice.apiKey)) {
+    return true;
+  }
+  // A `credentialsPath` names a file on the host's disk, which can hold the
+  // host's own account: under `strictCredentials` it does not count, the same
+  // rule the Google TTS factory applies.
+  if (hasValue(slice.credentialsPath) && !isStrictCredentials()) {
     return true;
   }
   return descriptor.credentialsKey === "whisper" && hasValue(slice.baseURL);
@@ -207,7 +218,38 @@ export function isSTTProviderConfigured(
   if (sliceConfigures(descriptor, credentials)) {
     return true;
   }
-  return descriptor.envVars.some((envVar) => hasValue(process.env[envVar]));
+  return descriptor.envVars.some((envVar) => hasValue(credentialEnv(envVar)));
+}
+
+/**
+ * The strict-credentials gate for a shipped STT provider: inside a call made
+ * by a `strictCredentials` instance, throw the missing-credential error
+ * unless the caller's own `credentials.stt` configures the provider. The
+ * local engine needs no credentials and always passes, and so does a name
+ * that is not a shipped provider (a caller's own endpoint or handler). A
+ * no-op outside a strict call.
+ */
+export function assertStrictSTTCredentials(
+  name: string,
+  credentials?: STTCredentials,
+): void {
+  if (!isStrictCredentials()) {
+    return;
+  }
+  const descriptor = getSTTProviderDescriptor(name);
+  if (
+    !descriptor ||
+    descriptor.capabilities.local ||
+    sliceConfigures(descriptor, credentials)
+  ) {
+    return;
+  }
+  throw missingCredentialError(
+    descriptor.name,
+    `credentials.stt.${descriptor.credentialsKey}.${
+      descriptor.credentialsKey === "whisper" ? "baseURL" : "apiKey"
+    }`,
+  );
 }
 
 /** Configured providers, in precedence order (the local engine last). */
@@ -233,7 +275,8 @@ export function resolveSTTEndpoints(
   credentials?: STTCredentials,
 ): Record<string, STTEndpointConfig> {
   const out: Record<string, STTEndpointConfig> = {};
-  const raw = process.env.NEUROLINK_STT_ENDPOINTS?.trim();
+  // The list carries base URLs and keys, so a strict instance does not read it.
+  const raw = credentialEnv("NEUROLINK_STT_ENDPOINTS")?.trim();
   if (raw) {
     try {
       Object.assign(
@@ -307,6 +350,14 @@ function validateSTTEndpoints(
       ...(typeof c.lidModel === "string" ? { lidModel: c.lidModel } : {}),
       ...(typeof c.vocabularyPrompt === "boolean"
         ? { vocabularyPrompt: c.vocabularyPrompt }
+        : {}),
+      ...(typeof c.languagePreferences === "boolean"
+        ? { languagePreferences: c.languagePreferences }
+        : {}),
+      ...(typeof c.maxConcurrent === "number" &&
+      Number.isInteger(c.maxConcurrent) &&
+      c.maxConcurrent >= 1
+        ? { maxConcurrent: c.maxConcurrent }
         : {}),
     };
   }

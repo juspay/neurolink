@@ -78,6 +78,24 @@ For a failure whose message is text from another system: returns the text to rec
 
 ---
 
+### cancelled?
+
+> `optional` **cancelled?**: (`error`) => `boolean`
+
+Marks a thrown error as the caller's own cancel, however it was wrapped: the span is recorded at WARNING as "cancelled", not as a failure.
+
+#### Parameters
+
+##### error
+
+`unknown`
+
+#### Returns
+
+`boolean`
+
+---
+
 ### detached?
 
 > `optional` **detached?**: `boolean`

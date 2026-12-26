@@ -11,13 +11,18 @@ import type { AIProviderName } from "../constants/enums.js";
 import { defaultProviderFor } from "../factories/mediaHandlerCatalog.js";
 import {
   DECISION_PROVIDERS,
+  matchesProviderTrait,
   PROVIDER_DESCRIPTORS_BY_NAME,
 } from "../factories/providerDescriptors.js";
 import type { EvaluationData } from "../index.js";
 import { MiddlewareFactory } from "../middleware/factory.js";
+import { assertSchemaResendContract } from "../middleware/registry.js";
 import { modelSupports } from "../models/modelRegistry.js";
 import type { NeuroLink } from "../neurolink.js";
 import { resolveRequestKind, resolveTTSMode } from "./resolveRequestKind.js";
+import { imageLegacy } from "./runImage.js";
+import { speechLegacy } from "./runSpeech.js";
+import { videoLegacy } from "./runVideo.js";
 import { ATTR, tracers } from "../telemetry/index.js";
 import type {
   FileToolRootPolicy,
@@ -36,6 +41,7 @@ import type {
   TextGenerationResult,
   ValidationSchema,
   ZodUnknownSchema,
+  EmbedCallOptions,
   EmbedInput,
   DecisionRequest,
   DecisionResult,
@@ -50,7 +56,7 @@ import {
   isAbortError,
   NeuroLinkError,
 } from "../utils/errorHandling.js";
-import { InvalidModelError, ProviderError } from "../types/index.js";
+import { BaseError, InvalidModelError, ProviderError } from "../types/index.js";
 
 /**
  * `instanceof` is not reliable here. The published bundle and the source tree
@@ -65,7 +71,13 @@ function isInvalidModelError(error: unknown): boolean {
     (error instanceof Error && error.constructor.name === "InvalidModelError")
   );
 }
-import { sanitizeErrorCause } from "../utils/logSanitize.js";
+import {
+  redactQuotedUrlSecrets,
+  sanitizeErrorCause,
+  cleanedError,
+  scrubErrorsFrom,
+  scrubErrorUrls,
+} from "../utils/logSanitize.js";
 import { createAnalytics as buildAnalytics } from "./analytics.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import {
@@ -73,10 +85,20 @@ import {
   extractRetryAfterMsFromError,
 } from "../utils/providerRetry.js";
 import {
+  isStreamStepFinishChunk,
+  carryTurnCommitted,
   getLifecycleMiddlewareConfig,
   hasLifecycleErrorFired,
   markLifecycleErrorFired,
+  markTurnCommitted,
 } from "../utils/lifecycleCallbacks.js";
+import {
+  abandonResultAttempt,
+  canRestartTurn,
+  captureTurnAttempt,
+  carryTurnAttempt,
+  runTurnAttempt,
+} from "../utils/turnAttempt.js";
 import { resolveLifecycleTimeoutMs } from "../utils/lifecycleTimeout.js";
 import { logger } from "../utils/logger.js";
 import { interleaveTTSStream } from "../utils/ttsStream.js";
@@ -147,6 +169,7 @@ import { generateOnceNative } from "../utils/nativeSingleShot.js";
 import { validateExecutionControl } from "../utils/parameterValidation.js";
 import { extractTokenUsage } from "../utils/tokenUtils.js";
 import { preserveLiveStreamAccessors } from "../utils/streamResultAccessors.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * Abstract base class for all AI providers
@@ -300,6 +323,9 @@ export abstract class BaseProvider implements AIProvider {
           this.fixSchemaForOpenAIStrictMode(schema),
       },
     );
+    // Whatever a provider throws from these, at the call or while its stream
+    // is read, leaves without the credentials a URL carried.
+    scrubErrorsFrom(this, ["stream", "embed", "embedMany", "rerank"]);
   }
 
   /**
@@ -394,6 +420,11 @@ export abstract class BaseProvider implements AIProvider {
     // maxTokens (getSafeMaxTokens consults the discovered output ceiling).
     await this.ensureModelLimits();
     let options = this.normalizeStreamOptions(optionsOrPrompt);
+    // `stepWire` is the engine's own switch for generate(); a caller of
+    // stream() cannot select that wire.
+    if (options.stepWire !== undefined) {
+      options = { ...options, stepWire: undefined };
+    }
     this.applyFileToolRoots(options);
 
     // Own an abort signal for this call so teardown can reach the transport.
@@ -546,9 +577,10 @@ export abstract class BaseProvider implements AIProvider {
           timestamp: Date.now(),
         });
 
-        const realStreamResult = await this.executeStream(
-          options,
-          analysisSchema,
+        // Its own attempt, bound to the result: the catalog fallback while it
+        // is read must know whether a tool of this attempt ran.
+        const realStreamResult = await runTurnAttempt(() =>
+          this.executeStream(options, analysisSchema),
         );
 
         logger.info(`Real streaming succeeded`, {
@@ -574,18 +606,38 @@ export abstract class BaseProvider implements AIProvider {
           disposeComposedSignal,
         );
       } catch (realStreamError) {
+        // Neither fallback below may start the turn again once a tool of it
+        // ran: the catalog retry and the fake stream would run it twice.
+        if (!canRestartTurn(realStreamError)) {
+          await this.fireLifecycleErrorCallback(options, realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
+        }
         // Retired-model fallback runs FIRST, before any lifecycle callback has
         // fired and before a single chunk has reached the consumer: onChunk and
         // onFinish are only wired on the success path above, and onError fires
         // further down this same catch. That ordering is what makes retrying a
         // stream safe at all — nothing observable has happened yet.
-        const recovered = await this.retryStreamWithFallbackModel(
-          realStreamError,
-          options,
-          analysisSchema,
-          teardownController,
-          disposeComposedSignal,
-        );
+        let recovered: StreamResult | undefined;
+        try {
+          recovered = await this.retryStreamWithFallbackModel(
+            realStreamError,
+            options,
+            analysisSchema,
+            teardownController,
+            disposeComposedSignal,
+          );
+        } catch (candidateError) {
+          // A fallback candidate whose own tool ran ends the call: report it
+          // the way any terminal stream failure is reported (onError, then
+          // classified), and keep it committed so no outer layer restarts it.
+          await this.fireLifecycleErrorCallback(options, candidateError);
+          const handled = this.handleProviderError(candidateError);
+          // Only a candidate whose tool ran is committed; any other failure of
+          // the helper leaves the turn restartable.
+          throw canRestartTurn(candidateError)
+            ? handled
+            : markTurnCommitted(handled);
+        }
         if (recovered) {
           return recovered;
         }
@@ -606,6 +658,7 @@ export abstract class BaseProvider implements AIProvider {
           realStreamError instanceof Error ? realStreamError.name : "";
         if (
           errName === "AbortError" ||
+          errName === "TimeoutError" ||
           errMsg.includes("abort") ||
           errMsg.includes("timeout") ||
           errMsg.includes("401") ||
@@ -615,7 +668,7 @@ export abstract class BaseProvider implements AIProvider {
           errMsg.includes("authentication")
         ) {
           await this.fireLifecycleErrorCallback(options, realStreamError);
-          throw this.handleProviderError(realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
         }
 
         logger.warn(
@@ -651,7 +704,7 @@ export abstract class BaseProvider implements AIProvider {
             `Real streaming failed for ${this.providerName}:`,
             realStreamError,
           );
-          throw this.handleProviderError(realStreamError);
+          throw this.classifyKeepingMark(realStreamError);
         }
       }
     } catch (streamSetupError) {
@@ -733,6 +786,12 @@ export abstract class BaseProvider implements AIProvider {
       if (typeof chunk !== "object" || chunk === null) {
         return false;
       }
+      // A step-finish marker is held like any empty chunk (the lifecycle layer
+      // above has not seen it). A tool that started in that step still
+      // blocks the retry, through canRestartTurn below.
+      if (isStreamStepFinishChunk(chunk)) {
+        return true;
+      }
       const shape = chunk as {
         content?: unknown;
         metadata?: { noOutput?: unknown };
@@ -765,11 +824,15 @@ export abstract class BaseProvider implements AIProvider {
       } catch (error) {
         if (
           committed ||
+          !canRestartTurn(error, result) ||
           !isInvalidModelError(provider.formatProviderError(error))
         ) {
           // Not retrying: release what was withheld — the sentinel included —
           // so the consumer sees exactly what the unwrapped stream produced
           // before the error.
+          // The attempt has failed: a tool its middleware queued and has not
+          // started is refused, before the caller gets a chance to stop reading.
+          abandonResultAttempt(result);
           while (held.length > 0) {
             yield held.shift();
           }
@@ -777,15 +840,25 @@ export abstract class BaseProvider implements AIProvider {
         }
         const requestedModel = provider.modelName;
         const candidates = provider.modelFallbacksFor(options, requestedModel);
+        // The failed attempt ends here: a tool its middleware queued and has
+        // not started is refused, so no candidate repeats it.
+        abandonResultAttempt(result);
         for (const candidate of candidates) {
           logger.warn(
             `[${provider.providerName}] model "${requestedModel}" was rejected as invalid — retrying stream with fallback "${candidate}". This provider's catalog entry is stale; run "pnpm run check:models".`,
           );
           provider.refreshHandlersForModel(candidate);
           let retryCommitted = false;
+          let retryResult: StreamResult | undefined;
           const retryHeld: unknown[] = [];
           try {
-            const retry = await provider.executeStream(options, analysisSchema);
+            const retry = await runTurnAttempt(() =>
+              provider.executeStream(options, analysisSchema),
+            );
+            retryResult = retry;
+            // The caller's result answers for this candidate from here on: a
+            // tool it runs must block a restart, read live from its scope.
+            carryTurnAttempt(retry, target);
             const retryIterator = retry.stream[Symbol.asyncIterator]();
             activeStream = retry.stream;
             activeIterator = retryIterator;
@@ -806,6 +879,8 @@ export abstract class BaseProvider implements AIProvider {
               }
               yield chunk;
             }
+            // Only markers came back: this candidate still served the stream.
+            activeResult = retry;
             while (retryHeld.length > 0) {
               yield retryHeld.shift();
             }
@@ -814,7 +889,16 @@ export abstract class BaseProvider implements AIProvider {
             // Same rule as above: once this candidate has emitted real
             // content its output is committed, and moving to another model
             // would splice two different responses together.
-            if (retryCommitted) {
+            // Nor once this candidate's own tool ran.
+            abandonResultAttempt(retryResult);
+            if (retryCommitted || !canRestartTurn(retryError, retryResult)) {
+              provider.refreshHandlersForModel(requestedModel);
+              // The failure ends the turn on this candidate, so its tool
+              // records are the ones the caller reads.
+              activeResult = retryResult ?? activeResult;
+              while (retryHeld.length > 0) {
+                yield retryHeld.shift();
+              }
               throw retryError;
             }
           }
@@ -899,7 +983,7 @@ export abstract class BaseProvider implements AIProvider {
         },
       });
     }
-    return target;
+    return carryTurnAttempt(result, target);
   }
 
   /**
@@ -938,18 +1022,25 @@ export abstract class BaseProvider implements AIProvider {
       );
       this.refreshHandlersForModel(candidate);
       try {
-        const result = await this.executeStream(options, analysisSchema);
+        const result = await runTurnAttempt(() =>
+          this.executeStream(options, analysisSchema),
+        );
         return this.wrapStreamWithLifecycleCallbacks(
           result,
           options,
           teardownController,
           disposeComposedSignal,
         );
-      } catch {
+      } catch (candidateError) {
         // Any failure on a candidate — stale id or otherwise — just moves to
         // the next one. Nothing is reported from here: if none succeed the
         // caller still handles the ORIGINAL error, which names the model the
-        // caller actually asked for.
+        // caller actually asked for. A candidate whose own tool ran is the
+        // exception: the next candidate would run it again.
+        if (!canRestartTurn(candidateError)) {
+          this.refreshHandlersForModel(requestedModel);
+          throw candidateError;
+        }
       }
     }
     // Restore the caller's model so a failed request does not leave this
@@ -1004,6 +1095,12 @@ export abstract class BaseProvider implements AIProvider {
     // `lifecycle.timeoutMs` (per-call) or `NEUROLINK_LIFECYCLE_TIMEOUT_MS`
     // (env / CLI surface) — see `resolveLifecycleTimeoutMs`.
     const timeoutMs = resolveLifecycleTimeoutMs(lifecycle);
+    // A callback may run a tool (`executeTool()`): it counts against the
+    // attempt that made this stream, whoever reads the stream and when.
+    const inAttempt = captureTurnAttempt(result, true);
+    // `onError` starts after the turn failed: a tool it runs counts against
+    // the nearest attempt still live, and is not refused as a queued one.
+    const inFreshAttempt = captureTurnAttempt(result, "fresh");
     const safeFire = async (
       fn: () => unknown,
       label: string,
@@ -1011,7 +1108,7 @@ export abstract class BaseProvider implements AIProvider {
       try {
         await withTimeoutFn(
           async () => {
-            const ret = fn();
+            const ret = (label === "onError" ? inFreshAttempt : inAttempt)(fn);
             if (ret && typeof (ret as Promise<unknown>).then === "function") {
               await ret;
             }
@@ -1069,6 +1166,11 @@ export abstract class BaseProvider implements AIProvider {
       let seq = 0;
       try {
         for await (const chunk of upstreamIterable) {
+          if (isStreamStepFinishChunk(chunk)) {
+            // A commit marker: never yielded, and `onFinish` still reports
+            // once, for the turn, below.
+            continue;
+          }
           const textPart =
             chunk &&
             typeof chunk === "object" &&
@@ -1139,23 +1241,31 @@ export abstract class BaseProvider implements AIProvider {
           // generator quietly is the correct outcome for an abandoned stream.
           return;
         }
-        if (onError && !hasLifecycleErrorFired(err)) {
+        // Classified from the text as received, then both are cleaned before
+        // either reaches the caller's own code.
+        const fire = onError && !hasLifecycleErrorFired(err);
+        if (fire) {
+          markLifecycleErrorFired(err);
+        }
+        const classified = classifyStreamError(err);
+        const reported = scrubErrorUrls(err) as Error;
+        const thrown = scrubErrorUrls(classified);
+        if (fire) {
           // Mark before firing so a higher layer that also routes through
           // fireLifecycleErrorCallback (or its own lifecycle wrapper) with
           // the same error instance won't double-fire onError. Mirrors the
           // pattern in fireLifecycleErrorCallback below.
-          markLifecycleErrorFired(err);
           await safeFire(
             () =>
               onError({
-                error: err,
+                error: reported,
                 duration: Date.now() - startTime,
                 recoverable: false,
               }),
             "onError",
           );
         }
-        throw classifyStreamError(err);
+        throw thrown;
       } finally {
         // Unconditional and safe: `teardown()` is idempotent (guarded by
         // `teardownDone`), and `cancelStream`/`releaseIterator` are
@@ -1234,7 +1344,9 @@ export abstract class BaseProvider implements AIProvider {
           // here — and the callback identity is stable across the timeout
           // boundary even if the caller mutates `lifecycle.onError` mid-call.
           const ret = onError({
-            error: err,
+            // Callers of this classify `error` afterwards, so the callback
+            // gets its own cleaned view of it.
+            error: cleanedError(err),
             duration: 0,
             recoverable: false,
           });
@@ -1405,7 +1517,7 @@ export abstract class BaseProvider implements AIProvider {
         : undefined;
       const ttsMetadata: TTSMetadata | undefined = incrementalTTS
         ? {
-            attempted: TTSProcessor.supports(ttsProvider),
+            attempted: TTSProcessor.isAvailable(ttsProvider),
             success: false,
             mode: "response",
           }
@@ -1501,7 +1613,7 @@ export abstract class BaseProvider implements AIProvider {
       // lifecycle-fired WeakSet mark prevents double-fire if a wrapper
       // layer also handles this.
       await this.fireLifecycleErrorCallback(options, error);
-      throw this.handleProviderError(error);
+      throw this.classifyKeepingMark(error);
     }
   }
 
@@ -2083,9 +2195,15 @@ export abstract class BaseProvider implements AIProvider {
   ): Promise<EnhancedGenerateResult | null> {
     const requestedModel = this.modelName;
     try {
-      return await attempt();
+      return await runTurnAttempt(attempt);
     } catch (error) {
-      if (callerOwnsFallback || !isInvalidModelError(error)) {
+      // A turn whose tool step already completed is not restarted on another
+      // model: the tool would run again.
+      if (
+        callerOwnsFallback ||
+        !isInvalidModelError(error) ||
+        !canRestartTurn(error)
+      ) {
         throw error;
       }
       const candidates = options
@@ -2100,11 +2218,13 @@ export abstract class BaseProvider implements AIProvider {
         );
         this.refreshHandlersForModel(candidate);
         try {
-          return await attempt();
+          return await runTurnAttempt(attempt);
         } catch (retryError) {
-          if (!isInvalidModelError(retryError)) {
-            // Restore the caller's model: this failure is unrelated to the
-            // model id, so the instance must not be left on a fallback.
+          // A fallback attempt whose own tool step already ran is not moved
+          // on to the next candidate either: the tool would run again.
+          if (!isInvalidModelError(retryError) || !canRestartTurn(retryError)) {
+            // Restore the caller's model: the instance must not be left on a
+            // fallback after the attempt failed.
             this.refreshHandlersForModel(requestedModel);
             throw retryError;
           }
@@ -2171,7 +2291,9 @@ export abstract class BaseProvider implements AIProvider {
       const requestKind = resolveRequestKind(options, this.modelName);
 
       if (requestKind === "video") {
-        return await this.handleVideoGeneration(options, startTime);
+        return await videoLegacy(options, startTime, (call, started) =>
+          this.handleVideoGeneration(call, started),
+        );
       }
 
       if (requestKind === "image") {
@@ -2183,12 +2305,16 @@ export abstract class BaseProvider implements AIProvider {
           },
         );
 
-        const imageResult = await this.executeImageGeneration(options);
+        const imageResult = await imageLegacy(options, startTime, (call) =>
+          this.executeImageGeneration(call),
+        );
         return await this.enhanceResult(imageResult, options, startTime);
       }
 
       if (requestKind === "tts-direct") {
-        return this.handleDirectTTSSynthesis(options, startTime);
+        return speechLegacy(options, startTime, (call, started) =>
+          this.handleDirectTTSSynthesis(call, started),
+        );
       }
 
       // Only `model` is used now — the video-frame path needs it. `tools`
@@ -2234,7 +2360,7 @@ export abstract class BaseProvider implements AIProvider {
       } else {
         logger.error(`Generate failed for ${this.providerName}:`, error);
       }
-      throw this.handleProviderError(error);
+      throw this.classifyKeepingMark(error);
     } finally {
       if (!otelSpanState.ended) {
         otelSpan.setStatus({ code: SpanStatusCode.OK });
@@ -2910,6 +3036,7 @@ export abstract class BaseProvider implements AIProvider {
   async embed(
     input: string | EmbedInput,
     _modelName?: string,
+    _callOptions?: EmbedCallOptions,
   ): Promise<number[]> {
     const textLength =
       typeof input === "string" ? input.length : (input.text?.length ?? 0);
@@ -2940,7 +3067,11 @@ export abstract class BaseProvider implements AIProvider {
    * @returns Promise resolving to an array of embedding vectors
    * @throws Error if the provider does not support embeddings
    */
-  async embedMany(texts: string[], _modelName?: string): Promise<number[][]> {
+  async embedMany(
+    texts: string[],
+    _modelName?: string,
+    _callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
     logger.warn(
       `embedMany() called on ${this.providerName} which does not have a native implementation`,
       {
@@ -3340,6 +3471,12 @@ export abstract class BaseProvider implements AIProvider {
       return baseModel;
     }
 
+    // Outside the try below: its catch returns the unwrapped model, which would
+    // turn this configuration error into a silently dropped chain.
+    for (const middleware of middlewareOptions.middleware ?? []) {
+      assertSchemaResendContract(middleware);
+    }
+
     try {
       logger.debug(`Applying middleware to ${this.providerName} model`, {
         provider: this.providerName,
@@ -3589,6 +3726,11 @@ export abstract class BaseProvider implements AIProvider {
     return this.handleProviderError(err);
   }
 
+  /** Classify a provider error for the caller, keeping its committed-turn mark. */
+  private classifyKeepingMark(error: unknown): unknown {
+    return carryTurnCommitted(error, this.handleProviderError(error));
+  }
+
   protected handleProviderError(error: unknown): Error {
     if (isAbortError(error)) {
       // Preserve AbortError identity — never wrap in provider-specific formatting
@@ -3615,6 +3757,20 @@ export abstract class BaseProvider implements AIProvider {
     }
 
     const formatted = this.formatProviderError(error);
+
+    // A formatter that words its own message quotes the vendor's text, URL and
+    // all. It has been classified from the original by now.
+    if (formatted !== error || !(error instanceof BaseError)) {
+      const quoted = String(error instanceof Error ? error.message : error);
+      const said = redactQuotedUrlSecrets(formatted.message, quoted);
+      if (said !== formatted.message) {
+        formatted.stack = formatted.stack?.replace(
+          formatted.message,
+          () => said,
+        );
+        formatted.message = said;
+      }
+    }
 
     // Preserve transport retry metadata across formatting. Provider
     // formatters return fresh Error instances (RateLimitError, NetworkError,
@@ -3678,7 +3834,7 @@ export abstract class BaseProvider implements AIProvider {
         if (formatted instanceof Error) {
           activeSpan.setAttribute(
             "error.message",
-            formatted.message.substring(0, 500),
+            ownedPrefix(formatted.message, 500),
           );
         }
       }
@@ -4193,7 +4349,9 @@ export abstract class BaseProvider implements AIProvider {
     const resolvedRequestModel =
       requestedVideoModel ??
       options.model ??
-      (requestedProvider === "vertex" ? "veo-3.1-generate-001" : undefined);
+      (matchesProviderTrait(requestedProvider, "defaultVeoModel")
+        ? "veo-3.1-generate-001"
+        : undefined);
 
     logger.info("Starting video generation", {
       provider: requestedProvider,
@@ -4241,7 +4399,9 @@ export abstract class BaseProvider implements AIProvider {
     const responseModel =
       videoResult.metadata?.model ??
       resolvedRequestModel ??
-      (requestedProvider === "vertex" ? "veo-3.1-generate-001" : "unknown");
+      (matchesProviderTrait(requestedProvider, "defaultVeoModel")
+        ? "veo-3.1-generate-001"
+        : "unknown");
 
     logger.info("Video generation complete", {
       provider: requestedProvider,

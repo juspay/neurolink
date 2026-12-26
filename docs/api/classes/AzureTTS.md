@@ -22,17 +22,21 @@ https://docs.microsoft.com/azure/cognitive-services/speech-service/
 
 ### Constructor
 
-> **new AzureTTS**(`apiKey?`, `region?`): `AzureTTS`
+> **new AzureTTS**(`credentials?`, `region?`): `AzureTTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| \{ `apiKey?`: `string`; `region?`: `string`; \}
+
+A Speech key, or the `credentials.tts.azure` slice.
 
 ##### region?
 
 `string`
+
+The resource's region, when the first argument is a key.
 
 #### Returns
 

@@ -65,6 +65,7 @@ import {
   resolveChecklistSessionId,
   setChecklistDelegateCountsSource,
 } from "./taskChecklist.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 /**
  * Every outstanding job in the process, keyed by workerId.
@@ -131,7 +132,7 @@ function refusal(message: string): DelegateRefusal {
 }
 
 function bounded(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+  return text.length > maxChars ? `${ownedPrefix(text, maxChars)}…` : text;
 }
 
 function firstLine(text: string, maxChars: number): string {
@@ -616,6 +617,13 @@ function depthRefusal(depth: number, maxDepth: number): string {
  * @throws when the task is empty or the caller is already at the depth ceiling
  */
 export async function spawnDelegate(
+  host: NeuroLink,
+  options: DelegateSpawnOptions,
+): Promise<DelegateHandle> {
+  return host.runInCredentialScope(() => spawnDelegateInScope(host, options));
+}
+
+async function spawnDelegateInScope(
   host: NeuroLink,
   options: DelegateSpawnOptions,
 ): Promise<DelegateHandle> {

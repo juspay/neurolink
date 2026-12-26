@@ -106,6 +106,296 @@ export default [
       "neurolink/no-inline-secret-regex": "error", // Review H04 — secret-redaction must go through logSanitize
       "neurolink/provider-typed-errors": "error", // Review M08 — formatProviderError must return typed errors
       "neurolink/provider-base-class": "error", // Issue #1177 — all providers must extend BaseProvider or OpenAIChatCompletionsProvider
+      // strictCredentials: a provider key is read with credentialEnv(), never
+      // straight from process.env. Adding a path to `allow` is a review
+      // decision: say why a strict call cannot reach it, or why the variable
+      // is not a provider credential.
+      "neurolink/no-direct-credential-env": [
+        "error",
+        {
+          ignoreDirs: [
+            // Separate programs with their own configuration, not code a
+            // NeuroLink instance call runs.
+            "src/lib/server/",
+            "src/lib/proxy/",
+            "src/lib/client/",
+            "src/lib/action/",
+          ],
+          allow: [
+            {
+              path: "src/lib/voice/livekit/",
+              names: [
+                "<dynamic>",
+                "XAI_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_AUTH_PRIVATE_KEY",
+                "GOOGLE_AUTH_PRIVATE_KEY_ID",
+                "GOOGLE_AUTH_TOKEN_URI",
+              ],
+              reason:
+                "The LiveKit agent worker: a process of its own, started from a worker entry file and configured by its environment. No NeuroLink instance call runs it, and its realtime plugins accept credentials only from the environment.",
+            },
+            {
+              path: "src/lib/core/conversationMemoryInitializer.ts",
+              names: ["REDIS_PASSWORD"],
+              reason:
+                "REDIS_PASSWORD: the host's conversation store, not a provider credential. Also settable through conversationMemory.redisConfig.",
+            },
+            {
+              path: "src/lib/core/conversationMemoryFactory.ts",
+              names: ["REDIS_PASSWORD"],
+              reason:
+                "REDIS_PASSWORD: the host's conversation store, not a provider credential. Also settable through conversationMemory.redisConfig.",
+            },
+            {
+              path: "src/lib/utils/conversationMemory.ts",
+              names: ["REDIS_PASSWORD"],
+              reason:
+                "REDIS_PASSWORD: the host's conversation store, not a provider credential.",
+            },
+            {
+              path: "src/lib/artifacts/artifactStoreFactory.ts",
+              names: ["REDIS_PASSWORD", "<dynamic>"],
+              reason:
+                "REDIS_PASSWORD and numeric store settings (numberFromEnv): the host's artifact store, not a provider credential.",
+            },
+            {
+              path: "src/lib/auth/providers/auth0.ts",
+              names: ["AUTH0_MANAGEMENT_TOKEN"],
+              reason:
+                "AUTH0_MANAGEMENT_TOKEN: the host's own identity provider, used by the server's auth layer, not a model provider credential.",
+            },
+            {
+              path: "src/lib/services/server/ai/observability/",
+              names: [
+                "LANGFUSE_PUBLIC_KEY",
+                "LANGFUSE_SECRET_KEY",
+                "<dynamic>",
+              ],
+              reason:
+                "Langfuse keys and exporter settings (OTLP timeouts, the exit-flush switch): the host's telemetry exporter, set once per process; the constructor's observability.langfuse keys win over them.",
+            },
+            {
+              path: "src/lib/telemetry/attributes.ts",
+              names: ["NEUROLINK_MASK_CREDENTIAL_ENTRIES"],
+              reason:
+                "NEUROLINK_MASK_CREDENTIAL_ENTRIES is a redaction switch, not a credential.",
+            },
+            {
+              path: "src/lib/utils/credentialPolicy.ts",
+              names: ["<dynamic>"],
+              reason:
+                "credentialEnv() itself: the one dynamic read every other credential read goes through, and it returns nothing in a strict scope.",
+            },
+            {
+              path: "src/lib/utils/dotenvBootstrap.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Loads .env into the process at startup and undoes it; it reads and deletes the names it wrote itself, before any instance call runs.",
+            },
+            {
+              path: "src/lib/mcp/externalServerManager.ts",
+              names: ["<dynamic>"],
+              reason:
+                "${VAR} substitution in an MCP server config the host registers. The host's configuration names the variable; a call's credentials never pass through it.",
+            },
+            {
+              path: "src/lib/mcp/mcpRegistryClient.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Reports which requiredEnvVars a registry entry lists are missing (presence only, no value is returned or sent).",
+            },
+            {
+              path: "src/lib/agent/gitTools.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Forwards SystemRoot, TEMP and TMP to the git child process on Windows; fixed names, none a credential.",
+            },
+            {
+              path: "src/lib/core/factory.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Model-name variables (the provider's *_MODEL), not credentials.",
+            },
+            {
+              path: "src/lib/core/modelConfiguration.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Model-name and model-configuration variables, not credentials.",
+            },
+            {
+              path: "src/lib/dynamic/dynamicResolver.ts",
+              names: ["<dynamic>"],
+              reason:
+                "envVar()/envNumber() and friends: dynamic arguments the host writes in its own configuration, naming the variable themselves.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/resolveProfile.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Chat-profile settings named in the catalog JSON: fallback model lists, the embedding model and the OpenRouter attribution headers. The key and base URL are read through credentialEnv().",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/requestPolicies.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The chat profile's timeout variable, named in the catalog JSON; a duration, not a credential.",
+            },
+            {
+              path: "src/lib/providers/configuredOpenAICompat.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The chat profile's streaming-generate switch, named in the catalog JSON; a boolean, not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/azureEndpoint.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The Azure deployment (model) variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/litellmDiscovery.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The LiteLLM fallback model list named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/litellmEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/ollamaEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/openaiEmbeddings.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The embedding model variable named in the chat profile; not a credential.",
+            },
+            {
+              path: "src/lib/providers/catalog/chat/hooks/nimRecovery.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Numeric NVIDIA NIM request settings (envInt/envFloat); not credentials.",
+            },
+            {
+              path: "src/lib/factories/providerRegistry.ts",
+              names: ["<dynamic>"],
+              reason:
+                'Model-name variables (catalogEnvVar(entry, "model"), modelEnvVar), not credentials.',
+            },
+            {
+              path: "src/lib/neurolink.ts",
+              names: ["<dynamic>"],
+              reason:
+                "A descriptor's model-name variable (envVars.model), not a credential.",
+            },
+            {
+              path: "src/lib/providers/configuredDecision.ts",
+              names: ["<dynamic>"],
+              reason:
+                "The decision provider's model-name variable, not a credential.",
+            },
+            {
+              path: "src/lib/providers/googleVertex/client.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Vertex location and project-presence variables, not credentials; the keys go through credentialEnv.",
+            },
+            {
+              path: "src/lib/providers/nvidiaNim/client.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Numeric sampling defaults (envInt/envFloat), not credentials.",
+            },
+            {
+              path: "src/lib/providers/rules/topicRules.ts",
+              names: ["<dynamic>"],
+              reason: "A topic rule's model-name variable, not a credential.",
+            },
+            {
+              path: "src/lib/utils/attachmentPolicy.ts",
+              names: ["<dynamic>"],
+              reason: "Attachment roots and size limits, not credentials.",
+            },
+            {
+              path: "src/lib/utils/fileToolRoots.ts",
+              names: ["<dynamic>"],
+              reason: "File-tool root directories, not credentials.",
+            },
+            {
+              path: "src/lib/utils/providerConfig.ts",
+              names: ["<dynamic>"],
+              reason:
+                "Model names, the Anthropic subscription tier and beta-features switch, not credentials; keys go through credentialEnv.",
+            },
+            {
+              path: "src/lib/utils/providerUtils.ts",
+              names: ["<dynamic>"],
+              reason:
+                "A descriptor's model-name variable (envVars.model), not a credential; key presence goes through credentialEnv.",
+            },
+            {
+              path: "src/lib/utils/redis.ts",
+              names: ["<dynamic>"],
+              reason: "The legacy-ids compatibility switch, not a credential.",
+            },
+            {
+              path: "src/lib/voice/providers/ElevenLabsTTS.ts",
+              names: ["<dynamic>"],
+              reason:
+                "ELEVENLABS_VOICE_ID and ELEVENLABS_MODEL defaults, not credentials; the key goes through credentialEnv.",
+            },
+          ],
+        },
+      ],
+
+      "neurolink/no-provider-name-comparisons": [
+        "error",
+        {
+          // Each exception covers one source line and provider name. Keep
+          // enforcing the rule everywhere else in these files.
+          allow: [
+            // Legacy text-provider defaults still read provider-specific env vars.
+            "src/lib/factories/providerFactory.ts:199:vertex",
+            "src/lib/factories/providerFactory.ts:202:bedrock",
+            // Login methods and credential storage use auth account identities.
+            "src/cli/commands/auth.ts:958:anthropic",
+            "src/cli/commands/auth.ts:1010:anthropic",
+            "src/cli/commands/auth.ts:1024:anthropic",
+            "src/cli/commands/auth.ts:2556:anthropic",
+            "src/cli/commands/auth.ts:2594:anthropic",
+            "src/cli/commands/auth.ts:2686:anthropic",
+            "src/cli/commands/auth.ts:2914:anthropic",
+            "src/cli/commands/auth.ts:3156:anthropic",
+            "src/cli/commands/auth.ts:3403:anthropic",
+            "src/cli/commands/auth.ts:3528:anthropic",
+            // Proxy account keys, quota storage and subscription account types.
+            "src/cli/commands/proxy.ts:2845:anthropic",
+            "src/cli/commands/proxy.ts:2914:anthropic",
+            "src/cli/commands/proxy.ts:6824:anthropic",
+            "src/lib/proxy/codexAccountUsage.ts:79:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:425:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:1834:anthropic",
+            "src/lib/server/routes/claudeProxyRoutes.ts:5766:vertex",
+            "src/lib/server/routes/claudeProxyRoutes.ts:9747:vertex",
+            // LiveKit realtime voice backends have their own registry.
+            "src/lib/voice/livekit/config.ts:110:xai",
+            "src/lib/voice/livekit/config.ts:124:xai",
+            "src/lib/voice/livekit/config.ts:246:xai",
+            "src/lib/voice/livekit/realtimeModel.ts:182:xai",
+            "src/lib/voice/livekit/realtimeVoiceAgent.ts:423:xai",
+            // A credential slice key: one Replicate account serves every
+            // Replicate-hosted music and avatar model.
+            "src/lib/utils/mediaCredentials.ts:71:replicate",
+          ],
+        },
+      ],
 
       // The Vercel AI SDK is gone: "ai" and "@ai-sdk/*" are banned outright by
       // scripts/check-banned-deps.ts and are not installed, so there is no
@@ -345,13 +635,26 @@ export default [
             // not whether the file itself is well-formed; the behaviour checks
             // in the same suite still go through AIProviderFactory.
             "test/continuous-test-suite-provider-rules.ts",
+            // The Responses API translator is a pure table from one documented
+            // wire shape to another, not yet on any send path and exported
+            // from no package entry point; fixed inputs are the only way to
+            // reach it. Its header states the exception.
+            "test/continuous-test-suite-openai-responses-translator.ts",
+            // The recorder's record is read through an internal function that
+            // no package entry point exports, and what is asserted is a fixed
+            // table of transformParams inputs and outputs against the exact
+            // record (removed and replaced tools, a set choice, cleared
+            // sampling, an empty stop list, duplicate names) that no model
+            // call can present on demand. Its header states the exception in
+            // full.
+            "test/continuous-test-suite-middleware-replay-recorder.ts",
             // Which of convertZodToJsonSchema's two branches ran is visible
             // only as a logger warning; the schema both branches return is
             // valid, so a live generate() call cannot tell them apart. The
             // regression also needs a Zod 3 shaped schema, and this repo
             // installs only Zod 4.
             "test/continuous-test-suite-zod3-schema-native-path.ts",
-            // resolveStepToolChoice (src/lib/core/nativeGenerateLoop.ts) is
+            // resolveStepToolChoice (src/lib/core/generateStepHelpers.ts) is
             // exported from no package entry point. Whether a forced choice
             // for an undeclared tool is dropped, and that a warning said so,
             // is visible through generate() only as "the turn did not 400",
@@ -937,6 +1240,8 @@ export default [
       ".claude/worktrees/**",
       // Vendored Whistle engine (emscripten output) and model, pinned from Hugging Face.
       "models/whistle/**",
+      // Generated from the published turndown by scripts/vendor-turndown.ts.
+      "src/lib/web/vendor/turndown.cjs",
       "docs/cli-recordings/**",
       "docs/visual-content/**",
       "neurolink-demo/**",

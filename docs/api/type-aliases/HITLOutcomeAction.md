@@ -6,7 +6,7 @@
 
 # Type Alias: HITLOutcomeAction
 
-> **HITLOutcomeAction** = \{ `run`: `true`; `args`: `unknown`; \} \| \{ `run`: `false`; `error`: `Error`; \}
+> **HITLOutcomeAction** = \{ `run`: `true`; `args`: `unknown`; `asked?`: `boolean`; \} \| \{ `run`: `false`; `error`: `Error`; \}
 
 What the confirmation step means for one tool call, the same on every
 execution path: run with these arguments, or refuse with this error.
@@ -15,7 +15,7 @@ execution path: run with these arguments, or refuse with this error.
 
 ### Type Literal
 
-\{ `run`: `true`; `args`: `unknown`; \}
+\{ `run`: `true`; `args`: `unknown`; `asked?`: `boolean`; \}
 
 #### run
 
@@ -26,6 +26,12 @@ execution path: run with these arguments, or refuse with this error.
 > **args**: `unknown`
 
 The approver's modified arguments, else the requested ones
+
+#### asked?
+
+> `optional` **asked?**: `boolean`
+
+`true` when this resolution asked a human and was approved.
 
 ---
 

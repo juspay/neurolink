@@ -67,9 +67,9 @@ Production-ready patterns for enterprise AI deployments.
 
 Model Context Protocol server catalog and integration patterns.
 
-| Guide                                       | Description                                                 |
-| ------------------------------------------- | ----------------------------------------------------------- |
-| **[Server Catalog](mcp/server-catalog.md)** | 58+ MCP servers for file systems, databases, APIs, and more |
+| Guide                                       | Description                                             |
+| ------------------------------------------- | ------------------------------------------------------- |
+| **[Server Catalog](mcp/server-catalog.md)** | MCP servers for file systems, databases, APIs, and more |
 
 See also: [MCP Tools Showcase](../features/mcp-tools-showcase.md) for detailed tool documentation
 

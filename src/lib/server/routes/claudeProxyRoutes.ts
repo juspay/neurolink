@@ -57,6 +57,8 @@ import {
   usageToQuota,
 } from "../../proxy/accountUsage.js";
 import { tokenStore } from "../../auth/tokenStore.js";
+import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
+import { inModelFamily } from "../../providers/rules/modelFamilies.js";
 import {
   fetchCodexAccountUsage,
   listCodexAccountsForUsage,
@@ -2095,7 +2097,9 @@ function normalizeModelToken(value: string): string {
  */
 function scopeMatchToken(scopeModel: string): string {
   const normalized = normalizeModelToken(scopeModel);
-  return normalized.startsWith("claude") ? normalized.slice(6) : normalized;
+  return inModelFamily("proxyClaudePrefix", normalized)
+    ? normalized.slice(6)
+    : normalized;
 }
 
 /**
@@ -3975,6 +3979,9 @@ async function handleClaudePassthroughRequest(args: {
   if (!upstreamHeaders["content-type"]) {
     upstreamHeaders["content-type"] = "application/json";
   }
+  // fetch decodes the reply itself, so it must be the one to say what it can
+  // decode: a client may accept zstd where this runtime's fetch does not.
+  delete upstreamHeaders["accept-encoding"];
 
   const upstreamSpan = tracer?.startUpstreamAttempt({
     account: "passthrough",
@@ -4313,6 +4320,12 @@ async function handleClaudePassthroughStreamResponse(args: {
     logFinalRequest,
   } = args;
   const responseHeaders = { ...upstreamResponseHeaders };
+  // fetch has already decoded the body, so the upstream's encoding and length
+  // no longer describe what is sent on.
+  if (responseHeaders["content-encoding"]) {
+    delete responseHeaders["content-encoding"];
+    delete responseHeaders["content-length"];
+  }
   const { stream: clientCaptureStream, capture: clientCapture } =
     createRawStreamCapture();
   const responseBody = response.body;
@@ -6443,7 +6456,8 @@ async function tryConfiguredClaudeFallbackChain(args: {
         `[proxy] fallback → ${fallback.provider}/${fallback.model}${fallback.reasoningEffort ? ` reasoning=${fallback.reasoningEffort}` : ""}`,
       );
       let response: unknown;
-      if (fallback.provider === "codex") {
+      const isCodex = matchesProviderTrait(fallback.provider, "proxyCodex");
+      if (isCodex) {
         // Codex is a local OAuth account pool, not a generic SDK provider.
         // Calling its native route preserves account rotation and cooldowns.
         response = await executeClaudeCodexFallback({
@@ -6457,7 +6471,7 @@ async function tryConfiguredClaudeFallbackChain(args: {
           logFinalRequest,
         });
       } else if (
-        fallback.provider === "vertex" &&
+        matchesProviderTrait(fallback.provider, "proxyVertex") &&
         isVertexAnthropicModel(fallback.model)
       ) {
         // Claude on Vertex speaks the Anthropic Messages API, so the request
@@ -6574,7 +6588,7 @@ async function tryConfiguredClaudeFallbackChain(args: {
           providerLabel: fallback.provider,
         });
       }
-      if (fallback.provider === "codex" && body.stream) {
+      if (isCodex && body.stream) {
         return { response };
       }
       recordFallbackAttempt({
@@ -6590,7 +6604,7 @@ async function tryConfiguredClaudeFallbackChain(args: {
         attemptCount: fallbackPlan.attempts.slice(1).length,
         reason: "fallback_success",
       });
-      if (fallback.provider !== "codex") {
+      if (!isCodex) {
         // A different provider produced this response — say so, and report no
         // quota. Emitting the last Anthropic snapshot here would attribute one
         // provider's capacity to another's output.
@@ -10040,6 +10054,9 @@ async function prepareAnthropicAccountAttempt(args: {
     headers["x-api-key"] = account.token;
     delete headers.authorization;
   }
+  // As in passthrough: after the client and snapshot headers, leave
+  // accept-encoding to fetch, which asks only for what it can decode.
+  delete headers["accept-encoding"];
 
   if (!headers["user-agent"]) {
     headers["user-agent"] = CLAUDE_CLI_USER_AGENT;
@@ -10572,7 +10589,7 @@ async function handleAnthropicRoutedClaudeRequest(args: {
     { provider: "anthropic", model: body.model },
     isCodexOutboundFallbackLeg
       ? (modelRouter?.getFallbackChain() ?? []).filter(
-          (entry) => entry.provider !== "codex",
+          (entry) => !matchesProviderTrait(entry.provider, "proxyCodex"),
         )
       : (modelRouter?.getFallbackChain() ?? []),
     body.model,
@@ -11666,7 +11683,7 @@ export function createClaudeProxyRoutes(
           // 2. Resolve model via router (or pass through to anthropic)
           // Guard: without a model router, only Claude models are allowed.
           const modelLower = body.model.toLowerCase();
-          if (!requestModelRouter && !modelLower.startsWith("claude-")) {
+          if (!requestModelRouter && !inModelFamily("claudeId", modelLower)) {
             return buildEarlyClaudeRequestError({
               ctx,
               body,
@@ -11713,7 +11730,7 @@ export function createClaudeProxyRoutes(
               );
             }
 
-            if (route.provider === "anthropic") {
+            if (matchesProviderTrait(route.provider, "proxyMessages")) {
               tracer?.setMode("passthrough");
 
               if (requestRouting.passthrough) {
@@ -11828,7 +11845,9 @@ export function createClaudeProxyRoutes(
             // Native transport errors retain their original code/cause and
             // last-attempt account through the runtime error boundary. Only
             // explicit local admission refusals are converted above.
-            if (route.provider === "anthropic") {
+            if (
+              matchesProviderTrait(route.provider ?? undefined, "proxyMessages")
+            ) {
               throw error;
             }
             return buildLoggedClaudeError(
@@ -11840,7 +11859,11 @@ export function createClaudeProxyRoutes(
         description:
           "Claude-compatible messages endpoint routed through NeuroLink",
         tags: ["claude-proxy", "messages"],
-        streaming: { enabled: true, contentType: "text/event-stream" },
+        streaming: {
+          enabled: true,
+          contentType: "text/event-stream",
+          handlerFramed: true,
+        },
       },
 
       // =====================================================================

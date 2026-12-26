@@ -2,6 +2,7 @@ import {
   TRUNCATION_NOTE_ALLOWANCE_CHARS,
   UNSERIALIZABLE_VALUE,
 } from "../constants/telemetry.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 function safeString<T>(value: T): string {
   try {
@@ -38,7 +39,7 @@ export function capStrings<T>(node: T, budget: number): T | string {
       return node;
     }
     const keep = Math.max(0, budget - TRUNCATION_NOTE_ALLOWANCE_CHARS);
-    return `${node.slice(0, keep)}...[truncated ${node.length - keep} chars]`;
+    return `${ownedPrefix(node, keep)}...[truncated ${node.length - keep} chars]`;
   }
   if (node === null || typeof node !== "object") {
     return node;

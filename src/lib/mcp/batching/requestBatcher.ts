@@ -74,7 +74,12 @@ export class RequestBatcher<T = unknown> extends EventEmitter {
   /**
    * Add a request to the batch queue
    */
-  async add(tool: string, args: unknown, serverId?: string): Promise<T> {
+  async add(
+    tool: string,
+    args: unknown,
+    serverId?: string,
+    runInContext?: <R>(fn: () => R) => R,
+  ): Promise<T> {
     if (this.isDestroyed) {
       throw ErrorFactory.invalidConfiguration(
         "batcher",
@@ -96,6 +101,7 @@ export class RequestBatcher<T = unknown> extends EventEmitter {
         tool,
         args,
         serverId,
+        runInContext,
         resolve,
         reject,
         addedAt: Date.now(),
@@ -301,6 +307,7 @@ export class RequestBatcher<T = unknown> extends EventEmitter {
               tool: r.tool,
               args: r.args,
               serverId: r.serverId,
+              runInContext: r.runInContext,
             })),
             batchAbort.signal,
           );
@@ -511,12 +518,11 @@ export class ToolCallBatcher {
       const results = await Promise.all(
         requests.map(async (req) => {
           try {
-            const result = await executor(
-              req.tool,
-              req.args,
-              req.serverId,
-              signal,
-            );
+            const run = () =>
+              executor(req.tool, req.args, req.serverId, signal);
+            const result = await (req.runInContext
+              ? req.runInContext(run)
+              : run());
             return { success: true, result };
           } catch (error) {
             return {
@@ -558,8 +564,9 @@ export class ToolCallBatcher {
     tool: string,
     args: unknown,
     serverId?: string,
+    runInContext?: <R>(fn: () => R) => R,
   ): Promise<unknown> {
-    return this.batcher.add(tool, args, serverId);
+    return this.batcher.add(tool, args, serverId, runInContext);
   }
 
   /**

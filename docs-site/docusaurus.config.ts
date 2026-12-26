@@ -65,7 +65,10 @@ const config: Config = {
         name: "Juspay Technologies",
         url: "https://juspay.io",
         logo: "https://docs.neurolink.ink/img/logo-light.svg",
-        sameAs: ["https://github.com/juspay/neurolink"],
+        sameAs: [
+          "https://github.com/juspay/neurolink",
+          "https://x.com/Neurolink__",
+        ],
       }),
     },
     {
@@ -207,8 +210,8 @@ const config: Config = {
       { property: "og:type", content: "website" },
       { property: "og:site_name", content: "NeuroLink" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@jaborhey" },
-      { name: "twitter:creator", content: "@jaborhey" },
+      { name: "twitter:site", content: "@Neurolink__" },
+      { name: "twitter:creator", content: "@Neurolink__" },
     ],
 
     colorMode: {
@@ -316,6 +319,7 @@ const config: Config = {
               label: "GitHub Discussions",
               href: "https://github.com/juspay/neurolink/discussions",
             },
+            { label: "X (Twitter)", href: "https://x.com/Neurolink__" },
             {
               label: "NPM Package",
               href: "https://www.npmjs.com/package/@juspay/neurolink",

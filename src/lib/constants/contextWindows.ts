@@ -12,6 +12,7 @@
  */
 
 import { DynamicModelProvider } from "../core/dynamicModels.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import { logger } from "../utils/logger.js";
 import { resolveManifestEntryStrict } from "../models/manifestRegistry.js";
 import { getCatalogJsonEntries } from "../providers/catalog/loader.js";
@@ -196,6 +197,14 @@ export function registerRuntimeContextWindow(
   RUNTIME_CONTEXT_WINDOWS.set(`${provider}:${model}`, contextWindow);
 }
 
+/** Remove a context window that discovery no longer advertises. */
+export function clearRuntimeContextWindow(
+  provider: string,
+  model: string,
+): void {
+  RUNTIME_CONTEXT_WINDOWS.delete(`${provider}:${model}`);
+}
+
 /** Test hook: clear runtime-discovered windows (state is module-global). */
 export function clearRuntimeContextWindows(): void {
   RUNTIME_CONTEXT_WINDOWS.clear();
@@ -329,10 +338,14 @@ export function getContextWindowSize(provider: string, model?: string): number {
   }
 
   // Step 0.5: Runtime-discovered window for this exact provider/model.
+  const useCanonicalLimits = matchesProviderTrait(
+    canonical,
+    "canonicalLimitLookup",
+  );
   if (model) {
     const discovered =
       RUNTIME_CONTEXT_WINDOWS.get(`${provider}:${model}`) ??
-      (canonical === "bedrock"
+      (useCanonicalLimits
         ? RUNTIME_CONTEXT_WINDOWS.get(`${canonical}:${model}`)
         : undefined);
     if (discovered !== undefined) {
@@ -377,9 +390,7 @@ export function getContextWindowSize(provider: string, model?: string): number {
     }
   }
   const lookupModel =
-    canonical === "bedrock" && model
-      ? bedrockModelIdForLookup(model)
-      : undefined;
+    useCanonicalLimits && model ? bedrockModelIdForLookup(model) : undefined;
   if (lookupModel !== undefined) {
     return getContextWindowSize(provider, lookupModel);
   }

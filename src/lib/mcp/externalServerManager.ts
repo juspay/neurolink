@@ -38,10 +38,19 @@ import type {
   MCPServerReadiness,
   MCPTransportType,
   PauseDeadline,
+  ExternalMCPToolResult,
+  McpCallContext,
+  McpCallMetaProvider,
+  McpInputRequiredHandler,
 } from "../types/index.js";
-import { HITLError } from "../hitl/hitlErrors.js";
-import { resolveToolCallConfirmation } from "../hitl/toolCallConfirmation.js";
+import { HITLCancelledError, HITLError } from "../hitl/hitlErrors.js";
+import {
+  approvalServerOf,
+  resolveToolCallConfirmation,
+} from "../hitl/toolCallConfirmation.js";
 import { throwIfSignalAborted } from "../utils/errorHandling.js";
+import { raceWithAbort } from "../utils/async/index.js";
+import { pauseTurnDeadlines } from "../utils/turnAttempt.js";
 import { detectCategory } from "../utils/mcpDefaults.js";
 
 import { isObject, isNonNullObject } from "../utils/typeUtils.js";
@@ -581,6 +590,14 @@ const getSignalExitOwnedListenerCount = (): number => {
 };
 
 /**
+ * Whether a tool result is a server's request for input (its form
+ * elicitation) rather than the tool's answer: `resultType: "input_required"`.
+ */
+function isInputRequiredResult(data: unknown): data is JsonObject {
+  return isObject(data) && data.resultType === "input_required";
+}
+
+/**
  * SIGINT/SIGTERM: registering a listener for either suppresses Node's
  * default immediate-termination behavior for that signal. The previous
  * handler ran cleanup fire-and-forget and never terminated the process
@@ -639,10 +656,7 @@ const shutdownOnSignal = (signal: NodeJS.Signals): void => {
   });
 };
 
-const registerManagerForProcessCleanup = (
-  manager: ExternalServerManager,
-): void => {
-  liveManagers.add(manager);
+const ensureProcessCleanupInstalled = (): void => {
   if (!processCleanupInstalled) {
     processCleanupInstalled = true;
     // prependListener, not on: the gate above counts listeners at dispatch, and
@@ -653,6 +667,13 @@ const registerManagerForProcessCleanup = (
     process.prependListener("SIGTERM", shutdownOnSignal);
     process.on("beforeExit", shutdownOnBeforeExit);
   }
+};
+
+const registerManagerForProcessCleanup = (
+  manager: ExternalServerManager,
+): void => {
+  ensureProcessCleanupInstalled();
+  liveManagers.add(manager);
 };
 
 export class ExternalServerManager extends EventEmitter {
@@ -674,6 +695,8 @@ export class ExternalServerManager extends EventEmitter {
   private toolDiscovery: ToolDiscoveryService;
   private enableMainRegistryIntegration: boolean;
   private hitlManager?: HITLManager; // Optional HITL manager for safety mechanisms
+  /** Answers a call whose result is `input_required` (`setInputRequiredHandler`). */
+  private inputRequiredHandler?: McpInputRequiredHandler;
   /**
    * Where to find a manager when none was set with `setHITLManager`: the
    * owning instance's tool registry, so an instance with no HITL of its own
@@ -728,12 +751,13 @@ export class ExternalServerManager extends EventEmitter {
       });
     });
 
-    // Handle process cleanup through the SHARED handler set: one trio of process
-    // listeners for every manager, however many instances a run constructs.
-    // Per-instance `process.on(...)` here crossed Node's 10-listener default as
-    // soon as an agent delegated to a handful of workers (each worker builds its
-    // own NeuroLink, which builds its own manager) and warned MaxListenersExceeded.
-    registerManagerForProcessCleanup(this);
+    // Install the shared one-shot process listeners without pinning `this` in
+    // `liveManagers`. Retaining `this` in `liveManagers` is deferred until a
+    // server is actually added to `this.servers` (and released when
+    // `this.servers` empties or on `shutdown()`), so managers with no external
+    // servers — and their owning NeuroLink instances — remain GC-eligible
+    // while the process-level listener contract stays intact.
+    ensureProcessCleanupInstalled();
   }
 
   /**
@@ -748,6 +772,23 @@ export class ExternalServerManager extends EventEmitter {
     mcpLogger.debug(
       "[ExternalServerManager] MCP output normalizer attached to ToolDiscoveryService",
     );
+  }
+
+  /**
+   * Install (or, with `undefined`, remove) the provider of each outgoing
+   * `tools/call`'s `_meta` (see `NeuroLink.setMcpCallMetaProvider`).
+   */
+  setCallMetaProvider(provider: McpCallMetaProvider | undefined): void {
+    this.toolDiscovery.setCallMetaProvider(provider);
+  }
+
+  /**
+   * Install (or, with `undefined`, remove) the handler of a call whose result
+   * is a server's `input_required` form (see
+   * `NeuroLink.setMcpInputRequiredHandler`).
+   */
+  setInputRequiredHandler(handler: McpInputRequiredHandler | undefined): void {
+    this.inputRequiredHandler = handler;
   }
 
   /**
@@ -1160,6 +1201,15 @@ export class ExternalServerManager extends EventEmitter {
     let ownedInstance: RuntimeMCPServerInfo | undefined;
 
     try {
+      if (this.isShuttingDown) {
+        return {
+          success: false,
+          error: "ExternalServerManager is shutting down",
+          serverId,
+          duration: Date.now() - startTime,
+        };
+      }
+
       // Use MCPServerInfo directly (zero-conversion architecture)
       const serverInfo: MCPServerInfo =
         "transport" in configOrServerInfo &&
@@ -1261,6 +1311,7 @@ export class ExternalServerManager extends EventEmitter {
       // Store the captured instance; failure cleanup may only remove this owner.
       ownedInstance = instance;
       this.servers.set(serverId, instance);
+      registerManagerForProcessCleanup(this);
 
       // Start the server
       await this.startServer(serverId);
@@ -1322,6 +1373,9 @@ export class ExternalServerManager extends EventEmitter {
         this.retryDeadlines.delete(serverId);
         this.lastHealth.delete(serverId);
         this.lifecycleStates.delete(serverId);
+        if (this.servers.size === 0) {
+          liveManagers.delete(this);
+        }
       }
 
       // The minTools readiness gate carries structured metadata a generic
@@ -1385,6 +1439,9 @@ export class ExternalServerManager extends EventEmitter {
         this.retryDeadlines.delete(serverId);
         this.lastHealth.delete(serverId);
         this.lifecycleStates.delete(serverId);
+        if (this.servers.size === 0) {
+          liveManagers.delete(this);
+        }
         this.emit("disconnected", {
           serverId,
           serverName,
@@ -2605,6 +2662,16 @@ export class ExternalServerManager extends EventEmitter {
       signal?: AbortSignal;
       /** Pauses the caller's deadline while an inline confirmation waits */
       pauseDeadline?: PauseDeadline;
+      /** Called once the call is about to be sent (a loop with no async context hears it here) */
+      onToolStart?: () => void;
+      /**
+       * Called when the server answered with its input form (`resultType:
+       * "input_required"`): what the call returns is then that form or a
+       * person's answer to it, which a result cache must not keep.
+       */
+      onInputRequired?: () => void;
+      /** Whose call this is, handed to the call-meta provider and the input-required handler */
+      callContext?: McpCallContext;
     },
   ): Promise<unknown> {
     const instance = this.servers.get(serverId);
@@ -2649,26 +2716,51 @@ export class ExternalServerManager extends EventEmitter {
       );
       // Cancelled while the decision was being made: nothing is sent.
       throwIfSignalAborted(options?.signal);
+      // What was approved is fixed here. Every send (a resend included) and
+      // every hook gets its own copy, so nothing that sees the arguments can
+      // change what goes out after the approval.
+      const approvedParameters = structuredClone(finalParameters);
 
       // Execute tool through discovery service (with potentially modified parameters)
-      this.trackToolCall(serverId, 1);
-      let result: Awaited<ReturnType<ToolDiscoveryService["executeTool"]>>;
-      try {
-        result = await this.toolDiscovery.executeTool(
-          toolName,
-          serverId,
-          client,
-          finalParameters,
-          {
-            timeout:
-              options?.timeout ||
-              instance.config.timeout ||
-              this.config.defaultTimeout,
-            signal: options?.signal,
-          },
-        );
-      } finally {
-        this.trackToolCall(serverId, -1);
+      const send = async (): Promise<ExternalMCPToolResult> => {
+        this.trackToolCall(serverId, 1);
+        try {
+          return await this.toolDiscovery.executeTool(
+            toolName,
+            serverId,
+            client,
+            structuredClone(approvedParameters),
+            {
+              timeout:
+                options?.timeout ||
+                instance.config.timeout ||
+                this.config.defaultTimeout,
+              signal: options?.signal,
+              onToolStart: options?.onToolStart,
+              callContext: options?.callContext,
+            },
+          );
+        } finally {
+          this.trackToolCall(serverId, -1);
+        }
+      };
+      let result = await send();
+      if (result.success && isInputRequiredResult(result.data)) {
+        options?.onInputRequired?.();
+        result = {
+          ...result,
+          data: await this.answerInputRequired(
+            {
+              serverId,
+              toolName,
+              args: structuredClone(approvedParameters),
+              result: result.data,
+              ...(options?.callContext && { context: options.callContext }),
+            },
+            send,
+            options,
+          ),
+        };
       }
 
       const duration = Date.now() - startTime;
@@ -2740,6 +2832,61 @@ export class ExternalServerManager extends EventEmitter {
   }
 
   /**
+   * Put a server's `input_required` result (its form elicitation) to the
+   * host's handler and return what the handler answers; without a handler the
+   * result is returned as it is.
+   *
+   * The wait is not the call's time: the send's own limit has ended, and the
+   * deadlines around the call (`options.pauseDeadline`, and the turn's own
+   * timers) are paused until the handler settles. Each `resend()` is a new
+   * send of the same call, bounded by the call's own time limit as the first
+   * was, and the call-meta provider is asked again for it. A caller that
+   * stops the call ends the wait with its abort.
+   */
+  private async answerInputRequired(
+    call: {
+      serverId: string;
+      toolName: string;
+      args: JsonObject;
+      result: JsonObject;
+      context?: McpCallContext;
+    },
+    send: () => Promise<ExternalMCPToolResult>,
+    options: { signal?: AbortSignal; pauseDeadline?: PauseDeadline } = {},
+  ): Promise<unknown> {
+    const handler = this.inputRequiredHandler;
+    if (!handler) {
+      return call.result;
+    }
+    const { signal } = options;
+    const resume = options.pauseDeadline?.();
+    const resumeTurn = pauseTurnDeadlines();
+    try {
+      const answer = Promise.resolve(
+        handler({
+          ...call,
+          ...(signal && { signal }),
+          resend: async () => {
+            throwIfSignalAborted(signal);
+            const again = await send();
+            if (!again.success) {
+              throw new Error(again.error || "Tool execution failed");
+            }
+            return again.data;
+          },
+        }),
+      );
+      const data = await (signal ? raceWithAbort(answer, signal) : answer);
+      // Stopped while the person answered: the answer is not delivered.
+      throwIfSignalAborted(signal);
+      return data;
+    } finally {
+      resumeTurn();
+      resume?.();
+    }
+  }
+
+  /**
    * The external manager's inline HITL check, for a caller that arrives
    * without a recorded decision (`executeExternalMCPTool` and the AI-SDK
    * conversion path). Throws when the call must not run; otherwise returns
@@ -2755,6 +2902,14 @@ export class ExternalServerManager extends EventEmitter {
       pauseDeadline?: PauseDeadline;
     },
   ): Promise<JsonObject> {
+    // An approval names one server. When another server exposes the same
+    // tool, the approved call is not sent there.
+    const approvedServer = approvalServerOf(options?.hitlState);
+    if (approvedServer !== undefined && approvedServer !== serverId) {
+      throw new HITLCancelledError(
+        `Tool '${toolName}' was approved for server '${approvedServer}', not '${serverId}'; the call was not run`,
+      );
+    }
     const action = await resolveToolCallConfirmation(
       this.getHITLManager(),
       toolName,

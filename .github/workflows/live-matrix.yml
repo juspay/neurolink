@@ -142,7 +142,6 @@ jobs:
           FRIENDLI_API_KEY: ${{ secrets.FRIENDLI_API_KEY }}
           INCEPTION_LABS_API_KEY: ${{ secrets.INCEPTION_LABS_API_KEY }}
           IO_INTELLIGENCE_API_KEY: ${{ secrets.IO_INTELLIGENCE_API_KEY }}
-          UPSTAGE_API_KEY: ${{ secrets.UPSTAGE_API_KEY }}
           MANCER_API_KEY: ${{ secrets.MANCER_API_KEY }}
           NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           MORPH_API_KEY: ${{ secrets.MORPH_API_KEY }}
@@ -264,7 +263,6 @@ jobs:
           GMICLOUD_API_KEY: ${{ secrets.GMICLOUD_API_KEY }}
           INCEPTION_LABS_API_KEY: ${{ secrets.INCEPTION_LABS_API_KEY }}
           IO_INTELLIGENCE_API_KEY: ${{ secrets.IO_INTELLIGENCE_API_KEY }}
-          UPSTAGE_API_KEY: ${{ secrets.UPSTAGE_API_KEY }}
           MANCER_API_KEY: ${{ secrets.MANCER_API_KEY }}
           VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
           JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
@@ -386,7 +384,6 @@ jobs:
           GMICLOUD_API_KEY: ${{ secrets.GMICLOUD_API_KEY }}
           INCEPTION_LABS_API_KEY: ${{ secrets.INCEPTION_LABS_API_KEY }}
           IO_INTELLIGENCE_API_KEY: ${{ secrets.IO_INTELLIGENCE_API_KEY }}
-          UPSTAGE_API_KEY: ${{ secrets.UPSTAGE_API_KEY }}
           MANCER_API_KEY: ${{ secrets.MANCER_API_KEY }}
           VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
           JINA_API_KEY: ${{ secrets.JINA_API_KEY }}

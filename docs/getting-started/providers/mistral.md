@@ -84,6 +84,28 @@ const { NeuroLink } = require('@juspay/neurolink');
 
 ### Available Models
 
+Mistral 5 is in public preview (December 2026): `mistral-5-nano` and `mistral-5-flash`, both with a 1M-token context, image input and tool calling.
+
+Voxtral 3.1 speech-to-text models (`voxtral-mini-transcribe-3-1`, `voxtral-small-transcribe-3-1`) are used through `transcribe()`, by naming Mistral as an OpenAI-compatible endpoint:
+
+```typescript
+const result = await neurolink.transcribe({
+  audio: "meeting.mp3",
+  provider: "mistral-voxtral",
+  model: "voxtral-mini-transcribe-3-1",
+  credentials: {
+    stt: {
+      endpoints: {
+        "mistral-voxtral": {
+          baseURL: "https://api.mistral.ai/v1",
+          apiKey: process.env.MISTRAL_API_KEY,
+        },
+      },
+    },
+  },
+});
+```
+
 | Model                  | Model ID                  | Context | Vision | Use Case                                                 |
 | ---------------------- | ------------------------- | ------- | ------ | -------------------------------------------------------- |
 | **Mistral Large 3**    | `mistral-large-latest`    | 256K    | Yes    | Flagship, agentic — native vision replaces Pixtral Large |

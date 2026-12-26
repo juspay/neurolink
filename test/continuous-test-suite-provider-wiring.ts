@@ -139,6 +139,12 @@ await runSuite(async () => {
       // Speech-to-text handlers' slices (credentials.stt.<provider>): not an
       // AIProviderName, but a NeurolinkCredentials key all the same.
       stt: undefined,
+      // The media slices (credentials.tts / realtime / music / avatar), keyed
+      // by handler in the same way.
+      tts: undefined,
+      realtime: undefined,
+      music: undefined,
+      avatar: undefined,
     } satisfies Record<
       Exclude<keyof NeurolinkCredentials, CatalogCredentialKey>,
       undefined
@@ -596,15 +602,35 @@ await runSuite(async () => {
       };
     }
 
+    const { ProviderFactory, ProviderRegistry } =
+      await import("../dist/index.js");
+    await ProviderRegistry.registerAllProviders();
+
+    async function validateLocalProvider(
+      id: "ollama" | "lm-studio" | "llamacpp",
+      baseURL: string,
+    ) {
+      const key = id === "lm-studio" ? "lmStudio" : id;
+      const provider = await ProviderFactory.createProvider(
+        id,
+        undefined,
+        undefined,
+        undefined,
+        { [key]: { baseURL } },
+      );
+      if (
+        !("validateConfiguration" in provider) ||
+        typeof provider.validateConfiguration !== "function"
+      ) {
+        throw new Error("Missing validateConfiguration");
+      }
+      return provider.validateConfiguration();
+    }
+
     await test("Ollama validateConfiguration returns true when /models has entries", async () => {
-      const { OllamaProvider } =
-        await import("../dist/providers/ollama/client.js");
       const fake = await startFakeModelsServer({ data: [{ id: "llama3.1" }] });
       try {
-        const provider = new OllamaProvider(undefined, undefined, undefined, {
-          baseURL: fake.url,
-        });
-        const ok = await provider.validateConfiguration();
+        const ok = await validateLocalProvider("ollama", fake.url);
         assert(
           ok === true,
           "expected validateConfiguration to report reachable",
@@ -615,12 +641,7 @@ await runSuite(async () => {
     });
 
     await test("Ollama validateConfiguration returns false when the server is unreachable", async () => {
-      const { OllamaProvider } =
-        await import("../dist/providers/ollama/client.js");
-      const provider = new OllamaProvider(undefined, undefined, undefined, {
-        baseURL: "http://127.0.0.1:1",
-      });
-      const ok = await provider.validateConfiguration();
+      const ok = await validateLocalProvider("ollama", "http://127.0.0.1:1");
       assert(
         ok === false,
         "expected validateConfiguration to report unreachable",
@@ -628,16 +649,11 @@ await runSuite(async () => {
     });
 
     await test("LM Studio validateConfiguration returns true when /models has entries", async () => {
-      const { LMStudioProvider } =
-        await import("../dist/providers/lmStudio.js");
       const fake = await startFakeModelsServer({
         data: [{ id: "local-model" }],
       });
       try {
-        const provider = new LMStudioProvider(undefined, undefined, undefined, {
-          baseURL: fake.url,
-        });
-        const ok = await provider.validateConfiguration();
+        const ok = await validateLocalProvider("lm-studio", fake.url);
         assert(
           ok === true,
           "expected validateConfiguration to report reachable",
@@ -648,12 +664,7 @@ await runSuite(async () => {
     });
 
     await test("LM Studio validateConfiguration returns false when the server is unreachable", async () => {
-      const { LMStudioProvider } =
-        await import("../dist/providers/lmStudio.js");
-      const provider = new LMStudioProvider(undefined, undefined, undefined, {
-        baseURL: "http://127.0.0.1:1",
-      });
-      const ok = await provider.validateConfiguration();
+      const ok = await validateLocalProvider("lm-studio", "http://127.0.0.1:1");
       assert(
         ok === false,
         "expected validateConfiguration to report unreachable",
@@ -661,16 +672,11 @@ await runSuite(async () => {
     });
 
     await test("llama.cpp validateConfiguration returns true when /models has entries", async () => {
-      const { LlamaCppProvider } =
-        await import("../dist/providers/llamaCpp.js");
       const fake = await startFakeModelsServer({
         data: [{ id: "loaded-model" }],
       });
       try {
-        const provider = new LlamaCppProvider(undefined, undefined, undefined, {
-          baseURL: fake.url,
-        });
-        const ok = await provider.validateConfiguration();
+        const ok = await validateLocalProvider("llamacpp", fake.url);
         assert(
           ok === true,
           "expected validateConfiguration to report reachable",
@@ -681,12 +687,7 @@ await runSuite(async () => {
     });
 
     await test("llama.cpp validateConfiguration returns false when the server is unreachable", async () => {
-      const { LlamaCppProvider } =
-        await import("../dist/providers/llamaCpp.js");
-      const provider = new LlamaCppProvider(undefined, undefined, undefined, {
-        baseURL: "http://127.0.0.1:1",
-      });
-      const ok = await provider.validateConfiguration();
+      const ok = await validateLocalProvider("llamacpp", "http://127.0.0.1:1");
       assert(
         ok === false,
         "expected validateConfiguration to report unreachable",

@@ -18,6 +18,9 @@
       "defaultBaseURL": "https://api.cohere.com/compatibility/v1",
       "auth": { "scheme": "bearer" }
     },
+    "google-ai": {
+      "defaultBaseURL": "https://generativelanguage.googleapis.com"
+    },
     "ideogram": { "defaultBaseURL": "https://api.ideogram.ai" },
     "jina": {
       "defaultBaseURL": "https://api.jina.ai/v1",

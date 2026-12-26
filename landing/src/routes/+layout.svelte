@@ -81,8 +81,8 @@
     content="Unified TypeScript SDK for many AI providers. Ships with voice (TTS/STT/realtime), RAG, MCP, agents, workflows, and 50+ file types. MIT open source."
   />
   <meta name="twitter:image" content="https://neurolink.ink/api/og?type=home" />
-  <meta name="twitter:site" content="@jaborhey" />
-  <meta name="twitter:creator" content="@jaborhey" />
+  <meta name="twitter:site" content="@Neurolink__" />
+  <meta name="twitter:creator" content="@Neurolink__" />
 
   <!-- JSON-LD Structured Data -->
   {@html `<script type="application/ld+json">${JSON.stringify({
@@ -156,7 +156,7 @@
             name: "Where did NeuroLink come from?",
             acceptedAnswer: {
               "@type": "Answer",
-              text: "NeuroLink was extracted from production systems at Juspay, a fintech company. The SDK represents 193K+ lines of TypeScript across 447 source files with a comprehensive test suite.",
+              text: "NeuroLink was extracted from production systems at Juspay, a fintech company. The SDK represents 500K+ lines of TypeScript across 1,200+ source files, with 300+ end-to-end test suites.",
             },
           },
           {
@@ -164,7 +164,7 @@
             name: "What is MCP and how does NeuroLink use it?",
             acceptedAnswer: {
               "@type": "Answer",
-              text: "MCP (Model Context Protocol) is an open standard for connecting AI models to external tools and data sources. NeuroLink integrates with 58+ MCP servers (GitHub, Slack, databases, file systems) across 4 transport types (stdio, HTTP, SSE, WebSocket). It also includes unique MCP enhancements like ToolRouter, ToolCache, and RequestBatcher that no competitor offers.",
+              text: "MCP (Model Context Protocol) is an open standard for connecting AI models to external tools and data sources. With NeuroLink you can connect any MCP server from code or a .mcp-config.json file, over 4 transport types (stdio, HTTP, SSE, WebSocket). It also includes unique MCP enhancements like ToolRouter, ToolCache, and RequestBatcher that no competitor offers.",
             },
           },
           {

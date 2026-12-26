@@ -1,0 +1,71 @@
+{
+  "description": "Provider answers 404",
+  "entry": "http.chat",
+  "provider": {
+    "id": "deepinfra",
+    "model": "fixture-model"
+  },
+  "input": {
+    "body": {
+      "model": "fixture-model",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hello."
+        }
+      ]
+    }
+  },
+  "replies": [
+    {
+      "status": 404,
+      "json": {
+        "error": {
+          "message": "The model 'fixture-model' does not exist",
+          "type": "fixture_error",
+          "code": null
+        }
+      }
+    }
+  ],
+  "knownDefect": [
+    "Correct: the error type matches the status, not server_error."
+  ],
+  "expected": {
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "max_tokens": 4096
+        }
+      }
+    ],
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "type": "server_error",
+        "message": "Upstream generation failed"
+      }
+    }
+  }
+}

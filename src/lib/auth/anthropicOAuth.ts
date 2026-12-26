@@ -50,7 +50,11 @@ function escapeHtml(str: string): string {
  */
 function redactTokens(s: string): string {
   return s
-    .replace(/[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/g, "[JWT]")
+    .replace(
+      // A match starts only at the beginning of a run, so that work stays linear.
+      /[A-Za-z0-9\-_]+(\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)?/g,
+      (run, rest?: string) => (rest ? "[JWT]" : run),
+    )
     .replace(/\b[A-Za-z0-9\-_]{32,}\b/g, "[TOKEN]");
 }
 
@@ -328,6 +332,8 @@ import type {
   PKCEParams,
   CallbackResult,
 } from "../types/index.js";
+import { credentialEnv } from "../utils/credentialPolicy.js";
+import { ownedPrefix } from "../utils/ownedString.js";
 
 // =============================================================================
 // MAIN OAUTH CLASS
@@ -384,7 +390,7 @@ export class AnthropicOAuth {
 
     // Client secret is optional (for public clients using PKCE)
     this.clientSecret =
-      config.clientSecret || process.env.ANTHROPIC_OAUTH_CLIENT_SECRET;
+      config.clientSecret || credentialEnv("ANTHROPIC_OAUTH_CLIENT_SECRET");
 
     // Get redirect URI from config or environment or use official redirect URI
     this.redirectUri =
@@ -660,7 +666,7 @@ export class AnthropicOAuth {
           logger.error("Token exchange failed", {
             url,
             status: response.status,
-            error: redactTokens(errorBody).slice(0, 500),
+            error: ownedPrefix(redactTokens(errorBody), 500),
           });
           lastError = new OAuthTokenExchangeError(
             `Token exchange failed: ${response.status} - ${errorBody}`,
@@ -781,7 +787,7 @@ export class AnthropicOAuth {
           logger.error("Token refresh failed", {
             url,
             status: response.status,
-            error: redactTokens(errorBody).slice(0, 500),
+            error: ownedPrefix(redactTokens(errorBody), 500),
           });
           lastError = new OAuthTokenRefreshError(
             `Token refresh failed: ${response.status} - ${errorBody}`,
@@ -1012,7 +1018,7 @@ export class AnthropicOAuth {
         const errorBody = await response.text();
         logger.error("Token revocation failed", {
           status: response.status,
-          error: redactTokens(errorBody).slice(0, 500),
+          error: ownedPrefix(redactTokens(errorBody), 500),
         });
         throw new OAuthTokenRevocationError(
           `Token revocation failed: ${response.status} - ${errorBody}`,

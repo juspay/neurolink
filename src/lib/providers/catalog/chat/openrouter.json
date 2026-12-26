@@ -1,0 +1,34 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "openrouter",
+  "rules": {
+    "transport": "transport",
+    "families": "model-families",
+    "request": "openai-chat",
+    "exclusions": "model-families",
+    "reasoning": "openai-chat",
+    "structured": "structured-output",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "openrouter",
+    "recover": "recovery",
+    "discovery": "discovery"
+  },
+  "credentials": {
+    "apiKey": { "credential": "trimmed", "env": "nonempty" },
+    "baseURL": { "credential": "trimmed", "env": "trimmed" },
+    "keySource": "required",
+    "urlSource": "transport",
+    "auth": "bearer",
+    "refererEnv": "OPENROUTER_REFERER",
+    "titleEnv": "OPENROUTER_APP_NAME"
+  },
+  "models": {
+    "env": "OPENROUTER_MODEL",
+    "fallbackFrom": "default"
+  },
+  "request": { "tools": "discovered" },
+  "discovery": { "modelsCache": "openrouter.models" },
+  "validation": "api-key",
+  "hooks": ["openrouter.modelCapabilities"]
+}

@@ -10,6 +10,7 @@
  * @module utils/avatarProcessor
  */
 
+import { spanErrorMessage } from "./logSanitize.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import {
   SpanSerializer,
@@ -18,6 +19,8 @@ import {
   getMetricsAggregator,
 } from "../observability/index.js";
 import type {
+  MediaCredentialFactory,
+  MediaCredentialsCarrier,
   AvatarHandler,
   AvatarOptions,
   AvatarResult,
@@ -25,6 +28,10 @@ import type {
 import { NeuroLinkError } from "./errorHandling.js";
 import { logger } from "./logger.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
+import {
+  MediaCredentialFactories,
+  isMissingCredentialFailure,
+} from "./mediaCredentials.js";
 
 /**
  * Avatar-specific error codes.
@@ -108,6 +115,22 @@ export class AvatarProcessor {
   }
 
   /**
+   * Credential-aware constructors, by provider name and alias. A call that
+   * brings a `credentials.avatar` slice, or runs under `strictCredentials`,
+   * gets a handler built from that slice instead of the shared one.
+   */
+  private static readonly credentialFactories =
+    new MediaCredentialFactories<AvatarHandler>("avatar");
+
+  /** Register how a provider is built from a `credentials.avatar` slice. */
+  static registerCredentialFactory(
+    names: readonly string[],
+    factory: MediaCredentialFactory<AvatarHandler>,
+  ): void {
+    this.credentialFactories.register(names, factory);
+  }
+
+  /**
    * Clear all registered handlers (for testing).
    */
   static clearHandlers(): void {
@@ -131,12 +154,17 @@ export class AvatarProcessor {
   /**
    * Generate an avatar video via the registered handler.
    *
+   * @param credentials - Per-call credentials; the `avatar` slice reaches the
+   *   handler and beats the environment. Omitted, the credentials of the
+   *   NeuroLink call in progress apply (per-call over instance).
    * @throws AvatarError on registry miss, handler-not-configured, or
-   *         generation failure.
+   *         generation failure; under `strictCredentials`, the
+   *         `MISSING_CREDENTIAL` error when the slice was not supplied.
    */
   static async generate(
     provider: string,
     options: AvatarOptions,
+    credentials?: MediaCredentialsCarrier,
   ): Promise<AvatarResult> {
     const span = SpanSerializer.createSpan(
       SpanType.MEDIA_GENERATION,
@@ -169,7 +197,18 @@ export class AvatarProcessor {
         });
       }
 
-      const handler = this.getHandler(provider);
+      // The caller's own credentials (passed here, or the NeuroLink call's)
+      // get a handler of their own; otherwise the shared registry's.
+      if (!this.credentialFactories.has(provider)) {
+        // Reached without ProviderRegistry (a direct processor call): load
+        // the credential-aware constructors. Registers no shared handler.
+        const { registerAvatarCredentialFactories } =
+          await import("../avatar/index.js");
+        registerAvatarCredentialFactories();
+      }
+      const handler =
+        this.credentialFactories.resolve(provider, credentials) ??
+        this.getHandler(provider);
       if (!handler) {
         throw new AvatarError({
           code: AVATAR_ERROR_CODES.PROVIDER_NOT_SUPPORTED,
@@ -208,11 +247,11 @@ export class AvatarProcessor {
       const ended = SpanSerializer.endSpan(
         span,
         SpanStatus.ERROR,
-        err instanceof Error ? err.message : String(err),
+        spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(ended);
 
-      if (err instanceof AvatarError) {
+      if (err instanceof AvatarError || isMissingCredentialFailure(err)) {
         throw err;
       }
 

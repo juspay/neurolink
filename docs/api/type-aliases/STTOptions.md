@@ -20,6 +20,17 @@ Enable STT processing
 
 ---
 
+### priority?
+
+> `optional` **priority?**: `"live"` \| `"batch"`
+
+`"live"`: a pass someone is waiting on (a caption, a dictation); an
+engine with a concurrency limit (`STTEndpointConfig.maxConcurrent`)
+serves it before `"batch"` work (whole files), the default.
+`transcribeStream()` sets it; a caller rarely needs to.
+
+---
+
 ### provider?
 
 > `optional` **provider?**: `string`
@@ -142,6 +153,37 @@ The language a previous utterance was confidently detected as. Engines
 that take a prior (the IndicConformer wrapper, through its
 `priorLanguageForm`) keep it unless the audio clearly says otherwise;
 every other engine ignores it. Only sent when no `language` is pinned.
+
+---
+
+### languagePreferences?
+
+> `optional` **languagePreferences?**: `Readonly`\<`Record`\<`string`, `number`\>\>
+
+The speaker's likely languages, code → weight in (0, 1] (`{ en: 1, hi: 1,
+kn: 0.8 }`). They raise a language's odds and never forbid one, and are
+ignored when `language` is pinned. Three things use them: the language
+an engine's scores point to is chosen with the weights applied (which
+also decides `routing.engines`); an engine that takes a prior
+(`priorLanguageForm`) is given the heaviest language until the speech
+itself has shown one; and an endpoint that declares
+`languagePreferences` receives the whole map.
+
+---
+
+### abortSignal?
+
+> `optional` **abortSignal?**: `AbortSignal`
+
+Cancels the request, for handlers that honour one: a request still
+waiting for a slot on a server with a concurrency limit leaves the queue,
+and one already sent is dropped. A live stream passes its own, so a
+cancelled stream stops paying for passes nobody will read.
+
+On `transcribe()` and `transcribeStream()` it is a cancel on every engine:
+aborting it ends the call with its reason. A timeout signal used as a soft
+deadline therefore no longer lets a stream carry on with partial text.
+A handler called directly reads it only if it is OpenAI-compatible.
 
 ---
 

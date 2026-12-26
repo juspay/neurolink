@@ -19,6 +19,11 @@ import {
   downloadAttachment,
   readAttachmentFile,
 } from "../utils/attachmentPolicy.js";
+import { composeAbortSignalsScoped } from "../utils/timeout.js";
+import {
+  transcriptionSignal,
+  withoutTranscriptionSignal,
+} from "../core/runTranscribe.js";
 import {
   guardEngineResult,
   promptTermsOf,
@@ -59,7 +64,11 @@ import {
   correctTranscript,
   correctTranscriptLines,
   correctTranscriptSentences,
+  formatTranscriptSafely,
   isCorrectionEnabled,
+  isFormatEnabled,
+  joinFormatted,
+  mergePassReports,
 } from "./correction/index.js";
 import { STTError } from "./errors.js";
 
@@ -108,8 +117,20 @@ export function wavHead(buffer: Buffer, seconds: number): Buffer {
   return buffer;
 }
 
-/** `NEUROLINK_STT_CORRECT_WHOLE=1` forces one whole-transcript rewrite even for segmented results. */
-function correctionLinesDisabled(): boolean {
+/**
+ * Whether a segmented result gets one whole-transcript rewrite instead of
+ * one per segment: the call's `correction.wholeTranscript`, then the
+ * instance default, then `NEUROLINK_STT_CORRECT_WHOLE=1`.
+ */
+function correctionLinesDisabled(
+  options: TranscribeOptions,
+  deps: TranscribeDeps,
+): boolean {
+  const configured =
+    options.correction?.wholeTranscript ?? deps.defaults?.wholeTranscript;
+  if (typeof configured === "boolean") {
+    return configured;
+  }
   const v = process.env.NEUROLINK_STT_CORRECT_WHOLE?.trim().toLowerCase();
   return v === "1" || v === "true";
 }
@@ -455,8 +476,21 @@ export async function runTranscribe(
     "stt.format": options.format,
   });
 
+  // The two ways a caller cancels; whichever aborts first gives the reason.
+  const caller = composeAbortSignalsScoped(
+    transcriptionSignal(options),
+    options.abortSignal,
+  );
   try {
-    const result = await transcribeLayers(options, deps, startedAt);
+    caller.signal?.throwIfAborted();
+    const result = await transcribeLayers(
+      options,
+      deps,
+      startedAt,
+      caller.signal,
+    );
+    // The layers fail open, so a cancelled run can still hand back a result.
+    caller.signal?.throwIfAborted();
     const endedSpan = SpanSerializer.endSpan(
       SpanSerializer.updateAttributes(span, {
         "stt.provider": result.engine.provider,
@@ -468,13 +502,17 @@ export async function runTranscribe(
     getMetricsAggregator().recordSpan(endedSpan);
     return result;
   } catch (error) {
+    const cancelled = caller.signal?.aborted;
     const endedSpan = SpanSerializer.endSpan(
       span,
-      SpanStatus.ERROR,
-      errorMessage(error),
+      cancelled ? SpanStatus.WARNING : SpanStatus.ERROR,
+      cancelled ? "cancelled" : errorMessage(error),
     );
     getMetricsAggregator().recordSpan(endedSpan);
+    caller.signal?.throwIfAborted();
     throw error;
+  } finally {
+    caller.dispose();
   }
 }
 
@@ -671,6 +709,18 @@ async function transcribeUtterances(
   ];
   const decideMs = sumTimings(corrections, "decideMs");
   const rewriteMs = sumTimings(corrections, "rewriteMs");
+  const formatMs = sumTimings(corrections, "formatMs");
+  // Dictation formatting: each utterance typed with its own join.
+  // Only when the pass ran on some utterance: correction switched off leaves
+  // no formatting, and an empty join would read as an empty transcript.
+  const formattedParts = ids.map((id) => corrections.get(id)?.formatted);
+  const formatted =
+    options.correction?.format && formattedParts.some(Boolean)
+      ? joinFormatted(options.correction.format.target, formattedParts)
+      : undefined;
+  const formatReport = mergePassReports(
+    ids.flatMap((id) => corrections.get(id)?.passes ?? []),
+  );
   const outputs = collectUtteranceOutputs(
     outputLanguagesOf(options.output),
     ids,
@@ -697,6 +747,7 @@ async function transcribeUtterances(
       transcribeMs: lastFinalAt - startedAt,
       ...(decideMs !== undefined ? { decideMs } : {}),
       ...(rewriteMs !== undefined ? { rewriteMs } : {}),
+      ...(formatMs !== undefined ? { formatMs } : {}),
       ...(corrections.size
         ? { correctionMs: Math.max(0, lastCorrectedAt - lastFinalAt) }
         : {}),
@@ -707,6 +758,8 @@ async function transcribeUtterances(
     },
     steps,
     ...(outputs ? { outputs } : {}),
+    ...(formatted ? { formatted } : {}),
+    ...(formatReport ? { passes: [formatReport] } : {}),
   };
   return result;
 }
@@ -764,7 +817,7 @@ function describeOutputs(outputs: Record<string, STTOutputRendering>): string {
 
 function sumTimings(
   corrections: Map<number, TranscribeStreamCorrectedEvent>,
-  key: "decideMs" | "rewriteMs",
+  key: "decideMs" | "rewriteMs" | "formatMs",
 ): number | undefined {
   const values = [...corrections.values()]
     .map((c) => c.timings[key])
@@ -772,10 +825,34 @@ function sumTimings(
   return values.length ? values.reduce((a, b) => a + b, 0) : undefined;
 }
 
+/**
+ * The deps of a run that can be cancelled: every provider call is handed the
+ * signal, and none starts once it has aborted.
+ */
+function cancellableDeps(
+  deps: TranscribeDeps,
+  signal: AbortSignal,
+): TranscribeDeps {
+  const whileLive = <R>(call: () => Promise<R>): Promise<R> =>
+    signal.aborted ? Promise.reject(signal.reason) : call();
+  const { render } = deps;
+  return {
+    ...deps,
+    transcribe: (audio, provider, options) =>
+      whileLive(() => deps.transcribe(audio, provider, options, { signal })),
+    decide: (o) => whileLive(() => deps.decide({ ...o, signal })),
+    rewrite: (o) => whileLive(() => deps.rewrite({ ...o, signal })),
+    ...(render
+      ? { render: (o) => whileLive(() => render({ ...o, signal })) }
+      : {}),
+  };
+}
+
 async function transcribeLayers(
   options: TranscribeOptions,
-  deps: TranscribeDeps,
+  given: TranscribeDeps,
   startedAt: number,
+  signal: AbortSignal | undefined,
 ): Promise<TranscribeResult> {
   const steps: string[] = [];
 
@@ -783,7 +860,7 @@ async function transcribeLayers(
   const { buffer, formatHint } = await loadTranscribeAudio(
     options.audio,
     options.timeoutMs,
-    deps.attachmentPolicy,
+    given.attachmentPolicy,
   );
   if (buffer.length === 0) {
     throw STTError.audioEmpty(options.provider);
@@ -791,8 +868,10 @@ async function transcribeLayers(
   const format = options.format ?? formatHint ?? audioFormatFromBytes(buffer);
 
   if (options.chunking === "utterances") {
-    return transcribeUtterances(buffer, format, options, deps, startedAt);
+    return transcribeUtterances(buffer, format, options, given, startedAt);
   }
+  // The utterance pipeline above cancels its own calls; these are cancelled here.
+  const deps = signal ? cancellableDeps(given, signal) : given;
 
   // 2. Engines. A model from the environment only applies to the provider
   // the environment picked; an explicit provider gets only an explicit model.
@@ -802,7 +881,7 @@ async function transcribeLayers(
   const primaryModel =
     options.model ?? (explicitProvider ? undefined : envModel);
   const engineBase: Omit<TranscribeOptions, "audio"> = {
-    ...options,
+    ...withoutTranscriptionSignal(options),
     language: options.language ?? process.env.NEUROLINK_STT_LANGUAGE,
   };
   const optionsFor = (model: string | undefined): STTOptions =>
@@ -1084,7 +1163,9 @@ async function transcribeLayers(
   // a second opinion is whole-transcript and keeps the single-text path.
   const segmentTexts = chosen.segments?.map((seg) => seg.text) ?? [];
   const perSegment =
-    segmentTexts.length > 1 && !secondText && !correctionLinesDisabled();
+    segmentTexts.length > 1 &&
+    !secondText &&
+    !correctionLinesDisabled(options, deps);
   let correctedSegments: typeof chosen.segments | undefined;
 
   if (correctionWanted(options) && perSegment && chosen.segments) {
@@ -1162,6 +1243,26 @@ async function transcribeLayers(
     steps.push("second opinion leads (primary language unsure)");
   }
 
+  // Dictation formatting, on the settled text; `finalText` is left as it is.
+  let formatted: TranscribeResult["formatted"];
+  let passes: TranscribeResult["passes"];
+  let formatMs: number | undefined;
+  if (options.correction?.format && isFormatEnabled(options.correction)) {
+    const done = await formatTranscriptSafely(
+      {
+        text: finalText,
+        format: options.correction.format,
+        ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+        options: options.correction,
+      },
+      deps,
+    );
+    formatted = done.formatted;
+    passes = [done.report];
+    formatMs = done.report.ms;
+    steps.push(...done.steps);
+  }
+
   // 7. Output languages, from the settled text: per segment when the
   // transcript has several (so renderings keep the timings), else whole.
   let outputs: Record<string, STTOutputRendering> | undefined;
@@ -1231,10 +1332,13 @@ async function transcribeLayers(
       ...(secondOpinionMs !== undefined ? { secondOpinionMs } : {}),
       ...correctionTimings,
       ...(outputMs !== undefined ? { outputMs } : {}),
+      ...(formatMs !== undefined ? { formatMs } : {}),
       totalMs: Date.now() - startedAt,
     },
     steps,
     ...(outputs ? { outputs } : {}),
+    ...(formatted ? { formatted } : {}),
+    ...(passes ? { passes } : {}),
   };
 
   if (logger.shouldLog("debug")) {

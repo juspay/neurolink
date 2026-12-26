@@ -1363,4 +1363,786 @@ await test("an abort is graded by what the stream delivered, not by what the con
   );
 });
 
+// ---------------------------------------------------------------------------
+// generate() behaviour, pinned when it left the native generate loop.
+//
+// Anthropic's generate() and stream() both run on the shared loop engine now.
+// These cases were written while generate() ran on the older native loop, one
+// per behaviour in which the two differed, so the move had to keep each one.
+// They still hold: a change to any of them is a change callers notice.
+//
+// Pinned elsewhere, not repeated here: the context guard
+// (continuous-test-suite-anthropic-generate-guard.ts) and a timeout being
+// thrown rather than returned (the two turn-budget cases above).
+//
+// Not pinned anywhere: "no tool timeout unless one is set". The engine's
+// default is five minutes, so only a tool that runs longer than that could
+// tell the two apart. The case below pins the half that can be seen: a cap
+// the caller sets is applied.
+// ---------------------------------------------------------------------------
+
+/** A non-streaming Messages response built from content blocks. */
+function jsonTurn(
+  content: Array<Record<string, unknown>>,
+  stopReason: "tool_use" | "end_turn",
+): JsonTurn {
+  return {
+    delayMs: 0,
+    message: {
+      id: "msg_pin",
+      type: "message",
+      role: "assistant",
+      model: MODEL,
+      content,
+      stop_reason: stopReason,
+      stop_sequence: null,
+      usage: { input_tokens: 5, output_tokens: 4 },
+    },
+  };
+}
+
+const toolUse = (
+  name: string,
+  input: Record<string, unknown>,
+  id = "toolu_pin",
+): Record<string, unknown> => ({ type: "tool_use", id, name, input });
+
+const textBlock = (text: string): Record<string, unknown> => ({
+  type: "text",
+  text,
+});
+
+/** The text of each tool_result block a request carried back, in order. */
+function toolResultTexts(call: StandInCall | undefined): string[] {
+  return toolResults(call).map((block) =>
+    typeof block.content === "string"
+      ? block.content
+      : JSON.stringify(block.content ?? null),
+  );
+}
+
+type GenerateOptions = Parameters<
+  InstanceType<typeof NeuroLink>["generate"]
+>[0];
+
+section("generate() behaviour pinned before the loop move");
+
+await test("generate(): middleware wraps the model once per step", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn([toolUse("lookup", {})], "tool_use")
+      : jsonTurn([textBlock("wrapped twice")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  const seen = { wraps: [] as string[], transforms: [] as string[] };
+  const probe = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "pin-per-step", name: "Per-step probe" },
+    transformParams: async ({
+      type,
+      params,
+    }: {
+      type: string;
+      params: unknown;
+    }) => {
+      seen.transforms.push(type);
+      return params;
+    },
+    wrapGenerate: async ({ doGenerate }: { doGenerate: () => unknown }) => {
+      seen.wraps.push("wrapGenerate");
+      return doGenerate();
+    },
+    wrapStream: async ({ doStream }: { doStream: () => unknown }) => {
+      seen.wraps.push("wrapStream");
+      return doStream();
+    },
+  };
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "look it up" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 5,
+      disableInternalFallback: true,
+      tools: customTool(counter),
+      middleware: {
+        middleware: [probe],
+        enabledMiddleware: ["pin-per-step"],
+      },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2 && counter.calls === 1,
+      "precondition: the turn was not one tool step and one answer step",
+    );
+    assert(
+      (result.content ?? "") === "wrapped twice",
+      "the wrapped turn lost its answer",
+    );
+    assert(
+      seen.wraps.length === 2 && seen.wraps.every((w) => w === "wrapGenerate"),
+      `wrapGenerate ran ${seen.wraps.filter((w) => w === "wrapGenerate").length} times and wrapStream ${seen.wraps.filter((w) => w === "wrapStream").length} times over two steps`,
+    );
+    assert(
+      seen.transforms.length === 2 &&
+        seen.transforms.every((type) => type === "generate"),
+      `transformParams ran ${seen.transforms.length} times, not once per step as a generate call`,
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate({ schema }) with no tools forces one synthetic JSON tool and returns its input as the object", async () => {
+  const server = await startJsonStandIn(() =>
+    jsonTurn([toolUse("json", { answer: 42 })], "tool_use"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "what is the answer" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      disableTools: true,
+      disableInternalFallback: true,
+      schema: z.object({ answer: z.number() }),
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 1,
+      `a schema-only turn took ${server.calls.length} requests, not one`,
+    );
+    const names = declaredToolNames(server.calls[0]);
+    assert(
+      names.length === 1 && names[0] === "json",
+      `the request declared ${names.length} tools, not the one synthetic JSON tool`,
+    );
+    const choice = server.calls[0]?.body?.tool_choice as
+      | { type?: string; name?: string }
+      | undefined;
+    assert(
+      choice?.type === "tool" && choice.name === "json",
+      "the synthetic JSON tool was not forced with tool_choice",
+    );
+    assert(
+      server.calls[0]?.body?.stream !== true,
+      "generate() sent a streaming request",
+    );
+    assert(
+      (result.structuredData as { answer?: number } | undefined)?.answer === 42,
+      "the forced tool's input did not come back as structuredData",
+    );
+    assert(
+      (result.content ?? "").includes("42"),
+      "the forced tool's input did not come back as the answer text",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): tool input is checked against the tool's schema, and a date string reaches the tool as a Date", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn(
+          [toolUse("book", { when: "2026-01-02T03:04:05.000Z", seats: 2 })],
+          "tool_use",
+        )
+      : i === 1
+        ? jsonTurn(
+            [
+              toolUse(
+                "book",
+                { when: "2026-01-02T03:04:05.000Z", seats: "two" },
+                "toolu_bad",
+              ),
+            ],
+            "tool_use",
+          )
+        : jsonTurn([textBlock("booked")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const received: unknown[] = [];
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "book two seats" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 5,
+      disableInternalFallback: true,
+      tools: {
+        book: {
+          description: "book seats",
+          inputSchema: z.object({ when: z.date(), seats: z.number() }),
+          execute: async (input: unknown) => {
+            received.push(input);
+            return { booked: true };
+          },
+        },
+      },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 3,
+      `precondition: the turn took ${server.calls.length} requests, not three`,
+    );
+    assert(
+      received.length === 1,
+      `the tool ran ${received.length} times; only the valid call may reach it`,
+    );
+    const when = (received[0] as { when?: unknown }).when;
+    assert(
+      when instanceof Date && when.toISOString() === "2026-01-02T03:04:05.000Z",
+      "the date string did not reach the tool as the matching Date",
+    );
+    const rejected = toolResultTexts(server.calls[2]).at(-1) ?? "";
+    assert(
+      rejected.includes("input did not match the tool's schema"),
+      "the rejected call was not reported back to the model as a schema mismatch",
+    );
+    assert(
+      (result.content ?? "") === "booked",
+      "the turn did not finish after the rejected call",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a call to a tool that does not exist raises one tool:start / tool:end(success: false) pair and returns { error } to the model", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn([toolUse("ghost_tool", { city: "lisbon" })], "tool_use")
+      : jsonTurn([textBlock("no such tool")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  const sdk = new NeuroLink();
+  const events: Array<[string, Record<string, unknown>]> = [];
+  const emitter = sdk.getEventEmitter();
+  const onStart = (...args: unknown[]) =>
+    events.push(["start", (args[0] ?? {}) as Record<string, unknown>]);
+  const onEnd = (...args: unknown[]) =>
+    events.push(["end", (args[0] ?? {}) as Record<string, unknown>]);
+  emitter.on("tool:start", onStart);
+  emitter.on("tool:end", onEnd);
+  try {
+    await sdk.generate({
+      input: { text: "weather in lisbon" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      tools: customTool(counter),
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2 && counter.calls === 0,
+      "precondition: the unknown call did not come back as one error step",
+    );
+    const ghost = events.filter(([, p]) => p.toolName === "ghost_tool");
+    const starts = ghost.filter(([kind]) => kind === "start");
+    const ends = ghost.filter(([kind]) => kind === "end");
+    assert(
+      starts.length === 1 && ends.length === 1,
+      `the rejected call raised ${starts.length} tool:start and ${ends.length} tool:end events, not one of each`,
+    );
+    const end = ends[0]?.[1] ?? {};
+    assert(
+      end.success === false &&
+        end.responseTime === 0 &&
+        end.error === "Tool not found: ghost_tool",
+      "the rejected call's tool:end did not report the failure",
+    );
+    const sent = toolResultTexts(server.calls[1]);
+    assert(
+      sent.length === 1 &&
+        sent[0] === JSON.stringify({ error: "Tool not found: ghost_tool" }),
+      "the rejected call did not go back to the model as a bare { error } payload",
+    );
+  } finally {
+    emitter.off("tool:start", onStart);
+    emitter.off("tool:end", onEnd);
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a tool-calls finish with no call and no text is re-asked once with tools off", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn([], "tool_use")
+      : jsonTurn([textBlock("answer after the re-ask")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "look it up" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 5,
+      disableInternalFallback: true,
+      tools: customTool(counter),
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2,
+      `an empty tool-calls finish took ${server.calls.length} requests, not the original and one re-ask`,
+    );
+    const choice = server.calls[1]?.body?.tool_choice as
+      | { type?: string }
+      | undefined;
+    assert(
+      choice?.type === "none",
+      "the re-ask did not go out with tool_choice none",
+    );
+    assert(counter.calls === 0, "a tool ran on a turn that named none");
+    assert(
+      (result.content ?? "") === "answer after the re-ask",
+      "the re-ask's answer is not the turn's answer",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a toolTimeoutMs the caller sets cuts a slow tool off and the turn goes on", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn([toolUse("slow", {})], "tool_use")
+      : jsonTurn([textBlock("went on without it")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const startedAt = Date.now();
+    const result = await new NeuroLink().generate({
+      input: { text: "run the slow tool" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      toolTimeoutMs: 300,
+      tools: {
+        slow: {
+          description: "takes too long",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: () =>
+            new Promise((resolve) => {
+              timer = setTimeout(() => {
+                finished = true;
+                resolve({ done: true });
+              }, 5_000);
+            }),
+        },
+      },
+    } as unknown as GenerateOptions);
+    const elapsed = Date.now() - startedAt;
+    assert(
+      server.calls.length === 2,
+      `precondition: the turn took ${server.calls.length} requests, not two`,
+    );
+    assert(
+      !finished && elapsed < 4_000,
+      `the slow tool was not cut off: the turn took ${elapsed} ms`,
+    );
+    const sent = toolResultTexts(server.calls[1]);
+    assert(
+      sent.length === 1 && /timed out/i.test(sent[0] ?? ""),
+      "the cut-off tool was not reported back to the model as a timeout",
+    );
+    assert(
+      (result.content ?? "") === "went on without it",
+      "the turn did not go on after the tool timed out",
+    );
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a tool that throws goes back to the model as { error }, with no status field", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn([toolUse("explode", {})], "tool_use")
+      : jsonTurn([textBlock("it failed")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "run the tool" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      tools: {
+        explode: {
+          description: "always fails",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: async () => {
+            throw new Error("fixture tool failure");
+          },
+        },
+      },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2,
+      `precondition: the turn took ${server.calls.length} requests, not two`,
+    );
+    const sent = toolResultTexts(server.calls[1]);
+    console.log(`    [diagnostic] failed tool payload: ${sent[0]}`);
+    console.log(
+      `    [diagnostic] is_error: ${String(toolResults(server.calls[1])[0]?.is_error)}`,
+    );
+    assert(
+      sent.length === 1 &&
+        sent[0] === JSON.stringify({ error: "fixture tool failure" }),
+      "the failed tool did not go back to the model as a bare { error } payload",
+    );
+    assert(
+      (result.content ?? "") === "it failed",
+      "the turn did not go on after the tool failed",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): the answer is the last step's text, not every step's text joined", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn(
+          [textBlock("Let me look that up. "), toolUse("lookup", {})],
+          "tool_use",
+        )
+      : jsonTurn([textBlock("The value was found.")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "look it up" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 5,
+      disableInternalFallback: true,
+      tools: customTool(counter),
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2 && counter.calls === 1,
+      "precondition: the turn was not one tool step and one answer step",
+    );
+    assert(
+      (result.content ?? "") === "The value was found.",
+      `the answer is ${(result.content ?? "").length} characters long, not the last step's 20`,
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): each tool reports its own duration, not one time for the whole turn", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn(
+          [
+            toolUse("quick", {}, "toolu_quick"),
+            toolUse("slow", {}, "toolu_slow"),
+          ],
+          "tool_use",
+        )
+      : jsonTurn([textBlock("both ran")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const sdk = new NeuroLink();
+  const ends: Array<Record<string, unknown>> = [];
+  const emitter = sdk.getEventEmitter();
+  const onEnd = (...args: unknown[]) =>
+    ends.push((args[0] ?? {}) as Record<string, unknown>);
+  emitter.on("tool:end", onEnd);
+  const waits = (ms: number) => ({
+    description: `waits ${ms} ms`,
+    inputSchema: jsonSchema({ type: "object", properties: {} }),
+    execute: async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return { waited: ms };
+    },
+  });
+  try {
+    const result = await sdk.generate({
+      input: { text: "run both" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      tools: { quick: waits(20), slow: waits(600) },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2,
+      `precondition: the turn took ${server.calls.length} requests, not two`,
+    );
+    const timeOf = (name: string) =>
+      Number(ends.find((p) => p.toolName === name)?.responseTime);
+    const quick = timeOf("quick");
+    const slow = timeOf("slow");
+    console.log(
+      `    [diagnostic] tool:end responseTime quick=${quick} slow=${slow}; toolExecutions=${JSON.stringify((result as { toolExecutions?: unknown }).toolExecutions)?.slice(0, 400)}`,
+    );
+    assert(
+      quick < 300 && slow >= 550,
+      `the two tools reported ${quick} ms and ${slow} ms; each must report its own time`,
+    );
+  } finally {
+    emitter.off("tool:end", onEnd);
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a turn whose answer already arrived is returned, not thrown, when the caller's signal fires just after it", async () => {
+  // The signal fires inside the middleware, after the final response is back:
+  // the turn is complete, so there is nothing left to cancel.
+  const server = await startJsonStandIn(() =>
+    jsonTurn([textBlock("answer already here")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const controller = new AbortController();
+  const abortAfterAnswer = {
+    specificationVersion: "v3" as const,
+    metadata: { id: "abort-after-answer", name: "Abort after answer" },
+    wrapGenerate: async ({ doGenerate }: { doGenerate: () => unknown }) => {
+      const answer = await doGenerate();
+      controller.abort();
+      return answer;
+    },
+  };
+  try {
+    let thrown: unknown;
+    let content: string | undefined;
+    try {
+      const result = await new NeuroLink().generate({
+        input: { text: "say it" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        disableTools: true,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        middleware: {
+          middleware: [abortAfterAnswer],
+          enabledMiddleware: ["abort-after-answer"],
+        },
+      } as unknown as GenerateOptions);
+      content = result.content;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      server.calls.length === 1 && controller.signal.aborted,
+      "precondition: the answer did not arrive before the signal fired",
+    );
+    assert(
+      thrown === undefined,
+      "a turn that had already finished was thrown away as cancelled",
+    );
+    assert(
+      content === "answer already here",
+      "the finished turn's answer was lost",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a cancel that interrupts the last allowed step's tool throws, it does not return the pre-tool text", async () => {
+  const server = await startJsonStandIn(() =>
+    jsonTurn(
+      [textBlock("Let me look that up."), toolUse("slow", {})],
+      "tool_use",
+    ),
+  );
+  const restore = withAnthropicEnv(server.port);
+  const controller = new AbortController();
+  let toolStarted = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const startedAt = Date.now();
+    let thrown: unknown;
+    let returned = false;
+    try {
+      await new NeuroLink().generate({
+        input: { text: "run the slow tool" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 1,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        tools: {
+          slow: {
+            description: "takes too long",
+            inputSchema: jsonSchema({ type: "object", properties: {} }),
+            execute: () =>
+              new Promise((resolve) => {
+                toolStarted = true;
+                setTimeout(() => controller.abort(), 150);
+                timer = setTimeout(() => resolve({ done: true }), 5_000);
+              }),
+          },
+        },
+      } as unknown as GenerateOptions);
+      returned = true;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      toolStarted && controller.signal.aborted && server.calls.length === 1,
+      "precondition: the cancel did not arrive while the only step's tool was running",
+    );
+    assert(
+      !returned && thrown !== undefined,
+      "a turn cancelled during its last tool returned a result",
+    );
+    assert(
+      Date.now() - startedAt < 4_000,
+      "the cancelled turn waited for the tool instead of ending",
+    );
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a cancel that arrives during the re-ask throws, it does not return the earlier empty result", async () => {
+  const controller = new AbortController();
+  const server = await startJsonStandIn((i) => {
+    if (i === 0) {
+      return jsonTurn([], "tool_use");
+    }
+    // The re-ask is in flight: cancel, and answer long after.
+    setTimeout(() => controller.abort(), 150);
+    return {
+      ...jsonTurn([textBlock("too late")], "end_turn"),
+      delayMs: 3_000,
+    };
+  });
+  const restore = withAnthropicEnv(server.port);
+  const counter = { calls: 0 };
+  try {
+    const startedAt = Date.now();
+    let thrown: unknown;
+    let returned = false;
+    try {
+      await new NeuroLink().generate({
+        input: { text: "look it up" },
+        provider: "anthropic",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 5,
+        disableInternalFallback: true,
+        abortSignal: controller.signal,
+        tools: customTool(counter),
+      } as unknown as GenerateOptions);
+      returned = true;
+    } catch (error) {
+      thrown = error;
+    }
+    assert(
+      server.calls.length === 2 && controller.signal.aborted,
+      "precondition: the cancel did not arrive while the re-ask was in flight",
+    );
+    assert(
+      !returned && thrown !== undefined,
+      "a turn cancelled during its re-ask returned a result",
+    );
+    assert(
+      Date.now() - startedAt < 2_500,
+      "the cancelled turn waited for the re-ask's answer",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("generate(): a tool that throws with no message still goes back to the model as a failure, and a tool is handed a messages list", async () => {
+  const server = await startJsonStandIn((i) =>
+    i === 0
+      ? jsonTurn(
+          [
+            toolUse("silent", {}, "toolu_silent"),
+            toolUse("probe", {}, "toolu_probe"),
+          ],
+          "tool_use",
+        )
+      : jsonTurn([textBlock("done")], "end_turn"),
+  );
+  const restore = withAnthropicEnv(server.port);
+  let seenMessages: unknown = "not-called";
+  try {
+    const result = await new NeuroLink().generate({
+      input: { text: "run both" },
+      provider: "anthropic",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 3,
+      disableInternalFallback: true,
+      tools: {
+        silent: {
+          description: "fails without saying why",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: async () => {
+            throw new Error();
+          },
+        },
+        probe: {
+          description: "reports what it was handed",
+          inputSchema: jsonSchema({ type: "object", properties: {} }),
+          execute: async (_input: unknown, options: unknown) => {
+            seenMessages = (options as { messages?: unknown })?.messages;
+            return { ok: true };
+          },
+        },
+      },
+    } as unknown as GenerateOptions);
+    assert(
+      server.calls.length === 2 && (result.content ?? "") === "done",
+      "precondition: the turn was not one tool step and one answer step",
+    );
+    const sent = toolResultTexts(server.calls[1]);
+    assert(
+      sent.length === 2 &&
+        sent[0] === JSON.stringify({ error: "Tool 'silent' failed." }),
+      "a tool that threw with no message did not go back to the model as a named failure",
+    );
+    assert(
+      Array.isArray(seenMessages),
+      "the tool was not handed a messages list in its options",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
 await runSuite();

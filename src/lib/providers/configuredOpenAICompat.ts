@@ -1,21 +1,41 @@
 import type { AIProviderName } from "../constants/enums.js";
+import { matchesProviderTrait } from "../factories/providerDescriptors.js";
 import type {
+  CatalogChatId,
+  CatalogChatProfile,
+  EmbedCallOptions,
+  EmbedInput,
+  EnhancedGenerateResult,
+  NeurolinkCredentials,
+  OpenAICompatBuildBodyArgs,
   OpenAICompatCatalogEntry,
   OpenAICompatChatMessage,
   OpenAICompatChatRequest,
   OpenAICompatCredentials,
   OpenAICompatResponseFormat,
+  StreamOptions,
+  TextGenerationOptions,
 } from "../types/index.js";
 import { ProviderError } from "../types/index.js";
 import { logger } from "../utils/logger.js";
-import { redactUrlCredentials } from "../utils/logSanitize.js";
+import { redactUrlForError } from "../utils/logSanitize.js";
 import {
   getProviderModel,
   resolveOpenAICompatConfig,
 } from "../utils/providerConfig.js";
 import { classifyProviderError } from "../utils/errorClassifier.js";
+import { collectEmbedding, collectEmbeddings } from "../core/runEmbed.js";
 import { TimeoutError } from "../utils/timeout.js";
 import { OpenAIChatCompletionsProvider } from "./openaiChatCompletionsBase.js";
+import { classifyWithProviderRules } from "./rules/errorRules.js";
+import { getChatProfile } from "./catalog/chat/profiles.js";
+import { resolveProfile } from "./catalog/chat/resolveProfile.js";
+import {
+  profileBodyOptions,
+  profileRequestBody,
+  profileTimeout,
+  profileToolSupport,
+} from "./catalog/chat/requestPolicies.js";
 import {
   getOutputBudgetFields,
   moveToCompletionBudgetField,
@@ -47,18 +67,9 @@ const flattenMessageContent = (
 };
 
 /**
- * Generic OpenAI-compatible provider driven entirely by an
- * OpenAICompatCatalogEntry. Replaces a hand-written subclass for any
- * provider whose only differences from its siblings are credentials, base
- * URL, model defaults, and error-classification rules — see
- * OPENAI_COMPAT_CATALOG in openaiCompatCatalog.ts for the entries.
- *
- * If a provider needs a real hook override (adjustRequestBody,
- * adjustBodyAfter400, getChatCompletionsURL, getAuthHeaders, ...) that isn't
- * expressible as one of the catalog's data-driven quirks (messageContentFormat,
- * responseFormatDowngrade, replayReasoningContent,
- * supportsStructuredOutputWithTools, ...) it does NOT belong in the catalog —
- * write a dedicated subclass instead (see azureOpenai.ts).
+ * Runs ordinary catalog entries and validated companion chat profiles.
+ * The resolver binds the named hooks selected by each profile. Both paths
+ * share the base client's wire encoding, decoding and retry loop.
  *
  * The exception is a WIRE DIALECT: a vendor that speaks OpenAI for ordinary
  * chat but encodes one part of the request differently. Expressing that as
@@ -85,50 +96,201 @@ const flattenMessageContent = (
  * provider this replaced.
  */
 export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvider {
-  private readonly entry: OpenAICompatCatalogEntry;
+  private readonly entry?: OpenAICompatCatalogEntry;
+  private readonly chat?: ReturnType<typeof resolveProfile>;
 
   constructor(
-    entry: OpenAICompatCatalogEntry,
+    entry: OpenAICompatCatalogEntry | CatalogChatProfile,
     modelName?: string,
     sdk?: unknown,
-    credentials?: OpenAICompatCredentials,
+    credentials?: OpenAICompatCredentials & NeurolinkCredentials["azure"],
   ) {
-    const { apiKey, baseURL } = resolveOpenAICompatConfig(entry, credentials);
-    // BaseProvider's constructor calls `this.getDefaultModel()` /
-    // `this.getProviderName()` synchronously inside `super()`, before this
-    // class's own constructor body (or field initializers) ever run — so
-    // `this.entry` is not yet assigned at that point and those overrides
-    // would read `undefined.modelEnvVar`. `entry.providerName` is always
-    // defined, so passing it straight through makes the base constructor's
-    // `providerName || this.getProviderName()` short-circuit; resolving the
-    // model up front and always passing a truthy `modelName` does the same
-    // for `getDefaultModel()`. Both overrides remain correct for any call
-    // made after construction, once `this.entry` is set below.
-    const resolvedModelName =
-      modelName || getProviderModel(entry.modelEnvVar, entry.defaultModel);
-    super(entry.providerName, resolvedModelName, sdk, { baseURL, apiKey });
-    this.entry = entry;
-    logger.debug(`${entry.configOptions.providerName} Provider initialized`, {
+    const resolved =
+      "id" in entry
+        ? resolveProfile(entry, modelName, credentials)
+        : {
+            providerName: entry.providerName,
+            config: resolveOpenAICompatConfig(entry, credentials),
+            modelName:
+              modelName ||
+              getProviderModel(entry.modelEnvVar, entry.defaultModel),
+          };
+    super(resolved.providerName, resolved.modelName, sdk, resolved.config);
+    if ("profile" in resolved) {
+      this.chat = resolved;
+      void resolved.ensureModelLimits?.();
+    } else if (!("id" in entry)) {
+      this.entry = entry;
+    }
+    const label = this.entry?.configOptions.providerName ?? this.providerName;
+    logger.debug(`${label} Provider initialized`, {
       modelName: this.modelName,
       providerName: this.providerName,
-      baseURL: redactUrlCredentials(this.config.baseURL),
+      baseURL: redactUrlForError(this.config.baseURL),
     });
   }
 
   protected getProviderName(): AIProviderName {
-    return this.entry.providerName;
+    return this.providerName;
   }
 
   protected getDefaultModel(): string {
-    return getProviderModel(this.entry.modelEnvVar, this.entry.defaultModel);
+    if (this.entry) {
+      return getProviderModel(this.entry.modelEnvVar, this.entry.defaultModel);
+    }
+    // BaseProvider calls this during super() for an empty model. Keep it
+    // empty so resolveModelName can probe again after a failed discovery.
+    return this.chat?.defaultModel() ?? "";
   }
 
   protected getFallbackModelName(): string {
-    return this.entry.fallbackModelName;
+    return (
+      this.entry?.fallbackModelName ??
+      this.chat?.fallbackModelName() ??
+      super.getFallbackModelName()
+    );
   }
 
   protected getFallbackModels(): string[] {
-    return this.entry.fallbackModels;
+    return this.entry?.fallbackModels ?? this.chat?.fallbackModels() ?? [];
+  }
+
+  protected override getChatCompletionsURL(modelId: string): string {
+    return (
+      this.chat?.endpoint?.getChatCompletionsURL(modelId) ??
+      super.getChatCompletionsURL(modelId)
+    );
+  }
+
+  protected override adjustBuildBodyOptions(
+    modelId: string,
+    options: OpenAICompatBuildBodyArgs["options"],
+  ): OpenAICompatBuildBodyArgs["options"] {
+    return this.chat
+      ? profileBodyOptions(this.chat, modelId, options)
+      : super.adjustBuildBodyOptions(modelId, options);
+  }
+
+  protected override adjustBodyAfter400(
+    body: OpenAICompatChatRequest,
+    error: Error & { statusCode?: number; responseBody?: string },
+  ): OpenAICompatChatRequest | undefined {
+    return (
+      this.chat?.recover?.(body, error) ?? super.adjustBodyAfter400(body, error)
+    );
+  }
+
+  protected override useStreamingWireForGenerate(): boolean {
+    const name = this.chat?.profile.request?.streamingGenerateEnv;
+    return name
+      ? process.env[name] !== "false"
+      : super.useStreamingWireForGenerate();
+  }
+
+  override getTimeout(
+    options: TextGenerationOptions | StreamOptions,
+    operation: "generate" | "stream" = "generate",
+  ): number {
+    if (
+      this.chat &&
+      (options.timeout === undefined || options.timeout === null)
+    ) {
+      const timeout = profileTimeout(this.chat.profile.request?.timeoutEnv);
+      if (timeout !== undefined) {
+        return timeout;
+      }
+    }
+    return super.getTimeout(options, operation);
+  }
+
+  override async validateConfiguration(): Promise<boolean> {
+    const validation = this.chat?.profile.validation;
+    if (
+      validation === "models" ||
+      validation === "models-without-placeholder"
+    ) {
+      const omit =
+        validation === "models-without-placeholder" &&
+        (!this.config.apiKey || this.config.apiKey === this.chat?.placeholder);
+      return this.probeModelsEndpoint(omit ? {} : this.getAuthHeaders());
+    }
+    return super.validateConfiguration();
+  }
+
+  override getConfiguration() {
+    const config = super.getConfiguration();
+    const policy = this.chat?.profile.discovery?.configurationModel;
+    if (policy) {
+      config.model =
+        this.modelName ||
+        this.resolvedModel ||
+        (policy === "resolved-or-default"
+          ? config.defaultModel
+          : this.getFallbackModelName());
+    }
+    return config;
+  }
+
+  override async getAvailableModels(): Promise<string[]> {
+    return this.chat?.availableModels?.() ?? super.getAvailableModels();
+  }
+
+  override async ensureModelLimits(): Promise<void> {
+    if (this.chat?.ensureModelLimits) {
+      await this.chat.ensureModelLimits();
+      return;
+    }
+    return super.ensureModelLimits();
+  }
+
+  private profileEmbeddings() {
+    return this.chat?.embeddings(
+      (error) => this.formatProviderError(error),
+      (error) => this.handleProviderError(error),
+    );
+  }
+
+  async cacheModelCapabilities(): Promise<void> {
+    await this.chat?.capabilities?.cacheModelCapabilities();
+  }
+
+  protected override getDefaultEmbeddingModel(): string | undefined {
+    return this.chat?.embeddingModel() ?? super.getDefaultEmbeddingModel();
+  }
+
+  override async embed(
+    input: string | EmbedInput,
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[]> {
+    const embeddings = this.profileEmbeddings();
+    return collectEmbedding(() =>
+      embeddings
+        ? embeddings.embed(input, modelName, callOptions)
+        : super.embed(input, modelName, callOptions),
+    );
+  }
+
+  override async embedMany(
+    texts: string[],
+    modelName?: string,
+    callOptions?: EmbedCallOptions,
+  ): Promise<number[][]> {
+    const embeddings = this.profileEmbeddings();
+    return collectEmbeddings(() =>
+      embeddings
+        ? embeddings.embedMany(texts, modelName, callOptions)
+        : super.embedMany(texts, modelName, callOptions),
+    );
+  }
+
+  protected override async executeImageGeneration(
+    options: TextGenerationOptions,
+  ): Promise<EnhancedGenerateResult> {
+    const generate = this.chat?.imageGeneration;
+    return generate
+      ? generate(this.config, this.modelName, options)
+      : super.executeImageGeneration(options);
   }
 
   /**
@@ -136,10 +298,13 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
    * `Authorization: Bearer <apiKey>`; "x-api-key" vendors (Reka's OpenAPI
    * spec declares exactly one security scheme, an apiKey in header
    * `X-Api-Key`) get that header instead, with no Authorization header sent
-   * at all — mirrors AzureOpenAIProvider's own getAuthHeaders() override for
+   * at all — mirrors the Azure profile's header authentication for
    * its `api-key` header.
    */
   protected override getAuthHeaders(): Record<string, string> {
+    if (!this.entry) {
+      return this.chat?.headers() ?? super.getAuthHeaders();
+    }
     const headers: Record<string, string> =
       this.entry.authHeaderStyle === "x-api-key"
         ? { "X-Api-Key": this.config.apiKey }
@@ -147,7 +312,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     // Perplexity asks to identify NeuroLink on its own API host only; a
     // custom Perplexity-compatible endpoint gets no attribution header.
     if (
-      this.entry.providerName === "perplexity" &&
+      matchesProviderTrait(this.entry.providerName, "perplexityAttribution") &&
       new URL(this.config.baseURL).hostname === PERPLEXITY_API_HOST
     ) {
       headers["X-Pplx-Integration"] = PERPLEXITY_INTEGRATION;
@@ -173,6 +338,12 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
    * construction: BaseProvider merely closes over it.
    */
   supportsTools(): boolean {
+    if (!this.entry) {
+      return (
+        (this.chat && profileToolSupport(this.chat, this.modelName)) ??
+        super.supportsTools()
+      );
+    }
     const override = this.entry.modelToolOverrides?.[this.modelName];
     if (override !== undefined) {
       return override;
@@ -199,7 +370,10 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
    * so a stale flag costs one request rather than the turn.
    */
   protected override suppressResponseFormatWithTools(): boolean {
-    return this.entry.supportsStructuredOutputWithTools !== true;
+    return (
+      (this.entry?.supportsStructuredOutputWithTools ??
+        this.chat?.profile.request?.structuredOutputWithTools) !== true
+    );
   }
 
   /**
@@ -212,6 +386,11 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelId: string,
   ): OpenAICompatChatRequest {
     let adjusted = super.adjustRequestBody(body, modelId);
+    if (!this.entry) {
+      return this.chat
+        ? profileRequestBody(this.chat, adjusted, modelId)
+        : adjusted;
+    }
     if (
       this.entry.maxTokensField ===
       getOutputBudgetFields("openai-chat").maxCompletionTokens
@@ -251,7 +430,7 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     modelId: string,
   ): OpenAICompatResponseFormat | undefined {
     if (
-      this.entry.responseFormatDowngrade === "json-schema-to-json-object" &&
+      this.entry?.responseFormatDowngrade === "json-schema-to-json-object" &&
       rf?.type === "json_schema"
     ) {
       return { type: "json_object" };
@@ -260,10 +439,33 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
   }
 
   protected replayReasoningContent(): boolean {
-    return this.entry.replayReasoningContent === true;
+    return this.entry?.replayReasoningContent === true;
   }
 
-  protected formatProviderError(error: unknown): Error {
+  public formatProviderError(error: unknown): Error {
+    if (!this.entry) {
+      const chat = this.chat;
+      if (!chat) {
+        return error instanceof Error ? error : new Error(String(error));
+      }
+      const denied = chat.modelAccessDenied?.(error, this.modelName);
+      if (denied) {
+        return denied;
+      }
+      return classifyWithProviderRules(
+        error,
+        chat.errors,
+        this.providerName,
+        this.modelName,
+        {
+          vars: () => ({
+            model: `${this.modelName}`,
+            baseURL: redactUrlForError(this.config.baseURL),
+            fallbackModel: this.getFallbackModelName(),
+          }),
+        },
+      );
+    }
     // classifyProviderError hard-codes TimeoutError -> NetworkError ahead
     // of any rule table and does not allow a per-provider override. An
     // entry can opt out of that default via timeoutErrorClass (currently
@@ -283,4 +485,18 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
       this.modelName,
     );
   }
+}
+
+export function createChatProvider(
+  id: CatalogChatId,
+  modelName?: string,
+  sdk?: unknown,
+  credentials?: OpenAICompatCredentials & NeurolinkCredentials["azure"],
+) {
+  return new ConfiguredOpenAICompatProvider(
+    getChatProfile(id),
+    modelName,
+    sdk,
+    credentials,
+  );
 }

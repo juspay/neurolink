@@ -216,6 +216,24 @@ inline, since there the usage has not been handed out yet.
 
 > **outputTokens**: `number`
 
+##### structuredDataUsage.cacheReadTokens?
+
+> `optional` **cacheReadTokens?**: `number`
+
+Cached prompt tokens the re-ask read, apart from `inputTokens`.
+
+##### structuredDataUsage.cacheCreationTokens?
+
+> `optional` **cacheCreationTokens?**: `number`
+
+Prompt tokens the re-ask wrote to the cache, apart from `inputTokens`.
+
+##### structuredDataUsage.reasoningTokens?
+
+> `optional` **reasoningTokens?**: `number`
+
+Reasoning tokens, a part of `outputTokens`.
+
 #### thoughtSignature?
 
 > `optional` **thoughtSignature?**: `string`

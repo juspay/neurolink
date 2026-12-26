@@ -125,6 +125,7 @@ OPENAI_MODEL=gpt-4o
 
 | Enum Key              | Model ID              | Series       | Context Window | Notes                    |
 | --------------------- | --------------------- | ------------ | -------------- | ------------------------ |
+| `GPT_6_3_ASTRA`       | `gpt-6.3-astra`       | GPT-6.3      | 1.05M          | **New** (December 2026)  |
 | `GPT_6_ASTRA`         | `gpt-6-astra`         | GPT-6        | 1.05M          | **New** (September 2026) |
 | `GPT_6_SOL`           | `gpt-6-sol`           | GPT-6        | 1.05M          | **New** (September 2026) |
 | `GPT_6_LUNA`          | `gpt-6-luna`          | GPT-6        | 1.05M          | **New** (September 2026) |
@@ -164,6 +165,12 @@ OPENAI_MODEL=gpt-4o
 | `GPT_4`               | `gpt-4`               | GPT-4 Legacy | 8K             |                          |
 | `GPT_4_TURBO`         | `gpt-4-turbo`         | GPT-4 Legacy | 128K           |                          |
 | `GPT_3_5_TURBO`       | `gpt-3.5-turbo`       | Legacy       | 16K            |                          |
+
+GPT-6.3 Astra takes no function tools through Chat Completions, the API NeuroLink uses for OpenAI, so NeuroLink turns tools off for it and logs a warning.
+
+`gpt-5.6` (`-sol`, `-terra`, `-luna`), `gpt-6-sol`, `gpt-6-luna` and `gpt-6.1-terra` take function tools on Chat Completions only with reasoning off. NeuroLink sends `reasoning_effort: "none"` on requests that carry tools to these models, so they do not reason on those requests. Requests without tools keep the model's default reasoning.
+
+`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.2-astra` take function tools only through OpenAI's Responses API. A request with tools to one of them fails with OpenAI's error; pass `disableTools: true`.
 
 Context window sizes are sourced from `src/lib/constants/contextWindows.ts`. Models without explicit entries use the provider default of 128K.
 

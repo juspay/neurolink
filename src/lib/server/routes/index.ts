@@ -53,7 +53,8 @@ export function createAllRoutes(
   basePath: string = "/api",
   options?: CreateRoutesOptions,
 ): RouteGroup[] {
-  // The tool and MCP execution routes act on the host. They refuse callers
+  // The tool and MCP execution routes, and the agent turns that can call
+  // tools (`/agent/execute`, `/agent/stream`), act on the host. They refuse callers
   // the server has not authenticated, when they can tell: registerAllRoutes()
   // tells them through `hasAuthentication`; an explicit opt-out, by option or
   // by NEUROLINK_SERVER_ALLOW_UNAUTHENTICATED=1, opens them regardless.
@@ -71,10 +72,14 @@ export function createAllRoutes(
       options?.allowUnauthenticated === true,
   };
   const routes: RouteGroup[] = [
-    createAgentRoutes(basePath, {
-      ...options?.agent,
-      perUserAuth: options?.perUserAuth,
-    }),
+    createAgentRoutes(
+      basePath,
+      {
+        ...options?.agent,
+        perUserAuth: options?.perUserAuth,
+      },
+      sensitive,
+    ),
     ...(options?.tools === false
       ? []
       : [createToolRoutes(basePath, sensitive)]),

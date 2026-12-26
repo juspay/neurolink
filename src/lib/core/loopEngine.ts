@@ -160,7 +160,7 @@ async function dispatchStepTools(params: {
   calls: AgenticLoopToolCall[];
   adapter: Pick<
     AgenticLoopAdapter<unknown>,
-    "toolFailureBreaker" | "resolveToolOnMiss"
+    "toolFailureBreaker" | "resolveToolOnMiss" | "toolDispatch"
   >;
   tools: AgenticLoopOptions["tools"];
   failedTools: Map<string, { count: number; lastError: string }>;
@@ -184,6 +184,10 @@ async function dispatchStepTools(params: {
   const executions: AgenticLoopResult<unknown>["toolExecutions"] = [];
   const dispatched: AgenticLoopToolCall[] = [];
   let abortedMidBatch = false;
+  const hooks = adapter.toolDispatch;
+  // Stamped on an execution only when the adapter asked for timing.
+  const timed = (startTime: Date): { startTime?: Date; endTime?: Date } =>
+    hooks?.recordToolTiming ? { startTime, endTime: new Date() } : {};
   for (const call of calls) {
     // Honour an abort BETWEEN tool executions. A step can carry several calls,
     // and each one costs up to a full tool timeout, so without this a wide
@@ -196,6 +200,7 @@ async function dispatchStepTools(params: {
       break;
     }
     dispatched.push(call);
+    const startTime = new Date();
     const breaker = adapter.toolFailureBreaker;
     const failInfo = breaker ? failedTools.get(call.name) : undefined;
     if (breaker && failInfo && failInfo.count >= breaker.maxRetries) {
@@ -209,6 +214,7 @@ async function dispatchStepTools(params: {
         output,
         error: output.error,
         permanentlyFailed: true,
+        ...timed(startTime),
       });
       executions.push({
         id: call.id,
@@ -216,6 +222,7 @@ async function dispatchStepTools(params: {
         input: call.args,
         output,
         error: output.error,
+        ...timed(startTime),
       });
       continue;
     }
@@ -252,6 +259,7 @@ async function dispatchStepTools(params: {
         output,
         error: output.error,
         permanentlyFailed: !!breaker,
+        ...timed(startTime),
       });
       executions.push({
         id: call.id,
@@ -259,8 +267,57 @@ async function dispatchStepTools(params: {
         input: call.args,
         output,
         error: output.error,
+        ...timed(startTime),
       });
+      hooks?.onRejectedCall?.(call.name, output.error, call.id);
       continue;
+    }
+    // Opt-in: the adapter checks the input before the tool runs. A refusal is
+    // an error tool-result, not a throw, so the model can correct the call on
+    // its next step. It counts against the breaker as any failed call does.
+    // A hook that throws refuses that one call; it does not end the turn.
+    let args = call.args;
+    if (hooks?.validateInput) {
+      let validated: { input: unknown; error?: string };
+      try {
+        validated = await hooks.validateInput(tool, call.args, call);
+      } catch {
+        validated = { input: call.args, error: "input validation threw" };
+      }
+      if (validated.error !== undefined) {
+        const message = `Tool ${call.name}: ${validated.error}`;
+        if (breaker) {
+          const current = failedTools.get(call.name) ?? {
+            count: 0,
+            lastError: "",
+          };
+          current.count++;
+          current.lastError = message;
+          failedTools.set(call.name, current);
+        }
+        const output = hooks.bareFailurePayload
+          ? { error: message }
+          : { error: message, status: "failed" };
+        toolResults.push({
+          ...call,
+          output,
+          error: message,
+          ...timed(startTime),
+        });
+        executions.push({
+          id: call.id,
+          name: call.name,
+          input: call.args,
+          output,
+          error: message,
+          ...timed(startTime),
+        });
+        hooks.onRejectedCall?.(call.name, message, call.id);
+        continue;
+      }
+      // What the tool runs with is what its record shows: a validator may
+      // have converted the input (a date string into a Date).
+      args = validated.input as Record<string, unknown>;
     }
     try {
       // Bounded unless the caller opted out. `abortSignal` alone only ends a
@@ -277,7 +334,7 @@ async function dispatchStepTools(params: {
       const output = await executeToolCall({
         name: call.name,
         execute: tool.execute,
-        args: call.args,
+        args,
         toolCallId: call.id,
         turnSignal: abortSignal,
         toolTimeoutMs,
@@ -304,12 +361,13 @@ async function dispatchStepTools(params: {
           failedTools.delete(call.name);
         }
       }
-      toolResults.push({ ...call, output });
+      toolResults.push({ ...call, args, output, ...timed(startTime) });
       executions.push({
         id: call.id,
         name: call.name,
-        input: call.args,
+        input: args,
         output,
+        ...timed(startTime),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -322,14 +380,23 @@ async function dispatchStepTools(params: {
         current.lastError = message;
         failedTools.set(call.name, current);
       }
-      const output = { error: message, status: "failed" };
-      toolResults.push({ ...call, output, error: message });
+      const output = hooks?.bareFailurePayload
+        ? { error: message }
+        : { error: message, status: "failed" };
+      toolResults.push({
+        ...call,
+        args,
+        output,
+        error: message,
+        ...timed(startTime),
+      });
       executions.push({
         id: call.id,
         name: call.name,
-        input: call.args,
+        input: args,
         output,
         error: message,
+        ...timed(startTime),
       });
     }
   }
@@ -366,23 +433,29 @@ async function executeObservedStep<TConversation>(
   };
   return withGeneration(request.generation ?? {}, async (generationSpan) => {
     let result: AgenticLoopStepResult;
-    try {
-      result = await withProviderRetry(
-        async () => {
-          hasEmitted = false;
-          try {
-            return await adapter.executeStep(request, watchedChannel, signal);
-          } catch (err) {
-            throw hasEmitted ? new PostEmissionStepError(err) : err;
-          }
-        },
-        span,
-        `${adapter.providerLabel}.step`,
-        undefined,
-        signal,
-      );
-    } catch (err) {
-      throw err instanceof PostEmissionStepError ? err.cause : err;
+    if (adapter.ownsStepRetry) {
+      // The adapter retries its own request: wrapping it again here would
+      // multiply the attempts.
+      result = await adapter.executeStep(request, watchedChannel, signal);
+    } else {
+      try {
+        result = await withProviderRetry(
+          async () => {
+            hasEmitted = false;
+            try {
+              return await adapter.executeStep(request, watchedChannel, signal);
+            } catch (err) {
+              throw hasEmitted ? new PostEmissionStepError(err) : err;
+            }
+          },
+          span,
+          `${adapter.providerLabel}.step`,
+          undefined,
+          signal,
+        );
+      } catch (err) {
+        throw err instanceof PostEmissionStepError ? err.cause : err;
+      }
     }
     const observed = adapter.observedUsage?.(result.usage) ?? result.usage;
     observeGeneration(generationSpan, {
@@ -392,7 +465,9 @@ async function executeObservedStep<TConversation>(
       output: {
         text: result.text,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
-        ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}),
+        ...((result.observedToolCalls ?? result.toolCalls).length > 0
+          ? { toolCalls: result.observedToolCalls ?? result.toolCalls }
+          : {}),
       },
       usage: {
         inputTokens: observed.inputTokens,
@@ -572,7 +647,13 @@ export function runAgenticLoop<TConversation>(
             tools: options.tools,
             failedTools,
             abortSignal: internalAbort.signal,
-            toolTimeoutMs: resolveToolTimeoutMs(options.toolTimeoutMs),
+            // Opt-in: an adapter whose callers never had a default deadline
+            // gets one only when the caller set it.
+            toolTimeoutMs:
+              adapter.toolDispatch?.noDefaultToolTimeout &&
+              options.toolTimeoutMs === undefined
+                ? null
+                : resolveToolTimeoutMs(options.toolTimeoutMs),
           }),
         );
         const toolResults = dispatch.toolResults;

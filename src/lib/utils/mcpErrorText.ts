@@ -7,6 +7,7 @@
  * creating circular imports. Any change to truncation or content-type parsing
  * must happen here and propagate to all three surfaces.
  */
+import { ownedPrefix } from "./ownedString.js";
 export function extractMcpErrorText(raw: unknown): string {
   let resultObj: unknown;
   try {
@@ -33,7 +34,7 @@ export function extractMcpErrorText(raw: unknown): string {
         (c as { text: string }).text.length > 0,
     )
     .map((c) => c.text);
-  return texts.join(" ").substring(0, 500);
+  return ownedPrefix(texts.join(" "), 500);
 }
 
 /**

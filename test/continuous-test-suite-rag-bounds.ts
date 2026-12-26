@@ -23,7 +23,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LaTeXChunker, NeuroLink, prepareRAGTool } from "../dist/index.js";
+import {
+  createChunker,
+  LaTeXChunker,
+  MDocument,
+  NeuroLink,
+  prepareRAGTool,
+} from "../dist/index.js";
 import type { RAGPreparedTool } from "../src/lib/types/index.js";
 import {
   assert,
@@ -32,6 +38,7 @@ import {
   tempDir,
 } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
+import { assertLinearGrowth } from "./helpers/linearGrowth.js";
 import {
   startLocalOpenAICompatible,
   toolNamesOnWire,
@@ -449,5 +456,65 @@ await runSuite(async () => {
         }
       }
     }
+  });
+
+  // --- Splitting long text -------------------------------------------------
+  // Each call must take time in proportion to the length of the text.
+  const repeat = (unit: string, size: number) =>
+    unit.repeat(Math.ceil(size / unit.length));
+  const chunkTexts = async (
+    document: InstanceType<typeof MDocument>,
+    params: Parameters<InstanceType<typeof MDocument>["chunk"]>[0],
+  ): Promise<string> =>
+    (await document.chunk(params))
+      .getChunks()
+      .map((chunk) => chunk.text)
+      .join("");
+
+  await test("createChunker(sentence): long text takes time in proportion to its length", async () => {
+    await assertLinearGrowth(16 * 1024, async (size) => {
+      const text = `One. Two! ${repeat("a", size)}.x`;
+      const chunker = await createChunker("sentence");
+      const chunks = await chunker.chunk(text);
+      // The chunker trims the space between two chunks.
+      const joined = chunks.map((chunk) => chunk.text).join("");
+      return joined.replace(/ /g, "") === text.replace(/ /g, "");
+    });
+  });
+
+  await test("sentence strategy: long punctuation takes time in proportion to its length", async () => {
+    await assertLinearGrowth(16 * 1024, async (size) => {
+      const text = `${repeat(".", size)}x`;
+      const joined = await chunkTexts(MDocument.fromText(text), {
+        strategy: "sentence",
+        config: { maxSize: size * 2 },
+      });
+      return joined === text;
+    });
+  });
+
+  await test("markdown strategy: removing formatting takes time in proportion to the length", async () => {
+    await assertLinearGrowth(16 * 1024, async (size) => {
+      const brackets = `${repeat("[", size / 2)}${repeat("![", size / 2)}`;
+      const joined = await chunkTexts(
+        MDocument.fromMarkdown(`[one](u) ![two](u) ${brackets} tail`),
+        {
+          strategy: "markdown",
+          config: { stripFormatting: true, maxSize: size * 2 },
+        },
+      );
+      return joined === `one !two ${brackets} tail`;
+    });
+  });
+
+  await test("markdown strategy: links with no label take time in proportion to their length", async () => {
+    await assertLinearGrowth(32 * 1024, async (size) => {
+      const text = `${repeat("[](", size)})`;
+      const joined = await chunkTexts(MDocument.fromMarkdown(text), {
+        strategy: "markdown",
+        config: { stripFormatting: true, maxSize: size * 2 },
+      });
+      return joined === text;
+    });
   });
 });

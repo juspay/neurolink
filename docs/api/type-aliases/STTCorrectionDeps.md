@@ -36,6 +36,10 @@ when the caller wants it.
 
 `number`
 
+###### signal?
+
+`AbortSignal`
+
 #### Returns
 
 `Promise`\<\{ `answers`: `Record`\<`string`, `unknown`\>; \} \| `null`\>
@@ -77,6 +81,24 @@ when the caller wants it.
 ###### onPartial?
 
 (`text`) => `void`
+
+###### pass?
+
+[`STTModelPass`](STTModelPass.md)
+
+Which pass is calling; a missing credential is reported under it. Default `"rewrite"`.
+
+###### onUsage?
+
+(`call`) => `void`
+
+Called once when the call answered, with what it used.
+
+###### signal?
+
+`AbortSignal`
+
+Cancels the call in flight (a stream torn down), as well as its timeout.
 
 #### Returns
 
@@ -122,6 +144,10 @@ schema describes. Absent, renderings report `"error"`.
 ###### timeoutMs
 
 `number`
+
+###### signal?
+
+`AbortSignal`
 
 #### Returns
 

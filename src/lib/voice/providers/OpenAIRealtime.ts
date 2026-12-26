@@ -8,6 +8,11 @@
 
 import type WebSocket from "ws";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { assertWebSocketProxyPolicy } from "../../proxy/proxyFetch.js";
 import { RealtimeError } from "../errors.js";
 import { BaseRealtimeHandler } from "../RealtimeVoiceAPI.js";
@@ -36,14 +41,23 @@ export class OpenAIRealtime extends BaseRealtimeHandler {
   private ws: WebSocket | null = null;
   private audioChunkIndex = 0;
 
-  constructor(apiKey?: string) {
+  private readonly baseUrl: string;
+
+  /**
+   * @param credentials - An API key, or the `credentials.realtime.openai`
+   *   slice (`baseURL` is the WebSocket endpoint).
+   */
+  constructor(credentials?: string | MediaCredentialSlice) {
     super();
+    const slice = toMediaSlice(credentials);
+    this.baseUrl = (
+      slice.baseURL?.trim() || "wss://api.openai.com/v1/realtime"
+    ).replace(/\/$/, "");
     // Match the trim+null-coerce pattern used by sibling providers
     // (OpenAITTS/AzureSTT/AzureTTS/ElevenLabsTTS/GeminiLive/OpenAISTT/GoogleSTT)
     // so empty/whitespace `OPENAI_API_KEY=""` surfaces as PROVIDER_NOT_CONFIGURED
     // instead of a downstream 401, and `isConfigured()` agrees with `connect()`.
-    const resolvedKey = (apiKey ?? process.env.OPENAI_API_KEY ?? "").trim();
-    this.apiKey = resolvedKey.length > 0 ? resolvedKey : null;
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["OPENAI_API_KEY"]);
   }
 
   isConfigured(): boolean {
@@ -76,7 +90,7 @@ export class OpenAIRealtime extends BaseRealtimeHandler {
       const model = config.model ?? "gpt-4o-realtime-preview-2024-12-17";
 
       // Connect to OpenAI Realtime API
-      const wsUrl = `wss://api.openai.com/v1/realtime?model=${model}`;
+      const wsUrl = `${this.baseUrl}?model=${model}`;
       assertWebSocketProxyPolicy(wsUrl, "OpenAI Realtime");
 
       this.ws = new WebSocket(wsUrl, {

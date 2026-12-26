@@ -7,6 +7,10 @@
  */
 
 import { logger } from "../../utils/logger.js";
+import {
+  withWorkflowCredentials,
+  workflowCredentials,
+} from "../utils/workflowCredentials.js";
 import { AIProviderFactory } from "../../core/factory.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
@@ -48,7 +52,10 @@ export async function conditionResponse(
           options.allResponses?.length ?? 0,
       },
     },
-    async (otelSpan) => conditionResponseInner(options, otelSpan),
+    async (otelSpan) =>
+      withWorkflowCredentials(options, () =>
+        conditionResponseInner(options, otelSpan),
+      ),
   );
 }
 
@@ -226,9 +233,15 @@ Output ONLY the synthesized response, nothing else.`;
   const synthesisProvider = config?.synthesisModel?.provider || "azure";
   const synthesisModel = config?.synthesisModel?.model || "gpt-4o";
 
+  // The caller's credentials, not the host environment's: see
+  // workflow/utils/workflowCredentials.ts.
   const provider = await AIProviderFactory.createProvider(
     synthesisProvider,
     synthesisModel,
+    true,
+    undefined,
+    undefined,
+    workflowCredentials(),
   );
 
   // Generate improved response

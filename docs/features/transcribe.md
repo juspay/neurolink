@@ -114,6 +114,54 @@ only when none is.
 | `NEUROLINK_WHISTLE_AUTO_DOWNLOAD` | `0` forbids fetching the files into `~/.neurolink/models/whistle`; with the bundled copy present nothing is ever fetched.              |
 | `FFMPEG_PATH`                     | ffmpeg binary for compressed input to Whistle and for `--stream` on non-WAV files.                                                     |
 
+### Settings as options, not environment
+
+Every variable on this page is a fallback. A host that serves several tenants
+from one process sets the same things on the instance or on the call, and
+nothing is written to `process.env`. Precedence is always: the call, then the
+constructor, then the variable.
+
+```typescript
+const tenant = new NeuroLink({
+  stt: {
+    provider: "indic", // over NEUROLINK_STT_PROVIDER
+    model: "indic-conformer", // over NEUROLINK_STT_MODEL
+    language: "hi", // over NEUROLINK_STT_LANGUAGE
+    rewrite: { provider: "openai", model: "gpt-4o-mini" }, // over NEUROLINK_STT_REWRITE_*
+    output: { provider: "openai", model: "gpt-4o" }, // over NEUROLINK_STT_OUTPUT_*
+    wholeTranscript: false, // over NEUROLINK_STT_CORRECT_WHOLE
+    vad: { engine: "silero" }, // over NEUROLINK_STT_VAD
+    fallback: { provider: "whisper" }, // no variable: the call's `fallback` replaces it
+  },
+  credentials: {
+    stt: {
+      // Over NEUROLINK_STT_ENDPOINTS, name by name.
+      endpoints: { indic: { baseURL: "http://gpu-box:8007/v1" } },
+      // Over the OPENAI_STT_* variables, field by field.
+      whisper: { baseURL: "http://gpu-box:8004/v1", model: "qwen3-asr" },
+    },
+  },
+});
+```
+
+| Variable                                                                                                               | On the call                                                         | On the constructor                |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------- |
+| `NEUROLINK_STT_PROVIDER`                                                                                               | `provider`                                                          | `stt.provider`                    |
+| `NEUROLINK_STT_MODEL`                                                                                                  | `model`                                                             | `stt.model`                       |
+| `NEUROLINK_STT_LANGUAGE`                                                                                               | `language`                                                          | `stt.language`                    |
+| `NEUROLINK_STT_REWRITE_PROVIDER` / `_MODEL`                                                                            | `correction.rewrite.provider` / `.model`                            | `stt.rewrite.provider` / `.model` |
+| `NEUROLINK_STT_OUTPUT_PROVIDER` / `_MODEL`                                                                             | `output.provider` / `.model`                                        | `stt.output.provider` / `.model`  |
+| `NEUROLINK_STT_CORRECT_WHOLE`                                                                                          | `correction.wholeTranscript`                                        | `stt.wholeTranscript`             |
+| `NEUROLINK_STT_VAD`                                                                                                    | `streaming.vad.engine`                                              | `stt.vad.engine`                  |
+| `NEUROLINK_STT_ENDPOINTS`                                                                                              | `credentials.stt.endpoints`                                         | `credentials.stt.endpoints`       |
+| `OPENAI_STT_BASE_URL`, `_API_KEY`, `_MODEL`, `_TIMEOUT_MS`, `_LID_MODEL`, `_PRIOR_LANGUAGE_FORM`, `_VOCABULARY_PROMPT` | `credentials.stt.whisper.*`, or the same field of an endpoint entry | `credentials.stt.whisper.*`       |
+| `ELEVENLABS_STT_BASE_URL`, `DEEPGRAM_BASE_URL`                                                                         | `credentials.stt.elevenlabs.baseURL` / `.deepgram.baseURL`          | the same slices                   |
+
+`stt.model` follows the same rule as `NEUROLINK_STT_MODEL`: it applies only
+when the call names no provider, so a call that picks its own engine gets the
+model it names and nothing else. An unknown `stt.provider` fails the call,
+as an unknown per-call `provider` does.
+
 ## Dictionary
 
 A dictionary teaches the pipeline the words an engine cannot know — product
@@ -393,6 +441,52 @@ await neurolink.transcribe({
   nothing clips and digital silence stays silent). `streaming.normalize:
 false` sends the audio as captured.
 
+### Language preferences
+
+`languagePreferences` gives the speaker's likely languages as language code →
+weight in (0, 1]: `{ en: 1, hi: 1, kn: 0.8 }`. They raise a language's odds and
+never forbid one, and a pinned `language` ignores them.
+
+- **Detection and routing.** When an engine reports language scores on a 0–1
+  scale, each is multiplied by its language's weight (an unlisted language
+  gets half the lightest weight) and the highest wins. That choice is the
+  result's `language` and decides `routing.engines`. Scores on another scale
+  (log-likelihoods) are left alone.
+- **Prior.** An endpoint with `priorLanguageForm` is sent the heaviest
+  language as its prior until the speech itself has shown one.
+- **The whole map.** An endpoint that declares `languagePreferences: true`
+  receives it as a `preferences` form field (`en:1,hi:1,kn:0.8`). No other
+  engine is ever sent it.
+
+No model is called for preferences.
+
+### Per-endpoint concurrency
+
+`maxConcurrent` on an endpoint (`credentials.stt.endpoints.<name>` or
+`NEUROLINK_STT_ENDPOINTS`) caps the requests in flight to that server, across
+`transcribe()` and `transcribeStream()`:
+
+```typescript
+const credentials = {
+  stt: {
+    endpoints: {
+      indic: { baseURL: "http://gpu-box:8010/v1", maxConcurrent: 2 },
+    },
+  },
+};
+```
+
+- The limit belongs to the server. It is kept per base URL for the whole
+  process, shared by every endpoint name and every `NeuroLink` instance that
+  points there (a host that builds an instance per call still gets one
+  queue), and the lowest value given for a base URL holds.
+- Live passes (`transcribeStream()`, or `priority: "live"`) are let through
+  before batch work (`transcribe()`, the default `priority: "batch"`). Above
+  `1`, batch work never takes the last slot.
+- A queued request counts its wait against its `timeoutMs`, and leaves the
+  queue at once when its `abortSignal` aborts or the stream is cancelled; it
+  never reaches the engine.
+
 ## Output languages
 
 Every utterance can also be written in other languages and scripts:
@@ -470,6 +564,62 @@ event of the speakers it follows, tagged with `speaker`, and only the
 A listener who joins late gets the backlog — the last `backlog` (default 50)
 utterances with every rendering already made for them; a language added
 later applies from the next utterance on.
+
+## Dictation formatting and the document pass
+
+Two opt-in passes write a dictation the way it should be typed. Both are off
+unless asked for; without them the results and events are exactly as before.
+Neither ever changes `text`.
+
+### `correction.format`
+
+```typescript
+const result = await neurolink.transcribe({
+  audio,
+  correction: {
+    format: { target: "notes", provider: "openai", model: "gpt-4.1-mini" },
+  },
+  credentials: { openai: { apiKey } },
+});
+result.formatted?.text; // "Buy milk\nCall mom"
+result.passes; // [{ pass: "format", status: "ok", calls: 1, usage: {…}, … }]
+```
+
+`target` is `prose`, `notes`, `email`, `chat`, `code` or `terminal`. Spoken
+commands ("new line", "bullet point", "dot slash") become formatting by rule,
+ambiguous ones are asked of the decision model, and the target's style
+applies (no line break in a terminal, no closing full stop in chat).
+`smart` (default true) adds one text-model call that writes numbers,
+addresses and technical terms in written form and lays the text out by
+meaning; its answer is kept only when every word said survives. `smart:
+false` makes no text-model call. `prompt` replaces the built-in system prompt
+of that call. `formatted.insert` is exactly what to type at the cursor;
+streaming, each `corrected` event carries its own `formatted` with the
+`join` to the text before it, and each `final` carries a rule-based preview.
+`formatDictationText`, `formatTranscript` and `joinFormatted` are exported for
+text of the caller's own.
+
+### `document` (streams)
+
+`transcribeStream({ document: true | { provider, model, timeoutMs, prompt,
+gate } })` (also on `TranscriptionSessionOptions`) sends one `document` event
+after the last utterance: the whole dictation re-read as one text, so a list
+spread over several utterances is laid out as one. `typed` is what was sent,
+`text` the re-read text, `changed` whether to replace it. `gate` (default
+true) asks the decision model first and skips the call when it says the text
+reads right.
+
+### Status, credentials and usage
+
+Each pass reports an `STTPassReport`: `status` is `ok`, `skipped` (nothing to
+do, the decision model said it is ready, or no credentials) or `error` (the
+call failed, timed out, or its answer lost words). It carries the calls and
+decision requests made, and the provider, model and tokens the text model
+reported. On a strict instance with no credentials for a pass, the pass is
+skipped, named in `missingCredentials` (`"format"`, `"document"`), and a
+stream ends with the usual `MISSING_CREDENTIAL` error event. Every model call
+goes through the same injected `rewrite` and `decide` as the rest of the
+correction layer, with the call's credentials.
 
 ## Streaming
 
@@ -572,8 +722,8 @@ multipart route and the JSON body limit (10 MB) on the envelope route, so send l
 recordings as multipart, or raise the limit. Correction then runs
 **per segment line** (the engine's segments, or sentences), so a dictionary
 term found in minute four is judged on its own sentence, not on five minutes
-of context; set `NEUROLINK_STT_CORRECT_WHOLE=1` to correct the whole text in
-one pass instead.
+of context; set `correction.wholeTranscript: true` (or
+`NEUROLINK_STT_CORRECT_WHOLE=1`) to correct the whole text in one pass instead.
 
 `transcribeStream()` and the WebSocket are what the demo's **Live** page uses,
 and they work differently: audio arrives as 20 ms blocks, a speech detector

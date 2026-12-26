@@ -53,14 +53,16 @@ export function readWireUsage(
 
 /**
  * Split `part` out of a `total` that already contains it: `rest` is the
- * remainder (never below 0) and `part` is clamped to the total, since some
- * gateways report a part larger than its total.
+ * remainder (never below 0) and `part` is clamped between 0 and the total, since
+ * some gateways report a part larger than its total or a negative one.
  */
 export function splitIncludedCount(
   total: number,
   part: number,
 ): { rest: number; part: number } {
-  return { rest: Math.max(0, total - part), part: Math.min(part, total) };
+  // A negative total (a gateway's sentinel) holds nothing, so nothing is split out.
+  const bounded = Math.min(Math.max(part, 0), Math.max(total, 0));
+  return { rest: Math.max(0, total - bounded), part: bounded };
 }
 
 /** {@link splitIncludedCount}, passing both through when either is missing. */

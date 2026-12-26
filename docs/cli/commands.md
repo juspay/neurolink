@@ -817,6 +817,8 @@ See the complete guide: [Redis Conversation Export](../features/conversation-his
 
 Manage Model Context Protocol servers and tools. Supports stdio, SSE, WebSocket, and HTTP transports.
 
+`mcp install` and `mcp add` register a server for the current run only. Nothing is saved. To keep a server, add it to the `mcpServers` object in `.mcp-config.json`.
+
 ```bash
 # List registered servers/tools
 npx @juspay/neurolink mcp list

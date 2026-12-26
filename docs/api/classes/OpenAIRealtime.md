@@ -22,13 +22,16 @@ https://platform.openai.com/docs/api-reference/realtime
 
 ### Constructor
 
-> **new OpenAIRealtime**(`apiKey?`): `OpenAIRealtime`
+> **new OpenAIRealtime**(`credentials?`): `OpenAIRealtime`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.realtime.openai`
+slice (`baseURL` is the WebSocket endpoint).
 
 #### Returns
 

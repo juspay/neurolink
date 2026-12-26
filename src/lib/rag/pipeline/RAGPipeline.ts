@@ -73,6 +73,7 @@ import {
 import { logger } from "../../utils/logger.js";
 import { withTimeout } from "../../utils/async/withTimeout.js";
 import { ErrorFactory } from "../../utils/errorHandling.js";
+import { ownedPrefix } from "../../utils/ownedString.js";
 /**
  * RAG Pipeline Orchestrator
  *
@@ -335,7 +336,7 @@ export class RAGPipeline {
   async query(query: string, options?: QueryOptions): Promise<RAGResponse> {
     const span = SpanSerializer.createSpan(SpanType.RAG, "rag.pipeline", {
       "rag.operation": "pipeline",
-      "rag.query": query.slice(0, 200),
+      "rag.query": ownedPrefix(query, 200),
       "rag.topK": options?.topK ?? this.config.defaultTopK ?? 5,
       "rag.hybrid": options?.hybrid ?? this.config.enableHybridSearch ?? false,
       "rag.graph": options?.graph ?? this.config.enableGraphRAG ?? false,

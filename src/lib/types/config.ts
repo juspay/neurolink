@@ -101,6 +101,15 @@ export type NeurolinkConstructorConfig = {
    */
   credentials?: NeurolinkCredentials;
   /**
+   * Strict credentials: when true, a provider key, secret, token or
+   * credential-bearing base URL comes only from `credentials` (here or on the
+   * call). The process environment and `~/.neurolink/*` credential files are
+   * never read for them, and a call whose provider has no supplied
+   * credentials fails with a `MISSING_CREDENTIAL` error before any request is
+   * made. Default false: the environment stays the fallback.
+   */
+  strictCredentials?: boolean;
+  /**
    * Curator P2-3: callback invoked when a generate/stream call fails with
    * any error except a genuine caller cancel — i.e. the caller-supplied
    * `abortSignal` fired (network errors, 5xx, timeouts, auth failures,
@@ -109,15 +118,22 @@ export type NeurolinkConstructorConfig = {
    * primary, provider B on failure". The callback receives the original
    * error unmodified and returns the next `{ provider, model }` to try, or
    * `null` to bubble the error.
+   *
+   * Not consulted once a tool of the failed attempt has started: restarting
+   * the turn would run that tool again, so such an error propagates to the
+   * caller without invoking the callback. Node only: the browser build keeps
+   * no attempt context, so tool starts are not counted there.
    */
   providerFallback?: ProviderFallbackCallback;
   /**
    * Curator P2-3: ordered list of model names to try in sequence. Sugar
    * over `providerFallback`, but with a narrower trigger: without an
-   * explicit callback the chain only advances on model-access-denied
-   * errors — other failures (network, 5xx, timeouts) bubble immediately.
-   * The current provider is preserved across the chain; only the model
-   * name changes.
+   * explicit callback the chain only advances on model-access-denied and
+   * model-not-found errors — other failures (network, 5xx, timeouts) bubble
+   * immediately. It applies to `generate()` and to `stream()` (before any
+   * content reached the caller). The current provider is preserved across
+   * the chain; only the model name changes. Like `providerFallback`, it never
+   * advances after a tool of the failed attempt started (Node only, as above).
    */
   modelChain?: string[];
   /**
@@ -235,11 +251,18 @@ export type NeurolinkConstructorConfig = {
    */
   attachments?: AttachmentsConfig;
   /**
-   * Experimental, off by default: answer `generate()` for the
-   * `openai-compatible` provider by collecting the events of `run()` (the
-   * stream path) instead of the separate generate path. Requests that use an
-   * option the collect path does not cover yet keep today's path. The
-   * `NEUROLINK_RUN_CORE=1` environment variable turns it on as well.
+   * Speech-to-text defaults for `transcribe()` / `transcribeStream()` on this
+   * instance: provider, model, language, rewrite and output models, VAD. Each
+   * wins over its `NEUROLINK_STT_*` variable and loses to the same option on
+   * the call. See {@link STTInstanceConfig}.
+   */
+  stt?: STTInstanceConfig;
+  /**
+   * @deprecated No effect. The Chat Completions providers (descriptor
+   * `wire: "openai-chat"`) always answer `generate()` through their stream
+   * engine now, and every other provider keeps its own generate path; the
+   * option and the `NEUROLINK_RUN_CORE` variable are no longer read. Kept so
+   * existing callers that pass it still compile.
    */
   runCore?: boolean;
 };
@@ -256,6 +279,18 @@ export type NeurolinkConstructorConfig = {
  * - middleware: Global tool execution middleware chain (empty by default)
  */
 export type MCPEnhancementsConfig = {
+  /**
+   * The `_meta` provider of outgoing external MCP calls, installed before the
+   * instance can send one. The same as calling
+   * `neurolink.setMcpCallMetaProvider()` right after construction, without the
+   * window in which a call could go out with no `_meta`.
+   */
+  callMetaProvider?: McpCallMetaProvider;
+  /**
+   * The handler of an external MCP call whose result is `input_required`,
+   * installed at construction. See `neurolink.setMcpInputRequiredHandler()`.
+   */
+  inputRequiredHandler?: McpInputRequiredHandler;
   /**
    * Explicit path of a project MCP configuration (`.mcp-config.json` shape)
    * to load when MCP initialises. Relative paths resolve against the
@@ -664,6 +699,8 @@ import type {
 } from "./index.js";
 import type { ModelAliasConfig } from "./generate.js";
 import type { AttachmentsConfig } from "./attachments.js";
+import type { STTInstanceConfig } from "./transcribe.js";
+import type { McpCallMetaProvider, McpInputRequiredHandler } from "./mcp.js";
 
 /** Timeout category keys from TOOL_TIMEOUTS. */
 export type TimeoutCategory = keyof typeof TOOL_TIMEOUTS;

@@ -324,6 +324,14 @@ Provider labels kept as lists, so they can name catalog providers too.
 
 ---
 
+### modelEnvGroups?
+
+> `optional` **modelEnvGroups?**: [`ProviderModelEnvGroup`](ProviderModelEnvGroup.md)[]
+
+The first matching substring group wins before any variables are read.
+
+---
+
 ### retryPolicies?
 
 > `optional` **retryPolicies?**: [`ProviderRetryPolicies`](ProviderRetryPolicies.md)
@@ -601,6 +609,108 @@ The model a provider uses when neither the call nor the environment names one.
 > `optional` **defaultModelNote?**: `string`
 
 Why the default model is the one it is.
+
+---
+
+### registryDefaultModel?
+
+> `optional` **registryDefaultModel?**: `string`
+
+The model the provider factory passes when neither the call nor the
+environment names one, where it is not the descriptor's `defaultModel`.
+
+---
+
+### registryDefaultModelNote?
+
+> `optional` **registryDefaultModelNote?**: `string`
+
+Why the factory's default differs.
+
+---
+
+### factoryDefaultModel?
+
+> `optional` **factoryDefaultModel?**: `string`
+
+The model `createProvider` passes when neither the call nor the
+environment names one, where it is not the registered default.
+
+---
+
+### factoryDefaultModelNote?
+
+> `optional` **factoryDefaultModelNote?**: `string`
+
+Why it differs from the registered default.
+
+---
+
+### providerMaxTokens?
+
+> `optional` **providerMaxTokens?**: `object`
+
+Output-token ceiling per provider and model (limits.json).
+
+#### default
+
+> **default**: `number`
+
+#### providers
+
+> **providers**: `Record`\<`string`, \{ `default`: `number`; `models`: `Record`\<`string`, `number`\>; \}\>
+
+---
+
+### providerMaxTokenNotes?
+
+> `optional` **providerMaxTokenNotes?**: `Record`\<`string`, `string`\>
+
+---
+
+### modelAliases?
+
+> `optional` **modelAliases?**: `Record`\<`string`, `Record`\<`string`, `string`[]\>\>
+
+Model registry aliases by provider and model id (models.json).
+
+---
+
+### manifestAliases?
+
+> `optional` **manifestAliases?**: `Record`\<`string`, `Record`\<`string`, `string`[]\>\>
+
+Manifest aliases that differ from `modelAliases` (models.json).
+
+---
+
+### aliasPrecedence?
+
+> `optional` **aliasPrecedence?**: `Record`\<`string`, `string`\>
+
+Which model wins an alias that two models list.
+
+---
+
+### shorthandAliases?
+
+> `optional` **shorthandAliases?**: `Record`\<`string`, `string`\>
+
+The public `DEFAULT_MODEL_ALIASES` values.
+
+---
+
+### extraAliases?
+
+> `optional` **extraAliases?**: `Record`\<`string`, `string`\>
+
+Aliases no model lists.
+
+---
+
+### modelAliasNotes?
+
+> `optional` **modelAliasNotes?**: `Record`\<`string`, `string`\>
 
 ---
 

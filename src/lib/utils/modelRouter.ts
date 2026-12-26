@@ -13,6 +13,7 @@ import type {
 } from "../types/index.js";
 import { redactForRouting } from "./promptRedaction.js";
 import { getFamilyDefaultModel } from "../providers/rules/fallbackModel.js";
+import { inModelFamily } from "../providers/rules/modelFamilies.js";
 /**
  * Routing configuration constants
  */
@@ -255,7 +256,7 @@ export class ModelRouter {
     }
 
     // Default fallback based on model name patterns
-    if (route.model.includes("flash") || route.model.includes("mini")) {
+    if (inModelFamily("fastRoute", route.model)) {
       return "fast";
     }
     return "reasoning";

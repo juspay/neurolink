@@ -171,6 +171,12 @@ export type InternalStreamEvent = {
 /**
  * Enhanced NeuroLink event types
  * Flexible type to support both typed and legacy event patterns
+ *
+ * An event emitted during a generate() or stream() turn whose options carry
+ * `context.sessionId` has that id as `sessionId` on its payload, when the
+ * payload is a plain object that does not already have one. This is what
+ * tells concurrent turns on one instance apart. Payloads that are strings
+ * (`message`, `response:end`, `response:chunk`) or errors carry no session id.
  */
 export type NeuroLinkEvents = {
   /** Application-owned events captured in ordered conversation history. */

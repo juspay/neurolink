@@ -16,25 +16,21 @@ Buffered synthesis; NeuroLink's processor handles sentence streaming.
 
 ### Constructor
 
-> **new SixtyDBTTS**(`apiKey?`, `baseUrl?`): `SixtyDBTTS`
-
-Explicit endpoint supports deployments using their own API proxy.
-HTTP is accepted only for a loopback host (offline tests dial
-http://127.0.0.1:<port>); every other override must be HTTPS, since
-requests carry `Authorization: Bearer <key>` (CodeRabbit finding on
-the PR this was taken over from, applied here). The loopback list
-matches proxyReplay.ts's own HTTPS-except-loopback check, including
-"localhost" for a deployer's local proxy, not just the IP forms.
+> **new SixtyDBTTS**(`credentials?`, `endpoint?`): `SixtyDBTTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
 
-##### baseUrl?
+An API key, or the `credentials.tts.sixtydb` slice.
+
+##### endpoint?
 
 `string` = `"https://api.60db.ai"`
+
+The API origin, when the first argument is a key.
 
 #### Returns
 

@@ -63,6 +63,16 @@ refactor.
 
 > `optional` **error?**: `string`
 
+#### startTime?
+
+> `optional` **startTime?**: `Date`
+
+Set only when the adapter turned `toolDispatch.recordToolTiming` on.
+
+#### endTime?
+
+> `optional` **endTime?**: `Date`
+
 ---
 
 ### usage

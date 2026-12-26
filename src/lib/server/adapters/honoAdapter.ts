@@ -13,6 +13,7 @@ import {
   ServerAdapterError,
   ServerStopError,
   wrapError,
+  ServerTimeoutError,
 } from "../errors.js";
 import { BaseServerAdapter } from "../abstract/baseServerAdapter.js";
 import type {
@@ -28,6 +29,7 @@ import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
+import { discardLateResult, toWireResponse } from "../utils/wireResponse.js";
 import {
   isRawBodyContentType,
   isWebResponse,
@@ -79,6 +81,12 @@ export class HonoServerAdapter extends BaseServerAdapter {
   // run after initialization (route registration, streaming) and so cannot
   // rely on initializeFramework's own local closure variables.
   private streamSSEFn!: typeof import("hono/streaming").streamSSE;
+  /** Requests the timeout middleware has already answered 504. */
+  private readonly timedOutRequests = new WeakSet<HonoContext>();
+  /** Takes a request out from under the timeout. */
+  private readonly stopTimers = new WeakMap<HonoContext, () => void>();
+  /** What stops the handler of a request that is not a stream. */
+  private readonly runningHandlers = new WeakMap<HonoContext, () => void>();
   private parseFormBody!: typeof import("hono/utils/body").parseBody;
   // The runtime's view of the TCP peer (Node, Bun or Deno); undefined where the
   // runtime offers none, and then requests carry no address.
@@ -215,7 +223,6 @@ export class HonoServerAdapter extends BaseServerAdapter {
       { logger: honoLogger },
       { secureHeaders },
       { streamSSE },
-      { timeout },
       { parseBody },
     ] = await Promise.all([
       this.importFrameworkDependency<typeof import("hono")>("hono", "hono"),
@@ -237,10 +244,6 @@ export class HonoServerAdapter extends BaseServerAdapter {
       ),
       this.importFrameworkDependency<typeof import("hono/streaming")>(
         "hono/streaming",
-        "hono",
-      ),
-      this.importFrameworkDependency<typeof import("hono/timeout")>(
-        "hono/timeout",
         "hono",
       ),
       this.importFrameworkDependency<typeof import("hono/utils/body")>(
@@ -277,8 +280,25 @@ export class HonoServerAdapter extends BaseServerAdapter {
       );
     }
 
-    // Add timeout middleware
-    this.app.use("*", timeout(this.config.timeout));
+    // Add timeout middleware. Not Hono's `timeout`: the handler of a framed
+    // stream answers only once its upstream has, so it stops this timer.
+    this.app.use("*", async (c, next) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // By the context: `bodyLimit` and the like replace `c.req.raw`.
+          this.timedOutRequests.add(c);
+          reject(new HTTPException(504, { message: "Gateway Timeout" }));
+          this.runningHandlers.get(c)?.();
+        }, this.config.timeout);
+      });
+      this.stopTimers.set(c, () => clearTimeout(timer));
+      try {
+        await Promise.race([next(), expired]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
 
     // Add logging if enabled
     if (this.config.logging.enabled) {
@@ -378,7 +398,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
       | "patch"
       | "options";
 
-    this.app[method](route.path, async (c: HonoContext) => {
+    const handle = async (c: HonoContext) => {
       const requestId = this.requestIdFor(c);
       // Not derived from the request id, which a caller may repeat: two
       // overlapping requests would then share one record and the first to
@@ -390,6 +410,20 @@ export class HonoServerAdapter extends BaseServerAdapter {
       this.trackConnection(connectionId, undefined, requestId);
 
       let abort: ReturnType<typeof this.attachRequestAbort> | undefined;
+      // One per request: what the handler does after a 504 is not recorded.
+      let responded = false;
+      const respond = (statusCode: number) => {
+        if (responded) {
+          return;
+        }
+        responded = true;
+        this.emit("response", {
+          requestId,
+          statusCode: this.timedOutRequests.has(c) ? 504 : statusCode,
+          duration: Date.now() - startTime,
+          timestamp: new Date(),
+        } satisfies ServerAdapterEvents["response"]);
+      };
       try {
         // Extract path parameters
         const params = c.req.param() as Record<string, string>;
@@ -422,14 +456,43 @@ export class HonoServerAdapter extends BaseServerAdapter {
 
         // The handler learns of a client that went away through the request's
         // own signal, and of the request timeout through the same controller
-        // (Hono's timeout middleware answers 504; this stops the work).
+        // (the timeout middleware answers 504; this stops the work).
         abort = this.attachRequestAbort(ctx, {
-          onClientClose: (listener) =>
-            c.req.raw.signal.addEventListener("abort", listener, {
-              once: true,
-            }),
+          onClientClose: (listener) => {
+            // Already aborted if the client left while middleware ran.
+            const { signal } = c.req.raw;
+            if (signal.aborted) {
+              listener();
+            } else {
+              signal.addEventListener("abort", listener, { once: true });
+            }
+          },
           applyTimeout: !route.streaming?.enabled,
         });
+
+        // The request timeout can answer while the handler runs, ahead of the
+        // handler's own deadline.
+        if (!route.streaming?.enabled) {
+          const { controller } = abort;
+          this.runningHandlers.set(c, () => {
+            controller.abort(
+              new ServerTimeoutError(
+                this.config.timeout,
+                `${c.req.method} ${c.req.path}`,
+                requestId,
+              ),
+            );
+            try {
+              respond(504);
+            } catch (error) {
+              // In a timer, what a listener throws would end the process.
+              logger.warn("[HonoAdapter] A response listener failed", {
+                requestId,
+                error: error instanceof Error ? error.name : "unknown",
+              });
+            }
+          });
+        }
 
         // Emit request event
         this.emit("request", {
@@ -439,6 +502,31 @@ export class HonoServerAdapter extends BaseServerAdapter {
           timestamp: new Date(),
         } satisfies ServerAdapterEvents["request"]);
 
+        // The timeout does not stop the chain, so middleware that outlasted it
+        // still arrives here, and the 504 has been sent.
+        const answered504 = () => {
+          respond(504);
+          return c.body(null, 504);
+        };
+        if (this.timedOutRequests.has(c)) {
+          return answered504();
+        }
+
+        if (route.streaming?.handlerFramed) {
+          if (route.streaming.enabled) {
+            this.stopTimers.get(c)?.();
+          }
+          const answer = await route.handler(ctx);
+          if (this.timedOutRequests.has(c)) {
+            discardLateResult(answer);
+            return answered504();
+          }
+          const reply = toWireResponse(answer, ctx.responseHeaders);
+          respond(reply.status);
+          // A bare Response would drop what middleware set with `c.header`.
+          return c.newResponse(reply.body, reply);
+        }
+
         // Handle streaming if configured
         if (route.streaming?.enabled) {
           return await this.handleStreamingResponse(c, ctx, route);
@@ -446,16 +534,15 @@ export class HonoServerAdapter extends BaseServerAdapter {
 
         // Execute handler
         const result = await route.handler(ctx);
+        if (this.timedOutRequests.has(c)) {
+          discardLateResult(result);
+          return answered504();
+        }
         const duration = Date.now() - startTime;
 
         // A route that answers in its own wire format returns a web Response.
         if (isWebResponse(result)) {
-          this.emit("response", {
-            requestId,
-            statusCode: result.status,
-            duration,
-            timestamp: new Date(),
-          } satisfies ServerAdapterEvents["response"]);
+          respond(result.status);
           for (const [key, value] of Object.entries(
             ctx.responseHeaders ?? {},
           )) {
@@ -471,12 +558,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
           const statusCode = result.httpStatus ?? 500;
 
           // Emit response event with error status
-          this.emit("response", {
-            requestId,
-            statusCode,
-            duration,
-            timestamp: new Date(),
-          } satisfies ServerAdapterEvents["response"]);
+          respond(statusCode);
 
           // Apply response headers from middleware
           if (ctx.responseHeaders) {
@@ -502,12 +584,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
         }
 
         // Emit response event
-        this.emit("response", {
-          requestId,
-          statusCode: 200,
-          duration,
-          timestamp: new Date(),
-        } satisfies ServerAdapterEvents["response"]);
+        respond(200);
 
         // Apply response headers from middleware
         if (ctx.responseHeaders) {
@@ -530,12 +607,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
         // client gets a fixed message for its category. It used to get the
         // text itself, environment variable names and upstream bodies included.
         const shaped = shapeRouteError("HonoAdapter", requestId, error);
-        this.emit("response", {
-          requestId,
-          statusCode: shaped.status,
-          duration: Date.now() - startTime,
-          timestamp: new Date(),
-        } satisfies ServerAdapterEvents["response"]);
+        respond(shaped.status);
         return c.json(
           {
             error: { code: shaped.code, message: shaped.message },
@@ -550,7 +622,8 @@ export class HonoServerAdapter extends BaseServerAdapter {
         // Clean up context store to prevent memory leaks
         this.requestContextStore.delete(c.req.raw);
       }
-    });
+    };
+    this.app[method](route.path, handle);
   }
 
   /**
@@ -602,6 +675,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
                 message: errorResult.error?.message ?? "Stream error",
                 status: statusCode,
               },
+              requestId: ctx.requestId,
               timestamp: Date.now(),
             }),
           });
@@ -628,6 +702,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
               message: shaped.message,
               status: shaped.status,
             },
+            requestId: ctx.requestId,
             timestamp: Date.now(),
           }),
         });

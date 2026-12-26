@@ -42,6 +42,38 @@ Speech-to-text handlers (`transcribe()`, and `generate`/`stream` with
 
 ---
 
+### tts?
+
+> `optional` **tts?**: [`TTSCredentials`](TTSCredentials.md)
+
+Text-to-speech handlers (`generate`/`stream` with `tts`, `TTSProcessor`).
+
+---
+
+### realtime?
+
+> `optional` **realtime?**: [`RealtimeCredentials`](RealtimeCredentials.md)
+
+Realtime voice handlers (`RealtimeProcessor.connect`).
+
+---
+
+### music?
+
+> `optional` **music?**: [`MusicCredentials`](MusicCredentials.md)
+
+Music handlers (`output.mode: "music"`, `MusicProcessor`).
+
+---
+
+### avatar?
+
+> `optional` **avatar?**: [`AvatarCredentials`](AvatarCredentials.md)
+
+Avatar handlers (`output.mode: "avatar"`, `AvatarProcessor`).
+
+---
+
 ### anthropic?
 
 > `optional` **anthropic?**: `object`
@@ -183,6 +215,18 @@ counts as unset.
 #### resourceName?
 
 > `optional` **resourceName?**: `string`
+
+Azure resource name; the endpoint becomes
+`https://<resourceName>.openai.azure.com` (wins over
+`AZURE_OPENAI_ENDPOINT`). Used only together with `apiKey`: without
+one it is ignored, or refused under `strictCredentials`.
+
+#### endpoint?
+
+> `optional` **endpoint?**: `string`
+
+Full Azure OpenAI endpoint (`https://<resource>.openai.azure.com`).
+Wins over `resourceName` and over `AZURE_OPENAI_ENDPOINT`.
 
 #### deploymentName?
 

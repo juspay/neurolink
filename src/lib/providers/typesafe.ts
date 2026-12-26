@@ -1,3 +1,4 @@
+import { credentialEnv } from "../utils/credentialPolicy.js";
 import { authHeaders, getDefaultBaseURL } from "./rules/topicRules.js";
 import type { AIProviderName } from "../constants/enums.js";
 import { TypeSafeModels } from "../constants/enums.js";
@@ -17,6 +18,7 @@ import {
   describeValidationErrors,
   isRecord,
   SystemOneDecisionProvider,
+  redactCredentials,
 } from "./systemOneDecision.js";
 
 const TYPESAFE_DEFAULT_BASE_URL = getDefaultBaseURL("typesafe");
@@ -247,10 +249,10 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
 
     const directKey =
       credentials?.apiKey?.trim() ||
-      (process.env.TYPESAFE_API_KEY?.trim() ?? "");
+      (credentialEnv("TYPESAFE_API_KEY")?.trim() ?? "");
     const gatewayKey =
       credentials?.gatewayApiKey?.trim() ||
-      (process.env.AI_GATEWAY_API_KEY?.trim() ?? "");
+      (credentialEnv("AI_GATEWAY_API_KEY")?.trim() ?? "");
 
     // Explicit choice wins; otherwise the gateway is used only when it is the
     // ONLY key available. A host holding both keeps the direct transport,
@@ -272,12 +274,12 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     this.apiKey = this.transport === "gateway" ? gatewayKey : directKey;
     this.baseURL = (
       credentials?.baseURL ??
-      process.env.TYPESAFE_BASE_URL ??
+      credentialEnv("TYPESAFE_BASE_URL") ??
       TYPESAFE_DEFAULT_BASE_URL
     ).replace(/\/+$/, "");
     this.gatewayURL = (
       credentials?.gatewayURL?.trim() ||
-      process.env.TYPESAFE_GATEWAY_URL?.trim() ||
+      credentialEnv("TYPESAFE_GATEWAY_URL")?.trim() ||
       TYPESAFE_DEFAULT_GATEWAY_URL
     ).replace(/\/+$/, "");
 
@@ -343,7 +345,18 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     payload: unknown,
     requestId: string | undefined,
   ): DecisionError {
-    return parseTypeSafeError(status, payload, requestId);
+    const error = parseTypeSafeError(status, payload, requestId);
+    // A proxy in front of the API can quote credentials in any of the shapes
+    // above, so the message is redacted as every decision provider's is.
+    return {
+      ...error,
+      message:
+        redactCredentials(error.message, this.apiKey) ||
+        redactCredentials(
+          `TypeSafe request failed with HTTP ${status}`,
+          this.apiKey,
+        ),
+    };
   }
 
   /**
@@ -428,7 +441,7 @@ export class TypeSafeProvider extends SystemOneDecisionProvider {
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       throw this.decisionError(
-        parseTypeSafeError(
+        this.parseDecisionError(
           response.status,
           payload,
           response.headers.get("x-typesafe-request-id") ?? undefined,

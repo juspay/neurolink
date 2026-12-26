@@ -703,9 +703,12 @@ export type StreamOptions = {
   replayToolSteps?: ToolReplayMode;
 
   /**
-   * Optional callback that runs before each stream step in a multi-step generation.
-   * Only a returned `toolChoice` is honoured (for that step); `activeTools` is
-   * accepted but ignored. See GenerateOptions.prepareStep.
+   * Optional callback that runs before each stream step whose tool list,
+   * before any model middleware runs, is not empty (a request with
+   * `maxSteps: 1` and a declared tool runs it too; the trigger is that list,
+   * not the request finally sent). Only
+   * a returned `toolChoice` is honoured; `activeTools` is accepted but
+   * ignored. See GenerateOptions.prepareStep.
    */
   prepareStep?: (options: {
     steps: StepResult<Record<string, Tool>>[];
@@ -868,12 +871,32 @@ export type StreamOptions = {
    * @internal Set by NeuroLink SDK — not typically used directly by consumers.
    */
   attachmentPolicy?: AttachmentPolicy;
+  /**
+   * Set to `"generate"` when generate() is answered through the stream engine,
+   * so the provider keeps generate()'s request wire and per-step budget.
+   * `NeuroLink.stream()` ignores a caller's value.
+   *
+   * @internal Set by NeuroLink SDK — not typically used directly by consumers.
+   */
+  stepWire?: "generate";
+  /**
+   * With `stepWire: "generate"`, the caller's own abort signal, apart from the
+   * turn deadline folded into `abortSignal`: only it counts as the caller
+   * cancelling.
+   *
+   * @internal Set by NeuroLink SDK — not typically used directly by consumers.
+   */
+  callerAbortSignal?: AbortSignal;
   /** BZ-1341: Override fallback provider name (takes precedence over env/model config). */
   fallbackProvider?: string;
   /** BZ-1341: Override fallback model name (takes precedence over env/model config). */
   fallbackModel?: string;
 
-  /** Callback invoked when streaming completes successfully. */
+  /**
+   * Callback invoked once, when the whole stream completes successfully, with
+   * the turn's text (and usage and finish reason when the stream carries them),
+   * after the last step of a turn that runs tools.
+   */
   onFinish?: OnFinishCallback;
 
   /** Callback invoked when streaming encounters an error. */
@@ -1093,6 +1116,12 @@ export type StreamResult = {
     structuredDataUsage?: {
       inputTokens: number;
       outputTokens: number;
+      /** Cached prompt tokens the re-ask read, apart from `inputTokens`. */
+      cacheReadTokens?: number;
+      /** Prompt tokens the re-ask wrote to the cache, apart from `inputTokens`. */
+      cacheCreationTokens?: number;
+      /** Reasoning tokens, a part of `outputTokens`. */
+      reasoningTokens?: number;
     };
     // Thought/reasoning metadata
     thoughtSignature?: string;
@@ -1269,4 +1298,20 @@ export type ResponseMetadata = {
   model?: string;
   timestamp?: number | Date;
   finishReason?: string;
+};
+
+/**
+ * Request-local routing state for one stream attempt. It rides on the options
+ * object the attempt runs with, so it never reaches a nested `stream()` call
+ * and needs no async context (a browser build has none).
+ */
+export type StreamDispatchRoute = {
+  /** The attempt runs on a target the caller's fallback chose: a ModelPool dispatches it as given. */
+  explicitTarget?: true;
+  /**
+   * What the attempt was dispatched to, filled at dispatch (by the provider
+   * call, or by a ModelPool with the member it chose): an omitted field of a
+   * fallback is this, not the request's.
+   */
+  served?: { provider?: string; model?: string; region?: string };
 };

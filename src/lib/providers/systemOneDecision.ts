@@ -23,7 +23,7 @@ import type {
 } from "../types/index.js";
 import { prepareDecisionMedia } from "../utils/decisionMedia.js";
 import { logger } from "../utils/logger.js";
-import { redactUrlsInText } from "../utils/logSanitize.js";
+import { redactUrlSecrets, redactUrlsInText } from "../utils/logSanitize.js";
 import {
   composeAbortSignalsScoped,
   readJsonWithSignal,
@@ -75,20 +75,24 @@ export function describeValidationErrors(detail: readonly unknown[]): string {
  * serves. The first is the caller's data and the second is the gateway's, so
  * both are cut.
  */
-export function redactCredentials(message: string, apiKey: string): string {
+export function maskCredentials(message: string, apiKey: string): string {
   const withoutKey = apiKey
     ? message.split(apiKey).join("[redacted]")
     : message;
   return (
     withoutKey
-      .replace(/\.?\s*Received API Key\s*=[\s\S]*$/, "")
-      .replace(/\.?\s*Received Model Group=[\s\S]*$/, "")
-      .replace(/\s*No fallback model group found[\s\S]*$/, "")
+      // The part before each marker starts only at the beginning of its run, so
+      // that the work stays linear.
+      .replace(/(?:\.\s*|(?<![.\s])\s*)Received API Key\s*=[\s\S]*$/, "")
+      .replace(/(?:\.\s*|(?<![.\s])\s*)Received Model Group=[\s\S]*$/, "")
+      .replace(/(?<!\s)\s*No fallback model group found[\s\S]*$/, "")
       // Greedy: the quoted value may itself contain ", input_type=", so only the
-      // last one is a delimiter the server wrote.
+      // last one is a delimiter the server wrote. The empty alternative ends the
+      // search at the first "input_value=", so that the work stays linear.
       .replace(
-        /input_value=[\s\S]*(?=, input_type=)/g,
-        "input_value=[redacted]",
+        /input_value=(?:([\s\S]*(?=, input_type=))|)/,
+        (match, value?: string) =>
+          value === undefined ? match : "input_value=[redacted]",
       )
       // Cut short by the server, a quoted value has no input_type after it, and
       // may run over several lines; everything after it is the value.
@@ -98,6 +102,16 @@ export function redactCredentials(message: string, apiKey: string): string {
       .replace(/data:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, "[media]")
       .trim()
   );
+}
+
+/**
+ * `maskCredentials`, and then the user info, query and fragment of every URL.
+ * For what is returned and logged; the rules match the masked text, which still
+ * has what a URL's query said. The key goes first, so that cutting a URL cannot
+ * leave part of it behind.
+ */
+export function redactCredentials(message: string, apiKey: string): string {
+  return redactUrlSecrets(maskCredentials(message, apiKey));
 }
 
 /**

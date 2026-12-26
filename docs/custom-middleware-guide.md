@@ -108,6 +108,91 @@ type NeuroLinkMiddleware = {
 2. Provider execution
 3. `wrapGenerate` or `wrapStream` - Runs after provider call
 
+### Opting in to schema-resend replay (`schemaResend`)
+
+When a provider rejects structured output (`response_format`), NeuroLink sends the request again with the schema written into the system prompt, and the middleware chain runs again for that second request. A middleware whose `transformParams` edits tools, tool choice or sampling only once (for example because it keeps state) loses that edit on the second request.
+
+A middleware can declare that its `transformParams` edits are safe to replay:
+
+```typescript
+const middleware: NeuroLinkMiddleware = {
+  specificationVersion: "v3",
+  metadata: {
+    id: "one-time-edit",
+    name: "One-time edit",
+    schemaResend: "replay-transform",
+  },
+  transformParams: async ({ params }) => ({ ...params, temperature: 0 }),
+};
+```
+
+When the opt-in is set, each call records what `transformParams` changed compared with its own input (tools by name: added, removed, replaced; tool choice set or cleared; and `maxOutputTokens`, `temperature`, `topP`, `seed`, `presencePenalty`, `frequencyPenalty` and `stopSequences`, set or cleared).
+
+The replay takes effect on the schema resend of `generate()` and `stream()`, and on the structured-output re-asks. When the provider rejects `response_format` and NeuroLink sends the request again, an opted-in layer's `transformParams` is not called a second time. Its record from the rejected request is applied to the input it receives on the resend instead, so a one-time edit is kept and an edit made on every call is not applied twice. Every other middleware runs again as before, in the same order, so a later layer still has the final say. A removed or replaced tool that is no longer in the input is skipped, adding a tool whose name is already there replaces it, a reorder is not replayed, and a forced tool choice naming a tool that is no longer declared is still dropped. A resend that must declare no tools (after a tool already ran in the turn) stays tool-free. A retried resend (for example after a 429) replays the same record. A chain with no opted-in middleware behaves exactly as before.
+
+#### Tools and tool choice on `stream()`
+
+`stream()` also sends the tool and `toolChoice` edits of opted-in layers, on every request of the streamed turn including the first. What is sent is the turn's own tools and tool choice with each opted-in layer's recorded changes applied in chain order. Edits to tools or `toolChoice` from a layer that did not opt in are not sent with the streamed turn, and a chain with an opted-in layer logs a warning naming what was left out. So a tool such a layer added is never declared, and a tool it removed is still declared. An opted-in replacement carries the whole declaration that layer returned, including anything an earlier layer had already changed in that declaration. `stream()` shows `toolChoice` to the chain only when it has an opted-in layer. A call to an added tool runs only if a tool of that name is available to the turn (for example one that tool discovery had deferred).
+
+Removing a tool from `params.tools` is not access control. It changes what the model is told about, but if the model calls that tool anyway, the call is still dispatched to the turn's tool of that name. To stop a tool from running, leave it out of the turn (for example with `toolFilter`) or check inside the tool itself.
+
+An opted-in layer records only what differs from its own input. If an earlier layer already made the same edit (the tool is already gone when the opted-in filter looks for it), the filter records nothing, and on `stream()` the earlier layer's edit is not sent unless that layer opted in too, so the tool is still declared. Put every filter you rely on for security in an opted-in layer, and place it before any layer whose output it would repeat.
+
+#### The structured-output re-asks
+
+A structured-output re-ask is the tool-free follow-up request that `generate({ schema })` or `stream({ schema })` sends when the answer is not the requested object. `stream()` sends one only when the streamed turn's own `response_format` was not rejected. The re-ask is not part of the streamed turn: it sends what the chain hands down, from opted-in layers and others alike.
+
+If the provider rejects `response_format` on a re-ask, its resend replays the same way and keeps a one-time prompt redaction. NeuroLink declares no tools on the re-ask; the resend adds none from a record. A tool an opted-in layer removed or rewrote stays removed or rewritten, and a forced tool choice naming a tool the resend does not declare is dropped.
+
+On `stream({ schema })`'s re-ask, the resend starts from the rejected request's prompt only when an opted-in layer changed the prompt on it. Otherwise it starts from the re-ask's own prompt. `generate({ schema })` always starts its resend from the rejected request's prompt. One case remains on `stream()`: when an opted-in layer changed the prompt and another layer appends text on every call, the appended text is sent twice. A re-ask sent only because the answer failed the schema rejected nothing, so every layer runs again.
+
+#### Schema-resend replay rules
+
+- A middleware that sets `schemaResend: "replay-transform"` must not define `wrapGenerate` or `wrapStream`. Registration throws an invalid-configuration error naming the conflict, and a `generate()` or `stream()` call that passes such a middleware in its options rejects with the same error instead of running without its middleware.
+- An edit made in place (`params.temperature = 0; return params`) is recorded like one that returns a new object.
+- Equal values are not changes, and a reorder of the tool list is not recorded.
+- If a layer has duplicate tool names in its input or output, no record is kept for it and a warning is logged; on the resend that layer runs normally, and `stream()` does not send its tool or `toolChoice` edits. The same applies when its input on the resend has duplicate tool names: it runs normally, with a warning, instead of replaying.
+- The prompt, `responseFormat`, signals and `providerOptions` are not recorded. For the prompt, a record notes only whether the layer changed it; a prompt that cannot be copied or read counts as changed. That includes one holding a class instance, a function or a getter; binary data, `URL` and `Date` parts are copied and compared by content.
+- Edits an opted-in layer makes to `providerOptions` (for example `neurolink.timeoutMs`), `headers`, `abortSignal` or `responseFormat` do not survive the resend, because the layer is not called again; the first time a layer makes one, a warning (once per layer) names it and the fields.
+- A layer that opted in but changed nothing on the rejected request is still not called again on the resend: its empty record is replayed.
+- Recorded tools and values are copied, so a later layer that edits one in place cannot change what a retried resend replays. A class instance or function inside a recorded value cannot be copied and is shared as it is.
+- Replay works in Node only; in the browser build the layer runs again on the resend, as before, and `stream()` does not send its tool or `toolChoice` edits.
+- A wrapper must call `doGenerate` or `doStream` in the same async context it was called in; work queued from another context (a queue or rate limiter set up elsewhere) may lose or mix replay records.
+
+### Context window fit
+
+This section covers the providers that use the Chat Completions wire (OpenAI and the OpenAI-compatible providers). Other providers, including the Google AI Studio, Vertex and Bedrock request loops, are unchanged. It applies to every middleware and needs no opt-in.
+
+NeuroLink fits a request to the context window in two places. The **available input** is the model's context window minus the tokens reserved for output.
+
+**Before your middleware.** As before, when a turn's history is estimated above 85% of the available input, old tool results are trimmed. The trim is kept for the rest of the turn, and `transformParams` receives the trimmed history. From the second step of a turn, the estimate uses the tool declarations and response format that the previous step's request actually sent, so tools your middleware removes free their space and larger ones are counted. A lowered `maxOutputTokens` also counts, when the provider was sent it as you set it. The first step, and steps that run without tools, use the request's own values.
+
+**After your middleware.** If what your middleware produced is above 100% of the available input (more content or larger tools), that one request is trimmed. The same happens when a request sends more than the step before it, for example because your middleware removes a tool on some steps only. The history and the arrays you passed in are not changed. A request that fits is not touched, even above 85%. An image part counts as a fixed number of tokens here, not by the size of its data. A request made by a `wrapStream` that calls `doGenerate` is fitted the same way.
+
+What is trimmed, in both places: old tool results are shortened to previews, then the oldest tool calls are dropped together with their results. System and user messages, including ones your middleware added, are never removed, so a request can still be too long when they alone exceed the window.
+
+A `maxOutputTokens` larger than the request's own never trims history. Where NeuroLink has learned the model's real window from the provider, it lowers `max_tokens` to what is left; otherwise the value is sent as you set it and the provider applies its own limit.
+
+The estimate before your middleware looks one step back. If the tool declarations your middleware sends alternate between large and small from step to step, a step with the small set is measured with the large one, and saved history can be trimmed a little sooner than that step needed.
+
+If your middleware adds a large block on every step, and that block alone pushes the request past the window, each step's copy is trimmed again. The start of the request then changes between steps, so provider prompt caching helps less. Without the trim the request would be too long to send.
+
+On `stream()`, only the tool edits of layers that [opted in to replay](#opting-in-to-schema-resend-replay-schemaresend) are sent, and the fit counts those in the same way, on every request including the schema resend. The re-ask of `stream({ schema })` carries no tool results, so there is nothing to trim on it.
+
+### Cancelling a stream in `wrapStream`
+
+On the providers that use the Chat Completions wire, in a `stream()` turn, a `wrapStream` may call `doStream()` more than once and `cancel()` the streams it does not pass on: that stops only those requests. During `generate()`, cancelling any unfinished stream a middleware started ends the turn.
+
+NeuroLink knows a stream was passed on when one of its parts, or its finish part, reaches the turn as the provider made it (a spread copy counts, a part you build yourself does not). These rules apply to a request that has not finished: cancelling after it finished cancels nothing, and its tool calls can still run.
+
+- If you cancelled a stream and no other one is known to be passed on, the turn ends with an abort error and no tool runs, so forward at least the finish part of the stream you keep.
+- Passing on a part of a stream you cancel, before or after the cancel, ends the turn.
+- Cancelling every stream of a step ends the turn, unless you call `doStream()` again as soon as `cancel()` returns. That includes a probe stream you cancel before starting the one you keep, if an asynchronous delay, such as a timer, I/O or a queue, comes in between: start the one you keep first.
+- If a queue worker sends your requests, call the `doStream()` hook there. A `model.doStream()` from a worker can be counted for another call and end the turn early.
+- A provider rejection of a stream you did not cancel is reported as it is when you let that error through unchanged.
+
+On the providers that use the Chat Completions wire, in the first step of a `stream()` turn, a prompt change made for one request carries over to a later request of that step that does not change the prompt itself, and can stay for the steps after it. So a side request with its own prompt can change what your main request sends: make the side call on a separate `NeuroLink` instance without this middleware (none of this chain then edits that call). If you keep it in the chain, call `model.doGenerate()` instead of `doStream()`, or pass the main request's prompt as a copy on every attempt (`model.doStream({ ...params, prompt: [...params.prompt] })`). With either of those two, an edit that another middleware makes only on its first call can be lost from your main request, so make edits such as redaction on every call. On other providers a prompt change may not carry over at all, so make such edits on every call there as well.
+
 ## Complete Examples
 
 ### Example 1: Request Logging Middleware

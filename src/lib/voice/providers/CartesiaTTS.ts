@@ -22,6 +22,12 @@ import type {
 } from "../../types/index.js";
 import { withTimeout, TimeoutError } from "../../utils/async/withTimeout.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { TTS_ERROR_CODES, TTSError } from "../../utils/ttsProcessor.js";
 
 const DEFAULT_BASE_URL = "https://api.cartesia.ai";
@@ -44,13 +50,15 @@ export class CartesiaTTS implements TTSHandler {
   private readonly baseUrl: string;
   private readonly apiVersion: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (apiKey ?? process.env.CARTESIA_API_KEY ?? "").trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (process.env.CARTESIA_BASE_URL ?? DEFAULT_BASE_URL).replace(
-      /\/$/,
-      "",
-    );
+  /** @param credentials - An API key, or the `credentials.tts.cartesia` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, ["CARTESIA_API_KEY"]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["CARTESIA_BASE_URL"],
+      DEFAULT_BASE_URL,
+    ).replace(/\/$/, "");
     this.apiVersion = process.env.CARTESIA_API_VERSION ?? DEFAULT_API_VERSION;
   }
 

@@ -14,6 +14,10 @@ import { mistralManifest } from "../models/manifests/mistral.js";
 import { ollamaManifest } from "../models/manifests/ollama.js";
 import { litellmManifest } from "../models/manifests/litellm.js";
 import { getModelList } from "../providers/rules/modelFamilies.js";
+import {
+  getFallbackMaxTokens,
+  getProviderDefaultMaxTokens,
+} from "../providers/rules/modelFacts.js";
 
 // Image-generation model ids (model-families.json `modelLists`). See
 // `modelListNotes` there for why each group is listed.
@@ -189,17 +193,11 @@ function maxTokensOverridesFrom(
   return overrides;
 }
 
-// Provider-specific maxTokens limits. Each provider's `default` is the
-// original hand-authored ceiling (unchanged); per-model keys are generated
-// from that provider's manifest (src/lib/models/manifests/) so
-// getSafeMaxTokens()'s existing per-model lookup (tokenLimits.ts) actually
-// has data to find instead of always falling through to the coarse
-// `default`. This resolves the historical disagreement between
-// getSafeMaxTokens("anthropic", "claude-opus-4-6") (used to return the flat
-// 64000) and resolveClaudeMaxTokens("claude-opus-4-6") (tokenLimits.ts's
-// regex ladder, correctly 32000 for the Opus family) — the manifest's own
-// per-model maxOutputTokens now wins for every listed model, on every
-// provider below, not just Anthropic.
+// Provider-specific maxTokens limits, held in limits.json `providerMaxTokens`.
+// Each provider's `default` is read from there. The per-model keys come from
+// that provider's manifest (src/lib/models/manifests/), which reads them from
+// the same block, so getSafeMaxTokens()'s per-model lookup (tokenLimits.ts)
+// has data to find instead of always falling through to the coarse `default`.
 //
 // Manifests are imported directly from src/lib/models/manifests/ rather
 // than through manifestRegistry.ts's aggregator: manifestRegistry.ts
@@ -213,42 +211,42 @@ function maxTokensOverridesFrom(
 // reaching past the aggregator avoids the cycle entirely.
 export const PROVIDER_MAX_TOKENS = {
   anthropic: {
-    default: 64000,
+    default: getProviderDefaultMaxTokens("anthropic"),
     ...maxTokensOverridesFrom(anthropicManifest),
   },
   openai: {
-    default: 128000,
+    default: getProviderDefaultMaxTokens("openai"),
     ...maxTokensOverridesFrom(openaiManifest),
   },
   "google-ai": {
-    default: 64000,
+    default: getProviderDefaultMaxTokens("google-ai"),
     ...maxTokensOverridesFrom(googleAiManifest),
   },
   vertex: {
-    default: 64000,
+    default: getProviderDefaultMaxTokens("vertex"),
     ...maxTokensOverridesFrom(vertexManifest),
   },
   bedrock: {
-    default: 64000,
+    default: getProviderDefaultMaxTokens("bedrock"),
     ...maxTokensOverridesFrom(bedrockManifest),
   },
   azure: {
-    default: 128000,
+    default: getProviderDefaultMaxTokens("azure"),
     ...maxTokensOverridesFrom(azureManifest),
   },
   mistral: {
-    default: 128000,
+    default: getProviderDefaultMaxTokens("mistral"),
     ...maxTokensOverridesFrom(mistralManifest),
   },
   ollama: {
-    default: 64000,
+    default: getProviderDefaultMaxTokens("ollama"),
     ...maxTokensOverridesFrom(ollamaManifest),
   },
   litellm: {
-    default: 128000,
+    default: getProviderDefaultMaxTokens("litellm"),
     ...maxTokensOverridesFrom(litellmManifest),
   },
-  default: 64000,
+  default: getFallbackMaxTokens(),
 };
 
 // CLI Validation Limits

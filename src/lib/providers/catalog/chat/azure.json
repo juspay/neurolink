@@ -1,0 +1,32 @@
+{
+  "$schema": "./chat-profile.schema.json",
+  "id": "azure",
+  "rules": {
+    "transport": "transport",
+    "families": "model-families",
+    "request": "openai-chat",
+    "exclusions": "model-families",
+    "reasoning": "openai-chat",
+    "structured": "structured-output",
+    "limits": "limits",
+    "decode": "openai-chat",
+    "errors": "azure"
+  },
+  "credentials": {
+    "apiKey": { "credential": "nonempty", "env": "nonempty" },
+    "baseURL": { "credential": "nonempty", "env": "nonempty" },
+    "keySource": "validated",
+    "urlSource": "deployment",
+    "auth": "header"
+  },
+  "models": {
+    "default": "gpt-4o",
+    "env": "AZURE_OPENAI_MODEL"
+  },
+  "request": {
+    "completionBudget": "deployment-override",
+    "structuredOutputWithTools": true
+  },
+  "validation": "api-key",
+  "hooks": ["azure.endpoint"]
+}

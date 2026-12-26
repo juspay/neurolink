@@ -183,6 +183,16 @@ export class OpenDocumentProcessor extends BaseFileProcessor<ProcessedOpenDocume
   }
 
   /**
+   * Replace each `<...>` tag. A `<` with no `>` after it is kept, and taken with
+   * the rest of the text so that later ones are not each scanned again.
+   */
+  private replaceTags(text: string, replacement: string): string {
+    return text.replace(/<[^>]+(?:>|$)/g, (tag) =>
+      tag.endsWith(">") ? replacement : tag,
+    );
+  }
+
+  /**
    * Extract text content from OpenDocument XML
    */
   private extractTextFromXml(xml: string): {
@@ -193,17 +203,22 @@ export class OpenDocumentProcessor extends BaseFileProcessor<ProcessedOpenDocume
 
     // Extract text from <text:p> elements (paragraphs)
     // Also handle <text:h> (headings) and <text:span> (spans)
+    // With no end tag after one start tag there is none after a later one, so
+    // the second branch takes the rest instead of trying each of them.
     const textPattern =
-      /<text:(?:p|h|span)[^>]*>([\s\S]*?)<\/text:(?:p|h|span)>/gi;
+      /<text:(?:p|h|span)[^>]*>([\s\S]*?)<\/text:(?:p|h|span)>|<text:(?:p|h|span)[\s\S]*$/gi;
     const matches = xml.matchAll(textPattern);
 
     for (const match of matches) {
+      if (match[1] === undefined) {
+        continue;
+      }
       // Remove nested tags iteratively to handle fragments like "<scr<script>ipt>"
       let stripped = match[1];
       let prev: string;
       do {
         prev = stripped;
-        stripped = stripped.replace(/<[^>]+>/g, "");
+        stripped = this.replaceTags(stripped, "");
       } while (stripped !== prev);
       const text = this.decodeHtmlEntities(stripped).trim();
 
@@ -220,7 +235,7 @@ export class OpenDocumentProcessor extends BaseFileProcessor<ProcessedOpenDocume
       let prev: string;
       do {
         prev = stripped;
-        stripped = stripped.replace(/<[^>]+>/g, " ");
+        stripped = this.replaceTags(stripped, " ");
       } while (stripped !== prev);
       const simpleText = this.decodeHtmlEntities(
         stripped.replace(/\s+/g, " "),

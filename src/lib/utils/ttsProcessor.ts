@@ -7,8 +7,11 @@
  * @module utils/ttsProcessor
  */
 
+import { spanErrorMessage } from "./logSanitize.js";
 import { logger } from "./logger.js";
 import type {
+  MediaCredentialFactory,
+  MediaCredentialsCarrier,
   TTSAudioFormat,
   TTSChunk,
   TTSHandlerTimeBudget,
@@ -25,6 +28,15 @@ import {
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import { NeuroLinkError } from "./errorHandling.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
+import {
+  bindAsyncGeneratorToCredentialPolicy,
+  getCredentialPolicy,
+  isStrictCredentials,
+} from "./credentialPolicy.js";
+import {
+  MediaCredentialFactories,
+  isMissingCredentialFailure,
+} from "./mediaCredentials.js";
 import {
   attachStreamCancel,
   cancelStream,
@@ -451,6 +463,96 @@ export class TTSProcessor {
   }
 
   /**
+   * Credential-aware constructors, by provider name and alias. A call that
+   * brings a `credentials.tts` slice, or runs under `strictCredentials`,
+   * gets a handler built from that slice instead of the shared one.
+   */
+  private static readonly credentialFactories =
+    new MediaCredentialFactories<TTSHandler>("tts");
+
+  /** Register how a provider is built from a `credentials.tts` slice. */
+  static registerCredentialFactory(
+    names: readonly string[],
+    factory: MediaCredentialFactory<TTSHandler>,
+  ): void {
+    this.credentialFactories.register(names, factory);
+    this.credentialFactoriesLoaded = true;
+  }
+
+  private static credentialFactoriesLoaded = false;
+
+  /**
+   * The handler a call should use: one built from the caller's
+   * `credentials.tts` slice (passed in, or the NeuroLink call's) when there
+   * is one or the call is strict, else the shared registry's.
+   *
+   * @throws The `MISSING_CREDENTIAL` error under `strictCredentials` when the
+   *   provider's slice was not supplied.
+   */
+  private static async handlerFor(
+    provider: string,
+    credentials?: MediaCredentialsCarrier,
+  ): Promise<TTSHandler | undefined> {
+    if (this.needsCredentialFactories(credentials)) {
+      // Reached without ProviderRegistry (a direct processor call): load the
+      // credential-aware constructors. Registers no shared handler.
+      const { registerTTSCredentialFactories } =
+        await import("../voice/index.js");
+      registerTTSCredentialFactories();
+    }
+    return this.loadedHandlerFor(provider, credentials);
+  }
+
+  /** `handlerFor` once the credential-aware constructors are loaded. */
+  private static loadedHandlerFor(
+    provider: string,
+    credentials?: MediaCredentialsCarrier,
+  ): TTSHandler | undefined {
+    return (
+      this.credentialFactories.resolve(provider, credentials) ??
+      this.getHandler(provider)
+    );
+  }
+
+  /**
+   * Whether the credential-aware constructors still have to be loaded for
+   * this call: only when it could use them (it carries credentials, or runs
+   * inside a NeuroLink call) and nothing has registered them yet.
+   */
+  private static needsCredentialFactories(
+    credentials?: MediaCredentialsCarrier,
+  ): boolean {
+    return (
+      !this.credentialFactoriesLoaded &&
+      (credentials !== undefined || getCredentialPolicy() !== undefined)
+    );
+  }
+
+  /**
+   * Whether a call could synthesize with `providerName`: it has a registered
+   * handler, or the caller supplied its `credentials.tts` slice. Under
+   * `strictCredentials` every shipped provider answers true, so a missing
+   * credential is reported by the synthesis rather than skipped in silence.
+   */
+  static isAvailable(
+    providerName: string,
+    credentials?: MediaCredentialsCarrier,
+  ): boolean {
+    if (!providerName) {
+      return false;
+    }
+    if (this.credentialFactories.has(providerName)) {
+      if (
+        isStrictCredentials() ||
+        this.credentialFactories.hasSuppliedSlice(providerName, credentials)
+      ) {
+        return true;
+      }
+    }
+    return this.registry.supports(providerName);
+  }
+
+  /**
    * Removes every registered TTS handler. Primarily for test isolation —
    * production code should not need to call this.
    */
@@ -504,6 +606,8 @@ export class TTSProcessor {
    *
    * @param providerName - Provider identifier, resolved case-insensitively
    * @param options - Optional language filter
+   * @param credentials - Per-call credentials (the `tts` slice), as for
+   *   `synthesize()`
    * @returns The provider's voices
    * @throws TTSError if the provider is not registered or cannot list voices
    *
@@ -517,8 +621,9 @@ export class TTSProcessor {
   static async getVoices(
     providerName: string,
     options: { languageCode?: string } = {},
+    credentials?: MediaCredentialsCarrier,
   ): Promise<TTSVoice[]> {
-    const handler = this.getHandler(providerName);
+    const handler = await this.handlerFor(providerName, credentials);
     if (!handler) {
       const registered = this.listProviders();
       throw new TTSError({
@@ -590,6 +695,9 @@ export class TTSProcessor {
    * @param text - Text to convert to speech
    * @param provider - Provider identifier
    * @param options - TTS configuration options
+   * @param credentials - Per-call credentials; the `tts` slice reaches the
+   *   handler and beats the environment. Omitted, the credentials of the
+   *   NeuroLink call in progress apply (per-call over instance).
    * @returns Audio result with buffer and metadata
    * @throws TTSError if validation fails or provider not supported/configured
    *
@@ -609,6 +717,7 @@ export class TTSProcessor {
     text: string,
     provider: string,
     options: TTSOptions,
+    credentials?: MediaCredentialsCarrier,
   ): Promise<TTSResult> {
     // Create span early so preflight failures are captured
     const span = SpanSerializer.createSpan(SpanType.TTS, "tts.synthesize", {
@@ -634,8 +743,9 @@ export class TTSProcessor {
         });
       }
 
-      // 2. Handler lookup and error if provider not supported
-      const handler = this.getHandler(provider);
+      // 2. Handler lookup and error if provider not supported. The caller's
+      // own credentials get a handler of their own.
+      const handler = await this.handlerFor(provider, credentials);
       if (!handler) {
         logger.error(`[TTSProcessor] Provider "${provider}" is not registered`);
         throw new TTSError({
@@ -713,9 +823,15 @@ export class TTSProcessor {
       const endedSpan = SpanSerializer.endSpan(
         span,
         SpanStatus.ERROR,
-        safeErrorMessage(err),
+        spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(endedSpan);
+
+      // A credential strict mode requires was not supplied: report it as
+      // itself, not as a synthesis failure.
+      if (isMissingCredentialFailure(err)) {
+        throw err;
+      }
 
       // 9. Comprehensive error handling
       throw this.toSynthesisError(err, provider, text, options);
@@ -1040,6 +1156,7 @@ export class TTSProcessor {
     provider: string,
     options: TTSOptions,
     shouldStop?: () => boolean,
+    credentials?: MediaCredentialsCarrier,
   ): AsyncGenerator<TTSChunk> {
     const processor = this;
     let cancelled = false;
@@ -1048,7 +1165,11 @@ export class TTSProcessor {
     const stopped = (): boolean => cancelled || shouldStop?.() === true;
 
     const stream = (async function* (): AsyncGenerator<TTSChunk> {
-      const handler = processor.getHandler(provider);
+      // No await once the constructors are loaded: an extra turn here moves
+      // where the first audio chunk interleaves.
+      const handler = processor.needsCredentialFactories(credentials)
+        ? await processor.handlerFor(provider, credentials)
+        : processor.loadedHandlerFor(provider, credentials);
       const maxTextLength = Math.max(
         1,
         handler?.maxTextLength ?? processor.DEFAULT_MAX_TEXT_LENGTH,
@@ -1175,7 +1296,7 @@ export class TTSProcessor {
             );
           }
         } catch (nativeError) {
-          settleSpan(SpanStatus.ERROR, safeErrorMessage(nativeError));
+          settleSpan(SpanStatus.ERROR, spanErrorMessage(nativeError));
           // Shape the transport failure exactly as the buffered path does, so
           // `ttsMetadata.error` keeps its code, message prefix and `retriable`
           // flag whichever path served the segment.
@@ -1351,7 +1472,12 @@ export class TTSProcessor {
 
           let result: TTSResult;
           try {
-            result = await processor.synthesize(segment, provider, options);
+            result = await processor.synthesize(
+              segment,
+              provider,
+              options,
+              credentials,
+            );
           } catch (error) {
             recordSegmentFailure(currentSegment, error);
             continue;
@@ -1404,12 +1530,17 @@ export class TTSProcessor {
       }
     })();
 
-    return attachStreamCancel(stream, () => {
-      cancelled = true;
-      cancelStream(activeNativeStream);
-      if (activeNativeIterator) {
-        releaseIterator(activeNativeIterator);
-      }
-    });
+    // The consumer resumes the stream outside this call's scope: bind it, so
+    // handlers resolve under the policy of the call that made it.
+    return attachStreamCancel(
+      bindAsyncGeneratorToCredentialPolicy(stream),
+      () => {
+        cancelled = true;
+        cancelStream(activeNativeStream);
+        if (activeNativeIterator) {
+          releaseIterator(activeNativeIterator);
+        }
+      },
+    );
   }
 }

@@ -7,7 +7,16 @@ import { logger } from "./logger.js";
 import type {
   ProviderErrorLike,
   EnvVarValidationResult,
+  NeurolinkCredentials,
 } from "../types/index.js";
+import {
+  hasSuppliedCredentials,
+  credentialEnv,
+  credentialEnvSource,
+  isStrictCredentials,
+  missingCredentialError,
+  scopedCredentials,
+} from "./credentialPolicy.js";
 
 import { ProviderHealthChecker } from "./providerHealth.js";
 import {
@@ -39,6 +48,20 @@ export async function getBestProvider(
 
     // ALWAYS return the explicitly requested provider
     return requestedProvider;
+  }
+
+  // Strict credentials: only a provider the caller supplied credentials for
+  // can be chosen. The host's environment, DEFAULT_PROVIDER and local
+  // runtimes are never consulted.
+  if (isStrictCredentials()) {
+    const supplied = suppliedProviders();
+    if (supplied.length === 0) {
+      throw missingCredentialError(
+        "auto",
+        "credentials for at least one provider",
+      );
+    }
+    return supplied[0];
   }
 
   // Use health checker to get best available provider
@@ -103,6 +126,30 @@ export async function getBestProvider(
 }
 
 /**
+ * The providers the caller supplied usable credentials for, in auto-select
+ * order (descriptors with an `autoSelectPriority` first, then the rest in
+ * declaration order). Text providers only: a decision provider is never an
+ * automatic choice for generate/stream.
+ */
+export function suppliedProviders(
+  credentials: NeurolinkCredentials | undefined = scopedCredentials(),
+): string[] {
+  return PROVIDER_DESCRIPTORS.filter(
+    (descriptor) =>
+      (descriptor.inferenceKinds ?? ["generate"]).includes("generate") &&
+      hasSuppliedCredentials(descriptor, credentials),
+  )
+    .map((descriptor, index) => ({ descriptor, index }))
+    .sort(
+      (a, b) =>
+        (a.descriptor.autoSelectPriority ?? Number.MAX_SAFE_INTEGER) -
+          (b.descriptor.autoSelectPriority ?? Number.MAX_SAFE_INTEGER) ||
+        a.index - b.index,
+    )
+    .map(({ descriptor }) => descriptor.name as string);
+}
+
+/**
  * Check if a provider is truly available by performing a quick authentication test.
  * Enhanced function consolidated from providerUtils-fixed.ts
  * @param providerName - The name of the provider to check.
@@ -110,6 +157,12 @@ export async function getBestProvider(
  */
 async function isProviderAvailable(providerName: string): Promise<boolean> {
   const descriptor = ProviderFactory.getDescriptor(providerName);
+  if (isStrictCredentials()) {
+    return (
+      descriptor !== undefined &&
+      hasSuppliedCredentials(descriptor, scopedCredentials())
+    );
+  }
   if (descriptor?.availabilityProbe === "service") {
     const modelVar = descriptor.envVars.model;
     const availability =
@@ -181,8 +234,8 @@ export function validateProviderEnvVars(
  * Note: AWS credential formats can vary, so validation is kept reasonably flexible
  */
 function validateAwsCredentials(result: EnvVarValidationResult): void {
-  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  const accessKeyId = credentialEnv("AWS_ACCESS_KEY_ID");
+  const secretAccessKey = credentialEnv("AWS_SECRET_ACCESS_KEY");
   const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
 
   if (!accessKeyId) {
@@ -219,10 +272,10 @@ function validateVertexCredentials(result: EnvVarValidationResult): void {
     process.env.GOOGLE_CLOUD_PROJECT;
 
   const hasCredentials =
-    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_KEY ||
+    credentialEnv("GOOGLE_APPLICATION_CREDENTIALS") ||
+    credentialEnv("GOOGLE_SERVICE_ACCOUNT_KEY") ||
     (process.env.GOOGLE_AUTH_CLIENT_EMAIL &&
-      process.env.GOOGLE_AUTH_PRIVATE_KEY);
+      credentialEnv("GOOGLE_AUTH_PRIVATE_KEY"));
 
   if (!projectId) {
     result.missingVars.push("GOOGLE_CLOUD_PROJECT_ID (or variant)");
@@ -250,7 +303,7 @@ function validateVertexCredentials(result: EnvVarValidationResult): void {
  * Validate OpenAI credentials
  */
 function validateOpenAICredentials(result: EnvVarValidationResult): void {
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = credentialEnv("OPENAI_API_KEY");
 
   if (!apiKey) {
     result.missingVars.push("OPENAI_API_KEY");
@@ -265,7 +318,7 @@ function validateOpenAICredentials(result: EnvVarValidationResult): void {
  * Validate Anthropic credentials
  */
 function validateAnthropicCredentials(result: EnvVarValidationResult): void {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = credentialEnv("ANTHROPIC_API_KEY");
 
   if (!apiKey) {
     result.missingVars.push("ANTHROPIC_API_KEY");
@@ -280,7 +333,7 @@ function validateAnthropicCredentials(result: EnvVarValidationResult): void {
  * Validate Azure credentials
  */
 function validateAzureCredentials(result: EnvVarValidationResult): void {
-  const apiKey = process.env.AZURE_OPENAI_API_KEY;
+  const apiKey = credentialEnv("AZURE_OPENAI_API_KEY");
   const endpoint = process.env.AZURE_OPENAI_ENDPOINT;
 
   if (!apiKey) {
@@ -305,7 +358,8 @@ function validateAzureCredentials(result: EnvVarValidationResult): void {
  */
 function validateGoogleAICredentials(result: EnvVarValidationResult): void {
   const apiKey =
-    process.env.GOOGLE_AI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    credentialEnv("GOOGLE_AI_API_KEY") ||
+    credentialEnv("GOOGLE_GENERATIVE_AI_API_KEY");
 
   if (!apiKey) {
     result.missingVars.push(
@@ -322,7 +376,8 @@ function validateGoogleAICredentials(result: EnvVarValidationResult): void {
  * Validate HuggingFace credentials
  */
 function validateHuggingFaceCredentials(result: EnvVarValidationResult): void {
-  const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HF_TOKEN;
+  const apiKey =
+    credentialEnv("HUGGINGFACE_API_KEY") || credentialEnv("HF_TOKEN");
 
   if (!apiKey) {
     result.missingVars.push("HUGGINGFACE_API_KEY (or HF_TOKEN)");
@@ -337,7 +392,7 @@ function validateHuggingFaceCredentials(result: EnvVarValidationResult): void {
  * Validate Mistral credentials
  */
 function validateMistralCredentials(result: EnvVarValidationResult): void {
-  const apiKey = process.env.MISTRAL_API_KEY;
+  const apiKey = credentialEnv("MISTRAL_API_KEY");
 
   if (!apiKey) {
     result.missingVars.push("MISTRAL_API_KEY");
@@ -380,6 +435,10 @@ export function hasProviderEnvVars(provider: string): boolean {
   if (!descriptor) {
     return false;
   }
+  if (isStrictCredentials()) {
+    // Strict credentials: "has its variables" means "the caller supplied it".
+    return hasSuppliedCredentials(descriptor, scopedCredentials());
+  }
   if (descriptor.envVars.optional || descriptor.localRuntime) {
     // Ollama / LiteLLM / LM Studio / llama.cpp: usable with defaults.
     return true;
@@ -388,13 +447,14 @@ export function hasProviderEnvVars(provider: string): boolean {
     descriptor.envVars;
   const hasPrimary =
     !!apiKey &&
-    (!!process.env[apiKey] || (fallbacks ?? []).some((v) => !!process.env[v]));
+    (!!credentialEnv(apiKey) ||
+      (fallbacks ?? []).some((v) => !!credentialEnv(v)));
   if (!hasPrimary) {
     return false;
   }
   return (
-    (extraRequired ?? []).every((v) => !!process.env[v]) ||
-    satisfiesFallbacks(extraRequiredFallbacks, process.env)
+    (extraRequired ?? []).every((v) => !!credentialEnv(v)) ||
+    satisfiesFallbacks(extraRequiredFallbacks, credentialEnvSource())
   );
 }
 

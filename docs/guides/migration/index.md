@@ -17,8 +17,7 @@ This section contains guides for migrating to NeuroLink from other AI SDKs and f
 NeuroLink offers several advantages over other AI SDKs:
 
 - **Broad Provider Support** - Supported AI providers through a single API
-- **MCP Integration** - Full Model Context Protocol support with 58+ external servers
-- **Enterprise Ready** - Production-tested at scale with Redis memory, failover, and telemetry
+- **MCP Integration** - Connect any MCP server from code or a `.mcp-config.json` file- **Enterprise Ready** - Production-tested at scale with Redis memory, failover, and telemetry
 - **Professional CLI** - Interactive command-line interface for development and testing
 - **TypeScript First** - Full type safety with comprehensive type definitions
 

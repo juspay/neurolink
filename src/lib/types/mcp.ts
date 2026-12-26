@@ -658,7 +658,98 @@ export type ExternalToolExecutionOptions = {
    * and sends `notifications/cancelled` to the server.
    */
   signal?: AbortSignal;
+
+  /** Called once the call is validated and about to be sent. */
+  onToolStart?: () => void;
+
+  /** Whose call this is, handed to the call-meta provider. */
+  callContext?: McpCallContext;
 };
+
+/**
+ * Whose external MCP call this is: the ids of the turn that made it and of
+ * the tool call itself. Every field is passed through from what the turn
+ * was given (`context` on generate() / stream(), or the `authContext` of a
+ * direct `executeTool`) and is absent when the turn had none. This is how a
+ * host that runs many conversations on one instance knows which one a call
+ * belongs to, on a first send, a resend and a retried attempt alike.
+ */
+export type McpCallContext = {
+  sessionId?: string;
+  userId?: string;
+  /** `context.requestId` of the turn, when it has one. */
+  requestId?: string;
+  /** The model's tool-call id, when a model loop made the call. */
+  toolCallId?: string;
+  /** The per-invocation id `executeTool` gives a call (also on `tool:start` / `tool:end`). */
+  executionId?: string;
+};
+
+/**
+ * One outgoing external MCP `tools/call`, as a call-meta provider sees it:
+ * the server and tool it goes to and the arguments it will carry, after
+ * coercion and validation and a JSON round-trip (exactly what the wire
+ * carries: `undefined` members dropped, dates as strings).
+ */
+export type McpCallMetaRequest = {
+  serverId: string;
+  toolName: string;
+  args: JsonObject;
+  /** Whose call this is. Absent when the call was made outside a turn with no ids. */
+  context?: McpCallContext;
+};
+
+/**
+ * Supplies the `_meta` of an outgoing external MCP `tools/call`
+ * (`NeuroLink.setMcpCallMetaProvider`). It is asked once per call sent, a
+ * resend included, after the arguments were coerced and validated. The
+ * object it returns is sent as `params._meta`; `undefined` (or an empty
+ * object) sends none. A provider that throws fails the call before anything
+ * is sent to the server.
+ */
+export type McpCallMetaProvider = (
+  call: McpCallMetaRequest,
+) =>
+  | Record<string, unknown>
+  | undefined
+  | Promise<Record<string, unknown> | undefined>;
+
+/**
+ * An external MCP call whose result asks for input (`resultType:
+ * "input_required"`, a server's form elicitation), as the input-required
+ * handler sees it.
+ */
+export type McpInputRequiredRequest = {
+  serverId: string;
+  toolName: string;
+  /** The arguments the call was sent with. */
+  args: JsonObject;
+  /** The server's `input_required` result. */
+  result: JsonObject;
+  /**
+   * Sends the same call again, with the same arguments, and returns its
+   * result. The call-meta provider is asked again for this send, and the send
+   * has the call's own time limit. Rejects when the call fails or its caller
+   * cancelled it.
+   */
+  resend: () => Promise<unknown>;
+  /** The caller's cancellation signal for the call, when it passed one. */
+  signal?: AbortSignal;
+  /** Whose call this is. Absent when the call was made outside a turn with no ids. */
+  context?: McpCallContext;
+};
+
+/**
+ * Answers an external MCP call whose result is `input_required`
+ * (`NeuroLink.setMcpInputRequiredHandler`). What it returns becomes the
+ * call's result. The time it takes is not charged to the call: the call's own
+ * time limit has already ended, and the deadlines around the call (a model
+ * loop's per-tool bound, the turn's deadline and stall watchdog) are paused
+ * for the wait.
+ */
+export type McpInputRequiredHandler = (
+  call: McpInputRequiredRequest,
+) => unknown | Promise<unknown>;
 
 /**
  * Tool validation result
@@ -2502,7 +2593,17 @@ export type BatchResult<T> = {
  */
 
 export type BatchExecutor<T> = (
-  requests: Array<{ tool: string; args: unknown; serverId?: string }>,
+  requests: Array<{
+    tool: string;
+    args: unknown;
+    serverId?: string;
+    /**
+     * Runs a function in the turn-attempt context that submitted the request
+     * (the restart guard's scope, from `captureTurnAttempt()`). Other
+     * async-local values of the submitter are not restored.
+     */
+    runInContext?: <R>(fn: () => R) => R;
+  }>,
   /** Aborted when the batch times out, so a call still waiting can be withdrawn. */
   signal?: AbortSignal,
 ) => Promise<Array<{ success: boolean; result?: T; error?: Error }>>;
@@ -2733,6 +2834,7 @@ export type PendingRequest<T = unknown> = {
   tool: string;
   args: unknown;
   serverId?: string;
+  runInContext?: <R>(fn: () => R) => R;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
   addedAt: number;

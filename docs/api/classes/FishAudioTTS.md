@@ -19,13 +19,15 @@ Models: speech-1.5 (standard), speech-1.6, s1 (default; latest).
 
 ### Constructor
 
-> **new FishAudioTTS**(`apiKey?`): `FishAudioTTS`
+> **new FishAudioTTS**(`credentials?`): `FishAudioTTS`
 
 #### Parameters
 
-##### apiKey?
+##### credentials?
 
-`string`
+`string` \| [`MediaCredentialSlice`](../type-aliases/MediaCredentialSlice.md)
+
+An API key, or the `credentials.tts.fishAudio` slice.
 
 #### Returns
 

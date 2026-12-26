@@ -61,14 +61,12 @@ export class WhistleEngine {
     language: string | null,
     keywords: string | null,
     timestamps: boolean,
+    signal?: AbortSignal,
   ): Promise<WhistleEngineOutput> {
-    const msg = await this.request({
-      op: "transcribe",
-      pcm,
-      language,
-      keywords,
-      timestamps,
-    });
+    const msg = await this.request(
+      { op: "transcribe", pcm, language, keywords, timestamps },
+      signal,
+    );
     if (msg.kind !== "transcribed") {
       throw STTError.transcriptionFailed("unexpected worker reply", "whistle");
     }
@@ -115,6 +113,7 @@ export class WhistleEngine {
 
   private async request(
     body: WhistleWorkerOutgoing,
+    signal?: AbortSignal,
   ): Promise<WhistleWorkerResponse> {
     await this.start();
     const worker = this.worker;
@@ -123,6 +122,15 @@ export class WhistleEngine {
         "Whistle worker is not running",
         "whistle",
       );
+    }
+    // Starting the worker can outlast a cancel, and a request handed over
+    // cannot be taken back.
+    if (signal?.aborted) {
+      // A worker that never got a request is still referenced.
+      if (this.pending.size === 0) {
+        worker.unref();
+      }
+      signal.throwIfAborted();
     }
     const id = this.nextId++;
     // Hand the worker a copy it owns: transferred rather than cloned, and the

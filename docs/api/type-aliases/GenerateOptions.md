@@ -704,6 +704,11 @@ remaining steps — overriding any caller-supplied `toolChoice` or
 caller's `prepareStep` callback does not observe (it runs before the
 wrap-up nudge is applied). An honest partial beats a discarded turn.
 
+Time a tool call of the turn spends waiting for a person is not the
+turn's: while a HITL confirmation is pending, or an MCP server's input
+form is with the handler set by `setMcpInputRequiredHandler`, the
+deadline is paused, and it resumes with the time that was left.
+
 ---
 
 ### stallTimeoutMs?
@@ -722,6 +727,10 @@ so setting this on any other provider has no effect — the turn runs until
 it finishes, times out some other way, or the caller aborts. The narrower
 scope is stated here because the option itself is accepted everywhere:
 without this note a caller would reasonably read silence as coverage.
+
+A tool call that waits for a person (a HITL confirmation, an MCP
+server's input form) is not a stall: the watchdog is paused for the wait
+and measures again from the answer.
 
 ---
 
@@ -940,7 +949,10 @@ Overrides `conversationMemory.replayToolSteps` for this request.
 
 > `optional` **prepareStep?**: (`options`) => `PromiseLike`\<\{ `model?`: [`LanguageModel`](LanguageModel.md); `toolChoice?`: [`ToolChoice`](ToolChoice.md)\<`Record`\<`string`, [`Tool`](Tool.md)\>\>; `experimental_activeTools?`: `string`[]; \} \| `undefined`\>
 
-Optional callback that runs before each step in a multi-step generation.
+Optional callback that runs before each step in a multi-step generation
+whose request declares tools before model middleware runs; a step with no
+declared tools does not consult it. It runs even when a middleware then
+removes every tool from that step's request.
 
 Honoured field of the result: `toolChoice`, applied to that step only
 and taking precedence over `toolChoice` / `toolChoiceSteps`. A named tool

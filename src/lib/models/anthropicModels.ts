@@ -41,7 +41,13 @@ export enum AnthropicModel {
   // Claude Sonnet 4 (Latest Sonnet)
   CLAUDE_SONNET_4 = "claude-sonnet-4-20250514",
 
-  // Claude Sonnet 5.5 (Latest Sonnet)
+  // Claude Opus 5.6
+  CLAUDE_OPUS_5_6 = "claude-opus-5-6",
+
+  // Claude Sonnet 5.6
+  CLAUDE_SONNET_5_6 = "claude-sonnet-5-6",
+
+  // Claude Sonnet 5.5
   CLAUDE_SONNET_5_5 = "claude-sonnet-5-5",
 
   // Claude Sonnet 4.6
@@ -94,6 +100,7 @@ export const MODEL_TIER_ACCESS: Record<ClaudeSubscriptionTier, string[]> = {
     AnthropicModel.CLAUDE_SONNET_4,
     AnthropicModel.CLAUDE_SONNET_4_6,
     AnthropicModel.CLAUDE_SONNET_5_5,
+    AnthropicModel.CLAUDE_SONNET_5_6,
   ],
 
   // Max tier: All models including Opus
@@ -127,6 +134,8 @@ const FAMILY_BY_MODEL: Record<string, AnthropicModelMetadata["family"]> = {
   [AnthropicModel.CLAUDE_3_5_SONNET_V2]: "sonnet",
   [AnthropicModel.CLAUDE_SONNET_4]: "sonnet",
   [AnthropicModel.CLAUDE_SONNET_5_5]: "sonnet",
+  [AnthropicModel.CLAUDE_SONNET_5_6]: "sonnet",
+  [AnthropicModel.CLAUDE_OPUS_5_6]: "opus",
   [AnthropicModel.CLAUDE_SONNET_4_6]: "sonnet",
   [AnthropicModel.CLAUDE_3_OPUS]: "opus",
   [AnthropicModel.CLAUDE_OPUS_4]: "opus",
@@ -149,7 +158,10 @@ const DESCRIPTION_BY_MODEL: Record<string, string> = {
   [AnthropicModel.CLAUDE_OPUS_4]:
     "Latest flagship model with advanced reasoning",
   [AnthropicModel.CLAUDE_SONNET_5_5]:
-    "Claude Sonnet 5.5, the latest Sonnet, with 1M context window",
+    "Claude Sonnet 5.5 with 1M context window",
+  [AnthropicModel.CLAUDE_SONNET_5_6]:
+    "Claude Sonnet 5.6 with 1M context window",
+  [AnthropicModel.CLAUDE_OPUS_5_6]: "Claude Opus 5.6 with 1M context window",
   [AnthropicModel.CLAUDE_SONNET_4_6]:
     "Claude 4.6 Sonnet with 1M context window",
   [AnthropicModel.CLAUDE_OPUS_4_6]:
@@ -517,6 +529,7 @@ export function getLatestModelsByFamily(): Record<
       AnthropicModel.CLAUDE_3_HAIKU,
     ],
     sonnet: [
+      AnthropicModel.CLAUDE_SONNET_5_6,
       AnthropicModel.CLAUDE_SONNET_5_5,
       AnthropicModel.CLAUDE_SONNET_4_6,
       AnthropicModel.CLAUDE_SONNET_4_5,
@@ -525,6 +538,7 @@ export function getLatestModelsByFamily(): Record<
       AnthropicModel.CLAUDE_3_5_SONNET,
     ],
     opus: [
+      AnthropicModel.CLAUDE_OPUS_5_6,
       AnthropicModel.CLAUDE_OPUS_4_6,
       AnthropicModel.CLAUDE_OPUS_4_5,
       AnthropicModel.CLAUDE_OPUS_4,

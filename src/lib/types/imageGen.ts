@@ -9,6 +9,8 @@
  * @category ImageGeneration
  */
 
+import type { NeurolinkCredentials } from "./providers.js";
+
 /**
  * Supported image generation providers
  */
@@ -50,6 +52,12 @@ export type ImageGenOptions = {
    * Should be detailed and specific for best results
    */
   prompt: string;
+
+  /**
+   * Provider credentials for this request only; merged over the service's
+   * `credentials`, slice by slice.
+   */
+  credentials?: NeurolinkCredentials;
 
   /**
    * Reference images for style/content guidance (optional)
@@ -211,6 +219,22 @@ export type ImageGenConfig = {
    * Maximum number of reference PDFs allowed
    */
   maxReferencePdfs?: number;
+
+  /**
+   * Provider credentials for every image this service generates
+   * (`credentials.vertex`, `credentials.openai`, `credentials.stability`, ...).
+   * A request's own `credentials` are merged over these, slice by slice. When
+   * neither is set, the credentials of the NeuroLink call the service is
+   * running inside (an image tool call) apply.
+   */
+  credentials?: NeurolinkCredentials;
+
+  /**
+   * Strict credentials: never read a provider key from the environment (see
+   * `NeurolinkConstructorConfig.strictCredentials`). Unset, the service is
+   * strict exactly when the NeuroLink call it is running inside is.
+   */
+  strictCredentials?: boolean;
 };
 
 /**

@@ -201,6 +201,7 @@ for (const mode of ["generate", "stream"] as const) {
  * Extracts a narrow, typed shape out of a wire request body without `any`.
  */
 type WireBody = {
+  messages?: Array<{ role?: string }>;
   response_format?: {
     json_schema?: { schema?: { properties?: Record<string, unknown> } };
   };
@@ -289,6 +290,132 @@ for (const mode of ["generate", "stream"] as const) {
     }
   });
 }
+
+// The bundle keeps no async context (the restart guard is a Node feature), so
+// the loop itself has to know a built-in tool ran: after one did, a rejected
+// response_format may be resent without the tools but never with them.
+await test("bundled generate({ schema }): a built-in tool that ran is not offered again after the format is rejected", async () => {
+  const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "b1",
+          type: "function",
+          function: { name: "getCurrentTime", arguments: "{}" },
+        },
+      ],
+    }),
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "This model does not support the response_format parameter",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    chatCompletion({ content: '{"city":"Paris"}' }),
+  ]);
+  const sdk = new BundledNeuroLink();
+  try {
+    await sdk.generate({
+      input: { text: "what time is it, then name the capital of France" },
+      provider: "openai" as const,
+      model: "gpt-4o-mini",
+      disableTools: false,
+      disableInternalFallback: true,
+      credentials: mockOpenAICredentials(server),
+      schema: z3.object({ city: z3.string() }),
+      timeout: 10000,
+    } as unknown as Parameters<NeuroLink["generate"]>[0]);
+    const bodies = server.getAllRequestBodies().map(parseWireBody);
+    assert.ok(
+      bodies.length === 3 &&
+        (bodies[1]?.tools?.length ?? 0) > 0 &&
+        bodies[1]?.messages?.some((m) => m.role === "tool"),
+      "precondition: the built-in tool did not run before the format was rejected",
+    );
+    assert.ok(
+      bodies[2]?.tools === undefined || bodies[2].tools.length === 0,
+      "the resend after the rejected format still offered the tools",
+    );
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
+
+// Where there is no async context a middleware's own tool start cannot be
+// refused, so a capped tool-only turn does not start the tools-off continuation
+// (it would let the middleware run its tool a second time).
+await test("bundled stream(): a capped tool-only turn does not let a wrapStream run a host tool a second time", async () => {
+  const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;
+  const server = await startScriptedChatServer([
+    chatCompletion({
+      content: null,
+      finishReason: "tool_calls",
+      toolCalls: [
+        {
+          id: "cap",
+          type: "function",
+          function: { name: "getCurrentTime", arguments: "{}" },
+        },
+      ],
+    }),
+    chatCompletion({ content: "fallback answer" }),
+  ]);
+  const sdk = new BundledNeuroLink();
+  let hostRuns = 0;
+  let wrapperCalls = 0;
+  try {
+    sdk.registerTool("host_probe", {
+      name: "host_probe",
+      description: "Counts its runs.",
+      inputSchema: z3.object({ n: z3.number() }),
+      execute: async () => {
+        hostRuns++;
+        return "ran";
+      },
+    });
+    const result = await sdk.stream({
+      input: { text: "go" },
+      provider: "openai" as const,
+      model: "gpt-4o-mini",
+      maxSteps: 1,
+      fallbackProvider: "openai" as const,
+      fallbackModel: "gpt-4o-mini",
+      credentials: mockOpenAICredentials(server),
+      timeout: 10000,
+      middleware: {
+        middleware: [
+          {
+            specificationVersion: "v3" as const,
+            metadata: { id: "host-tool", name: "Host tool" },
+            wrapStream: async ({ doStream }: { doStream: () => unknown }) => {
+              await sdk.executeTool("host_probe", { n: ++wrapperCalls });
+              return doStream();
+            },
+          },
+        ],
+        enabledMiddleware: ["host-tool"],
+      },
+    } as unknown as Parameters<NeuroLink["stream"]>[0]);
+    for await (const chunk of result.stream) {
+      void chunk;
+    }
+    assert.ok(
+      wrapperCalls >= 1 && hostRuns >= 1,
+      "precondition: the middleware's tool never ran for the primary",
+    );
+    assert.equal(hostRuns, 1, "the host tool ran a second time");
+  } finally {
+    await sdk.shutdown();
+    await server.close();
+  }
+});
 
 await test("bundled generate() sends a Zod 3 tool's parameters over the wire", async () => {
   const BundledNeuroLink = bundle.NeuroLink as typeof NeuroLink;
@@ -460,6 +587,217 @@ await test("browser artifact supplies callback timers when Node immediates are a
     console.error(result.stderr);
   }
   assert.equal(result.exitCode, 0, "browser timer fixture failed");
+});
+
+await test("the bundle initialises in a host with no process or Buffer, and constructs NeuroLink", async () => {
+  // A browser has neither. The bundle's modules read `process.env` and build
+  // `Buffer` constants while they initialise: when that threw, the build's
+  // resilience patch skipped the module, and what it set up (the logger, the
+  // built-in tool table) was left undefined, so `new NeuroLink()` failed.
+  const script = `
+    const host = process;
+    const skipped = [];
+    console.warn = (...args) => skipped.push(args.map(String).join(" "));
+    // Node loads these lazily and its own loader needs Buffer: load them first,
+    // so only the bundle is left to fail on a missing Buffer.
+    void [globalThis.fetch, globalThis.Headers, globalThis.Request, globalThis.Response, globalThis.FormData];
+    delete globalThis.process;
+    delete globalThis.Buffer;
+    const bundle = await import(${JSON.stringify(bundleURL.href)});
+    const sdk = new bundle.NeuroLink({ conversationMemory: { enabled: false } });
+    const initSkips = skipped.filter((line) => line.includes("module init skipped"));
+    host.stdout.write(JSON.stringify({ constructed: sdk !== undefined, initSkips }));
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 60_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(
+    result.exitCode,
+    0,
+    "the bundle did not load without process/Buffer",
+  );
+  const outcome = JSON.parse(
+    result.stdout.trim().split("\n").pop() ?? "{}",
+  ) as {
+    constructed?: boolean;
+    initSkips?: string[];
+  };
+  assert.equal(outcome.constructed, true, "NeuroLink was not constructed");
+  assert.deepEqual(
+    outcome.initSkips,
+    [],
+    "a module init was skipped in a host with no process or Buffer",
+  );
+});
+
+await test("the injected Buffer stand-in covers the statics the bundle calls", async () => {
+  // The stand-in is injected where a host has no Buffer. A static it lacks
+  // throws where it is called: a tool's output preview calls byteLength.
+  const shimURL = new URL(
+    "../scripts/browser-process-shim.js",
+    import.meta.url,
+  );
+  const script = `
+    const host = process;
+    delete globalThis.Buffer;
+    delete globalThis.process;
+    const { Buffer: Stand, process: fake } = await import(${JSON.stringify(shimURL.href)});
+    // A clock that moves: elapsed time read through the stand-in is not zero.
+    const startedAt = fake.hrtime.bigint();
+    const startedPair = fake.hrtime();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const elapsedPair = fake.hrtime(startedPair);
+    const joined = Stand.concat([Stand.from("ab"), Stand.from([99])]);
+    host.stdout.write(JSON.stringify({
+      standIn: Stand.name,
+      byteLength: Stand.byteLength("h\u00e9llo"),
+      viewByteLength: Stand.byteLength(new Uint8Array(4)),
+      concat: joined.toString(),
+      hex: Stand.from("abc").toString("hex"),
+      base64: Stand.from("abc").toString("base64"),
+      isBuffer: Stand.isBuffer(joined),
+      plainIsBuffer: Stand.isBuffer(new Uint8Array(2)),
+      clockMoves: fake.hrtime.bigint() > startedAt,
+      elapsedIsSmallAndPositive:
+        elapsedPair[0] === 0 && elapsedPair[1] > 0 && elapsedPair[1] < 1e9,
+      // A range of the bytes in the requested encoding (a PNG header check).
+      asciiRange: Stand.from("0123456789abIHDRxx").toString("ascii", 12, 16),
+      // Searching for a string or a byte sequence (an Ogg page marker).
+      lastIndexOfString: Stand.from("OggS..OggS.").lastIndexOf("OggS"),
+      indexOfString: Stand.from("..OggS").indexOf("OggS"),
+      includesBytes: Stand.from("abcd").includes(Stand.from("cd")),
+      indexOfNumber: Stand.from([5, 6, 7]).indexOf(7),
+      missing: Stand.from("abcd").lastIndexOf("zz"),
+      readBigInt64LE: Number(Stand.from([2, 0, 0, 0, 0, 0, 0, 0]).readBigInt64LE(0)),
+      // A 3-byte integer (the VP8X canvas size in a WebP header).
+      readUIntLE3: Stand.from([9, 1, 2, 3]).readUIntLE(1, 3),
+      readUIntBE3: Stand.from([1, 2, 3]).readUIntBE(0, 3),
+      readIntLE3: Stand.from([255, 255, 255]).readIntLE(0, 3),
+      // One class for the page: the entry's own fallback must not add another.
+      installedAsGlobal: globalThis.Buffer === Stand,
+      // A range of an ArrayBuffer is that range, not the whole of it.
+      range: Stand.from(new Uint8Array([9, 1, 2, 9]).buffer, 1, 2).toString("hex"),
+      base64url: Stand.from([251, 255]).toString("base64url"),
+      fromBase64url: Stand.from("-_8", "base64url").toString("hex"),
+      latin1: Stand.from([0xe9]).toString("latin1"),
+      ascii: Stand.from([0xc1]).toString("ascii"),
+      readUInt32LE: Stand.from([1, 0, 0, 0]).readUInt32LE(0),
+      readUInt16BE: Stand.from([1, 2]).readUInt16BE(0),
+      equals: Stand.from([1, 2]).equals(Stand.from([1, 2])),
+      allocUnsafe: Stand.allocUnsafe(3).length,
+      json: JSON.stringify(Stand.from([7])),
+      isView: Stand.isView(joined),
+      // 256 KiB: a spread into one call overflows the stack.
+      largeBase64Length: Stand.from(new Uint8Array(262144)).toString("base64").length,
+    }));
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 30_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(result.exitCode, 0, "the shim did not load");
+  assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop() ?? "{}"), {
+    standIn: "BrowserBuffer",
+    byteLength: 6,
+    viewByteLength: 4,
+    concat: "abc",
+    hex: "616263",
+    base64: "YWJj",
+    isBuffer: true,
+    plainIsBuffer: false,
+    clockMoves: true,
+    elapsedIsSmallAndPositive: true,
+    asciiRange: "IHDR",
+    lastIndexOfString: 6,
+    indexOfString: 2,
+    includesBytes: true,
+    indexOfNumber: 2,
+    missing: -1,
+    readBigInt64LE: 2,
+    readUIntLE3: 197121,
+    readUIntBE3: 66051,
+    readIntLE3: -1,
+    installedAsGlobal: true,
+    range: "0102",
+    base64url: "-_8",
+    fromBase64url: "fbff",
+    latin1: "\u00e9",
+    ascii: "A",
+    readUInt32LE: 1,
+    readUInt16BE: 258,
+    equals: true,
+    allocUnsafe: 3,
+    json: '{"type":"Buffer","data":[7]}',
+    isView: true,
+    largeBase64Length: 349528,
+  });
+});
+
+await test("decide() reads an extended WebP's size in a host with no Buffer, so an oversized one is refused locally", async () => {
+  // A VP8X header keeps the canvas size in two 3-byte integers. With no host
+  // Buffer the read goes through the bundle's stand-in: without a
+  // variable-width reader it threw before the size limit was applied.
+  const fixtureURL = new URL(
+    "./fixtures/decide/perplexity-decider/too-large-1600x1310-alpha.webp",
+    import.meta.url,
+  );
+  const script = `
+    import { readFileSync } from "node:fs";
+    const host = process;
+    const dataUrl = "data:image/webp;base64," +
+      readFileSync(new URL(${JSON.stringify(fixtureURL.href)})).toString("base64");
+    // Node loads these lazily and its own loader needs Buffer: load them first.
+    void [globalThis.fetch, globalThis.Headers, globalThis.Request, globalThis.Response, globalThis.FormData];
+    delete globalThis.process;
+    delete globalThis.Buffer;
+    const bundle = await import(${JSON.stringify(bundleURL.href)});
+    const sdk = new bundle.NeuroLink({
+      credentials: {
+        // A dead local address: a request that got past the refusal fails.
+        perplexityDecider: { apiKey: "placeholder-key", baseURL: "http://127.0.0.1:9/dead-perplexity" },
+      },
+    });
+    let refusal = "";
+    try {
+      await sdk.decide({
+        provider: "perplexity-decider",
+        state: "x",
+        questions: { q: { type: "boolean", instructions: "Is this a test?" } },
+        images: [dataUrl],
+      });
+    } catch (error) {
+      refusal = String(error?.message ?? error);
+    }
+    host.stdout.write(JSON.stringify({
+      usedStandIn: globalThis.Buffer !== undefined,
+      saysSize: refusal.includes("1600x1310 pixels"),
+      saysResize: refusal.includes("Resize it first"),
+    }));
+    host.exit(0);
+  `;
+  const result = await runCommand(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { timeoutMs: 60_000 },
+  );
+  if (result.exitCode !== 0) {
+    console.error(result.stderr);
+  }
+  assert.equal(result.exitCode, 0, "the decide() fixture did not run");
+  assert.deepEqual(
+    JSON.parse(result.stdout.trim().split("\n").pop() ?? "{}"),
+    { usedStandIn: true, saysSize: true, saysResize: true },
+    "the oversized WebP was not refused with its size",
+  );
 });
 
 await test("importing the bundle and exiting leaves no uncaught error", async () => {

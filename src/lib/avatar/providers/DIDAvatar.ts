@@ -18,6 +18,12 @@ import type {
   DIDTalkResponse,
 } from "../../types/index.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { sanitizeForLog } from "../../utils/logSanitize.js";
 import {
   AVATAR_ERROR_CODES,
@@ -51,18 +57,17 @@ export class DIDAvatar implements AvatarHandler {
   private readonly apiKey: string | null;
   private readonly baseUrl: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (
-      apiKey ??
-      process.env.DID_API_KEY ??
-      process.env.D_ID_API_KEY ??
-      ""
-    ).trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (
-      process.env.DID_BASE_URL ??
-      process.env.D_ID_BASE_URL ??
-      DEFAULT_BASE_URL
+  /** @param credentials - An API key, or the `credentials.avatar.did` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, [
+      "DID_API_KEY",
+      "D_ID_API_KEY",
+    ]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["DID_BASE_URL", "D_ID_BASE_URL"],
+      DEFAULT_BASE_URL,
     ).replace(/\/$/, "");
   }
 

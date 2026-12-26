@@ -10,6 +10,7 @@
  * @module utils/musicProcessor
  */
 
+import { spanErrorMessage } from "./logSanitize.js";
 import { ErrorCategory, ErrorSeverity } from "../constants/enums.js";
 import {
   SpanSerializer,
@@ -18,6 +19,8 @@ import {
   getMetricsAggregator,
 } from "../observability/index.js";
 import type {
+  MediaCredentialFactory,
+  MediaCredentialsCarrier,
   MusicHandler,
   MusicOptions,
   MusicResult,
@@ -25,6 +28,10 @@ import type {
 import { NeuroLinkError } from "./errorHandling.js";
 import { logger } from "./logger.js";
 import { HandlerRegistry } from "../core/handlerRegistry.js";
+import {
+  MediaCredentialFactories,
+  isMissingCredentialFailure,
+} from "./mediaCredentials.js";
 
 /**
  * Music-specific error codes.
@@ -107,6 +114,22 @@ export class MusicProcessor {
   }
 
   /**
+   * Credential-aware constructors, by provider name and alias. A call that
+   * brings a `credentials.music` slice, or runs under `strictCredentials`,
+   * gets a handler built from that slice instead of the shared one.
+   */
+  private static readonly credentialFactories =
+    new MediaCredentialFactories<MusicHandler>("music");
+
+  /** Register how a provider is built from a `credentials.music` slice. */
+  static registerCredentialFactory(
+    names: readonly string[],
+    factory: MediaCredentialFactory<MusicHandler>,
+  ): void {
+    this.credentialFactories.register(names, factory);
+  }
+
+  /**
    * Clear all registered handlers (for testing).
    */
   static clearHandlers(): void {
@@ -130,12 +153,17 @@ export class MusicProcessor {
   /**
    * Generate a music track via the registered handler.
    *
+   * @param credentials - Per-call credentials; the `music` slice reaches the
+   *   handler and beats the environment. Omitted, the credentials of the
+   *   NeuroLink call in progress apply (per-call over instance).
    * @throws MusicError on registry miss, handler-not-configured, or
-   *         generation failure.
+   *         generation failure; under `strictCredentials`, the
+   *         `MISSING_CREDENTIAL` error when the slice was not supplied.
    */
   static async generate(
     provider: string,
     options: MusicOptions,
+    credentials?: MediaCredentialsCarrier,
   ): Promise<MusicResult> {
     const span = SpanSerializer.createSpan(
       SpanType.MEDIA_GENERATION,
@@ -156,7 +184,18 @@ export class MusicProcessor {
         });
       }
 
-      const handler = this.getHandler(provider);
+      // The caller's own credentials (passed here, or the NeuroLink call's)
+      // get a handler of their own; otherwise the shared registry's.
+      if (!this.credentialFactories.has(provider)) {
+        // Reached without ProviderRegistry (a direct processor call): load
+        // the credential-aware constructors. Registers no shared handler.
+        const { registerMusicCredentialFactories } =
+          await import("../music/index.js");
+        registerMusicCredentialFactories();
+      }
+      const handler =
+        this.credentialFactories.resolve(provider, credentials) ??
+        this.getHandler(provider);
       if (!handler) {
         throw new MusicError({
           code: MUSIC_ERROR_CODES.PROVIDER_NOT_SUPPORTED,
@@ -218,11 +257,11 @@ export class MusicProcessor {
       const ended = SpanSerializer.endSpan(
         span,
         SpanStatus.ERROR,
-        err instanceof Error ? err.message : String(err),
+        spanErrorMessage(err),
       );
       getMetricsAggregator().recordSpan(ended);
 
-      if (err instanceof MusicError) {
+      if (err instanceof MusicError || isMissingCredentialFailure(err)) {
         throw err;
       }
 

@@ -13,6 +13,16 @@
 import { ErrorCategory, ErrorSeverity } from "../../constants/enums.js";
 import { MUSIC_ERROR_CODES, MusicError } from "../../utils/musicProcessor.js";
 import { logger } from "../../utils/logger.js";
+import type { MediaCredentialSlice } from "../../types/index.js";
+import {
+  credentialEnv,
+  isStrictCredentials,
+} from "../../utils/credentialPolicy.js";
+import {
+  resolveMediaApiKey,
+  resolveMediaBaseURL,
+  toMediaSlice,
+} from "../../utils/mediaCredentials.js";
 import { sanitizeForLog } from "../../utils/logSanitize.js";
 import { inModelFamily } from "../../providers/rules/modelFamilies.js";
 import type {
@@ -34,10 +44,10 @@ const VERTEX_LOCATION_PATTERN = /^[a-z0-9-]+$/;
 /** Vertex project from the usual env vars; undefined when none is set. */
 function vertexProject(): string | undefined {
   return (
-    process.env.GOOGLE_VERTEX_PROJECT ||
-    process.env.GOOGLE_CLOUD_PROJECT ||
-    process.env.GOOGLE_CLOUD_PROJECT_ID ||
-    process.env.VERTEX_PROJECT_ID ||
+    credentialEnv("GOOGLE_VERTEX_PROJECT") ||
+    credentialEnv("GOOGLE_CLOUD_PROJECT") ||
+    credentialEnv("GOOGLE_CLOUD_PROJECT_ID") ||
+    credentialEnv("VERTEX_PROJECT_ID") ||
     undefined
   );
 }
@@ -45,8 +55,15 @@ function vertexProject(): string | undefined {
 /**
  * True when the Vertex route was asked for. A Google Cloud project alone
  * does not count: most machines that use any Google API have one set.
+ *
+ * Never under `strictCredentials`: the Vertex route authenticates with the
+ * host's Google Cloud credentials and takes no per-call key, so a strict
+ * call can only use the AI Studio key from `credentials.music.lyria`.
  */
 function vertexOptedIn(): boolean {
+  if (isStrictCredentials()) {
+    return false;
+  }
   return Boolean(
     process.env.LYRIA_VERTEX_MODEL?.trim() ||
     process.env.LYRIA_VERTEX_LOCATION?.trim(),
@@ -106,20 +123,20 @@ export class LyriaMusic implements MusicHandler {
   private readonly baseUrl: string;
   private readonly model: string;
 
-  constructor(apiKey?: string) {
-    const resolved = (
-      apiKey ??
-      process.env.GOOGLE_AI_LYRIA_API_KEY ??
-      process.env.GOOGLE_API_KEY ??
-      process.env.GOOGLE_AI_API_KEY ??
-      process.env.GEMINI_API_KEY ??
-      ""
-    ).trim();
-    this.apiKey = resolved.length > 0 ? resolved : null;
-    this.baseUrl = (process.env.LYRIA_BASE_URL ?? DEFAULT_BASE_URL).replace(
-      /\/$/,
-      "",
-    );
+  /** @param credentials - An API key, or the `credentials.music.lyria` slice. */
+  constructor(credentials?: string | MediaCredentialSlice) {
+    const slice = toMediaSlice(credentials);
+    this.apiKey = resolveMediaApiKey(slice.apiKey, [
+      "GOOGLE_AI_LYRIA_API_KEY",
+      "GOOGLE_API_KEY",
+      "GOOGLE_AI_API_KEY",
+      "GEMINI_API_KEY",
+    ]);
+    this.baseUrl = resolveMediaBaseURL(
+      slice.baseURL,
+      ["LYRIA_BASE_URL"],
+      DEFAULT_BASE_URL,
+    ).replace(/\/$/, "");
     this.model = process.env.LYRIA_MODEL ?? DEFAULT_MODEL;
   }
 

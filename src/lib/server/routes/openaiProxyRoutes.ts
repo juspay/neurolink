@@ -39,6 +39,7 @@ import {
   recordFinalError,
 } from "../../proxy/usageStats.js";
 import { getProxyRequestTraceContext } from "../../proxy/proxyTraceContext.js";
+import { matchesProviderTrait } from "../../factories/providerDescriptors.js";
 import { buildProxyTranslationPlan } from "../../proxy/routingPolicy.js";
 import type {
   ClaudeResponse,
@@ -661,7 +662,7 @@ export function createOpenAIProxyRoutes(
           // to stream through the SDK, forward the request to our own
           // /v1/messages endpoint via loopback so it goes through the full
           // Claude passthrough path (OAuth, retry, rotation, SSE intercept).
-          if (route.provider === "anthropic") {
+          if (matchesProviderTrait(targetProvider, "proxyMessages")) {
             try {
               return await handleOpenAIToAnthropicBridge({
                 ctx,

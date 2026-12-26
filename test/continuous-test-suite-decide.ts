@@ -53,6 +53,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   AIProviderName,
   buildModelCatalog,
@@ -88,6 +89,7 @@ import type {
   DecisionHookAnswersContext,
   DecisionHookContext,
   DecisionQuestionMap,
+  RunRequestEvent,
 } from "../dist/index.js";
 import {
   defineSuite,
@@ -4893,6 +4895,7 @@ type FakeOpenAIRequest = {
   path: string;
   authorization: string | null;
   contentType: string | null;
+  rawBody: Buffer;
   body: unknown;
 };
 
@@ -4912,13 +4915,15 @@ async function withFakeOpenAI<T>(
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
+      const rawBody = Buffer.concat(chunks);
       let body: unknown;
       try {
-        body = JSON.parse(Buffer.concat(chunks).toString());
+        body = JSON.parse(rawBody.toString());
       } catch {
         body = undefined;
       }
       const seen: FakeOpenAIRequest = {
+        rawBody,
         method: req.method ?? "",
         path: req.url ?? "",
         authorization: req.headers.authorization ?? null,
@@ -6234,6 +6239,183 @@ await test("24.9 — SCALEDOWN_MODEL names the model a fresh process sends, and 
       assert(
         soleScaleDownRequest(requests.slice(1)).body.model === "classify-1",
         "--model must beat SCALEDOWN_MODEL",
+      );
+    },
+  );
+});
+
+logSection("25. Decision runs and legacy collection");
+
+await test("25.1 — run emits one calibrated answer with the same request and result as decide", async () => {
+  await withFakeOpenAI(
+    () => OPENAI_CLI_REPLY,
+    async (baseURL, requests) => {
+      const nl = new NeuroLink({
+        credentials: { openaiDecisions: { apiKey: OPENAI_CLI_KEY, baseURL } },
+      });
+      nl.resetMetrics();
+      const options = {
+        provider: "openai-decisions",
+        model: "gpt-6-luna",
+        state: "The state text",
+        questions: CLEARTEXT_QUESTIONS,
+      };
+      const legacy = await nl.decide(options);
+      const events: RunRequestEvent<"decide">[] = [];
+      for await (const event of nl.run({ kind: "decide", options })) {
+        events.push(event);
+      }
+      assert(
+        events.map((event) => event.type).join(",") ===
+          "start,answer,usage,finish",
+        "a decision run must emit exactly one answer and one usage event",
+      );
+      const [start, answer, usage, finish] = events;
+      assert(
+        start?.type === "start" &&
+          start.provider === options.provider &&
+          start.model === options.model &&
+          finish?.type === "finish" &&
+          finish.reason === "stop",
+        "the run must identify the requested model and finish normally",
+      );
+      assert(answer?.type === "answer", "the answer event is missing");
+      const { latencyMs, ...result } = answer.result;
+      const { latencyMs: legacyLatency, ...expected } = legacy;
+      assert(
+        Number.isFinite(latencyMs) &&
+          latencyMs >= 0 &&
+          Number.isFinite(legacyLatency) &&
+          isDeepStrictEqual(result, expected),
+        "the complete decision result must match apart from elapsed time",
+      );
+      const urgent = result.answers.urgent;
+      assert(
+        urgent?.type === "boolean" &&
+          urgent.probability === 0.92 &&
+          result.requestId === "req-cli-stand-in",
+        "the calibrated probability and vendor request id must survive",
+      );
+      assert(
+        usage?.type === "usage" &&
+          usage.usage.input === 250_000 &&
+          usage.usage.output === 0 &&
+          usage.usage.total === 250_000,
+        "usage must reflect the decision token counts including zero output",
+      );
+      const [first, second] = requests;
+      assert(
+        requests.length === 2 &&
+          first !== undefined &&
+          second !== undefined &&
+          first.method === "POST" &&
+          first.path === "/v1/decisions" &&
+          first.method === second.method &&
+          first.path === second.path &&
+          first.authorization === second.authorization &&
+          first.contentType === second.contentType &&
+          first.rawBody.equals(second.rawBody),
+        "decide and run must each send the same request bytes once",
+      );
+      const spans = nl.getSpans().filter((s) => s.type === "model.decision");
+      assert(
+        spans.length === 2 && spans.every((span) => span.status === 1),
+        "each successful decision must record exactly one successful span",
+      );
+    },
+  );
+});
+
+await test("25.2 — a rejected decision ends run with an error and leaves decide strict", async () => {
+  await withFakeOpenAI(
+    () => ({ status: 401, body: { error: { message: "Rejected" } } }),
+    async (baseURL, requests) => {
+      const nl = new NeuroLink({
+        credentials: { openaiDecisions: { apiKey: OPENAI_CLI_KEY, baseURL } },
+      });
+      nl.resetMetrics();
+      const options = {
+        provider: "openai-decisions",
+        state: "x",
+        questions: CLEARTEXT_QUESTIONS,
+      };
+      const failure = await failureOf(() => nl.decide(options));
+      assert(failure !== undefined, "decide must reject a failed request");
+      const events: RunRequestEvent<"decide">[] = [];
+      for await (const event of nl.run({ kind: "decide", options })) {
+        events.push(event);
+      }
+      assert(
+        events.map((event) => event.type).join(",") === "start,error" &&
+          events[1]?.type === "error" &&
+          events[1].error instanceof Error,
+        "a failed run must expose the error without an answer or finish",
+      );
+      const spans = nl.getSpans().filter((s) => s.type === "model.decision");
+      assert(
+        requests.length === 2 &&
+          spans.length === 2 &&
+          spans.every((span) => span.status === 2),
+        "each rejected request must record one failed decision span",
+      );
+    },
+  );
+});
+
+await test("25.3 — tryDecide keeps successful batches and returns null when every batch fails", async () => {
+  let rejectAll = false;
+  await withFakeOpenAI(
+    ({ body }) => {
+      if (
+        !rejectAll &&
+        isRecordLike(body) &&
+        Array.isArray(body.questions) &&
+        body.questions.length === 1 &&
+        isRecordLike(body.questions[0]) &&
+        body.questions[0].name === "urgent"
+      ) {
+        return OPENAI_CLI_REPLY;
+      }
+      return { status: 401, body: { error: { message: "Rejected batch" } } };
+    },
+    async (baseURL, requests) => {
+      const nl = new NeuroLink({
+        credentials: { openaiDecisions: { apiKey: OPENAI_CLI_KEY, baseURL } },
+      });
+      nl.resetMetrics();
+      const provider = "openai-decisions";
+      const cap = nl.decisionLimits({ provider })?.maxQuestions;
+      assert(cap !== undefined && cap > 1, "the batch fixture needs a cap");
+      const questions: DecisionQuestionMap = {
+        ...Object.fromEntries(
+          Array.from({ length: cap }, (_, i) => [
+            `q${i}`,
+            CLEARTEXT_QUESTIONS.urgent,
+          ]),
+        ),
+        ...CLEARTEXT_QUESTIONS,
+      };
+      const options = { provider, state: "x", questions };
+      const partial = await nl.tryDecide(options);
+      const urgent = partial?.answers.urgent;
+      assert(
+        partial !== null &&
+          Object.keys(partial.answers).length === 1 &&
+          urgent?.type === "boolean" &&
+          urgent.probability === 0.92 &&
+          partial.usage.inputTokens === 250_000,
+        "a failed batch must leave the other batch's answer and usage intact",
+      );
+      rejectAll = true;
+      const failed = await nl.tryDecide(options);
+      assert(failed === null, "total batch failure must return null");
+      const spans = nl.getSpans().filter((s) => s.type === "model.decision");
+      assert(
+        requests.length === 4 &&
+          spans.length === 4 &&
+          spans.filter((span) => span.status === 1).length === 1 &&
+          spans.filter((span) => span.status === 2).length === 3,
+        "each batch must retain its own decision span and outcome",
       );
     },
   );

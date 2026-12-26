@@ -4,6 +4,7 @@
  */
 
 import type { PromptRedactionOptions } from "../types/index.js";
+import { ownedPrefix } from "./ownedString.js";
 
 /**
  * Default redaction options
@@ -29,7 +30,7 @@ export function redactPrompt(
   }
 
   const wordCount = prompt.trim().split(/\s+/).length;
-  let redacted = prompt.substring(0, opts.maxLength);
+  let redacted = ownedPrefix(prompt, opts.maxLength);
 
   // Add ellipsis if truncated
   if (prompt.length > opts.maxLength) {

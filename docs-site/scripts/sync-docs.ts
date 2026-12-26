@@ -493,7 +493,12 @@ function processTitleBadges(title: string): { title: string; badges: string[] } 
   for (const [tag, badge] of Object.entries(TITLE_BADGES)) {
     if (processedTitle.toLowerCase().includes(tag)) {
       badges.push(badge);
-      processedTitle = processedTitle.replace(new RegExp(tag, "gi"), "").trim();
+      // Escape the tag: unescaped, "[new]" is a character class and strips
+      // every n, e and w from the title ("Server" became "Srvr").
+      const literal = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      processedTitle = processedTitle
+        .replace(new RegExp(literal, "gi"), "")
+        .trim();
     }
   }
 
