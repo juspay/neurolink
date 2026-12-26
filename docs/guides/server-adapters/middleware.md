@@ -587,6 +587,10 @@ type RateLimitMiddlewareConfig = {
 };
 ```
 
+What `onRateLimitExceeded` returns is the reply, read as a route handler's
+result: an error object is sent with its `httpStatus`, or the status of its
+`code` (429 for `RATE_LIMIT_EXCEEDED`).
+
 ### Usage
 
 ```typescript
@@ -1140,14 +1144,51 @@ cacheStore.set("GET:/api/data", { status: 200, data: [] });
 const cached = cacheStore.get("GET:/api/data");
 ```
 
+### What Is Cached
+
+A hit is answered with the first reply's status, `data` and content type,
+without running the route handler. Streaming routes, streams, web `Response`
+results and errors are not cached: the handler runs every time. The cache runs
+around the route handler, after all other middleware, whatever the order of
+registration.
+
+### Which Requests Share a Reply
+
+With the default key:
+
+- Only `GET` and `HEAD` requests without a body are cached, whatever `methods`
+  says. A request body is
+  not part of the key.
+- With a user id (`ctx.user.id`), replies are cached for that user alone, and
+  the reply says `Cache-Control: private` unless the handler set its own.
+  Middleware hands the user to the cache when the server has
+  `carryMiddlewareState: true`.
+- Without one, a request is not cached when authentication middleware applies to
+  it, or it carries `Authorization`, `Cookie`, an API key or token, or any
+  other header the cache does not know.
+- A credential name in the query counts too, but only the common ones (`token`,
+  `api_key` and so on). Any other query value is part of the key.
+- The key is made of the method, host, path, user id and query.
+  `includeQuery: false` has no effect yet: the query is always part of it.
+
+A `keyGenerator` of your own replaces all of these rules: what it returns is the
+whole key.
+
+For a reply that depends on more than path, query and user (the caller's address,
+say), set `Cache-Control: no-store` or use your own key.
+
+A reply is not stored when it says `Cache-Control: no-store`, `no-cache` or
+`private`, whether the route handler or other middleware set it, or when the
+route handler sets a cookie.
+
 ### Headers Set
 
-| Header          | Value        | Description                         |
-| --------------- | ------------ | ----------------------------------- |
-| `X-Cache`       | `HIT`        | Response served from cache          |
-| `X-Cache`       | `MISS`       | Response freshly generated          |
-| `X-Cache-Age`   | `45`         | Seconds since cached (only on HIT)  |
-| `Cache-Control` | `max-age=60` | Browser caching directive (on MISS) |
+| Header          | Value        | Description                                                                     |
+| --------------- | ------------ | ------------------------------------------------------------------------------- |
+| `X-Cache`       | `HIT`        | Response served from cache                                                      |
+| `X-Cache`       | `MISS`       | Response freshly generated                                                      |
+| `X-Cache-Age`   | `45`         | Seconds since cached (only on HIT)                                              |
+| `Cache-Control` | `max-age=60` | The handler's own, else this; `private, max-age=60` for a user; repeated on HIT |
 
 ### When to Use
 

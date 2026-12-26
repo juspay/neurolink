@@ -25,6 +25,7 @@ import type {
   KoaRateLimitEntry,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -656,7 +657,9 @@ export class KoaServerAdapter extends BaseServerAdapter {
         this.restoreCarriedContext(serverCtx, ctx.state.carriedContext);
 
         // Execute middleware
-        await middleware.handler(serverCtx, async () => {
+        let passedOn = false;
+        const value = await middleware.handler(serverCtx, async () => {
+          passedOn = true;
           // What this middleware set (ctx.user included) is for the next
           // middleware and the route handler, which build their own contexts.
           ctx.state.carriedContext = this.captureCarriedContext(serverCtx);
@@ -666,6 +669,18 @@ export class KoaServerAdapter extends BaseServerAdapter {
           }
           return next();
         });
+
+        if (!passedOn && value !== undefined && value !== null) {
+          const reply = await readWebResponse(
+            toMiddlewareReply(value, serverCtx),
+          );
+          for (const [key, header] of Object.entries(reply.headers)) {
+            ctx.set(key, header);
+          }
+          ctx.status = reply.status;
+          ctx.body = reply.body;
+          return;
+        }
 
         // Also merge headers after handler returns (for middleware that set headers after next())
         if (serverCtx.responseHeaders) {

@@ -31,6 +31,7 @@ import type {
   FastifyRateLimitContext,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny, stripQuery } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -627,7 +628,7 @@ export class FastifyServerAdapter extends BaseServerAdapter {
 
     this.app.addHook(
       "preHandler",
-      async (request: FastifyRequest, _reply: FastifyReply) => {
+      async (request: FastifyRequest, reply: FastifyReply) => {
         // Matched on the path alone, at segment boundaries: `request.url`
         // carries the query string, so `/api/health?x` used to miss an
         // exemption for `/api/health` and `/api/healthz` used to take it.
@@ -669,7 +670,9 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         this.restoreCarriedContext(ctx, reqWithHeaders.carriedContext);
 
         // Execute middleware
-        await middleware.handler(ctx, async () => {
+        let passedOn = false;
+        const value = await middleware.handler(ctx, async () => {
+          passedOn = true;
           // What this middleware set (ctx.user included) is for the next
           // middleware and the route handler, which build their own contexts.
           reqWithHeaders.carriedContext = this.captureCarriedContext(ctx);
@@ -678,6 +681,12 @@ export class FastifyServerAdapter extends BaseServerAdapter {
             Object.assign(reqWithHeaders.responseHeaders, ctx.responseHeaders);
           }
         });
+
+        if (!passedOn && value !== undefined && value !== null) {
+          const raw = await readWebResponse(toMiddlewareReply(value, ctx));
+          // Returning the sent reply stops the route handler from running.
+          return reply.headers(raw.headers).status(raw.status).send(raw.body);
+        }
 
         // Also merge headers after handler returns (for middleware that set headers after next())
         if (ctx.responseHeaders) {

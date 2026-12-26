@@ -3,6 +3,14 @@
  * Provides response caching for server adapters
  */
 
+import { SENSITIVE_URL_QUERY_PARAM_DENYLIST } from "../../utils/logSanitize.js";
+import { isWebResponse } from "../../utils/rawBody.js";
+import {
+  BEHIND_AUTHENTICATION,
+  saysUnshared,
+  UNSHARED_REPLY,
+} from "../utils/authenticatedRequest.js";
+import { isErrorResponse } from "../utils/validation.js";
 import type {
   CacheEntry,
   MiddlewareDefinition,
@@ -91,7 +99,12 @@ export class InMemoryCacheStore implements CacheStore {
  * Response headers set by this middleware:
  * - `X-Cache`: "HIT" if served from cache, "MISS" if freshly generated
  * - `X-Cache-Age`: Seconds since the response was cached (only on HIT)
- * - `Cache-Control`: Caching directive with max-age (only on MISS)
+ * - `Cache-Control`: the route handler's own, else one with max-age; a hit
+ *   repeats it
+ *
+ * A reply with `Cache-Control: no-store`, `no-cache` or `private`, from the
+ * handler or other middleware, or with a `Set-Cookie` of the handler's, is not
+ * stored.
  *
  * @example
  * ```typescript
@@ -110,7 +123,7 @@ export function createCacheMiddleware(
   const {
     ttlMs,
     maxSize = 1000,
-    keyGenerator = defaultKeyGenerator,
+    keyGenerator,
     methods = ["GET"],
     paths,
     excludePaths = [],
@@ -122,6 +135,7 @@ export function createCacheMiddleware(
   return {
     name: "cache",
     order: 20, // Run after auth but before route handlers
+    wrapsHandler: true,
     excludePaths,
     handler: async (ctx, next) => {
       // Only cache specified methods
@@ -134,8 +148,12 @@ export function createCacheMiddleware(
         return next();
       }
 
-      // Generate cache key
-      const cacheKey = keyGenerator(ctx);
+      // A caller's own generator decides alone; the default one declines a
+      // request whose reply may be meant for that caller only.
+      const cacheKey = keyGenerator ? keyGenerator(ctx) : defaultCacheKey(ctx);
+      if (cacheKey === undefined) {
+        return next();
+      }
 
       // Check cache
       const cached = await store.get(cacheKey);
@@ -147,13 +165,46 @@ export function createCacheMiddleware(
           Math.floor((Date.now() - cached.createdAt) / 1000),
         );
 
-        // Return cached data (middleware should handle this)
+        // Sent as the route handler's result would be. A cache directive this
+        // request already has is kept.
+        for (const [name, value] of Object.entries(cached.headers ?? {})) {
+          if (
+            name.toLowerCase() !== "cache-control" ||
+            headersNamed(ctx, "cache-control").length === 0
+          ) {
+            ctx.responseHeaders[name] = value;
+          }
+        }
         ctx.metadata.cachedResponse = cached.data;
         return cached.data;
       }
 
       // Execute handler and cache result
+      // As text: the handler may extend a list of values in place.
+      const before = Object.fromEntries(
+        Object.entries(ctx.responseHeaders ?? {}).map(([name, value]) => [
+          name,
+          String(value),
+        ]),
+      );
       const result = await next();
+      // Not a reply to repeat, and not one a client should be told to keep.
+      if (!isCacheable(result) || ctx.abortSignal?.aborted) {
+        return result;
+      }
+      // A reply that says it is not to be kept, or that sets a cookie for its
+      // caller, is not repeated to another request.
+      const control = headersNamed(ctx, "cache-control");
+      if (
+        ctx.metadata[UNSHARED_REPLY] ||
+        saysUnshared(ctx.responseHeaders) ||
+        headersNamed(ctx, "set-cookie").some(
+          ([name, value]) => before[name] !== String(value),
+        )
+      ) {
+        return result;
+      }
+      const [type] = headersNamed(ctx, "content-type");
 
       // Determine TTL for this path
       let pathTtl = ttlMs;
@@ -164,43 +215,139 @@ export function createCacheMiddleware(
         }
       }
 
+      // The handler's cache directive stands; without one, the cache's own.
+      const [directiveName, directive] = control[0] ?? [
+        "Cache-Control",
+        `${ctx.user ? "private, " : ""}max-age=${Math.floor(pathTtl / 1000)}`,
+      ];
+
       // Store in cache
       await store.set(cacheKey, {
         data: result,
         createdAt: Date.now(),
         ttlMs: pathTtl,
+        // What the reply cannot do without: its cache directive, and a content
+        // type the handler set. Its other headers are not repeated.
+        headers: {
+          [directiveName]: directive,
+          ...(type && type[1] !== before[type[0]]
+            ? { [type[0]]: type[1] }
+            : {}),
+        },
       });
 
       // Set cache headers in responseHeaders for actual HTTP response
       ctx.responseHeaders = ctx.responseHeaders || {};
       ctx.responseHeaders["X-Cache"] = "MISS";
-      ctx.responseHeaders["Cache-Control"] =
-        `max-age=${Math.floor(pathTtl / 1000)}`;
+      ctx.responseHeaders[directiveName] = directive;
 
       return result;
     },
   };
 }
 
+/** The response headers of this name, however it is capitalized. */
+function headersNamed(ctx: ServerContext, name: string): [string, string][] {
+  return Object.entries(ctx.responseHeaders ?? {}).filter(
+    ([header]) => header.toLowerCase() === name,
+  );
+}
+
 /**
- * Default cache key generator. An authenticated user's id is part of the key,
- * so one caller's cached response is never served to another; without a user
- * the key is the request alone, as before.
+ * Whether a handler's result can be sent again: not nothing, not a stream or a
+ * web `Response` (each can be read only once), and not an error.
  */
-function defaultKeyGenerator(ctx: ServerContext): string {
-  const parts = [ctx.method, ctx.path];
-  if (ctx.user?.id) {
-    parts.push(`user=${ctx.user.id}`);
+function isCacheable(result: unknown): boolean {
+  if (result === undefined) {
+    return false;
   }
-
-  // Include sorted query params
-  const queryKeys = Object.keys(ctx.query).sort();
-  if (queryKeys.length > 0) {
-    const queryPart = queryKeys.map((k) => `${k}=${ctx.query[k]}`).join("&");
-    parts.push(queryPart);
+  if (result === null || typeof result !== "object") {
+    return true;
   }
+  return !(
+    isWebResponse(result) ||
+    Symbol.asyncIterator in result ||
+    "getReader" in result ||
+    "httpStatus" in result ||
+    isErrorResponse(result) ||
+    (result as { type?: unknown }).type === "error"
+  );
+}
 
-  return parts.join(":");
+/**
+ * Request headers that say nothing about who is asking. A request with any
+ * other (`authorization`, `cookie`, an API key under whatever name) is cached
+ * only for a known user. An allow-list, since a list of credential headers
+ * would miss the one a server chose itself.
+ */
+const ANONYMOUS_HEADERS = new Set(
+  (
+    "accept accept-charset accept-encoding accept-language cache-control " +
+    "cdn-loop cf-connecting-ip cf-ipcountry cf-ray cf-visitor connection " +
+    "content-length content-type date dnt forwarded host if-modified-since " +
+    "if-none-match keep-alive origin pragma priority referer te traceparent " +
+    "tracestate true-client-ip upgrade-insecure-requests user-agent via " +
+    "x-amzn-trace-id x-cloud-trace-context x-correlation-id x-forwarded-for " +
+    "x-forwarded-host x-forwarded-port x-forwarded-proto x-real-ip " +
+    "x-request-id x-requested-with"
+  ).split(" "),
+);
+
+/** Query names that carry a credential. */
+const CREDENTIAL_QUERY =
+  /^(access[_-]?token|api[_-]?key|auth|authorization|key|password|secret|session|sig|signature|token)$/i;
+
+function carriesCredentials(ctx: ServerContext): boolean {
+  return (
+    Object.keys(ctx.headers).some((header) => {
+      const name = header.toLowerCase();
+      // Browser-set `sec-*` headers describe the request, not the caller.
+      return !ANONYMOUS_HEADERS.has(name) && !name.startsWith("sec-");
+    }) ||
+    Object.keys(ctx.query).some(
+      (name) =>
+        CREDENTIAL_QUERY.test(name) ||
+        SENSITIVE_URL_QUERY_PARAM_DENYLIST.includes(name.toLowerCase()),
+    )
+  );
+}
+
+/**
+ * Default cache key, or `undefined` for a request that is not to be cached: one
+ * that is not a plain GET or HEAD (a body is not part of the key), or one with
+ * no user id that was authenticated or carries credentials. A user id is part
+ * of the key, so one user's reply is never served to another.
+ */
+function defaultCacheKey(ctx: ServerContext): string | undefined {
+  const method = ctx.method.toUpperCase();
+  const length = ctx.headers["content-length"];
+  if (
+    (method !== "GET" && method !== "HEAD") ||
+    (length !== undefined && length !== "0") ||
+    ctx.headers["transfer-encoding"] !== undefined
+  ) {
+    return undefined;
+  }
+  const user = ctx.user?.id;
+  if (
+    !user &&
+    (ctx.user ||
+      ctx.session ||
+      ctx.metadata[BEHIND_AUTHENTICATION] ||
+      carriesCredentials(ctx))
+  ) {
+    return undefined;
+  }
+  // As JSON, so no value can read as a separator between two others.
+  return JSON.stringify([
+    method,
+    ctx.headers.host ?? null,
+    ctx.path,
+    user ?? null,
+    Object.keys(ctx.query)
+      .sort()
+      .map((name) => [name, ctx.query[name]]),
+  ]);
 }
 
 /**

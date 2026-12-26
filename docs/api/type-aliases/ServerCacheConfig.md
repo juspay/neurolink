@@ -33,7 +33,9 @@ Maximum cache size (number of entries)
 > `optional` **keyGenerator?**: (`ctx`) => `string`
 
 Custom key generator
-Default: method + path + sorted query params
+Default: method, host, path, user id and query, for a `GET` or `HEAD`
+without a body; a request with credentials and no user id is not cached.
+A generator of your own decides alone: what it returns is the whole key.
 
 #### Parameters
 
@@ -84,8 +86,8 @@ Default: in-memory store
 
 > `optional` **includeQuery?**: `boolean`
 
-Whether to include query params in cache key
-Default: true
+Whether to include query params in cache key.
+No effect yet: the default key always includes them.
 
 ---
 

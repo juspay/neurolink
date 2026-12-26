@@ -17,9 +17,10 @@ import {
 import { withTimeout } from "../../utils/errorHandling.js";
 import { MAX_TIMER_MS } from "../../constants/timeouts.js";
 import { logger } from "../../utils/logger.js";
+import { BEHIND_AUTHENTICATION } from "../utils/authenticatedRequest.js";
 import { markContextCarried } from "../utils/carriedContextMark.js";
 import { isLoopbackAddress } from "../utils/clientAddress.js";
-import { pathStartsWithSegment } from "../utils/pathMatch.js";
+import { pathMatchesAny, pathStartsWithSegment } from "../utils/pathMatch.js";
 import { tryImport } from "../../utils/tryImport.js";
 import {
   ConfigurationError,
@@ -489,7 +490,7 @@ export abstract class BaseServerAdapter extends EventEmitter {
 
     this.routes.set(routeKey, route);
     if (this.frameworkReady) {
-      this.registerFrameworkRoute(route);
+      this.registerFrameworkRoute(this.wrapRouteHandler(route));
     } else {
       this.pendingRouteKeys.add(routeKey);
     }
@@ -557,11 +558,61 @@ export abstract class BaseServerAdapter extends EventEmitter {
   }
 
   /**
+   * The route with the `wrapsHandler` middleware around its handler: their
+   * `next()` resolves to what the handler returned, and what they return is
+   * the reply. A streaming route is left alone, as its reply is not a value.
+   */
+  private wrapRouteHandler(route: RouteDefinition): RouteDefinition {
+    if (route.streaming?.enabled) {
+      return route;
+    }
+    return {
+      ...route,
+      handler: (ctx) => {
+        // A pattern in `paths` counts as a match: it cannot be matched here,
+        // and an authenticated request must not look anonymous.
+        const path = ctx.path.toLowerCase();
+        if (
+          this.middlewares.some(
+            ({ authenticates, paths, excludePaths }) =>
+              authenticates &&
+              !pathMatchesAny(ctx.path, excludePaths) &&
+              (!paths ||
+                paths.some((entry) => /[*:{]/.test(entry)) ||
+                pathMatchesAny(
+                  path,
+                  paths.map((entry) => entry.toLowerCase()),
+                )),
+          )
+        ) {
+          ctx.metadata[BEHIND_AUTHENTICATION] = true;
+        }
+        // Read per request: middleware may be registered after the route.
+        const layers = this.middlewares.filter(
+          ({ wrapsHandler, paths, excludePaths }) =>
+            wrapsHandler &&
+            !pathMatchesAny(ctx.path, excludePaths) &&
+            (!paths ||
+              paths.includes(route.path) ||
+              pathMatchesAny(ctx.path, paths)),
+        );
+        const run = (index: number): Promise<unknown> =>
+          index < layers.length
+            ? layers[index].handler(ctx, () => run(index + 1))
+            : route.handler(ctx);
+        return run(0);
+      },
+    };
+  }
+
+  /**
    * Register custom middleware
    */
   public registerMiddleware(middleware: MiddlewareDefinition): void {
     this.middlewares.push(middleware);
-    if (this.frameworkReady) {
+    if (middleware.wrapsHandler) {
+      // Run by wrapRouteHandler, not as framework middleware.
+    } else if (this.frameworkReady) {
       this.registerFrameworkMiddleware(middleware);
     } else {
       this.pendingMiddlewares.push(middleware);
@@ -625,7 +676,7 @@ export abstract class BaseServerAdapter extends EventEmitter {
     for (const routeKey of routeKeys) {
       const route = this.routes.get(routeKey);
       if (route) {
-        this.registerFrameworkRoute(route);
+        this.registerFrameworkRoute(this.wrapRouteHandler(route));
       }
     }
   }
