@@ -267,6 +267,24 @@ function writeAddress(token: string): string {
   return `<${token.slice(0, end)}>${escapeInline(token.slice(end))}`;
 }
 
+/** Invisible; between a `<` and what follows it, the two are no longer a tag. */
+const WORD_JOINER = String.fromCharCode(0x2060);
+
+/**
+ * A `<` that could open a tag: one before a letter, `!`, `/` or `?`. The
+ * exception is a whole `http(s)` address or mail address in angle brackets,
+ * which stays the link it was. It may hold no quote, and a `=` only in a query
+ * or fragment that has no `/`, so that no attribute it could carry has a
+ * meaning.
+ */
+const TAG_OPENING =
+  /<(?=[A-Za-z!/?])(?!(?:[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s<>"'`=?#]*(?:[?#](?:[^\s<>"'`=]*|[^\s<>"'`/]*))?|(?:mailto:)?[\w.+-]+@[\w.-]+)>)/g;
+
+/** Markdown in which nothing from the page renders as an HTML tag. */
+function showTagsAsText(markdown: string): string {
+  return markdown.replace(TAG_OPENING, `<${WORD_JOINER}`);
+}
+
 /**
  * Page text as markdown that shows it literally: `<pre>` goes in a fence, as the
  * converter writes code; elsewhere marks are escaped, and addresses are links.
@@ -278,7 +296,7 @@ function literalMarkdown(block: string, preformatted: boolean): string {
       3,
     );
     const fence = "`".repeat(ticks);
-    return `${fence}\n${block}\n${fence}`;
+    return `${fence}\n${showTagsAsText(block)}\n${fence}`;
   }
   return block
     .split("\n")
@@ -423,10 +441,12 @@ export async function extractFromHtml(
     text = textOfDeeplyNested(main);
     markdown = textOfDeeplyNested(main, literalMarkdown);
   } else if (main) {
-    markdown = turndown
-      .turndown(main.innerHTML)
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
+    markdown = showTagsAsText(
+      turndown
+        .turndown(main.innerHTML)
+        .replace(/\n{3,}/g, "\n\n")
+        .trim(),
+    );
     text = toPlainText(main);
   }
 

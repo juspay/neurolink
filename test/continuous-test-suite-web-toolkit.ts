@@ -532,7 +532,8 @@ await runSuite(async () => {
       const markdown = await markdownOf(
         deep(`<p>before</p>${pre}<p>after</p>`),
       );
-      const written = "    *literal*\n\ttab\n1) item\n<b>x</b>\n```\nend";
+      const written =
+        "    *literal*\n\ttab\n1) item\n<\u2060b>x<\u2060/b>\n```\nend";
       assert(
         markdown.includes(`before\n\`\`\`\`\n${written}\n\`\`\`\`\nafter`),
         "the <pre> is not fenced as written",
@@ -551,6 +552,144 @@ await runSuite(async () => {
         "&lt;b>x&lt;/b> &amp;amp; &lt;i>",
       ]) {
         assert(markdown.includes(`\n${line}`), `live markdown: ${line}`);
+      }
+    });
+
+    await test("webFetch: markdown shows what looks like a tag as text", async () => {
+      const page = [
+        "<p>Write &lt;br&gt; or <code>&lt;div&gt;</code>; a &lt; b and &lt;3 stay.</p>",
+        "<pre><code>std::vector&lt;int&gt; v;\n#include &lt;stdio.h&gt;</code></pre>",
+        "<p>&lt;me@example.com&gt; &lt;ftp://example.com/a&gt; &lt;https://example.com/?a=1&gt;</p>",
+        '<p><a href="//a.test&amp;lt;">odd</a></p>',
+        '<p><img src="/i.png" alt="the &lt;em&gt; tag" title="an &lt;em&gt; tag">',
+        '<a href="/next" title="about &lt;nav&gt;">&lt;nav&gt; guide</a>',
+        '<a href="mailto:a b@example.com">mail</a></p>',
+      ].join("");
+      const html = `<html><body><main>${page}</main></body></html>`;
+      const markdown = await pageOf(html);
+      for (const piece of [
+        "Write <\u2060br> or `<\u2060div>`; a < b and <3 stay.",
+        "std::vector<\u2060int> v;",
+        "#include <\u2060stdio.h>",
+        "<me@example.com> <\u2060ftp://example.com/a> <https://example.com/?a=1>",
+        "[odd](http://a.test%3C/)",
+        "![the <\u2060em> tag]",
+        '"an <\u2060em> tag")',
+        "[<\u2060nav> guide](",
+        '"about <\u2060nav>")',
+        "[mail](mailto:a%20b@example.com)",
+      ]) {
+        assert(markdown.includes(piece), `missing piece: ${piece.length}`);
+      }
+      const outside = markdown.replace(
+        /<(?:https?:\/\/|[^\s<>:]*@)[^\s<>]*>/g,
+        "",
+      );
+      assert(!/<[A-Za-z!/?]/.test(outside), "a tag is left in the markdown");
+      assert(
+        markdown.replaceAll("<\u2060", "<").includes("std::vector<int> v;"),
+        "removing the joiner does not give the code back",
+      );
+      assert(
+        !(await pageOf(html, "text")).includes("\u2060"),
+        "the text format got a joiner",
+      );
+    });
+
+    await test("webFetch: deep page markdown keeps its links beside tag text", async () => {
+      const markdown = await pageOf(
+        `<html><body><main><p>${sentence}</p>${deep("<p>See http://a.test/x and &lt;br&gt;</p><pre>&lt;vector&gt;</pre>")}</main></body></html>`,
+      );
+      assert(
+        markdown.includes("See <http://a.test/x> and"),
+        "the link changed",
+      );
+      assert(markdown.includes("<\u2060vector>"), "the code has no joiner");
+    });
+
+    await test("webFetch: quotes and brackets in image text and titles are kept as text", async () => {
+      const markdown = await pageOf(
+        `<html><body><main><p>${sentence}</p><p><img src="/i.png" alt='She said "hi"' title='a "b"'><img src="/j.png" alt="note&#10;[1]" title="see [2]"></p></main></body></html>`,
+      );
+      assert(
+        markdown.includes("![She said &quot;hi&quot;]("),
+        "the image text changed",
+      );
+      assert(markdown.includes('"a &quot;b&quot;")'), "the title changed");
+      assert(
+        markdown.includes("![note &#91;1&#93;]("),
+        "the image text changed",
+      );
+      assert(markdown.includes('"see &#91;2&#93;")'), "the title changed");
+    });
+
+    await test("webFetch: markdown keeps titles, code languages and '!' as text", async () => {
+      const markdown = await pageOf(
+        `<html><body><main><p>${sentence}</p><p><a href="/t" title="one&#10;two \\ three">titled</a></p><p><code>one\`</code><code>two</code></p><p><code><span><span>yes!</span></span><span>[0]</span></code> &lt;https://a.test/#/x&gt; &lt;https://a.test/?q=/y&gt;</p><pre><code>s\n   \`\`\`\nt</code></pre><p>Wow!<a href="/go">go</a> and <span>again!</span><a href="/on">on</a>. Done!</p><pre><code class="language-ab\`c">x</code></pre><blockquote><pre><code>qb\n\t\`\`\`\nz</code></pre></blockquote><ul><li><pre><code>lb\n\t\`\`\`\nz</code></pre></li></ul><blockquote><pre><code>qt\n\t~~~\nz</code></pre></blockquote><ul><li><pre><code>lt\n\t~~~\nz</code></pre></li></ul></main></body></html>`,
+      );
+      assert(
+        markdown.includes('/t "one two \\\\ three")'),
+        "the title changed",
+      );
+      assert(markdown.includes("Wow\\![go]("), "'!' was not escaped");
+      assert(markdown.includes("again\\![on]("), "'!' was not escaped");
+      assert(markdown.includes("Done!"), "a plain '!' was escaped");
+      assert(
+        markdown.includes("`` one` ``\u2060`two`"),
+        "the code spans merged",
+      );
+      assert(markdown.includes("```ab\nx\n```"), "the code block changed");
+      assert(markdown.includes("`yes![0]`"), "a '!' in code was escaped");
+      assert(markdown.includes("<https://a.test/#/x>"), "a link changed");
+      assert(
+        markdown.includes("<\u2060https://a.test/?q=/y>"),
+        "a link with '=' and '/' in its query was left",
+      );
+      assert(
+        markdown.includes("````\ns\n   ```\nt\n````"),
+        "an indented run closed the code block",
+      );
+      for (const block of [
+        "> ````\n> qb\n> \t```\n> z\n> ````",
+        "````\n  lb\n  \t```\n  z\n  ````",
+        "> ```\n> qt\n> \t~~~\n> z\n> ```",
+        "```\n  lt\n  \t~~~\n  z\n  ```",
+      ]) {
+        assert(markdown.includes(block), "a tab-indented run ended a block");
+      }
+    });
+
+    await test("webExtract: the model reads tag text without the word joiner", async () => {
+      pages.set(
+        "/extract-tags",
+        `<html><body><main><p>${sentence}</p><pre><code>std::vector&lt;int&gt; v;</code></pre></main></body></html>`,
+      );
+      const chat = await startScriptedChatServer([
+        chatCompletion({ content: JSON.stringify({ type: "int" }) }),
+      ]);
+      const neurolink = new NeuroLink({
+        credentials: mockOpenAICredentials(chat),
+      } as never);
+      try {
+        const tools = local({
+          respectRobotsTxt: false,
+          neurolink,
+          extract: { provider: "openai", model: "gpt-4o-mini" },
+        });
+        const r: Loose = await tools.webExtract.execute({
+          url: `${base}/extract-tags`,
+          schema: {
+            type: "object",
+            properties: { type: { type: "string" } },
+          },
+        });
+        assertEqual(r.success, true, "webExtract failed");
+        const body = chat.getAllRequestBodies().join("\n");
+        assert(body.includes("std::vector<int> v;"), "the code was not sent");
+        assert(!body.includes("\u2060"), "a word joiner was sent to the model");
+      } finally {
+        await neurolink.shutdown?.().catch(() => {});
+        await chat.close();
       }
     });
 

@@ -6,7 +6,12 @@
  * Changes from the published file (patches/vendor/turndown-7.2.4.patch):
  * large pages convert much faster, because the output is never read back
  * while it grows and three regular expressions are replaced by plain
- * string operations. The markdown is unchanged.
+ * string operations. Changes to the markdown:
+ * a space, "<" or ">" in a link or image destination is percent-encoded;
+ * image text and titles are one line, with quotes and square brackets
+ * written as character references; a title keeps its backslashes; a code
+ * language stops at a backtick; "!" before a "[" is escaped; and a
+ * word joiner (U+2060) keeps two touching code spans apart.
  *
  * MIT License
  *
@@ -82,7 +87,9 @@ function has(node, tagNames) {
     return node.getElementsByTagName(tagName).length;
   });
 }
-var markdownEscapes = [[/\\/g, '\\\\'], [/\*/g, '\\*'], [/^-/g, '\\-'], [/^\+ /g, '\\+ '], [/^(=+)/g, '\\$1'], [/^(#{1,6}) /g, '\\$1 '], [/`/g, '\\`'], [/^~~~/g, '\\~~~'], [/\[/g, '\\['], [/\]/g, '\\]'], [/^>/g, '\\>'], [/_/g, '\\_'], [/^(\d+)\. /g, '$1\\. ']];
+var markdownEscapes = [[/\\/g, '\\\\'], [/\*/g, '\\*'], [/^-/g, '\\-'], [/^\+ /g, '\\+ '], [/^(=+)/g, '\\$1'], [/^(#{1,6}) /g, '\\$1 '], [/`/g, '\\`'], [/^~~~/g, '\\~~~'], [/\[/g, '\\['], [/\]/g, '\\]'], [/^>/g, '\\>'], [/_/g, '\\_'], [/^(\d+)\. /g, '$1\\. '],
+// before a "[": a renderer may drop that bracket's "\" and read an image
+[/!(?=\\\[)/g, '\\!']];
 function escapeMarkdown(string) {
   return markdownEscapes.reduce(function (accumulator, escape) {
     return accumulator.replace(escape[0], escape[1]);
@@ -162,15 +169,15 @@ rules.fencedCodeBlock = {
   },
   replacement: function (content, node, options) {
     var className = node.firstChild.getAttribute('class') || '';
-    var language = (className.match(/language-(\S+)/) || [null, ''])[1];
+    var language = (className.match(/language-([^\s`]+)/) || [null, ''])[1];
     var code = node.firstChild.textContent;
     var fenceChar = options.fence.charAt(0);
     var fenceSize = 3;
-    var fenceInCodeRegex = new RegExp('^' + fenceChar + '{3,}', 'gm');
+    var fenceInCodeRegex = new RegExp('^[ \\t]*(' + fenceChar + '{3,})', 'gm');
     var match;
     while (match = fenceInCodeRegex.exec(code)) {
-      if (match[0].length >= fenceSize) {
-        fenceSize = match[0].length + 1;
+      if (match[1].length >= fenceSize) {
+        fenceSize = match[1].length + 1;
       }
     }
     var fence = repeat(fenceChar, fenceSize);
@@ -264,7 +271,7 @@ rules.code = {
 rules.image = {
   filter: 'img',
   replacement: function (content, node) {
-    var alt = escapeMarkdown(cleanAttribute(node.getAttribute('alt')));
+    var alt = keepAsText(escapeMarkdown(cleanAttribute(node.getAttribute('alt'))).replace(/\\([\[\]])/g, '$1'));
     var src = escapeLinkDestination(node.getAttribute('src') || '');
     var title = cleanAttribute(node.getAttribute('title'));
     var titlePart = title ? ' "' + escapeLinkTitle(title) + '"' : '';
@@ -283,12 +290,18 @@ function needsSpace(content) {
 function cleanAttribute(attribute) {
   return attribute ? attribute.replace(/(\n+\s*)+/g, '\n') : '';
 }
+// A space, "<" or ">" is percent-encoded, which names the same address, so a
+// destination never needs angle brackets and never holds a "<".
 function escapeLinkDestination(destination) {
-  var escaped = destination.replace(/([<>()])/g, '\\$1');
-  return escaped.indexOf(' ') >= 0 ? '<' + escaped + '>' : escaped;
+  return destination.replace(/[ <>]/g, encodeURIComponent).replace(/([()])/g, '\\$1');
 }
 function escapeLinkTitle(title) {
-  return title.replace(/"/g, '\\"');
+  return keepAsText(title.replace(/\\/g, '\\\\'));
+}
+// Image text and titles are one line with no quote or square bracket, so a
+// renderer cannot read them as the end of an attribute, a link or an image.
+function keepAsText(text) {
+  return text.replace(/"/g, '&quot;').replace(/\[/g, '&#91;').replace(/\]/g, '&#93;').replace(/[\r\n]+/g, ' ');
 }
 
 /**
@@ -745,6 +758,10 @@ function process(parentNode) {
   // The output so far is only ever appended to, never read.
   var body = '';
   var newlines = 0;
+  // a "!" ending the output is held back until what follows it is known
+  var bang = '';
+  // two code spans that touch would merge their backticks, and lose their ends
+  var tick = false;
   reduce.call(parentNode.childNodes, function (_, node) {
     node = new Node(node, self.options);
     var replacement = '';
@@ -761,10 +778,14 @@ function process(parentNode) {
       return;
     }
     var trimmed = trimTrailingNewlines(rest);
-    body += '\n\n'.substring(0, separator) + trimmed;
     newlines = rest.length - trimmed.length;
+    if (bang) body += !separator && /^\\?\[/.test(trimmed) ? '\\!' : bang;
+    if (tick && !separator && trimmed[0] === '`') body += String.fromCharCode(0x2060);
+    tick = !parentNode.isCode && trimmed[trimmed.length - 1] === '`';
+    bang = !parentNode.isCode && trimmed[trimmed.length - 1] === '!' ? '!' : '';
+    body += '\n\n'.substring(0, separator) + (bang ? trimmed.slice(0, -1) : trimmed);
   }, null);
-  return body + repeat('\n', newlines);
+  return body + bang + repeat('\n', newlines);
 }
 
 /**
