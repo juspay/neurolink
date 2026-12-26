@@ -19,7 +19,11 @@ import { MAX_TIMER_MS } from "../../constants/timeouts.js";
 import { logger } from "../../utils/logger.js";
 import { markContextCarried } from "../utils/carriedContextMark.js";
 import { isLoopbackAddress } from "../utils/clientAddress.js";
-import { pathStartsWithSegment } from "../utils/pathMatch.js";
+import {
+  pathIsExempt,
+  pathStartsWithSegment,
+  stripQuery,
+} from "../utils/pathMatch.js";
 import { tryImport } from "../../utils/tryImport.js";
 import {
   ConfigurationError,
@@ -571,6 +575,34 @@ export abstract class BaseServerAdapter extends EventEmitter {
       order: middleware.order,
       paths: middleware.paths,
     });
+  }
+
+  /**
+   * `true` when the rate limiter must not count the request: a health probe,
+   * or a path in `rateLimit.skipPaths`. An orchestrator polls the probes from
+   * one address, so counting them would answer 429 to a healthy server's
+   * probe and have it restarted.
+   */
+  protected isRateLimitExempt(method: string, path: string): boolean {
+    if (method === "GET" || method === "HEAD") {
+      // The built-in probes join the base path as it is, route groups collapse
+      // its duplicate slashes, so both spellings of a probe are its address.
+      const target = stripQuery(path);
+      // Anchored after the address: a search for trailing slashes in the whole
+      // path takes quadratic time on a long run of slashes.
+      const isAt = (address: string) =>
+        target.startsWith(address) &&
+        /^\/*$/.test(target.slice(address.length));
+      if (
+        ["health", "health/live", "health/ready", "ready"].some((probe) => {
+          const declared = `${this.config.basePath}/${probe}`;
+          return isAt(declared) || isAt(this.normalizePath(declared));
+        })
+      ) {
+        return true;
+      }
+    }
+    return pathIsExempt(path, this.config.rateLimit.skipPaths);
   }
 
   /**
