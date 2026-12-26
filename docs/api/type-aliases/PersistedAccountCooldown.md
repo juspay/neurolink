@@ -27,3 +27,11 @@ Restart-safe cooldown snapshot for one account.
 ### updatedAt
 
 > **updatedAt**: `number`
+
+---
+
+### otherCooldown?
+
+> `optional` **otherCooldown?**: `Omit`\<`PersistedAccountCooldown`, `"otherCooldown"`\>
+
+The shorter restriction in the other domain (auth or rate limits).

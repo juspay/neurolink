@@ -25,7 +25,6 @@ import {
   needsRefresh,
   refreshTokenFromLatest,
   isPermanentRefreshFailure,
-  persistTokens,
 } from "./tokenRefresh.js";
 import { isAccountAllowed } from "./accountSelection.js";
 import { fetchProxyAware } from "./proxyFetch.js";
@@ -107,6 +106,7 @@ async function requestUsage(
  */
 export async function fetchAccountUsage(
   account: ProxyPassthroughAccount,
+  beforeRefresh?: () => Promise<() => Promise<void>>,
 ): Promise<AccountUsageFetchResult> {
   if (account.type !== "oauth") {
     return {
@@ -117,12 +117,20 @@ export async function fetchAccountUsage(
   }
 
   const runRefresh = async (): Promise<AccountUsageFetchResult | null> => {
-    const result = await refreshTokenFromLatest(account, account.persistTarget);
+    const result = await refreshTokenFromLatest(
+      account,
+      account.persistTarget,
+      await beforeRefresh?.(),
+    );
     if (result.success) {
-      if (account.persistTarget) {
-        await persistTokens(account.persistTarget, account);
-      }
       return null;
+    }
+    if (result.notPersisted) {
+      return {
+        ok: false,
+        reason: "network",
+        error: "Credential update could not be confirmed",
+      };
     }
     if (isPermanentRefreshFailure(result)) {
       return {

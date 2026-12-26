@@ -55,6 +55,12 @@ Why the account is cooling (set alongside coolingUntil).
 
 ---
 
+### otherCooldown?
+
+> `optional` **otherCooldown?**: [`PersistedAccountCooldown`](PersistedAccountCooldown.md)\[`"otherCooldown"`\]
+
+---
+
 ### quota?
 
 > `optional` **quota?**: [`AccountQuota`](AccountQuota.md)
