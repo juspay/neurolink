@@ -28,6 +28,7 @@ import type {
   RBACMiddlewareConfig,
   TokenExtractionConfig,
 } from "../../types/index.js";
+import { readsOneWay } from "../../server/utils/pathMatch.js";
 
 // =============================================================================
 // ERROR FACTORY
@@ -584,6 +585,11 @@ export async function createProtectedMiddleware(config: {
  */
 function isPublicRoute(path: string, publicRoutes?: string[]): boolean {
   if (!publicRoutes || publicRoutes.length === 0) {
+    return false;
+  }
+
+  // A path that reads more than one way is never public.
+  if (!readsOneWay(path)) {
     return false;
   }
 

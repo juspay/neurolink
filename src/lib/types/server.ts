@@ -676,7 +676,8 @@ export type MiddlewareDefinition = {
   /**
    * Paths to apply middleware to (default: all). An entry matches the path
    * itself and everything under it at a segment boundary (`/api/agent` matches
-   * `/api/agent/execute`, never `/api/agents`).
+   * `/api/agent/execute`, never `/api/agents`). An entry with a pattern can
+   * also run for its literal beginning (`/files/:name.json` for `/files`).
    */
   paths?: string[];
 

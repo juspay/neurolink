@@ -26,7 +26,7 @@ import type {
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
-import { pathMatchesAny } from "../utils/pathMatch.js";
+import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import {
   toNodeStream,
@@ -250,7 +250,7 @@ export class KoaServerAdapter extends BaseServerAdapter {
       next: Koa.Next,
     ): Promise<void> => {
       // Skip rate limiting for excluded paths
-      if (pathMatchesAny(ctx.path, this.config.rateLimit.skipPaths)) {
+      if (pathIsExempt(ctx.path, this.config.rateLimit.skipPaths)) {
         await next();
         return;
       }
@@ -663,12 +663,12 @@ export class KoaServerAdapter extends BaseServerAdapter {
     this.registeredMiddleware.push(
       async (ctx: Koa.ParameterizedContext, next: Koa.Next) => {
         // Skip excluded paths
-        if (pathMatchesAny(ctx.path, middleware.excludePaths)) {
+        if (pathIsExempt(ctx.path, middleware.excludePaths)) {
           return next();
         }
 
         // Check if path matches
-        if (!pathMatchesAny(ctx.path, middleware.paths || ["/"])) {
+        if (!pathIsCovered(ctx.path, middleware.paths || ["/"], true)) {
           return next();
         }
 
