@@ -1,4 +1,5 @@
 import type { ErrorCode } from "../../types/index.js";
+import { cleanedError } from "../../utils/logSanitize.js";
 
 export class NeuroLinkFeatureError extends Error {
   readonly code: ErrorCode;
@@ -23,7 +24,7 @@ export class NeuroLinkFeatureError extends Error {
     this.feature = feature;
     this.retryable = options?.retryable ?? false;
     this.details = options?.details;
-    this.cause = options?.cause;
+    this.cause = cleanedError(options?.cause);
   }
 }
 
