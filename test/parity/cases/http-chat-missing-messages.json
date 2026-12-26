@@ -1,0 +1,120 @@
+{
+  "description": "Request without messages is refused",
+  "entry": "http.chat",
+  "provider": {
+    "id": "deepinfra",
+    "model": "fixture-model"
+  },
+  "input": {
+    "body": {
+      "model": "fixture-model",
+      "messages": []
+    }
+  },
+  "replies": [
+    {
+      "sse": [
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "role": "assistant",
+                "content": ""
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "content": "Hel"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "content": "lo "
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {
+                "content": "world."
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [
+            {
+              "index": 0,
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "id": "chatcmpl-fixture",
+          "object": "chat.completion.chunk",
+          "created": 1,
+          "model": "fixture-model",
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 11,
+            "completion_tokens": 7,
+            "total_tokens": 18
+          }
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "requests": [],
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "message": "Request must include 'model' and 'messages' fields",
+        "type": "invalid_request_error",
+        "code": null
+      }
+    }
+  }
+}

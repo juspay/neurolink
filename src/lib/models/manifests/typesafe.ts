@@ -1,4 +1,5 @@
 import type { ProviderModelManifest } from "../../types/index.js";
+import { aliasesOfManifestModel } from "../../providers/rules/modelFacts.js";
 
 /**
  * TypeSafe (Jev) — the `decide` inference type, not text generation.
@@ -18,14 +19,14 @@ export const typesafeManifest: ProviderModelManifest = {
   defaultContextWindow: 33000,
   models: {
     _default: {
-      aliases: ["jev"],
+      aliases: aliasesOfManifestModel("typesafe", "_default"),
       contextWindow: 33000,
       maxOutputTokens: 1024,
       vision: false,
       functionCalling: false,
     },
     "jev-latest": {
-      aliases: ["jev"],
+      aliases: aliasesOfManifestModel("typesafe", "jev-latest"),
       displayName: "Jev (latest)",
       contextWindow: 33000,
       maxOutputTokens: 1024,

@@ -97,6 +97,7 @@ export type OpenAICompatChatRequest = {
   response_format?: OpenAICompatResponseFormat;
   parallel_tool_calls?: boolean;
   user?: string;
+  reasoning_effort?: string;
 };
 
 export type OpenAICompatUsage = {
@@ -328,6 +329,8 @@ export type OpenAICompatSSEResult = {
   requestFormat?: OpenAICompatResponseFormat;
   /** Whether the request that produced this reply declared any tool. */
   requestHadTools?: boolean;
+  /** Responses API only: what the next request must send back for this turn. */
+  responsesTurn?: OpenAIResponsesTurn;
   /**
    * With model middleware: what the request that produced this reply sent in
    * place of the loop's own, for the next step's context guard.
@@ -696,3 +699,155 @@ export type OpenAICompatStreamRun = {
   /** The conversation this request was sent on a first step, which sends the loop's own. */
   loopConversation?: Array<Record<string, unknown>>;
 };
+
+export type OpenAIResponsesInputContent =
+  | { type: "input_text"; text: string }
+  | {
+      type: "input_image";
+      image_url: string;
+      detail?: "auto" | "low" | "high";
+    };
+
+export type OpenAIResponsesPhase = "commentary" | "final_answer";
+
+/**
+ * A reasoning output item. It goes back exactly as received, so fields not
+ * named here are kept too.
+ */
+export type OpenAIResponsesReasoningItem = {
+  type: "reasoning";
+  id?: string;
+  summary?: Array<{ type: string; text: string }>;
+  encrypted_content?: string | null;
+};
+
+export type OpenAIResponsesInputItem =
+  | {
+      role: "system" | "user" | "assistant";
+      content: string | OpenAIResponsesInputContent[];
+      phase?: OpenAIResponsesPhase;
+    }
+  | {
+      type: "function_call";
+      call_id: string;
+      name: string;
+      arguments: string;
+    }
+  | { type: "function_call_output"; call_id: string; output: string }
+  | OpenAIResponsesReasoningItem;
+
+export type OpenAIResponsesTool = {
+  type: "function";
+  name: string;
+  description?: string;
+  parameters: JSONSchema7;
+  strict: boolean;
+};
+
+export type OpenAIResponsesTextFormat =
+  | { type: "text" }
+  | { type: "json_object" }
+  | {
+      type: "json_schema";
+      name: string;
+      schema: JSONSchema7;
+      description?: string;
+      strict: boolean;
+    };
+
+export type OpenAIResponsesRequest = {
+  model: string;
+  input: OpenAIResponsesInputItem[];
+  store: false;
+  include: ["reasoning.encrypted_content"];
+  stream?: true;
+  tools?: OpenAIResponsesTool[];
+  tool_choice?:
+    | "auto"
+    | "none"
+    | "required"
+    | { type: "function"; name: string };
+  parallel_tool_calls?: boolean;
+  max_output_tokens?: number;
+  temperature?: number;
+  top_p?: number;
+  text?: { format: OpenAIResponsesTextFormat };
+  reasoning?: { effort: string };
+  user?: string;
+};
+
+/**
+ * What one assistant turn has to send back on the next request: the reply's
+ * output items in their order. A call keeps only its id, since its name and
+ * arguments are read from the turn's message.
+ */
+export type OpenAIResponsesTurn = {
+  items: Array<
+    | { type: "reasoning"; item: OpenAIResponsesReasoningItem }
+    | { type: "message"; text: string; phase?: OpenAIResponsesPhase }
+    | { type: "function_call"; callId: string }
+  >;
+};
+
+export type OpenAIResponsesOutputItem =
+  | {
+      type: "message";
+      phase?: OpenAIResponsesPhase | null;
+      content?: Array<{ type: string; text?: string }>;
+    }
+  | {
+      type: "function_call";
+      call_id: string;
+      name: string;
+      arguments: string;
+    }
+  | OpenAIResponsesReasoningItem;
+
+export type OpenAIResponsesError = {
+  code?: string | null;
+  message?: string;
+};
+
+/** A `response` object: the JSON reply, and the payload of lifecycle events. */
+export type OpenAIResponsesReply = {
+  id?: string;
+  model?: string;
+  status?: string;
+  error?: OpenAIResponsesError | null;
+  incomplete_details?: { reason?: string } | null;
+  output?: OpenAIResponsesOutputItem[];
+  usage?: unknown;
+};
+
+export type OpenAIResponsesStreamEvent =
+  | {
+      type:
+        | "response.created"
+        | "response.completed"
+        | "response.incomplete"
+        | "response.failed";
+      response: OpenAIResponsesReply;
+    }
+  | {
+      type: "response.output_item.added" | "response.output_item.done";
+      output_index: number;
+      item: OpenAIResponsesOutputItem;
+    }
+  | { type: "response.output_text.delta"; delta: string }
+  | {
+      type: "response.reasoning_summary_text.delta";
+      output_index: number;
+      summary_index: number;
+      delta: string;
+    }
+  | {
+      type: "response.function_call_arguments.delta";
+      output_index: number;
+      delta: string;
+    }
+  | {
+      type: "response.function_call_arguments.done";
+      output_index: number;
+      arguments: string;
+    }
+  | ({ type: "error" } & OpenAIResponsesError);

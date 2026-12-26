@@ -1,0 +1,18 @@
+[package]
+name = "nl-json"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "JSON repair and schema coercion matching NeuroLink's coerceJsonToSchema"
+
+[dependencies]
+ryu-js = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

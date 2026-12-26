@@ -1,0 +1,114 @@
+{
+  "description": "Provider answers 429",
+  "entry": "http.chat",
+  "provider": {
+    "id": "deepinfra",
+    "model": "fixture-model"
+  },
+  "input": {
+    "body": {
+      "model": "fixture-model",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hello."
+        }
+      ]
+    }
+  },
+  "replies": [
+    {
+      "status": 429,
+      "json": {
+        "error": {
+          "message": "Rate limit reached for requests",
+          "type": "fixture_error",
+          "code": null
+        }
+      }
+    }
+  ],
+  "expected": {
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "max_tokens": 4096
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "max_tokens": 4096
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "max_tokens": 4096
+        }
+      }
+    ],
+    "status": 429,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "type": "rate_limit_error",
+        "message": "Upstream generation failed"
+      }
+    }
+  }
+}

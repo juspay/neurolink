@@ -1,0 +1,82 @@
+{
+  "description": "maxTokens reached",
+  "entry": "sdk.generate",
+  "provider": {
+    "id": "deepinfra",
+    "model": "fixture-model"
+  },
+  "input": {
+    "input": {
+      "text": "Say hello."
+    },
+    "disableInternalFallback": true,
+    "disableTools": true,
+    "maxTokens": 16
+  },
+  "replies": [
+    {
+      "json": {
+        "id": "chatcmpl-fixture",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "fixture-model",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello from the fixture."
+            },
+            "finish_reason": "length"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 11,
+          "completion_tokens": 7,
+          "total_tokens": 18
+        }
+      }
+    }
+  ],
+  "expected": {
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer <api-key>",
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "fixture-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "Say hello."
+            }
+          ],
+          "max_tokens": 16
+        }
+      }
+    ],
+    "result": {
+      "content": "Hello from the fixture.",
+      "finishReason": "length",
+      "stopReason": "completed",
+      "rawFinishReason": "length",
+      "stepsUsed": 1,
+      "provider": "deepinfra",
+      "model": "fixture-model",
+      "usage": {
+        "input": 11,
+        "output": 7,
+        "total": 18
+      },
+      "toolsUsed": [],
+      "toolCalls": [],
+      "toolExecutions": [],
+      "enhancedWithTools": false
+    }
+  }
+}

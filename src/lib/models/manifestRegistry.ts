@@ -6,6 +6,8 @@ import type {
   ProviderModelManifestEntry,
 } from "../types/index.js";
 import { PROVIDER_MAX_TOKENS } from "../core/constants.js";
+import { assertManifestFacts } from "../providers/rules/modelFacts.js";
+import { getProviderRules } from "../providers/rules/registry.js";
 import {
   getCatalogJsonEntries,
   getDecideCatalogEntries,
@@ -203,6 +205,13 @@ export const MANIFEST_REGISTRY: Record<string, ProviderModelManifest> = {
   ideogram: ideogramManifest,
   recraft: recraftManifest,
 };
+
+assertManifestFacts(
+  getProviderRules("models"),
+  getProviderRules("limits"),
+  MANIFEST_REGISTRY,
+  Object.keys(PROVIDER_MAX_TOKENS).filter((key) => key !== "default"),
+);
 
 export function getManifestForProvider(
   provider: string,

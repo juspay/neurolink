@@ -124,6 +124,12 @@ Omit to inherit the descriptor. An empty string enables discovery.
 
 > `optional` **omitMaxTokensFor?**: `"gemini25"`
 
+#### reasoningOffForTools?
+
+> `optional` **reasoningOffForTools?**: `boolean`
+
+Send reasoning effort "none" with tools on models that require it.
+
 #### structuredOutputWithTools?
 
 > `optional` **structuredOutputWithTools?**: `boolean`

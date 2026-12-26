@@ -1,0 +1,100 @@
+name: Rust Crates
+
+# Format, lint and test the standalone crates under rust/<crate>/. Each crate has
+# its own Cargo.toml and committed Cargo.lock; there is no top-level workspace.
+# Crates are found at run time, so a new one needs no edit here.
+#
+# Advisory, and it must stay that way: it is path-filtered, so a pull request
+# that touches no Rust never creates this check, and a required check that is
+# never created blocks the merge forever. Do not add its name to branch
+# protection or to a ruleset.
+#
+# The whole repository is checked out because a crate may read files from the
+# TypeScript tree at build or test time. The provider JSON is such an input, so
+# a change to it runs this too. A crate that starts reading another path outside
+# rust/ needs that path added to both lists below.
+on:
+  # The ignore is for the cargo cache below; the reason is written there.
+  push: # zizmor: ignore[cache-poisoning]
+    branches: [release]
+    paths:
+      - "rust/**"
+      - "src/lib/providers/**/*.json"
+      - ".github/workflows/rust-crates.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "src/lib/providers/**/*.json"
+      - ".github/workflows/rust-crates.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-crates-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Bump by hand. RUSTUP_TOOLCHAIN makes every cargo call below use it.
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find crates
+        id: crates
+        run: |
+          shopt -s nullglob
+          manifests=(rust/*/Cargo.toml)
+          echo "count=${#manifests[@]}" >> "$GITHUB_OUTPUT"
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "No crate found under rust/. Nothing to check."
+          else
+            printf 'Found %s\n' "${manifests[@]}"
+          fi
+
+      - name: Install Rust
+        if: steps.crates.outputs.count != '0'
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+
+      - name: Cache cargo
+        if: steps.crates.outputs.count != '0'
+        # zizmor reads a push to release as "may publish". Nothing here publishes
+        # or uploads an artifact, so this cache cannot reach a published output.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/*/target
+          key: rust-crates-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('rust/*/Cargo.lock') }}
+          restore-keys: |
+            rust-crates-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+
+      # Every check runs for every crate, so one run reports all the failures.
+      - name: Check crates
+        if: steps.crates.outputs.count != '0'
+        run: |
+          failed=0
+          check() {
+            echo "::group::$crate: $*"
+            if ! (cd "$crate" && "$@"); then
+              echo "::error::$crate: '$*' failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          }
+          for manifest in rust/*/Cargo.toml; do
+            crate=$(dirname "$manifest")
+            check cargo fmt --check
+            check cargo clippy --all-targets --locked -- -D warnings
+            check cargo test --locked
+          done
+          exit "$failed"

@@ -631,5 +631,122 @@
       "input": 1000000,
       "output": 65536
     }
+  },
+  "providerMaxTokens": {
+    "default": 64000,
+    "providers": {
+      "anthropic": {
+        "default": 64000,
+        "models": {
+          "claude-opus-5-5": 128000,
+          "claude-opus-5-6": 128000,
+          "claude-sonnet-5-6": 128000,
+          "claude-sonnet-5-5": 128000,
+          "claude-fable-5-1": 128000,
+          "claude-sonnet-5": 128000,
+          "claude-opus-4-6": 32000,
+          "claude-sonnet-4-6": 64000,
+          "claude-opus-4-5-20251101": 32000,
+          "claude-sonnet-4-5-20250929": 64000,
+          "claude-haiku-4-5-20251001": 64000,
+          "claude-opus-4-1-20250805": 32000,
+          "claude-opus-4-20250514": 32000,
+          "claude-sonnet-4-20250514": 64000,
+          "claude-3-7-sonnet-20250219": 64000,
+          "claude-3-5-sonnet-20241022": 8192,
+          "claude-3-5-haiku-20241022": 8192,
+          "claude-3-opus-20240229": 4096,
+          "claude-3-sonnet-20240229": 4096,
+          "claude-3-haiku-20240307": 4096
+        }
+      },
+      "openai": {
+        "default": 128000,
+        "models": {
+          "gpt-4o": 4096,
+          "gpt-4o-mini": 16384,
+          "gpt-5": 32768,
+          "gpt-5-mini": 16384,
+          "o3": 100000,
+          "o3-mini": 65536,
+          "gpt-5-nano": 128000,
+          "gpt-5.2": 64000,
+          "gpt-5.2-chat-latest": 32000,
+          "gpt-5.2-pro": 128000,
+          "gpt-4.1": 128000,
+          "gpt-4.1-mini": 128000,
+          "gpt-4.1-nano": 128000,
+          "o3-pro": 100000,
+          "o4-mini": 100000,
+          "o1": 32768,
+          "o1-mini": 65536,
+          "gpt-4": 4096,
+          "gpt-4-turbo": 4096,
+          "gpt-3.5-turbo": 4096
+        }
+      },
+      "google-ai": {
+        "default": 64000,
+        "models": {
+          "gemini-2.5-pro": 65536,
+          "gemini-3.8-flash": 65536,
+          "gemini-2.5-flash": 65536
+        }
+      },
+      "vertex": {
+        "default": 64000,
+        "models": {}
+      },
+      "bedrock": {
+        "default": 64000,
+        "models": {
+          "amazon.nova-premier-v1:0": 25000,
+          "amazon.nova-pro-v1:0": 5000,
+          "amazon.nova-lite-v1:0": 5000,
+          "anthropic.claude-opus-4-5-20251101-v1:0": 64000,
+          "meta.llama4-maverick-17b-instruct-v1:0": 8192
+        }
+      },
+      "azure": {
+        "default": 128000,
+        "models": {
+          "gpt-5.1": 128000,
+          "gpt-5.1-chat": 16384,
+          "gpt-5.1-codex": 128000,
+          "gpt-5.1-codex-mini": 128000,
+          "gpt-5.1-codex-max": 128000,
+          "gpt-5-pro": 64000,
+          "gpt-5-turbo": 32768
+        }
+      },
+      "mistral": {
+        "default": 128000,
+        "models": {
+          "mistral-large-latest": 8192,
+          "mistral-small-latest": 8192,
+          "codestral-latest": 8192,
+          "pixtral-large": 8192
+        }
+      },
+      "ollama": {
+        "default": 64000,
+        "models": {
+          "gemma4:e2b": 8192,
+          "llama4:latest": 8192,
+          "llama3.3:latest": 8192,
+          "llama3.2:latest": 8192,
+          "deepseek-r1:70b": 8192,
+          "qwen3:72b": 8192,
+          "mistral-large:latest": 8192
+        }
+      },
+      "litellm": {
+        "default": 128000,
+        "models": {}
+      }
+    }
+  },
+  "providerMaxTokenNotes": {
+    "scope": "The max_tokens ceiling and default per provider and model, exported in code as PROVIDER_MAX_TOKENS and applied by getSafeMaxTokens(): a model's value, else its provider's default, else the top-level default. A model's value is also the maxOutputTokens of its manifest (src/lib/models/manifests/). Separate from outputTokenLimits."
   }
 }

@@ -1,4 +1,8 @@
 import type { ProviderModelManifest } from "../../types/index.js";
+import {
+  aliasesOfRegistryModel,
+  maxOutputTokensOf,
+} from "../../providers/rules/modelFacts.js";
 
 /**
  * OpenAI model manifest. contextWindow values come from
@@ -13,10 +17,10 @@ export const openaiManifest: ProviderModelManifest = {
   defaultContextWindow: 128_000,
   models: {
     "gpt-4o": {
-      aliases: ["gpt4o", "gpt-4-omni", "openai-flagship"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4o"),
       displayName: "GPT-4 Omni",
       contextWindow: 128_000,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4o"),
       pricingPerMTok: { input: 2.5, output: 10.0, cacheRead: 0.625 },
       vision: true,
       functionCalling: true,
@@ -39,10 +43,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4o-mini": {
-      aliases: ["gpt4o-mini", "gpt-4-mini", "fastest", "cheap"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4o-mini"),
       displayName: "GPT-4 Omni Mini",
       contextWindow: 128_000,
-      maxOutputTokens: 16_384,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4o-mini"),
       pricingPerMTok: { input: 0.15, output: 0.6, cacheRead: 0.0375 },
       vision: true,
       functionCalling: true,
@@ -65,10 +69,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5": {
-      aliases: ["gpt5", "gpt-5-flagship", "openai-latest"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5"),
       displayName: "GPT-5",
       contextWindow: 400_000,
-      maxOutputTokens: 32_768,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5"),
       pricingPerMTok: { input: 1.25, output: 10.0, cacheRead: 0.3125 },
       vision: true,
       functionCalling: true,
@@ -91,10 +95,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5-mini": {
-      aliases: ["gpt5-mini", "gpt-5-fast"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5-mini"),
       displayName: "GPT-5 Mini",
       contextWindow: 400_000,
-      maxOutputTokens: 16_384,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5-mini"),
       pricingPerMTok: { input: 0.25, output: 2.0, cacheRead: 0.0625 },
       vision: true,
       functionCalling: true,
@@ -117,10 +121,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     o3: {
-      aliases: ["o3-reasoning", "o3-thinking"],
+      aliases: aliasesOfRegistryModel("openai", "o3"),
       displayName: "O3",
       contextWindow: 200_000,
-      maxOutputTokens: 100_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "o3"),
       pricingPerMTok: { input: 2.0, output: 8.0, cacheRead: 0.5 },
       vision: true,
       functionCalling: true,
@@ -143,10 +147,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "o3-mini": {
-      aliases: ["o3-mini-reasoning"],
+      aliases: aliasesOfRegistryModel("openai", "o3-mini"),
       displayName: "O3 Mini",
       contextWindow: 200_000,
-      maxOutputTokens: 65_536,
+      maxOutputTokens: maxOutputTokensOf("openai", "o3-mini"),
       pricingPerMTok: { input: 1.1, output: 4.4, cacheRead: 0.275 },
       vision: false,
       functionCalling: true,
@@ -169,10 +173,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5-nano": {
-      aliases: ["gpt5-nano", "gpt-5-cheapest"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5-nano"),
       displayName: "GPT-5 Nano",
       contextWindow: 400_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5-nano"),
       pricingPerMTok: { input: 0.05, output: 0.4, cacheRead: 0.0125 },
       vision: true,
       functionCalling: true,
@@ -195,10 +199,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5.2": {
-      aliases: ["gpt52", "gpt-5.2-thinking", "openai-latest-reasoning"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5.2"),
       displayName: "GPT-5.2 Thinking",
       contextWindow: 400_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5.2"),
       pricingPerMTok: { input: 1.75, output: 14.0, cacheRead: 0.4375 },
       vision: true,
       functionCalling: true,
@@ -221,10 +225,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5.2-chat-latest": {
-      aliases: ["gpt52-chat", "gpt-5.2-instant", "gpt52-fast"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5.2-chat-latest"),
       displayName: "GPT-5.2 Instant",
       contextWindow: 128_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5.2-chat-latest"),
       // Inherits gpt-5.2's rate — matches findRates()'s existing prefix-match
       // resolution for this id today (no distinct PRICING.openai key exists).
       pricingPerMTok: { input: 1.75, output: 14.0, cacheRead: 0.4375 },
@@ -249,10 +253,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-5.2-pro": {
-      aliases: ["gpt52-pro", "gpt-5.2-professional", "openai-science"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-5.2-pro"),
       displayName: "GPT-5.2 Pro",
       contextWindow: 400_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-5.2-pro"),
       // Inherits gpt-5.2's rate — see gpt-5.2-chat-latest's comment above.
       pricingPerMTok: { input: 1.75, output: 14.0, cacheRead: 0.4375 },
       vision: true,
@@ -276,10 +280,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4.1": {
-      aliases: ["gpt-4.1", "gpt41", "million-context"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4.1"),
       displayName: "GPT-4.1",
       contextWindow: 1_047_576,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4.1"),
       pricingPerMTok: { input: 2.0, output: 8.0, cacheRead: 0.5 },
       vision: true,
       functionCalling: true,
@@ -302,10 +306,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4.1-mini": {
-      aliases: ["gpt-4.1-mini", "gpt41-mini"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4.1-mini"),
       displayName: "GPT-4.1 Mini",
       contextWindow: 1_047_576,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4.1-mini"),
       pricingPerMTok: { input: 0.4, output: 1.6, cacheRead: 0.1 },
       vision: true,
       functionCalling: true,
@@ -328,10 +332,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4.1-nano": {
-      aliases: ["gpt-4.1-nano", "gpt41-nano"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4.1-nano"),
       displayName: "GPT-4.1 Nano",
       contextWindow: 1_047_576,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4.1-nano"),
       pricingPerMTok: { input: 0.1, output: 0.4, cacheRead: 0.025 },
       vision: true,
       functionCalling: true,
@@ -354,10 +358,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "o3-pro": {
-      aliases: ["o3-pro", "o3-professional"],
+      aliases: aliasesOfRegistryModel("openai", "o3-pro"),
       displayName: "O3 Pro",
       contextWindow: 200_000,
-      maxOutputTokens: 100_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "o3-pro"),
       // Inherits o3's rate — matches findRates()'s existing prefix-match
       // resolution for this id today (no distinct PRICING.openai key exists).
       pricingPerMTok: { input: 2.0, output: 8.0, cacheRead: 0.5 },
@@ -382,10 +386,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "o4-mini": {
-      aliases: ["o4-mini", "o4-fast"],
+      aliases: aliasesOfRegistryModel("openai", "o4-mini"),
       displayName: "O4 Mini",
       contextWindow: 200_000,
-      maxOutputTokens: 100_000,
+      maxOutputTokens: maxOutputTokensOf("openai", "o4-mini"),
       pricingPerMTok: { input: 1.1, output: 4.4, cacheRead: 0.275 },
       vision: true,
       functionCalling: true,
@@ -408,10 +412,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     o1: {
-      aliases: ["o1-full", "o1-premium"],
+      aliases: aliasesOfRegistryModel("openai", "o1"),
       displayName: "O1",
       contextWindow: 200_000,
-      maxOutputTokens: 32_768,
+      maxOutputTokens: maxOutputTokensOf("openai", "o1"),
       pricingPerMTok: { input: 15.0, output: 60.0, cacheRead: 3.75 },
       // DELIBERATE DEVIATION FROM task-3-brief.md (which specifies `true`):
       // set to `false` to mirror live behavior exactly. Today,
@@ -454,10 +458,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "o1-mini": {
-      aliases: ["o1-mini", "o1-budget"],
+      aliases: aliasesOfRegistryModel("openai", "o1-mini"),
       displayName: "O1 Mini",
       contextWindow: 128_000,
-      maxOutputTokens: 65_536,
+      maxOutputTokens: maxOutputTokensOf("openai", "o1-mini"),
       pricingPerMTok: { input: 0.55, output: 2.2, cacheRead: 0.1375 },
       vision: false,
       functionCalling: true,
@@ -480,10 +484,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4": {
-      aliases: ["gpt4", "gpt-4-base"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4"),
       displayName: "GPT-4",
       contextWindow: 8_192,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4"),
       pricingPerMTok: { input: 30.0, output: 60.0 },
       vision: false,
       functionCalling: true,
@@ -506,10 +510,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-4-turbo": {
-      aliases: ["gpt4-turbo", "gpt-4-turbo-preview"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-4-turbo"),
       displayName: "GPT-4 Turbo",
       contextWindow: 128_000,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-4-turbo"),
       pricingPerMTok: { input: 10.0, output: 30.0 },
       vision: true,
       functionCalling: true,
@@ -532,10 +536,10 @@ export const openaiManifest: ProviderModelManifest = {
       },
     },
     "gpt-3.5-turbo": {
-      aliases: ["gpt35", "gpt-3.5", "chatgpt"],
+      aliases: aliasesOfRegistryModel("openai", "gpt-3.5-turbo"),
       displayName: "GPT-3.5 Turbo",
       contextWindow: 16_385,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf("openai", "gpt-3.5-turbo"),
       pricingPerMTok: { input: 0.5, output: 1.0 },
       vision: false,
       functionCalling: true,

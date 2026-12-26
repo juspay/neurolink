@@ -277,6 +277,40 @@ export type ProviderRulesFile = {
   defaultModel?: string;
   /** Why the default model is the one it is. */
   defaultModelNote?: string;
+  /**
+   * The model the provider factory passes when neither the call nor the
+   * environment names one, where it is not the descriptor's `defaultModel`.
+   */
+  registryDefaultModel?: string;
+  /** Why the factory's default differs. */
+  registryDefaultModelNote?: string;
+  /**
+   * The model `createProvider` passes when neither the call nor the
+   * environment names one, where it is not the registered default.
+   */
+  factoryDefaultModel?: string;
+  /** Why it differs from the registered default. */
+  factoryDefaultModelNote?: string;
+  /** Output-token ceiling per provider and model (limits.json). */
+  providerMaxTokens?: {
+    default: number;
+    providers: Record<
+      string,
+      { default: number; models: Record<string, number> }
+    >;
+  };
+  providerMaxTokenNotes?: Record<string, string>;
+  /** Model registry aliases by provider and model id (models.json). */
+  modelAliases?: Record<string, Record<string, string[]>>;
+  /** Manifest aliases that differ from `modelAliases` (models.json). */
+  manifestAliases?: Record<string, Record<string, string[]>>;
+  /** Which model wins an alias that two models list. */
+  aliasPrecedence?: Record<string, string>;
+  /** The public `DEFAULT_MODEL_ALIASES` values. */
+  shorthandAliases?: Record<string, string>;
+  /** Aliases no model lists. */
+  extraAliases?: Record<string, string>;
+  modelAliasNotes?: Record<string, string>;
   /** The model a provider falls back to when none is configured. */
   fallbackModel?: string;
   /** Why the fallback model is the one it is. */
@@ -322,6 +356,7 @@ export type ProviderRequestFields = {
   maxCompletionTokens?: string;
   /** The tool declaration field that holds the tool's JSON Schema. */
   toolSchema?: string;
+  reasoningEffort?: string;
 };
 
 /** A tool declaration in neutral terms, for `toolDeclaration`. */
@@ -517,6 +552,7 @@ export type ProviderWireParamValues = {
   frequencyPenalty?: number;
   seed?: number;
   stopSequences?: string[];
+  reasoningEffort?: string;
 };
 
 /** How a failed tool call is reported back to the model. */

@@ -658,6 +658,7 @@ export abstract class BaseProvider implements AIProvider {
           realStreamError instanceof Error ? realStreamError.name : "";
         if (
           errName === "AbortError" ||
+          errName === "TimeoutError" ||
           errMsg.includes("abort") ||
           errMsg.includes("timeout") ||
           errMsg.includes("401") ||

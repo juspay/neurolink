@@ -67,3 +67,9 @@ The output budget field a model takes in place of `maxTokens`.
 > `optional` **toolSchema?**: `string`
 
 The tool declaration field that holds the tool's JSON Schema.
+
+---
+
+### reasoningEffort?
+
+> `optional` **reasoningEffort?**: `string`

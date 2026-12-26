@@ -14,6 +14,7 @@ import geminiRules from "./gemini.json" with { type: "json" };
 import googleAiRules from "./google-ai.json" with { type: "json" };
 import limitsRules from "./limits.json" with { type: "json" };
 import modelFamiliesRules from "./model-families.json" with { type: "json" };
+import modelsRules from "./models.json" with { type: "json" };
 import litellmRules from "./litellm.json" with { type: "json" };
 import llamacppRules from "./llamacpp.json" with { type: "json" };
 import lmStudioRules from "./lm-studio.json" with { type: "json" };
@@ -22,6 +23,7 @@ import ollamaRules from "./ollama.json" with { type: "json" };
 import openaiRules from "./openai.json" with { type: "json" };
 import openaiChatRules from "./openai-chat.json" with { type: "json" };
 import openaiCompatibleRules from "./openai-compatible.json" with { type: "json" };
+import openaiResponsesRules from "./openai-responses.json" with { type: "json" };
 import openrouterRules from "./openrouter.json" with { type: "json" };
 import proxyRules from "./proxy.json" with { type: "json" };
 import recoveryRules from "./recovery.json" with { type: "json" };
@@ -50,6 +52,7 @@ const RULES_FILES = [
   googleAiRules,
   limitsRules,
   modelFamiliesRules,
+  modelsRules,
   litellmRules,
   llamacppRules,
   lmStudioRules,
@@ -58,6 +61,7 @@ const RULES_FILES = [
   openaiRules,
   openaiChatRules,
   openaiCompatibleRules,
+  openaiResponsesRules,
   openrouterRules,
   proxyRules,
   recoveryRules,

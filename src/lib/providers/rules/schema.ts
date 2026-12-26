@@ -378,6 +378,12 @@ const reasoningSchema = z.strictObject({
   unrequestedThinkingHeadroomBelowMaxTokens: positiveInt.optional(),
 });
 
+/** Alias lists by provider, then by model id. */
+const aliasListsSchema = z.record(
+  z.string().min(1),
+  z.record(z.string().min(1), z.array(z.string().min(1))),
+);
+
 export const providerRulesFileSchema = z.strictObject({
   $schema: z.string().optional(),
   id: z
@@ -426,6 +432,29 @@ export const providerRulesFileSchema = z.strictObject({
   outputTokenLimitNotes: z
     .record(z.string().min(1), z.string().min(1))
     .optional(),
+  providerMaxTokens: z
+    .strictObject({
+      default: positiveInt,
+      providers: z.record(
+        z.string().min(1),
+        z.strictObject({
+          default: positiveInt,
+          models: z.record(z.string().min(1), positiveInt),
+        }),
+      ),
+    })
+    .optional(),
+  providerMaxTokenNotes: z
+    .record(z.string().min(1), z.string().min(1))
+    .optional(),
+  modelAliases: aliasListsSchema.optional(),
+  manifestAliases: aliasListsSchema.optional(),
+  aliasPrecedence: z.record(z.string().min(1), z.string().min(1)).optional(),
+  shorthandAliases: z
+    .record(z.string().regex(/^[A-Z][A-Z_]*$/), z.string().min(1))
+    .optional(),
+  extraAliases: z.record(z.string().min(1), z.string().min(1)).optional(),
+  modelAliasNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   descriptors: z
     .array(descriptorSchema)
     .refine(
@@ -600,6 +629,10 @@ export const providerRulesFileSchema = z.strictObject({
   thinkingLimitNotes: z.record(z.string().min(1), z.string().min(1)).optional(),
   defaultModel: z.string().min(1).optional(),
   defaultModelNote: z.string().min(1).optional(),
+  registryDefaultModel: z.string().min(1).optional(),
+  registryDefaultModelNote: z.string().min(1).optional(),
+  factoryDefaultModel: z.string().min(1).optional(),
+  factoryDefaultModelNote: z.string().min(1).optional(),
   fallbackModel: z.string().min(1).optional(),
   fallbackModelNote: z.string().min(1).optional(),
   familyDefaultModels: z
@@ -635,6 +668,7 @@ export const providerRulesFileSchema = z.strictObject({
       frequencyPenalty: z.string().min(1).optional(),
       seed: z.string().min(1).optional(),
       maxCompletionTokens: z.string().min(1).optional(),
+      reasoningEffort: z.string().min(1).optional(),
       toolSchema: z.string().min(1).optional(),
     })
     .optional(),

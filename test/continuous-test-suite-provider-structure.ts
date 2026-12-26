@@ -74,6 +74,9 @@ const PROVIDER_REGISTRATION_EXCLUSIONS = new Set([
   "anthropicImageBlocks",
   "openaiChatCompletionsBase",
   "openaiChatCompletionsClient",
+  // Free functions translating between the Chat Completions and Responses
+  // shapes: no provider class, and never registered.
+  "openaiResponsesTranslator",
   // The three modules openaiChatCompletionsBase is split into (step loop,
   // per-step middleware adapter, structured-output recovery): free functions
   // and no provider class, imported by the base and never registered.

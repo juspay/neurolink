@@ -1,4 +1,9 @@
 import type { ProviderModelManifest } from "../../types/index.js";
+import {
+  aliasesOfManifestModel,
+  aliasesOfRegistryModel,
+  maxOutputTokensOf,
+} from "../../providers/rules/modelFacts.js";
 
 /**
  * Anthropic model manifest. Canonical ids match AnthropicModels
@@ -26,10 +31,10 @@ export const anthropicManifest: ProviderModelManifest = {
   ],
   models: {
     "claude-opus-5-5": {
-      aliases: ["opus-5.5"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-opus-5-5"),
       displayName: "Claude Opus 5.5",
       contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-opus-5-5"),
       // No pricingPerMTok DELIBERATELY: PRICING.anthropic already carries
       // real rates for this id (input 4.0/output 20.0 per MTok) — see the
       // claude-sonnet-5 comment below for why this defers to that table.
@@ -40,10 +45,10 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false, // matches SAMPLING_PARAM_REJECTING_FAMILIES /opus[-_.]?5(?![0-9])/i
     },
     "claude-opus-5-6": {
-      aliases: ["opus-5.6"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-opus-5-6"),
       displayName: "Claude Opus 5.6",
       contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-opus-5-6"),
       // Priced by PRICING.anthropic, as the 5.5 rows are.
       vision: true,
       functionCalling: true,
@@ -52,10 +57,10 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false,
     },
     "claude-sonnet-5-6": {
-      aliases: ["sonnet-5.6"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-sonnet-5-6"),
       displayName: "Claude Sonnet 5.6",
       contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-sonnet-5-6"),
       // Priced by PRICING.anthropic, as the 5.5 rows are.
       vision: true,
       functionCalling: true,
@@ -64,10 +69,10 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false,
     },
     "claude-sonnet-5-5": {
-      aliases: ["sonnet-5.5", "claude-sonnet"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-sonnet-5-5"),
       displayName: "Claude Sonnet 5.5",
       contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-sonnet-5-5"),
       // No pricingPerMTok DELIBERATELY: PRICING.anthropic already carries
       // real rates for this id (input 2.0/output 10.0 per MTok) — see the
       // claude-sonnet-5 comment below for why this defers to that table.
@@ -78,10 +83,10 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false, // matches SAMPLING_PARAM_REJECTING_FAMILIES /sonnet[-_.]?5(?![0-9])/i
     },
     "claude-fable-5-1": {
-      aliases: ["fable-5.1"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-fable-5-1"),
       displayName: "Claude Fable 5.1",
       contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-fable-5-1"),
       // No pricingPerMTok DELIBERATELY: PRICING.anthropic already carries
       // real rates for this id (input 10.0/output 50.0 per MTok) — see the
       // claude-sonnet-5 comment below for why this defers to that table.
@@ -92,14 +97,14 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false, // matches SAMPLING_PARAM_REJECTING_FAMILIES /fable/i
     },
     "claude-sonnet-5": {
-      aliases: ["sonnet-5"],
+      aliases: aliasesOfManifestModel("anthropic", "claude-sonnet-5"),
       displayName: "Claude Sonnet 5",
       contextWindow: 1_000_000,
       // Was 64_000; corrected to 128_000 to match the official spec
       // (platform.claude.com/docs/en/about-claude/models/overview) and the
       // matching fix in getClaudeMaxOutputTokens (tokenLimits.ts), which this
       // manifest's own header comment names as the authoritative source.
-      maxOutputTokens: 128_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-sonnet-5"),
       // No pricingPerMTok DELIBERATELY: PRICING.anthropic carries real
       // rates for this id, and findRates() is manifest-first with a legacy
       // fallback — omitting the rate here defers to that table instead of
@@ -112,10 +117,10 @@ export const anthropicManifest: ProviderModelManifest = {
       samplingParams: false, // matches SAMPLING_PARAM_REJECTING_FAMILIES /sonnet[-_.]?5(?![0-9])/i
     },
     "claude-opus-4-6": {
-      aliases: ["opus-4.6", "claude-opus-latest"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-opus-4-6"),
       displayName: "Claude Opus 4.6",
       contextWindow: 1_000_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-opus-4-6"),
       pricingPerMTok: {
         input: 5.0,
         output: 25.0,
@@ -128,10 +133,10 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-sonnet-4-6": {
-      aliases: ["sonnet-4.6"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-sonnet-4-6"),
       displayName: "Claude Sonnet 4.6",
       contextWindow: 1_000_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-sonnet-4-6"),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -144,10 +149,13 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-opus-4-5-20251101": {
-      aliases: ["claude-opus-4-5", "opus-4.5"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-opus-4-5-20251101"),
       displayName: "Claude Opus 4.5",
       contextWindow: 200_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-opus-4-5-20251101",
+      ),
       pricingPerMTok: {
         input: 5.0,
         output: 25.0,
@@ -176,10 +184,16 @@ export const anthropicManifest: ProviderModelManifest = {
       },
     },
     "claude-sonnet-4-5-20250929": {
-      aliases: ["claude-sonnet-4-5", "sonnet-4.5"],
+      aliases: aliasesOfRegistryModel(
+        "anthropic",
+        "claude-sonnet-4-5-20250929",
+      ),
       displayName: "Claude Sonnet 4.5",
       contextWindow: 200_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-sonnet-4-5-20250929",
+      ),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -207,10 +221,13 @@ export const anthropicManifest: ProviderModelManifest = {
       },
     },
     "claude-haiku-4-5-20251001": {
-      aliases: ["claude-haiku-4-5", "haiku-4.5", "claude-4-5-haiku"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-haiku-4-5-20251001"),
       displayName: "Claude 4.5 Haiku",
       contextWindow: 200_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-haiku-4-5-20251001",
+      ),
       pricingPerMTok: {
         input: 1.0,
         output: 5.0,
@@ -238,10 +255,13 @@ export const anthropicManifest: ProviderModelManifest = {
       },
     },
     "claude-opus-4-1-20250805": {
-      aliases: ["claude-opus-4-1", "opus-4.1"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-opus-4-1-20250805"),
       displayName: "Claude Opus 4.1",
       contextWindow: 200_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-opus-4-1-20250805",
+      ),
       pricingPerMTok: {
         input: 15.0,
         output: 75.0,
@@ -254,10 +274,10 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-opus-4-20250514": {
-      aliases: ["claude-opus-4"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-opus-4-20250514"),
       displayName: "Claude Opus 4",
       contextWindow: 200_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-opus-4-20250514"),
       pricingPerMTok: {
         input: 15.0,
         output: 75.0,
@@ -270,10 +290,13 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-sonnet-4-20250514": {
-      aliases: ["claude-sonnet-4"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-sonnet-4-20250514"),
       displayName: "Claude Sonnet 4",
       contextWindow: 200_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-sonnet-4-20250514",
+      ),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -286,10 +309,16 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-3-7-sonnet-20250219": {
-      aliases: ["claude-3-7-sonnet"],
+      aliases: aliasesOfRegistryModel(
+        "anthropic",
+        "claude-3-7-sonnet-20250219",
+      ),
       displayName: "Claude 3.7 Sonnet",
       contextWindow: 200_000,
-      maxOutputTokens: 64_000,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-3-7-sonnet-20250219",
+      ),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -302,10 +331,16 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-3-5-sonnet-20241022": {
-      aliases: ["claude-3-5-sonnet"],
+      aliases: aliasesOfRegistryModel(
+        "anthropic",
+        "claude-3-5-sonnet-20241022",
+      ),
       displayName: "Claude 3.5 Sonnet",
       contextWindow: 200_000,
-      maxOutputTokens: 8_192,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-3-5-sonnet-20241022",
+      ),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -333,10 +368,13 @@ export const anthropicManifest: ProviderModelManifest = {
       },
     },
     "claude-3-5-haiku-20241022": {
-      aliases: ["claude-3-5-haiku"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-3-5-haiku-20241022"),
       displayName: "Claude 3.5 Haiku",
       contextWindow: 200_000,
-      maxOutputTokens: 8_192,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-3-5-haiku-20241022",
+      ),
       pricingPerMTok: {
         input: 0.8,
         output: 4.0,
@@ -368,10 +406,10 @@ export const anthropicManifest: ProviderModelManifest = {
       },
     },
     "claude-3-opus-20240229": {
-      aliases: ["claude-3-opus"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-3-opus-20240229"),
       displayName: "Claude 3 Opus",
       contextWindow: 200_000,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf("anthropic", "claude-3-opus-20240229"),
       pricingPerMTok: {
         input: 15.0,
         output: 75.0,
@@ -384,10 +422,13 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-3-sonnet-20240229": {
-      aliases: ["claude-3-sonnet"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-3-sonnet-20240229"),
       displayName: "Claude 3 Sonnet",
       contextWindow: 200_000,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-3-sonnet-20240229",
+      ),
       pricingPerMTok: {
         input: 3.0,
         output: 15.0,
@@ -400,10 +441,13 @@ export const anthropicManifest: ProviderModelManifest = {
       jsonMode: true,
     },
     "claude-3-haiku-20240307": {
-      aliases: ["claude-3-haiku"],
+      aliases: aliasesOfRegistryModel("anthropic", "claude-3-haiku-20240307"),
       displayName: "Claude 3 Haiku",
       contextWindow: 200_000,
-      maxOutputTokens: 4_096,
+      maxOutputTokens: maxOutputTokensOf(
+        "anthropic",
+        "claude-3-haiku-20240307",
+      ),
       pricingPerMTok: {
         input: 0.25,
         output: 1.25,

@@ -27,8 +27,9 @@ types are in `src/lib/types/providerRules.ts`.
 - `finishReasons`: named tables that translate a wire's finish (stop) reason,
   read through `finishReasons.ts`. A wire shared by several providers has its
   own file: `openai-chat.json` (every OpenAI Chat Completions provider),
-  `gemini.json` (Vertex and AI Studio), `sagemaker.json`, and `proxy.json`
-  (the proxy's translations into the OpenAI, Claude and Gemini vocabularies).
+  `openai-responses.json` (OpenAI's Responses API), `gemini.json` (Vertex and
+  AI Studio), `sagemaker.json`, and `proxy.json` (the proxy's translations into
+  the OpenAI, Claude and Gemini vocabularies).
 - `usage`: where a wire reports each token count (dotted paths), read through
   `wireUsage.ts`. `splitIncludedPart` is the one formula wires share: a count
   reported inside another (cache reads inside `prompt_tokens`, reasoning
@@ -81,12 +82,40 @@ types are in `src/lib/types/providerRules.ts`.
   kept free for the answer. The direct Anthropic and Vertex Claude paths clamp
   the budget with them, read through `getThinkingLimits` in
   `thinkingLimits.ts`.
-- `defaultModel` and `defaultModelNote` (in `ollama.json`): the model a
+- `defaultModel` and `defaultModelNote` (in `ollama.json` and
+  `bedrock.json`): the model a
   provider uses when neither the call nor the environment names one, read
   through `getDefaultModel` in `fallbackModel.ts`.
 - `fallbackModel` and `fallbackModelNote` (in `ollama.json`): the model a
   provider suggests when the requested one is not installed, read through
   `getFallbackModel` in `fallbackModel.ts`.
+- `modelAliases`, `manifestAliases`, `aliasPrecedence`, `shorthandAliases`
+  and `extraAliases` (only in `models.json`): every model the model registry
+  lists with its aliases; the aliases of every manifest model without pricing;
+  the winner of an alias two models list; a copy of the public
+  `DEFAULT_MODEL_ALIASES`; and the aliases no model lists. The registry and
+  the manifests read the lists through `modelFacts.ts`.
+- `providerMaxTokens` (in `limits.json`): the `max_tokens` ceiling and default
+  per provider and model, exported as `PROVIDER_MAX_TOKENS`. A manifest reads
+  its model's `maxOutputTokens` from it.
+  Loading the registry and the manifests fails when either file lacks an entry
+  they read or names a model or provider that does not exist. Which models the
+  registry lists, and which carry pricing, is still declared in TypeScript.
+- Factory default model: what `createProvider` passes when neither the call
+  nor the environment names one (a model variable in the environment wins).
+  Take the first of: `factoryDefaultModel` in the provider's rules file
+  (`vertex.json`); `registryDefaultModel` there (`openrouter.json`); the
+  descriptor's `defaultModel`, or the `defaultModel` of the rules file its
+  `defaultModelFrom` names; for a catalog provider,
+  `models.registryDefaultModel`, else `models.default`.
+  `bedrock`, `openai-compatible`, `lm-studio` and `llamacpp` have an empty
+  descriptor `defaultModel`: the factory passes none. Bedrock then uses
+  `defaultModel` of `bedrock.json`. The other three ask the server for its
+  model list and take the first, and use their chat profile's
+  `models.fallbackModelName` when that yields none.
+  This is the rule of `createProvider`. `generate()` and `stream()` can name a
+  model before they reach it, from NeuroLink's dynamic model configuration
+  (`config/models.json`, or `MODEL_CONFIG_URL`).
 - `errorSignals` and `errorSignalNotes` (only in `structured-output.json`):
   case-insensitive patterns that recognise a structured-output rejection from
   its message, whichever vendor sent it (tools and JSON schema cannot be

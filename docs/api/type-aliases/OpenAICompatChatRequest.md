@@ -113,3 +113,9 @@
 ### user?
 
 > `optional` **user?**: `string`
+
+---
+
+### reasoning_effort?
+
+> `optional` **reasoning_effort?**: `string`
