@@ -12474,6 +12474,57 @@ exit 127
   },
 
   {
+    name: "svg.sanitize: treat an XML stylesheet instruction as unsafe and strip it even when its href carries a query string",
+    category: "svg-sanitization",
+    fn: async () => {
+      // A question mark inside the instruction (a query string on the href)
+      // used to end the sanitizer's match early, so the instruction survived
+      // sanitization untouched, and the quick safety check never looked for
+      // it at all, so the file was also reported as clean.
+      const stylesheets = [
+        '<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?>',
+        '<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl?v=2"?>',
+        '<?xml-stylesheet type="text/xsl" alternate="no" href="https://evil.example/x.xsl?a=1&b=2"?>',
+        '<?XML-STYLESHEET type="text/xsl" href="https://evil.example/x.xsl"?>',
+        // Lowercasing "İ" makes it two code units, so an index taken from a
+        // lowercased copy of the file points past the real closing "?>" and
+        // the instruction survived. The marker is now found in the original.
+        `${"İ".repeat(64)}<?xml-stylesheet href="https://evil.example/x.xsl"?>`,
+      ];
+      for (const sheet of stylesheets) {
+        const payload = `${sheet}<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>`;
+        if (isSvgContentSafe(payload)) {
+          return false;
+        }
+        const detailed = sanitizeSvgContentDetailed(payload);
+        if (detailed.content.includes("<?xml-stylesheet")) {
+          return false;
+        }
+        if (
+          !detailed.removedItems.some((item) =>
+            item.includes("XML stylesheet processing instruction"),
+          )
+        ) {
+          return false;
+        }
+        if (sanitizeSvgContent(payload).includes("<?xml-stylesheet")) {
+          return false;
+        }
+      }
+
+      // An instruction left unterminated is not a complete instruction: it is
+      // left alone rather than scanned for again from every prefix, which is
+      // what made a file of nothing but prefixes cost seconds.
+      const unterminated = `<svg>${"<?xml-stylesheet ".repeat(32000)}</svg>`;
+      const unterminatedOut = sanitizeSvgContent(unterminated);
+      if (!unterminatedOut.includes("<?xml-stylesheet ")) {
+        return false;
+      }
+      return true;
+    },
+  },
+
+  {
     name: "svg.sanitize: preserves valid safe SVG elements and attributes",
     category: "svg-sanitization",
     fn: async () => {
