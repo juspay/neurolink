@@ -42,6 +42,7 @@ import {
   parseProxyServingWorkerIdentity,
   parseProxyRuntimeActivity,
   isProxyUpdateOwnerCurrent,
+  verifySupervisorKickstart,
   waitForProxyUpdateWindow,
 } from "../src/lib/proxy/updateCoordinator.js";
 import { checkForUpdate } from "../src/lib/proxy/updateChecker.js";
@@ -172,6 +173,80 @@ try {
       }
     }
   });
+  await test("a launchctl timeout waits for the new supervisor and does not repeat kickstart", async () => {
+    const version = "1.2.3";
+    const workerIdentity = { pid: 42, generation: 1, version };
+    let kicks = 0;
+    let resumed = 0;
+    let elapsed = 0;
+    const options = {
+      version,
+      previousPid: 40,
+      previousWorkerPid: 39,
+      kickstart: () => {
+        kicks++;
+        throw Object.assign(new Error("kickstart"), { code: "ETIMEDOUT" });
+      },
+      onTimeout: async () => {
+        resumed++;
+      },
+      observe: async () => ({
+        workerIdentity:
+          elapsed < 6000
+            ? undefined
+            : elapsed === 8000
+              ? { ...workerIdentity, pid: 39 }
+              : workerIdentity,
+        supervisorVersion: version,
+        supervisorPid: elapsed < 8000 ? 40 : 41,
+      }),
+      now: () => elapsed,
+      sleep: async (ms: number) => {
+        elapsed += ms;
+      },
+    };
+    assert.equal(await verifySupervisorKickstart(options), true);
+    assert.deepEqual([kicks, resumed, elapsed], [1, 1, 10000]);
+    assert.equal(
+      await verifySupervisorKickstart({
+        ...options,
+        observe: async () => ({
+          supervisorPid: 41,
+          supervisorVersion: version,
+        }),
+      }),
+      false,
+    );
+    assert.equal(elapsed, 130000);
+    assert.equal(
+      await verifySupervisorKickstart({
+        ...options,
+        observe: async () => ({
+          workerIdentity,
+          supervisorPid: 41,
+          supervisorVersion: "1.2.2",
+        }),
+      }),
+      false,
+    );
+    assert.equal(
+      await verifySupervisorKickstart({ ...options, kickstart: () => {} }),
+      true,
+    );
+    await assert.rejects(
+      verifySupervisorKickstart({
+        ...options,
+        kickstart: () => {
+          throw Object.assign(new Error("permission denied"), {
+            code: "EPERM",
+          });
+        },
+      }),
+      /permission denied/,
+    );
+    assert.equal(resumed, 3);
+  });
+
   await test("automatic supervisor refresh never fences busy or unknown activity", async () => {
     for (const activity of [
       null,

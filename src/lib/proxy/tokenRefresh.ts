@@ -68,12 +68,42 @@ export function needsInlineRefresh(account: RefreshableAccount): boolean {
   return expiresWithin(account, INLINE_REFRESH_BUFFER_MS);
 }
 
-function isRefreshCredentialRejection(status: number | undefined): boolean {
-  return status === 400 || status === 401 || status === 403 || status === 404;
+const REJECTED_GRANTS = new Set([
+  "invalid_grant",
+  "refresh_token_expired",
+  "refresh_token_reused",
+  "refresh_token_invalidated",
+]);
+
+/** Parse before truncating the diagnostic. A gateway error alone is not evidence of revocation. */
+function rejectedGrant(status: number, raw: string): string | undefined {
+  if (status < 400 || status >= 500) {
+    return undefined;
+  }
+  try {
+    const body: unknown = JSON.parse(raw);
+    if (!body || typeof body !== "object" || !("error" in body)) {
+      return undefined;
+    }
+    const error = body.error;
+    const codes =
+      error && typeof error === "object"
+        ? [
+            "code" in error ? error.code : undefined,
+            "type" in error ? error.type : undefined,
+          ]
+        : [error];
+    return codes.find(
+      (code): code is string =>
+        typeof code === "string" && REJECTED_GRANTS.has(code),
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 export function isPermanentRefreshFailure(result: RefreshResult): boolean {
-  return isRefreshCredentialRejection(result.status);
+  return !result.success && result.rejectedGrant !== undefined;
 }
 
 async function performTokenRefresh(
@@ -100,7 +130,6 @@ async function performTokenRefresh(
   };
 
   const urls = [ANTHROPIC_TOKEN_URL, ANTHROPIC_TOKEN_URL_FALLBACK];
-  let terminalFailure: RefreshResult | undefined;
 
   for (const url of urls) {
     try {
@@ -113,26 +142,29 @@ async function performTokenRefresh(
 
       if (!resp.ok) {
         const errorBody = await resp.text();
+        const rejection = rejectedGrant(resp.status, errorBody);
+        const diagnostic = rejection ?? redactRefreshErrorBody(errorBody);
         logger.warn(
           `[token-refresh] failed for ${account.label} at ${redactUrlForError(url)}`,
           {
             status: resp.status,
-            error: redactRefreshErrorBody(errorBody),
+            error: diagnostic,
           },
         );
         const failure = {
           success: false,
-          error: errorBody,
+          rejectedGrant: rejection,
+          error: diagnostic,
           status: resp.status,
         } satisfies RefreshResult;
-        if (isRefreshCredentialRejection(resp.status)) {
-          terminalFailure = failure;
+        if (isPermanentRefreshFailure(failure)) {
+          return failure;
         }
         // If primary URL returned a non-ok status, try fallback.
         if (url === ANTHROPIC_TOKEN_URL) {
           continue;
         }
-        return terminalFailure ?? failure;
+        return failure;
       }
 
       const data = (await resp.json()) as {
@@ -140,6 +172,12 @@ async function performTokenRefresh(
         refresh_token?: string;
         expires_in?: number;
       };
+      if (typeof data.access_token !== "string" || !data.access_token.trim()) {
+        return {
+          success: false,
+          error: "Token response is missing an access token",
+        };
+      }
       account.token = data.access_token;
       account.expiresAt =
         data.expires_in !== undefined
@@ -161,17 +199,11 @@ async function performTokenRefresh(
       if (url === ANTHROPIC_TOKEN_URL) {
         continue;
       }
-      return terminalFailure ?? { success: false, error: String(e) };
+      return { success: false, error: String(e) };
     }
   }
 
-  // Should not reach here, but guard against empty urls array
-  return (
-    terminalFailure ?? {
-      success: false,
-      error: "No refresh URLs available",
-    }
-  );
+  return { success: false, error: "No refresh URLs available" };
 }
 
 /**
@@ -279,6 +311,28 @@ async function reloadPersistedTokenStoreAccount(
   ) {
     return false;
   }
+  // A peek can return a disabled account. Check the same generation before
+  // borrowing it, including when a failed refresh races another writer.
+  try {
+    const inventory = await withTimeout(
+      tokenStore.getProviderSnapshot(),
+      PEEK_TOKENS_TIMEOUT_MS,
+      "Credential status reconciliation timed out",
+    );
+    const current = inventory[target.providerKey];
+    if (
+      !current ||
+      current.disabled ||
+      current.tokens.tokenType !== "Bearer" ||
+      current.tokens.accessToken !== stored.accessToken ||
+      current.tokens.refreshToken !== stored.refreshToken ||
+      current.tokens.expiresAt !== stored.expiresAt
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
   account.token = stored.accessToken;
   account.refreshToken = stored.refreshToken;
   account.expiresAt = stored.expiresAt;
@@ -293,6 +347,7 @@ async function reloadPersistedTokenStoreAccount(
 export async function refreshTokenFromLatest(
   account: RefreshableAccount,
   target?: TokenPersistTarget,
+  onSaved?: () => Promise<void>,
 ): Promise<RefreshResult> {
   const reloadedBeforeRefresh = await reloadPersistedTokenStoreAccount(
     account,
@@ -302,13 +357,74 @@ export async function refreshTokenFromLatest(
     return { success: true };
   }
 
-  const result = await refreshToken(account);
-  if (result.success) {
-    return result;
+  // The compared generation must be the one sent, after reconciliation. Never
+  // republish credentials that we only adopted from another writer.
+  const expected: StoredOAuthTokens = {
+    accessToken: account.token,
+    expiresAt: account.expiresAt ?? 0,
+    refreshToken: account.refreshToken,
+    tokenType: "Bearer",
+  };
+  const rotated = { ...account };
+  const result = await refreshToken(rotated);
+  if (!result.success) {
+    return (await reloadPersistedTokenStoreAccount(account, target))
+      ? { success: true }
+      : result;
   }
-  return (await reloadPersistedTokenStoreAccount(account, target))
-    ? { success: true }
-    : result;
+  if (target && !(await persistTokens(target, rotated, expected, onSaved))) {
+    if (
+      typeof target !== "string" &&
+      "providerKey" in target &&
+      (await adoptWinner(account, target.providerKey, expected))
+    ) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      notPersisted: true,
+      error: "Credential update could not be confirmed",
+    };
+  }
+  account.token = rotated.token;
+  account.refreshToken = rotated.refreshToken;
+  account.expiresAt = rotated.expiresAt;
+  return result;
+}
+
+/** After a lost write, use only a confirmed, enabled replacement. */
+async function adoptWinner(
+  account: RefreshableAccount,
+  key: string,
+  expected: StoredOAuthTokens,
+): Promise<boolean> {
+  try {
+    const providers = await withTimeout(
+      tokenStore.getProviderSnapshot(),
+      PEEK_TOKENS_TIMEOUT_MS,
+      "Credential reconciliation timed out",
+    );
+    const entry = providers[key];
+    if (!entry || entry.disabled) {
+      return false;
+    }
+    const winner = entry.tokens;
+    if (
+      winner.tokenType !== "Bearer" ||
+      !(winner.expiresAt > Date.now()) ||
+      (winner.accessToken === expected.accessToken &&
+        winner.refreshToken === expected.refreshToken &&
+        winner.expiresAt === expected.expiresAt)
+    ) {
+      return false;
+    }
+    account.token = winner.accessToken;
+    account.refreshToken = winner.refreshToken;
+    account.expiresAt = winner.expiresAt;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function clearRefreshStateForTests(): void {
@@ -318,23 +434,42 @@ export function clearRefreshStateForTests(): void {
 export async function persistTokens(
   target: TokenPersistTarget,
   account: RefreshableAccount,
-): Promise<void> {
+  expected?: StoredOAuthTokens,
+  onSaved?: () => Promise<void>,
+): Promise<boolean> {
   if (typeof target !== "string" && "providerKey" in target) {
-    await persistTokenStoreAccount(target.providerKey, account);
-    return;
+    return persistTokenStoreAccount(
+      target.providerKey,
+      account,
+      expected,
+      onSaved,
+    );
   }
 
   const credPath = typeof target === "string" ? target : target.credPath;
-  await persistLegacyCredentials(credPath, account);
+  const saved = await persistLegacyCredentials(credPath, account, expected);
+  if (saved) {
+    await onSaved?.();
+  }
+  return saved;
 }
 
 async function persistLegacyCredentials(
   credPath: string,
   account: RefreshableAccount,
-): Promise<void> {
+  expected?: StoredOAuthTokens,
+): Promise<boolean> {
   try {
     const fs = await import("fs/promises");
     const existing = JSON.parse(await fs.readFile(credPath, "utf8"));
+    if (
+      expected &&
+      (existing.oauth?.accessToken !== expected.accessToken ||
+        existing.oauth?.refreshToken !== expected.refreshToken ||
+        (existing.oauth?.expiresAt ?? 0) !== expected.expiresAt)
+    ) {
+      return false;
+    }
     existing.oauth = {
       ...existing.oauth,
       accessToken: account.token,
@@ -343,17 +478,21 @@ async function persistLegacyCredentials(
     };
     existing.updatedAt = Date.now();
     await writeJsonSnapshotAtomically(credPath, existing, 0o600);
+    return true;
   } catch (err) {
     logger.warn("[token-refresh] Failed to persist legacy credentials", {
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
 async function persistTokenStoreAccount(
   providerKey: string,
   account: RefreshableAccount,
-): Promise<void> {
+  expected?: StoredOAuthTokens,
+  onSaved?: () => Promise<void>,
+): Promise<boolean> {
   try {
     const existing = await withTimeout(
       tokenStore.peekTokens(providerKey),
@@ -368,14 +507,43 @@ async function persistTokenStoreAccount(
       tokenType: existing?.tokenType ?? "Bearer",
       ...(existing?.scope ? { scope: existing.scope } : {}),
     };
+    if (expected) {
+      // The timeout only bounds our wait. A delayed write can still commit under the lock.
+      const pending = tokenStore.saveTokensIf(
+        providerKey,
+        merged,
+        (providers) => {
+          const entry = providers[providerKey];
+          return (
+            !!entry &&
+            !entry.disabled &&
+            entry.tokens.accessToken === expected.accessToken &&
+            entry.tokens.refreshToken === expected.refreshToken &&
+            entry.tokens.expiresAt === expected.expiresAt
+          );
+        },
+      );
+      return await withTimeout(
+        pending.then(async (saved) => {
+          if (saved) {
+            await onSaved?.();
+          }
+          return saved;
+        }),
+        PEEK_TOKENS_TIMEOUT_MS,
+        "[token-refresh] conditional save timed out",
+      );
+    }
     await withTimeout(
       tokenStore.saveTokens(providerKey, merged),
       PEEK_TOKENS_TIMEOUT_MS,
       "[token-refresh] saveTokens timed out",
     );
+    return true;
   } catch (err) {
     logger.warn("[token-refresh] Failed to persist TokenStore credentials", {
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }

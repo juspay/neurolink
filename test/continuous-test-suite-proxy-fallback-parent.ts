@@ -9,7 +9,8 @@
  * `setForceBindRecheckThrowForTests` makes the post-serve binding re-check
  * throw, which no real request can be staged to do. A rate-limit error carried
  * as a stream's first event, and a burst that clears on the retry, likewise
- * need the stubbed upstream. */
+ * need the stubbed upstream. A controlled 404 and renewal exercise recovery
+ * within the same auth cooldown without spending real credentials. */
 import "./helpers/proxyTestIsolation.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -24,11 +25,27 @@ import type {
   ServerContext,
   LoadedProxyConfig,
 } from "../src/lib/types/index.js";
-import { createProxyStartApp } from "../src/cli/commands/proxy.js";
+import {
+  loadAccountCooldowns,
+  restoreCooldown,
+  saveAccountCooldown,
+  clearAccountCooldown,
+} from "../src/lib/proxy/accountCooldown.js";
+import {
+  createProxyStartApp,
+  refreshProxyTokensInBackground,
+} from "../src/cli/commands/proxy.js";
 import { ProxyRuntimeConfigStore } from "../src/lib/proxy/runtimeConfig.js";
 import { sessionAffinity } from "../src/lib/proxy/sessionAffinity.js";
-import { __testHooks } from "../src/lib/server/routes/claudeProxyRoutes.js";
+import {
+  __testHooks,
+  captureAuthCooldown,
+} from "../src/lib/server/routes/claudeProxyRoutes.js";
 import { tokenStore } from "../src/lib/auth/tokenStore.js";
+import {
+  refreshTokenFromLatest,
+  isPermanentRefreshFailure,
+} from "../src/lib/proxy/tokenRefresh.js";
 import { setVertexAccessTokenProviderForTests } from "../src/lib/proxy/vertexAnthropicFallback.js";
 import { addPeer, removePeer } from "../src/lib/proxy/peerStore.js";
 import * as logs from "../src/lib/proxy/requestLogger.js";
@@ -168,6 +185,7 @@ const AFFINITY_TOKEN_A = "affinity-fixture-token-a";
 const AFFINITY_TOKEN_B = "affinity-fixture-token-b";
 const AFFINITY_REFRESH_TOKEN_A = "affinity-fixture-refresh-a";
 const refreshTokensSent: string[] = [];
+let renewalReady = false;
 type AffinityFixtureAccount = "a" | "b";
 let anthropicUpstream: (
   account: AffinityFixtureAccount,
@@ -205,10 +223,72 @@ globalThis.fetch = async (input, init) => {
     refreshTokensSent.push(
       new URLSearchParams(String(init?.body)).get("refresh_token") ?? "",
     );
-    return new Response(JSON.stringify({ error: "invalid_grant" }), {
-      status: 400,
-      headers: { "content-type": "application/json" },
-    });
+    if (refreshTokensSent.at(-1) === "nested-grant") {
+      return Response.json(
+        { error: { type: "invalid_request_error", code: "invalid_grant" } },
+        { status: 400 },
+      );
+    }
+    if (refreshTokensSent.at(-1) === "race-login") {
+      await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+        accessToken: AFFINITY_TOKEN_A,
+        refreshToken: "winner",
+        tokenType: "Bearer",
+        expiresAt: Date.now() + 3600_000,
+      });
+      return Response.json({
+        access_token: "late",
+        refresh_token: "stale",
+        expires_in: 7200,
+      });
+    }
+    if (refreshTokensSent.at(-1) === "race-disable") {
+      await tokenStore.markDisabled(AFFINITY_ACCOUNT_A, "manual");
+      return Response.json({
+        access_token: "late",
+        refresh_token: "stale",
+        expires_in: 7200,
+      });
+    }
+    if (refreshTokensSent.at(-1) === "ambiguous-refresh") {
+      return Response.json({ error: "invalid_client" }, { status: 403 });
+    }
+    if (refreshTokensSent.at(-1) === "slow-refresh") {
+      await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+        accessToken: AFFINITY_TOKEN_A,
+        refreshToken: "new-login",
+        tokenType: "Bearer",
+        expiresAt: Date.now() + 3600_000,
+      });
+      return Response.json({
+        access_token: "late",
+        refresh_token: "stale",
+        expires_in: 3600,
+      });
+    }
+    if (
+      ["recoverable-refresh", "delayed-save"].includes(
+        refreshTokensSent.at(-1) ?? "",
+      )
+    ) {
+      return renewalReady
+        ? Response.json({
+            access_token: AFFINITY_TOKEN_A,
+            refresh_token: "renewed",
+            expires_in: 3600,
+          })
+        : Response.json({ error: "not_found_error" }, { status: 404 });
+    }
+    return new Response(
+      JSON.stringify({
+        error_description: "x".repeat(512),
+        error: "invalid_grant",
+      }),
+      {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      },
+    );
   }
   if (
     url.hostname === "api.anthropic.com" &&
@@ -416,6 +496,289 @@ const waitForCooldownExpiry = async (accountKey: string): Promise<void> => {
     await delay(coolingUntil - Date.now() + 10);
   }
 };
+async function delayedSaveRecovery(): Promise<void> {
+  const key = "anthropic:delayed-save@example.test";
+  await tokenStore.saveTokens(key, {
+    accessToken: "old",
+    refreshToken: "delayed-save",
+    tokenType: "Bearer",
+    expiresAt: Date.now() + 60_000,
+  });
+  const until = Date.now() + 60_000;
+  await saveAccountCooldown(key, until, "auth");
+  __testHooks.setAccountRuntimeState(key, {
+    coolingReason: "auth",
+    coolingUntil: until,
+  });
+  const save = tokenStore.saveTokensIf;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  tokenStore.saveTokensIf = async (...args) => {
+    started = true;
+    await blocked;
+    return save.apply(tokenStore, args);
+  };
+  try {
+    await refreshProxyTokensInBackground(new Set([key]));
+    assert.equal(started, true);
+    assert.equal((await loadAccountCooldowns())[key]?.reason, "auth");
+    release();
+    const limit = Date.now() + 10_000;
+    while ((await loadAccountCooldowns())[key] && Date.now() < limit) {
+      await delay(20);
+    }
+    assert.equal((await tokenStore.peekTokens(key))?.refreshToken, "renewed");
+    assert.equal(
+      (await loadAccountCooldowns())[key],
+      undefined,
+      "late save left auth cooldown on disk",
+    );
+    assert.equal(
+      __testHooks.getAccountRuntimeState(key)?.coolingUntil,
+      undefined,
+    );
+  } finally {
+    release();
+    tokenStore.saveTokensIf = save;
+    await tokenStore.clearTokens(key);
+  }
+  console.log(
+    "PASS a successful conditional save releases the auth block after the caller times out",
+  );
+}
+
+async function inlinePersistenceRaces(app: FixtureProxyApp): Promise<void> {
+  const key = AFFINITY_ACCOUNT_A;
+  const expiresAt = Date.now() - 5000;
+  await tokenStore.saveTokens(key, {
+    accessToken: "old",
+    refreshToken: "race-login",
+    tokenType: "Bearer",
+    expiresAt,
+  });
+  const response = await sendAffinityRequest(app, randomUUID(), false);
+  await response.text();
+  assert.equal(response.status, 200);
+  assert.ok(refreshTokensSent.includes("race-login"));
+  assert.equal(
+    (await tokenStore.peekTokens(key))?.refreshToken,
+    "winner",
+    "expired-account refresh must not overwrite a new login",
+  );
+  const account = {
+    token: "old",
+    refreshToken: "race-disable",
+    label: "fixture",
+    expiresAt,
+  };
+  await tokenStore.saveTokens(key, {
+    accessToken: "old",
+    refreshToken: "race-disable",
+    tokenType: "Bearer",
+    expiresAt,
+  });
+  try {
+    const disabled = await refreshTokenFromLatest(account, {
+      providerKey: key,
+    });
+    assert.equal(disabled.success, false, "an in-flight disable must win");
+    assert.equal(await tokenStore.isDisabled(key), true);
+    assert.equal(
+      (await tokenStore.peekTokens(key))?.refreshToken,
+      "race-disable",
+    );
+  } finally {
+    await tokenStore.markEnabled(key);
+  }
+  const rejected = await refreshTokenFromLatest({
+    ...account,
+    refreshToken: "nested-grant",
+  });
+  assert.ok(isPermanentRefreshFailure(rejected));
+  assert.equal(refreshTokensSent.filter((t) => t === "nested-grant").length, 1);
+  console.log(
+    "PASS successful foreground renewal respects a concurrent login or disable, nested grant rejection does not retry",
+  );
+}
+
+async function runRefreshRecoveryCases(app: FixtureProxyApp): Promise<void> {
+  await inlinePersistenceRaces(app);
+  await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+    accessToken: AFFINITY_TOKEN_A,
+    refreshToken: "recoverable-refresh",
+    tokenType: "Bearer",
+    expiresAt: Date.now() + 60_000,
+  });
+  const outage = await sendAffinityRequest(app, randomUUID(), false);
+  await outage.text();
+  assert.equal(
+    outage.status,
+    200,
+    "a transient refresh failure should rotate to b",
+  );
+  assert.equal(await tokenStore.isDisabled(AFFINITY_ACCOUNT_A), false);
+  assert.equal(
+    (await loadAccountCooldowns())[AFFINITY_ACCOUNT_A]?.reason,
+    "auth",
+  );
+  renewalReady = true;
+  await refreshProxyTokensInBackground(new Set([AFFINITY_ACCOUNT_A]));
+  assert.equal(
+    (await tokenStore.peekTokens(AFFINITY_ACCOUNT_A))?.refreshToken,
+    "renewed",
+  );
+  assert.equal((await loadAccountCooldowns())[AFFINITY_ACCOUNT_A], undefined);
+  assert.equal(
+    __testHooks.getAccountRuntimeState(AFFINITY_ACCOUNT_A)?.coolingUntil,
+    undefined,
+  );
+  console.log("PASS background renewal releases the 404 auth cooldown");
+
+  await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+    accessToken: AFFINITY_TOKEN_A,
+    refreshToken: "slow-refresh",
+    tokenType: "Bearer",
+    expiresAt: Date.now() + 60_000,
+  });
+  await refreshProxyTokensInBackground(new Set([AFFINITY_ACCOUNT_A]));
+  assert.equal(
+    (await tokenStore.peekTokens(AFFINITY_ACCOUNT_A))?.refreshToken,
+    "new-login",
+  );
+  console.log(
+    "PASS a newer login survives a delayed background token response",
+  );
+
+  await delayedSaveRecovery();
+
+  const ambiguous = "anthropic:ambiguous@example.test";
+  await tokenStore.saveTokens(ambiguous, {
+    accessToken: "fixture",
+    refreshToken: "ambiguous-refresh",
+    tokenType: "Bearer",
+    expiresAt: Date.now() + 60_000,
+  });
+  await refreshProxyTokensInBackground(new Set([ambiguous]));
+  assert.equal(await tokenStore.isDisabled(ambiguous), false);
+  await tokenStore.clearTokens(ambiguous);
+  console.log("PASS a client-level 403 does not disable a subscription");
+
+  const overlapKey = "anthropic:overlapping-blocks@example.test";
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const shorter = now + 60_000;
+  const longer = now + 180_000;
+  await saveAccountCooldown(overlapKey, longer, "auth");
+  __testHooks.setAccountRuntimeState(overlapKey, {
+    coolingReason: "auth",
+    coolingUntil: longer,
+  });
+  const recovered = await captureAuthCooldown(overlapKey);
+  const state = __testHooks.getAccountRuntimeState(overlapKey);
+  assert.ok(state);
+  const update = __testHooks.reconcileCooldownFromQuota(
+    state,
+    {
+      weeklyStatus: "rejected",
+      weeklyResetAt: shorter / 1000,
+      overageStatus: "rejected",
+      fallbackPercentage: 0,
+      lastUpdated: now,
+    },
+    now,
+  );
+  assert.equal(
+    update?.kind,
+    "cooled",
+    "a shorter weekly limit must survive auth recovery",
+  );
+  __testHooks.setAccountRuntimeState(overlapKey, state);
+  await saveAccountCooldown(overlapKey, shorter, "weekly");
+  await recovered();
+  assert.equal(
+    __testHooks.getAccountRuntimeState(overlapKey)?.coolingUntil,
+    shorter,
+  );
+  assert.equal(
+    __testHooks.getAccountRuntimeState(overlapKey)?.coolingReason,
+    "weekly",
+  );
+  assert.equal((await loadAccountCooldowns())[overlapKey]?.reason, "weekly");
+  await clearAccountCooldown(overlapKey);
+  console.log(
+    "PASS a shorter weekly restriction survives auth recovery on disk and in memory",
+  );
+
+  await saveAccountCooldown(overlapKey, shorter, "auth");
+  await saveAccountCooldown(overlapKey, longer, "weekly");
+  const restored = {
+    consecutiveRefreshFailures: 1,
+    permanentlyDisabled: false,
+  };
+  restoreCooldown(restored, (await loadAccountCooldowns())[overlapKey], now);
+  const releaseQuota = __testHooks.reconcileCooldownFromQuota(
+    restored,
+    {
+      weeklyStatus: "allowed",
+      overageStatus: "rejected",
+      fallbackPercentage: 0,
+      lastUpdated: now,
+    },
+    now,
+  );
+  assert.equal(releaseQuota?.kind, "cleared");
+  await clearAccountCooldown(overlapKey, longer, "weekly");
+  assert.equal((await loadAccountCooldowns())[overlapKey]?.reason, "auth");
+  assert.equal(
+    (await loadAccountCooldowns())[overlapKey]?.coolingUntil,
+    shorter,
+  );
+  assert.equal("coolingReason" in restored && restored.coolingReason, "auth");
+  await clearAccountCooldown(overlapKey);
+  console.log(
+    "PASS restoring overlapping cooldowns keeps the shorter auth block after quota recovery",
+  );
+
+  const key = "anthropic:late-block@example.test";
+  const until = Date.now() + 30_000;
+  await saveAccountCooldown(key, until, "auth");
+  const recoverImported = await captureAuthCooldown(key);
+  __testHooks.setAccountRuntimeState(key, {
+    coolingReason: "auth",
+    coolingUntil: until,
+  });
+  await recoverImported();
+  assert.equal((await loadAccountCooldowns())[key], undefined);
+  assert.equal(
+    __testHooks.getAccountRuntimeState(key)?.coolingUntil,
+    undefined,
+  );
+  console.log("PASS a cooldown loaded from disk during renewal is released");
+  for (const reason of ["weekly", "auth"] as const) {
+    await saveAccountCooldown(key, until, "auth");
+    __testHooks.setAccountRuntimeState(key, {
+      coolingUntil: until,
+      coolingReason: "auth",
+    });
+    const recover = await captureAuthCooldown(key);
+    const newer = reason === "weekly" ? until : until + 30_000;
+    await saveAccountCooldown(key, newer, reason);
+    __testHooks.setAccountRuntimeState(key, {
+      coolingUntil: newer,
+      coolingReason: reason,
+    });
+    await recover();
+    assert.equal((await loadAccountCooldowns())[key]?.reason, reason);
+    assert.equal(__testHooks.getAccountRuntimeState(key)?.coolingUntil, newer);
+    await clearAccountCooldown(key, newer, reason);
+  }
+  console.log(
+    "PASS renewal preserves a concurrent quota limit or longer auth block",
+  );
+}
+
 async function runSessionAffinityRouteCases(
   app: FixtureProxyApp,
 ): Promise<void> {
@@ -814,6 +1177,51 @@ async function runSessionAffinityRouteCases(
     "PASS affinity bind-time routing throw keeps the served response",
   );
 
+  await runRefreshRecoveryCases(app);
+
+  await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+    accessToken: "expired-access",
+    refreshToken: "expired-refresh",
+    tokenType: "Bearer",
+    expiresAt: Date.now() - 5000,
+  });
+  const peek = tokenStore.peekTokens;
+  let replaced = false;
+  tokenStore.peekTokens = async function (key) {
+    if (!replaced && key === AFFINITY_ACCOUNT_A) {
+      replaced = true;
+      await tokenStore.saveTokens(key, {
+        accessToken: "reconciled-access",
+        refreshToken: "reconciled-refresh",
+        tokenType: "Bearer",
+        expiresAt: Date.now() + 60_000,
+      });
+    }
+    return peek.call(tokenStore, key);
+  };
+  try {
+    const answer = await sendAffinityRequest(app, randomUUID(), false);
+    await answer.text();
+    assert.equal(answer.status, 200);
+    assert.ok(refreshTokensSent.includes("reconciled-refresh"));
+    assert.equal(
+      await tokenStore.isDisabled(AFFINITY_ACCOUNT_A),
+      true,
+      "the rejected reconciled generation must be disabled",
+    );
+  } finally {
+    tokenStore.peekTokens = peek;
+    await tokenStore.saveTokens(AFFINITY_ACCOUNT_A, {
+      accessToken: AFFINITY_TOKEN_A,
+      tokenType: "Bearer",
+      expiresAt: Date.now() + 3600_000,
+    });
+    await tokenStore.markEnabled(AFFINITY_ACCOUNT_A);
+  }
+  console.log(
+    "PASS the latest credential submitted for refresh is disabled on rejection",
+  );
+
   // Runs last: the permanent refresh failure disables a until re-auth. a's
   // token is inside the refresh buffer but not yet expired, so the account
   // loader keeps a and the refresh runs in a's own attempt preparation, which
@@ -839,7 +1247,8 @@ async function runSessionAffinityRouteCases(
   response = await sendAffinityRequest(app, refreshSession, false);
   await response.text();
   assert.ok(
-    refreshTokensSent.includes(AFFINITY_REFRESH_TOKEN_A),
+    refreshTokensSent.filter((token) => token === AFFINITY_REFRESH_TOKEN_A)
+      .length === 1,
     "refresh failure: precondition, a's token refresh was never attempted",
   );
   assert.equal(response.status, 200, "refresh failure: b did not serve");

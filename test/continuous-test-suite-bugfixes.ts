@@ -4247,21 +4247,34 @@ const tests: TestFunction[] = [
     name: "updater: supervisor refresh requires a new reported parent pid",
     category: "launchd-regression",
     fn: async () => {
-      const { readFileSync } = await import("fs");
-      const { join: pathJoin } = await import("path");
-      const src = readFileSync(
-        pathJoin(process.cwd(), "src/cli/commands/proxy.ts"),
-        "utf-8",
-      );
-      const refresh = src.slice(
-        src.indexOf("const refreshStartedAt = Date.now()"),
-        src.indexOf("if (!healthy)", src.indexOf("const refreshStartedAt")),
-      );
+      const { verifySupervisorKickstart } =
+        await import("../src/lib/proxy/updateCoordinator.js");
+      const version = "1.2.3";
+      const previousPid = 40;
+      const verify = async (supervisorPid?: number) => {
+        let elapsed = 0;
+        return verifySupervisorKickstart({
+          previousPid,
+          previousWorkerPid: 42,
+          version,
+          kickstart: () => {},
+          onTimeout: async () => {},
+          now: () => elapsed,
+          sleep: async (ms) => {
+            elapsed += ms;
+          },
+          observe: async () => ({
+            supervisorPid,
+            supervisorVersion: version,
+            workerIdentity: { version, pid: 43, generation: 1 },
+          }),
+        });
+      };
       return (
-        refresh.includes("beforeRefresh.supervisorPid ?? parentPid") &&
-        refresh.includes("versions.supervisorPid !== undefined") &&
-        refresh.includes("versions.supervisorPid !== previousSupervisorPid") &&
-        !refresh.includes("beforeRefresh.supervisorPid === undefined ||")
+        !(await verify()) &&
+        !(await verify(previousPid)) &&
+        !(await verify(0)) &&
+        (await verify(previousPid + 1))
       );
     },
   },
