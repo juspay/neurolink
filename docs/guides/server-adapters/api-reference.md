@@ -430,7 +430,7 @@ type CacheConfig = {
   paths?: string[];
   excludePaths?: string[];
   store?: CacheStore; // default: InMemoryCacheStore
-  includeQuery?: boolean; // default: true
+  includeQuery?: boolean; // no effect yet: the query is always in the default key
   ttlByPath?: Record<string, number>;
 };
 ```

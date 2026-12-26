@@ -39,6 +39,19 @@ Middleware handler
 
 ---
 
+### wrapsHandler?
+
+> `optional` **wrapsHandler?**: `boolean`
+
+`true` when this middleware works on the route handler's reply: it runs
+after the other middleware, its `next()` resolves to what the handler
+returned, and what it returns is sent. It is not run for a streaming
+route or a request that no route answers. A web `Response` it returns is
+treated as a route handler's: all adapters but Hono read it to its end
+before they send it. `createCacheMiddleware` sets it.
+
+---
+
 ### paths?
 
 > `optional` **paths?**: `string`[]

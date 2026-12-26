@@ -156,6 +156,18 @@ Express-specific server adapter
 
 [`BaseServerAdapter`](BaseServerAdapter.md).[`shutdownConfig`](BaseServerAdapter.md#shutdownconfig)
 
+---
+
+### ignoresPathCase
+
+> `protected` `readonly` **ignoresPathCase**: `boolean` = `true`
+
+Whether the framework's router ignores letter case in a path.
+
+#### Inherited from
+
+[`BaseServerAdapter`](BaseServerAdapter.md).[`ignoresPathCase`](BaseServerAdapter.md#ignorespathcase)
+
 ## Methods
 
 ### hasAuthenticationMiddleware()

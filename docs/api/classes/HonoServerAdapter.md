@@ -157,6 +157,18 @@ Supports multiple runtimes: Bun, Deno, Node.js
 
 [`BaseServerAdapter`](BaseServerAdapter.md).[`shutdownConfig`](BaseServerAdapter.md#shutdownconfig)
 
+---
+
+### ignoresPathCase
+
+> `protected` `readonly` **ignoresPathCase**: `false` = `false`
+
+Whether the framework's router ignores letter case in a path.
+
+#### Overrides
+
+[`BaseServerAdapter`](BaseServerAdapter.md).[`ignoresPathCase`](BaseServerAdapter.md#ignorespathcase)
+
 ## Methods
 
 ### hasAuthenticationMiddleware()

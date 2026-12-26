@@ -17,13 +17,18 @@ import {
 import { withTimeout } from "../../utils/errorHandling.js";
 import { MAX_TIMER_MS } from "../../constants/timeouts.js";
 import { logger } from "../../utils/logger.js";
+import { BEHIND_AUTHENTICATION } from "../utils/authenticatedRequest.js";
 import { markContextCarried } from "../utils/carriedContextMark.js";
 import { isLoopbackAddress } from "../utils/clientAddress.js";
 import {
+  pathIsCovered,
   pathIsExempt,
+  pathMatchesAny,
   pathStartsWithSegment,
   stripQuery,
 } from "../utils/pathMatch.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
+import { isErrorResponse } from "../utils/validation.js";
 import { tryImport } from "../../utils/tryImport.js";
 import {
   ConfigurationError,
@@ -84,6 +89,8 @@ export abstract class BaseServerAdapter extends EventEmitter {
   private carryRequestedByRoutes = false;
 
   // Set by noteSensitiveRoutes(); read when the server starts.
+  /** Whether the framework's router ignores letter case in a path. */
+  protected readonly ignoresPathCase: boolean = true;
   private sensitiveRoutesRegistered = false;
   private sensitiveRoutesAllowedOpen = false;
 
@@ -493,7 +500,7 @@ export abstract class BaseServerAdapter extends EventEmitter {
 
     this.routes.set(routeKey, route);
     if (this.frameworkReady) {
-      this.registerFrameworkRoute(route);
+      this.registerFrameworkRoute(this.wrapRouteHandler(route));
     } else {
       this.pendingRouteKeys.add(routeKey);
     }
@@ -561,11 +568,69 @@ export abstract class BaseServerAdapter extends EventEmitter {
   }
 
   /**
+   * The route with the `wrapsHandler` middleware around its handler: their
+   * `next()` resolves to what the handler returned, and what they return is
+   * the reply. A streaming route is left alone, as its reply is not a value.
+   */
+  private wrapRouteHandler(route: RouteDefinition): RouteDefinition {
+    if (route.streaming?.enabled) {
+      return route;
+    }
+    return {
+      ...route,
+      handler: (ctx) => {
+        // In doubt it counts as authenticated: such a request must not look
+        // anonymous.
+        if (
+          this.middlewares.some(
+            ({ authenticates, paths, excludePaths }) =>
+              authenticates &&
+              !pathIsExempt(ctx.path, excludePaths) &&
+              (!paths || pathIsCovered(ctx.path, paths, true)),
+          )
+        ) {
+          ctx.metadata[BEHIND_AUTHENTICATION] = true;
+        }
+        // Read per request: middleware may be registered after the route.
+        const layers = this.middlewares.filter(
+          ({ wrapsHandler, paths, excludePaths }) =>
+            wrapsHandler &&
+            !pathMatchesAny(ctx.path, excludePaths) &&
+            (!paths ||
+              paths.includes(route.path) ||
+              pathIsCovered(ctx.path, paths, this.ignoresPathCase)),
+        );
+        const run = async (index: number): Promise<unknown> => {
+          if (index >= layers.length) {
+            return route.handler(ctx);
+          }
+          let passedOn = false;
+          const value = await layers[index].handler(ctx, () => {
+            passedOn = true;
+            return run(index + 1);
+          });
+          // A status it answers with by itself counts as it does from other
+          // middleware. Anything else, a cache hit among it, is route data.
+          const own = (value as { httpStatus?: unknown } | null | undefined)
+            ?.httpStatus;
+          return !passedOn &&
+            (isErrorResponse(value) || typeof own === "number")
+            ? toMiddlewareReply(value, ctx)
+            : value;
+        };
+        return run(0);
+      },
+    };
+  }
+
+  /**
    * Register custom middleware
    */
   public registerMiddleware(middleware: MiddlewareDefinition): void {
     this.middlewares.push(middleware);
-    if (this.frameworkReady) {
+    if (middleware.wrapsHandler) {
+      // Run by wrapRouteHandler, not as framework middleware.
+    } else if (this.frameworkReady) {
       this.registerFrameworkMiddleware(middleware);
     } else {
       this.pendingMiddlewares.push(middleware);
@@ -657,7 +722,7 @@ export abstract class BaseServerAdapter extends EventEmitter {
     for (const routeKey of routeKeys) {
       const route = this.routes.get(routeKey);
       if (route) {
-        this.registerFrameworkRoute(route);
+        this.registerFrameworkRoute(this.wrapRouteHandler(route));
       }
     }
   }

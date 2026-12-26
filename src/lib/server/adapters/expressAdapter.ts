@@ -24,6 +24,7 @@ import type {
   ServerContext,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -323,24 +324,8 @@ export class ExpressServerAdapter extends BaseServerAdapter {
               duration: Date.now() - startTime,
               timestamp: new Date(),
             } satisfies ServerAdapterEvents["response"]);
-            res.status(reply.status);
-            reply.headers.forEach((value, key) => res.setHeader(key, value));
-            // `forEach` yields each cookie by itself, so the last one won.
-            const cookies = reply.headers.getSetCookie();
-            if (cookies.length > 0) {
-              res.setHeader("set-cookie", cookies);
-            }
-            if (!reply.body) {
-              res.end();
-              return;
-            }
-            // The reply has started; the deadline was for getting here.
-            abort.release();
-            res.flushHeaders();
-            // Rejects when the client leaves; the stream is cancelled by then.
-            await pipeline(toNodeStream(reply.body), res).catch(
-              () => undefined,
-            );
+            // The reply starts here; the deadline was for getting here.
+            await this.sendWebResponse(res, reply, () => abort.release());
             return;
           }
 
@@ -635,7 +620,9 @@ export class ExpressServerAdapter extends BaseServerAdapter {
 
       // Execute middleware
       try {
-        await middleware.handler(ctx, async () => {
+        let passedOn = false;
+        const value = await middleware.handler(ctx, async () => {
+          passedOn = true;
           // What this middleware set (ctx.user included) is for the next
           // middleware and the route handler, which build their own contexts.
           res.locals.carriedContext = this.captureCarriedContext(ctx);
@@ -648,6 +635,20 @@ export class ExpressServerAdapter extends BaseServerAdapter {
             resolve();
           });
         });
+
+        if (!passedOn && value !== undefined && value !== null) {
+          const answer = toMiddlewareReply(value, ctx);
+          if (isWebResponse(value)) {
+            await this.sendWebResponse(res, answer);
+            return;
+          }
+          const reply = await readWebResponse(answer);
+          for (const [key, header] of Object.entries(reply.headers)) {
+            res.setHeader(key, header);
+          }
+          res.status(reply.status).send(reply.body);
+          return;
+        }
 
         // Also merge headers after handler returns (for middleware that set headers after next())
         if (ctx.responseHeaders) {
@@ -667,6 +668,29 @@ export class ExpressServerAdapter extends BaseServerAdapter {
         ? run(req, res, next)
         : next(),
     );
+  }
+
+  /** Sends a web `Response` as it is, its body as it arrives. */
+  private async sendWebResponse(
+    res: Response,
+    reply: globalThis.Response,
+    onStart?: () => void,
+  ): Promise<void> {
+    res.status(reply.status);
+    reply.headers.forEach((value, key) => res.setHeader(key, value));
+    // `forEach` yields each cookie by itself, so the last one won.
+    const cookies = reply.headers.getSetCookie();
+    if (cookies.length > 0) {
+      res.setHeader("set-cookie", cookies);
+    }
+    if (!reply.body) {
+      res.end();
+      return;
+    }
+    onStart?.();
+    res.flushHeaders();
+    // Rejects when the client leaves; the stream is cancelled by then.
+    await pipeline(toNodeStream(reply.body), res).catch(() => undefined);
   }
 
   /**

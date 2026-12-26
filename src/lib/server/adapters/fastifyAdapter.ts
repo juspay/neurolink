@@ -31,6 +31,7 @@ import type {
   FastifyRateLimitContext,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathIsCovered, pathIsExempt, stripQuery } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -54,6 +55,8 @@ const STARTUP_TIMEOUT_MS = 30_000;
  * Provides high-performance HTTP server with schema validation
  */
 export class FastifyServerAdapter extends BaseServerAdapter {
+  protected override readonly ignoresPathCase = false;
+
   private app: FastifyInstance | null = null;
   private frameworkInitialized = false;
   // The rate limiter counts nothing it cannot attribute, and says so once.
@@ -445,12 +448,7 @@ export class FastifyServerAdapter extends BaseServerAdapter {
               duration: Date.now() - startTime,
               timestamp: new Date(),
             } satisfies ServerAdapterEvents["response"]);
-            wire.headers.forEach((value, key) => reply.header(key, value));
-            reply.status(wire.status);
-            // Fastify types a string as text/plain, which a status with no
-            // body must not have; it frames `undefined` correctly itself.
-            const empty = BODYLESS_STATUSES.has(wire.status) ? undefined : "";
-            return reply.send(wire.body ? toNodeStream(wire.body) : empty);
+            return this.sendWebResponse(reply, wire);
           }
 
           // Handle streaming if configured
@@ -664,7 +662,7 @@ export class FastifyServerAdapter extends BaseServerAdapter {
 
     this.app.addHook(
       "preHandler",
-      async (request: FastifyRequest, _reply: FastifyReply) => {
+      async (request: FastifyRequest, reply: FastifyReply) => {
         // Matched on the path alone, at segment boundaries: `request.url`
         // carries the query string, so `/api/health?x` used to miss an
         // exemption for `/api/health` and `/api/healthz` used to take it.
@@ -720,7 +718,9 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         this.restoreCarriedContext(ctx, reqWithHeaders.carriedContext);
 
         // Execute middleware
-        await middleware.handler(ctx, async () => {
+        let passedOn = false;
+        const value = await middleware.handler(ctx, async () => {
+          passedOn = true;
           // What this middleware set (ctx.user included) is for the next
           // middleware and the route handler, which build their own contexts.
           reqWithHeaders.carriedContext = this.captureCarriedContext(ctx);
@@ -730,12 +730,38 @@ export class FastifyServerAdapter extends BaseServerAdapter {
           }
         });
 
+        if (!passedOn && value !== undefined && value !== null) {
+          const answer = toMiddlewareReply(value, ctx);
+          if (isWebResponse(value)) {
+            // Settles once the body is sent or the client has left. In the
+            // second case Fastify would go on to the route handler.
+            await this.sendWebResponse(reply, answer);
+            if (!reply.raw.writableEnded) {
+              reply.hijack();
+            }
+            return reply;
+          }
+          const raw = await readWebResponse(answer);
+          // Returning the sent reply stops the route handler from running.
+          return reply.headers(raw.headers).status(raw.status).send(raw.body);
+        }
+
         // Also merge headers after handler returns (for middleware that set headers after next())
         if (ctx.responseHeaders) {
           Object.assign(reqWithHeaders.responseHeaders, ctx.responseHeaders);
         }
       },
     );
+  }
+
+  /** Sends a web `Response` as it is, its body as it arrives. */
+  private sendWebResponse(reply: FastifyReply, wire: Response): FastifyReply {
+    wire.headers.forEach((value, key) => reply.header(key, value));
+    reply.status(wire.status);
+    // Fastify types a string as text/plain, which a status with no body must
+    // not have; it frames `undefined` correctly itself.
+    const empty = BODYLESS_STATUSES.has(wire.status) ? undefined : "";
+    return reply.send(wire.body ? toNodeStream(wire.body) : empty);
   }
 
   /**

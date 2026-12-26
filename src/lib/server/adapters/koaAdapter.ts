@@ -25,6 +25,7 @@ import type {
   KoaRateLimitEntry,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -436,14 +437,7 @@ export class KoaServerAdapter extends BaseServerAdapter {
             duration: Date.now() - startTime,
             timestamp: new Date(),
           } satisfies ServerAdapterEvents["response"]);
-          reply.headers.forEach((value, key) => ctx.set(key, value));
-          // `forEach` yields each cookie by itself, so the last one won.
-          const cookies = reply.headers.getSetCookie();
-          if (cookies.length > 0) {
-            ctx.set("set-cookie", cookies);
-          }
-          ctx.status = reply.status;
-          ctx.body = reply.body ? toNodeStream(reply.body) : "";
+          this.sendWebResponse(ctx, reply);
           return;
         }
 
@@ -693,7 +687,9 @@ export class KoaServerAdapter extends BaseServerAdapter {
         this.restoreCarriedContext(serverCtx, ctx.state.carriedContext);
 
         // Execute middleware
-        await middleware.handler(serverCtx, async () => {
+        let passedOn = false;
+        const value = await middleware.handler(serverCtx, async () => {
+          passedOn = true;
           // What this middleware set (ctx.user included) is for the next
           // middleware and the route handler, which build their own contexts.
           ctx.state.carriedContext = this.captureCarriedContext(serverCtx);
@@ -704,12 +700,52 @@ export class KoaServerAdapter extends BaseServerAdapter {
           return next();
         });
 
+        if (!passedOn && value !== undefined && value !== null) {
+          const answer = toMiddlewareReply(value, serverCtx);
+          if (isWebResponse(value)) {
+            this.sendWebResponse(ctx, answer);
+            return;
+          }
+          const reply = await readWebResponse(answer);
+          for (const [key, header] of Object.entries(reply.headers)) {
+            ctx.set(key, header);
+          }
+          ctx.status = reply.status;
+          ctx.body = reply.body;
+          return;
+        }
+
         // Also merge headers after handler returns (for middleware that set headers after next())
         if (serverCtx.responseHeaders) {
           Object.assign(ctx.state.responseHeaders, serverCtx.responseHeaders);
         }
       },
     );
+  }
+
+  /** Sends a web `Response` as it is, its body as it arrives. */
+  private sendWebResponse(
+    ctx: Koa.ParameterizedContext,
+    reply: Response,
+  ): void {
+    reply.headers.forEach((value, key) => ctx.set(key, value));
+    // `forEach` yields each cookie by itself, so the last one won.
+    const cookies = reply.headers.getSetCookie();
+    if (cookies.length > 0) {
+      ctx.set("set-cookie", cookies);
+    }
+    ctx.status = reply.status;
+    if (reply.status === 304) {
+      // Koa would take away the headers that describe the caller's copy.
+      ctx.respond = false;
+      ctx.res.end();
+      return;
+    }
+    ctx.body = reply.body ? toNodeStream(reply.body) : "";
+    if (!reply.headers.has("content-type")) {
+      // Koa names a type of its own for a body without one.
+      ctx.remove("Content-Type");
+    }
   }
 
   /**
