@@ -16,9 +16,9 @@
       "MiniMaxAI/MiniMax-M3": {
         "contextWindow": 1048576,
         "maxOutputTokens": 524288,
-        "vision": false,
+        "vision": true,
         "status": "production",
-        "description": "MiniMaxAI/MiniMax-M3 — live GMI Cloud-probed model"
+        "description": "MiniMaxAI/MiniMax-M3 — live GMI Cloud-probed model. Image input is declared from GMI Cloud's documentation (docs.gmicloud.ai/model-quickstarts/text/minimaxai-minimax-m3, retrieved 2026-12-26), not from a live probe."
       }
     },
     "topModels": ["MiniMaxAI/MiniMax-M3"]
