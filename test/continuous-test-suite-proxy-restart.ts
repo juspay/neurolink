@@ -382,6 +382,15 @@ async function withService(
         stderr: "ignore",
       }),
   });
+  // The listener can return while it recovers from an initial worker timeout.
+  // Never compare a later worker to an absent PID and call it a displacement.
+  if (!server.snapshot().active) {
+    await server.close();
+    await rm(home, { recursive: true, force: true });
+    throw new Error(
+      `Restart fixture (${mode}) had no active initial worker within its startup budget`,
+    );
+  }
   const url = `http://127.0.0.1:${server.address.port}`;
   let counterNoise = 0;
   let statusCalls = 0;

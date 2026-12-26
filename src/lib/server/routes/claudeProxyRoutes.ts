@@ -31,6 +31,10 @@ import {
 } from "../../auth/anthropicOAuth.js";
 import {
   clearAccountCooldown,
+  extendCooldown,
+  releaseCooldown,
+  restoreCooldown,
+  restriction,
   loadAccountCooldowns,
   saveAccountCooldown,
 } from "../../proxy/accountCooldown.js";
@@ -193,8 +197,6 @@ import {
 import {
   isPermanentRefreshFailure,
   needsInlineRefresh,
-  persistTokens,
-  refreshToken,
   refreshTokenFromLatest,
 } from "../../proxy/tokenRefresh.js";
 import {
@@ -1033,6 +1035,7 @@ function maybeResetPrimaryToHome(
       const expiredCooldown = homeState.coolingUntil;
       homeState.coolingUntil = undefined;
       homeState.coolingReason = undefined;
+      homeState.otherCooldown = undefined;
       clearAccountCooldown(homeAccount.key, expiredCooldown).catch(() => {
         // Best-effort cleanup; an expired entry is ignored on the next boot.
       });
@@ -1113,15 +1116,16 @@ function liftTransientCooldownAfterServedRetry(
   state: RuntimeAccountState,
 ): void {
   transientRateLimitRetryBudgets.delete(account.key);
-  if (state.coolingReason !== "transient" || !state.coolingUntil) {
+  const current = restriction(state, false);
+  if (current?.reason !== "transient") {
     return;
   }
-  const previousCoolingUntil = state.coolingUntil;
-  state.coolingUntil = undefined;
-  state.coolingReason = undefined;
-  clearAccountCooldown(account.key, previousCoolingUntil).catch(() => {
-    // Best-effort: routing already reads the cleared in-memory state.
-  });
+  releaseCooldown(state, "transient");
+  clearAccountCooldown(account.key, current.coolingUntil, "transient").catch(
+    () => {
+      // Best-effort: routing already reads the cleared in-memory state.
+    },
+  );
 }
 
 function claimTransientCooldownAdmission(
@@ -1506,6 +1510,7 @@ function reconcileCooldownFromQuota(
   now: number,
   policy: ProxyOveragePolicy = overagePolicy,
 ): ProxyQuotaCooldownUpdate {
+  const current = restriction(state, false);
   const overageAvailable = isOverageUsable(quota, policy);
   const scopedOnlyExhaustion = hasScopedOnlyExhaustion(quota, now, policy);
   let until: number | undefined;
@@ -1517,16 +1522,19 @@ function reconcileCooldownFromQuota(
   if (
     until === undefined &&
     overageAvailable &&
-    state.coolingUntil &&
-    (state.coolingReason === "session" || state.coolingReason === "unified")
+    current?.coolingUntil &&
+    (current.reason === "session" || current.reason === "unified")
   ) {
-    const previousCoolingUntil = state.coolingUntil;
-    state.coolingUntil = undefined;
-    state.coolingReason = undefined;
+    const previousCoolingUntil = current?.coolingUntil;
+    releaseCooldown(state, current.reason, now);
     logger.always(
       "[proxy] clearing subscription cooldown because Anthropic explicitly permits overage",
     );
-    return { kind: "cleared", coolingUntil: previousCoolingUntil };
+    return {
+      kind: "cleared",
+      coolingUntil: previousCoolingUntil,
+      coolingReason: current.reason,
+    };
   }
   if (
     until === undefined &&
@@ -1546,28 +1554,28 @@ function reconcileCooldownFromQuota(
   }
   if (until === undefined) {
     const recoveredQuotaCooldown =
-      !!state.coolingUntil &&
-      ((state.coolingReason === "weekly" && quota.weeklyStatus === "allowed") ||
-        (state.coolingReason === "session" &&
-          quota.sessionStatus === "allowed") ||
-        (state.coolingReason === "unified" &&
+      !!current?.coolingUntil &&
+      ((current.reason === "weekly" && quota.weeklyStatus === "allowed") ||
+        (current.reason === "session" && quota.sessionStatus === "allowed") ||
+        (current.reason === "unified" &&
           (quota.unifiedStatus === "allowed" || scopedOnlyExhaustion)));
-    if (recoveredQuotaCooldown && state.coolingUntil) {
-      const previousCoolingUntil = state.coolingUntil;
-      const previousCoolingReason = state.coolingReason;
-      state.coolingUntil = undefined;
-      state.coolingReason = undefined;
+    if (recoveredQuotaCooldown && current?.coolingUntil) {
+      const previousCoolingUntil = current?.coolingUntil;
+      const previousCoolingReason = current.reason;
+      releaseCooldown(state, current.reason, now);
       logger.always(
         `[proxy] clearing ${previousCoolingReason} cooldown from fresh provider quota`,
       );
-      return { kind: "cleared", coolingUntil: previousCoolingUntil };
+      return {
+        kind: "cleared",
+        coolingUntil: previousCoolingUntil,
+        coolingReason: current.reason,
+      };
     }
     return null;
   }
   const clamped = clampCooldownUntil(until, now, reason);
-  if (!state.coolingUntil || clamped > state.coolingUntil) {
-    state.coolingUntil = clamped;
-    state.coolingReason = reason;
+  if (extendCooldown(state, clamped, reason ?? "unified", now)) {
     logger.always(
       `[proxy] proactively cooling account (${reason}) ~${minutesUntil(clamped, now)}m from success-response quota (status rejected)`,
     );
@@ -1612,14 +1620,7 @@ async function seedRuntimeQuotasFromDisk(
           persistedQuotas[account.key] ?? persistedQuotas[account.label];
       }
       const persistedCooldown = persistedCooldowns[account.key];
-      if (
-        persistedCooldown?.coolingUntil > now &&
-        (!state.coolingUntil ||
-          persistedCooldown.coolingUntil > state.coolingUntil)
-      ) {
-        state.coolingUntil = persistedCooldown.coolingUntil;
-        state.coolingReason = persistedCooldown.reason;
-      }
+      restoreCooldown(state, persistedCooldown, now);
     }
   } catch {
     // Non-fatal: seeding is best-effort; ordering falls back to probe-first.
@@ -1685,11 +1686,13 @@ async function applyAccountUsageResult(
       // Non-fatal: the cooldown is already active in memory.
     });
   } else if (cooldownUpdate?.kind === "cleared") {
-    await clearAccountCooldown(account.key, cooldownUpdate.coolingUntil).catch(
-      () => {
-        // Non-fatal: the next successful response will reconcile again.
-      },
-    );
+    await clearAccountCooldown(
+      account.key,
+      cooldownUpdate.coolingUntil,
+      cooldownUpdate.coolingReason,
+    ).catch(() => {
+      // Non-fatal: the next successful response will reconcile again.
+    });
   }
   await saveAccountQuota(account.key, quota).catch(() => {
     // Non-fatal: quota persistence is best-effort.
@@ -1700,7 +1703,9 @@ async function applyAccountUsageResult(
 async function fetchValidatedAccountUsage(
   account: ProxyPassthroughAccount,
 ): Promise<AccountUsageFetchResult> {
-  const result = await fetchAccountUsage(account);
+  const result = await fetchAccountUsage(account, () =>
+    captureAuthCooldown(account.key),
+  );
   if (result.ok === false) {
     return result;
   }
@@ -3791,18 +3796,8 @@ async function tryLoadLegacyAccount(
   const persistedCooldown = (await loadAccountCooldowns())[
     LEGACY_ANTHROPIC_ACCOUNT_KEY
   ];
-  if (
-    persistedCooldown?.coolingUntil > Date.now() &&
-    (!state.coolingUntil || persistedCooldown.coolingUntil > state.coolingUntil)
-  ) {
-    state.coolingUntil = persistedCooldown.coolingUntil;
-    state.coolingReason = persistedCooldown.reason;
-  }
-  if (
-    state.coolingReason === "auth" &&
-    state.coolingUntil &&
-    state.coolingUntil > Date.now()
-  ) {
+  restoreCooldown(state, persistedCooldown, Date.now());
+  if ((restriction(state, true)?.coolingUntil ?? 0) > Date.now()) {
     return legacyAccount();
   }
 
@@ -3824,7 +3819,11 @@ async function tryLoadLegacyAccount(
     expiresAt: legacyExpiry,
     label: legacyLabel,
   };
-  const ok = await refreshToken(tmp);
+  const ok = await refreshTokenFromLatest(
+    tmp,
+    legacyCredPath,
+    await captureAuthCooldown(LEGACY_ANTHROPIC_ACCOUNT_KEY),
+  );
   if (!ok.success) {
     if (isPermanentRefreshFailure(ok)) {
       await disableAccountUntilReauth(
@@ -3847,8 +3846,6 @@ async function tryLoadLegacyAccount(
   legacyToken = tmp.token;
   legacyRefresh = tmp.refreshToken;
   legacyExpiry = tmp.expiresAt;
-  await persistTokens(legacyCredPath, tmp);
-  await clearAuthCooldownAfterRefresh(legacyAccount(), state);
   logger.always("[proxy] refreshed legacy account at startup");
 
   return legacyAccount();
@@ -5424,14 +5421,7 @@ async function loadClaudeProxyAccounts(args: {
       tokens.tokenType === "Bearer" ? "oauth" : "api_key";
     const existingState = getOrCreateRuntimeState(key);
     const persistedCooldown = persistedCooldowns[key];
-    if (
-      persistedCooldown?.coolingUntil > Date.now() &&
-      (!existingState.coolingUntil ||
-        persistedCooldown.coolingUntil > existingState.coolingUntil)
-    ) {
-      existingState.coolingUntil = persistedCooldown.coolingUntil;
-      existingState.coolingReason = persistedCooldown.reason;
-    }
+    restoreCooldown(existingState, persistedCooldown, Date.now());
 
     const addAccount = (): void => {
       accounts.push({
@@ -5451,43 +5441,40 @@ async function loadClaudeProxyAccounts(args: {
         continue;
       }
 
-      if (
-        existingState.coolingReason === "auth" &&
-        existingState.coolingUntil &&
-        existingState.coolingUntil > Date.now()
-      ) {
+      if ((restriction(existingState, true)?.coolingUntil ?? 0) > Date.now()) {
         addAccount();
         continue;
       }
 
+      const expiredAccount = {
+        key,
+        label,
+        token: accessToken,
+        refreshToken: refreshTok,
+        expiresAt,
+        persistTarget: { providerKey: key },
+        type: "oauth",
+      } as const;
       if (!refreshTok) {
         logger.always(
           `[proxy] skipping account=${label} (expired, no refresh token)`,
         );
         await disableAccountUntilReauth(
-          { key, label, token: accessToken, type: "oauth" },
+          expiredAccount,
           existingState,
           "missing_refresh_token",
         );
         continue;
       }
 
-      const tempAccount = {
-        token: accessToken,
-        refreshToken: refreshTok,
-        expiresAt,
-        label,
-      };
-      const refreshed = await refreshTokenFromLatest(tempAccount, {
-        providerKey: key,
-      });
+      const tempAccount = { ...expiredAccount };
+      const refreshed = await refreshTokenFromLatest(
+        tempAccount,
+        expiredAccount.persistTarget,
+        await captureAuthCooldown(key),
+      );
       if (!refreshed.success) {
-        const account = {
-          key,
-          label,
-          token: accessToken,
-          type: "oauth",
-        } as const;
+        const account = tempAccount;
         if (isPermanentRefreshFailure(refreshed)) {
           logger.always(
             `[proxy] skipping account=${label} (refresh token rejected: ${refreshed.error?.slice(0, 200) ?? "unknown"})`,
@@ -5513,16 +5500,10 @@ async function loadClaudeProxyAccounts(args: {
       accessToken = tempAccount.token;
       refreshTok = tempAccount.refreshToken;
       expiresAt = tempAccount.expiresAt;
-      await tokenStore.saveTokens(key, {
-        accessToken,
-        refreshToken: refreshTok,
-        expiresAt: expiresAt ?? Date.now() + 3600_000,
-        tokenType: "Bearer",
-      });
+
       logger.always(
         `[proxy] refreshed expired account=${key.split(":")[1] ?? key} at startup`,
       );
-      await clearAuthCooldownAfterRefresh({ key }, existingState);
     }
 
     addAccount();
@@ -7308,11 +7289,13 @@ async function handleAnthropicSuccessfulResponse(args: {
         // Non-fatal: cooldown is already active in memory.
       });
     } else if (cooldownUpdate?.kind === "cleared") {
-      clearAccountCooldown(account.key, cooldownUpdate.coolingUntil).catch(
-        () => {
-          // Non-fatal: the next successful response will reconcile again.
-        },
-      );
+      clearAccountCooldown(
+        account.key,
+        cooldownUpdate.coolingUntil,
+        cooldownUpdate.coolingReason,
+      ).catch(() => {
+        // Non-fatal: the next successful response will reconcile again.
+      });
     }
     saveAccountQuota(account.key, quota).catch(() => {
       // Non-fatal: quota persistence is best-effort
@@ -7562,11 +7545,12 @@ async function handleAnthropicStreamingSuccessResponse(args: {
         cooldownPlan.reason === "transient" ? "transient" : "quota";
       if (
         cooldownPlan.scope === "account" &&
-        (!accountState.coolingUntil ||
-          cooldownPlan.coolingUntil > accountState.coolingUntil)
+        extendCooldown(
+          accountState,
+          cooldownPlan.coolingUntil,
+          cooldownPlan.reason,
+        )
       ) {
-        accountState.coolingUntil = cooldownPlan.coolingUntil;
-        accountState.coolingReason = cooldownPlan.reason;
         await saveAccountCooldown(
           account.key,
           cooldownPlan.coolingUntil,
@@ -8254,11 +8238,13 @@ async function handleAnthropicSuccessfulNonStreamRetryResponse(args: {
         // Non-fatal: cooldown is already active in memory.
       });
     } else if (cooldownUpdate?.kind === "cleared") {
-      clearAccountCooldown(account.key, cooldownUpdate.coolingUntil).catch(
-        () => {
-          // Non-fatal: the next successful response will reconcile again.
-        },
-      );
+      clearAccountCooldown(
+        account.key,
+        cooldownUpdate.coolingUntil,
+        cooldownUpdate.coolingReason,
+      ).catch(() => {
+        // Non-fatal: the next successful response will reconcile again.
+      });
     }
     saveAccountQuota(account.key, retryQuota).catch((error) => {
       logger.debug("[proxy] Failed to persist account quota after auth retry", {
@@ -8430,6 +8416,7 @@ async function handleAnthropicAuthRetry(args: {
     const refreshSucceeded = await refreshTokenFromLatest(
       account,
       account.persistTarget,
+      await captureAuthCooldown(account.key),
     );
     if (!refreshSucceeded.success) {
       authRetryError = `refresh failed for account=${account.label} attempt ${authRetry + 1}/${MAX_AUTH_RETRIES}: ${refreshSucceeded.error?.slice(0, 200) ?? "unknown"}`;
@@ -8457,10 +8444,6 @@ async function handleAnthropicAuthRetry(args: {
       break;
     }
 
-    if (account.persistTarget) {
-      await persistTokens(account.persistTarget, account);
-    }
-    await clearAuthCooldownAfterRefresh(account, accountState);
     headers.authorization = `Bearer ${account.token}`;
     const retryAttemptNumber = allocateAttemptNumber();
     const retryAttemptStartedAt = Date.now();
@@ -8687,13 +8670,12 @@ async function handleAnthropicAuthRetry(args: {
           rateLimitKind,
           cooldownReason: retryPlan.reason,
         });
-        if (
-          retryPlan.scope === "account" &&
-          (!accountState.coolingUntil ||
-            retryPlan.coolingUntil > accountState.coolingUntil)
-        ) {
-          accountState.coolingUntil = retryPlan.coolingUntil;
-          accountState.coolingReason = retryPlan.reason;
+        if (retryPlan.scope === "account") {
+          extendCooldown(
+            accountState,
+            retryPlan.coolingUntil,
+            retryPlan.reason,
+          );
         }
         if (retryQuota429) {
           saveAccountQuota(account.key, retryQuota429).catch(() => {
@@ -8703,8 +8685,8 @@ async function handleAnthropicAuthRetry(args: {
         if (retryPlan.scope === "account") {
           await saveAccountCooldown(
             account.key,
-            accountState.coolingUntil ?? retryPlan.coolingUntil,
-            accountState.coolingReason ?? retryPlan.reason,
+            retryPlan.coolingUntil,
+            retryPlan.reason,
           ).catch(() => {
             // Non-fatal: routing already has the in-memory cooldown.
           });
@@ -9990,13 +9972,9 @@ async function prepareAnthropicAccountAttempt(args: {
     const refreshed = await refreshTokenFromLatest(
       account,
       account.persistTarget,
+      await captureAuthCooldown(account.key),
     );
-    if (refreshed.success) {
-      if (account.persistTarget) {
-        await persistTokens(account.persistTarget, account);
-      }
-      await clearAuthCooldownAfterRefresh(account, accountState);
-    } else {
+    if (!refreshed.success) {
       lastError = `token refresh failed for account=${account.label}: ${refreshed.error?.slice(0, 200) ?? "unknown"}`;
       if (isPermanentRefreshFailure(refreshed)) {
         await disableAccountUntilReauth(
@@ -11029,18 +11007,15 @@ async function handleAnthropicRoutedClaudeRequest(args: {
               let cooldownExtended = false;
               if (
                 plan.scope === "account" &&
-                (!accountState.coolingUntil ||
-                  plan.coolingUntil > accountState.coolingUntil)
+                extendCooldown(accountState, plan.coolingUntil, plan.reason)
               ) {
-                accountState.coolingUntil = plan.coolingUntil;
-                accountState.coolingReason = plan.reason;
                 cooldownExtended = true;
               }
               if (cooldownExtended && plan.scope === "account") {
                 await saveAccountCooldown(
                   account.key,
-                  accountState.coolingUntil ?? plan.coolingUntil,
-                  accountState.coolingReason ?? plan.reason,
+                  plan.coolingUntil,
+                  plan.reason,
                 ).catch(() => {
                   // Non-fatal: routing already has the in-memory cooldown.
                 });
@@ -11251,6 +11226,7 @@ async function handleAnthropicRoutedClaudeRequest(args: {
             const expiredCooldown = accountState.coolingUntil;
             accountState.coolingUntil = undefined;
             accountState.coolingReason = undefined;
+            accountState.otherCooldown = undefined;
             clearAccountCooldown(account.key, expiredCooldown).catch(() => {
               // Best-effort cleanup; expired entries are ignored during seeding.
             });
@@ -12815,38 +12791,39 @@ async function coolAccountAfterTransientRefreshFailure(
     AUTH_REFRESH_BASE_COOLDOWN_MS * 2 ** exponent,
   );
   const coolingUntil = Date.now() + delayMs;
-  if (!state.coolingUntil || coolingUntil > state.coolingUntil) {
-    state.coolingUntil = coolingUntil;
-    state.coolingReason = "auth";
-  }
+  extendCooldown(state, coolingUntil, "auth");
   const effectiveCoolingUntil = state.coolingUntil ?? coolingUntil;
-  const effectiveReason = state.coolingReason ?? "auth";
-  state.coolingUntil = effectiveCoolingUntil;
-  state.coolingReason = effectiveReason;
-  await saveAccountCooldown(
-    account.key,
-    effectiveCoolingUntil,
-    effectiveReason,
-  ).catch(() => {
+  await saveAccountCooldown(account.key, coolingUntil, "auth").catch(() => {
     // Non-fatal: the in-memory cooldown still prevents immediate re-hammering.
   });
   return effectiveCoolingUntil;
 }
 
-async function clearAuthCooldownAfterRefresh(
-  account: Pick<ProxyPassthroughAccount, "key">,
-  state: RuntimeAccountState,
-): Promise<void> {
-  state.consecutiveRefreshFailures = 0;
-  if (state.coolingReason !== "auth" || !state.coolingUntil) {
-    return;
-  }
-  const previousCoolingUntil = state.coolingUntil;
-  state.coolingUntil = undefined;
-  state.coolingReason = undefined;
-  await clearAccountCooldown(account.key, previousCoolingUntil).catch(() => {
-    // Best-effort cleanup; an expired auth cooldown is harmless on next boot.
-  });
+/** Capture the auth block before the network call so a later refusal survives. */
+export async function captureAuthCooldown(
+  key: string,
+): Promise<() => Promise<void>> {
+  const state = getOrCreateRuntimeState(key);
+  const memoryUntil = restriction(state, true)?.coolingUntil;
+  const disk = (await loadAccountCooldowns())[key];
+  const captured = [disk, disk?.otherCooldown].find(
+    (block) => block?.reason === "auth",
+  );
+  return async () => {
+    const active = restriction(state, true);
+    // A request can import the captured disk block while renewal is in flight.
+    if (
+      !active ||
+      active.coolingUntil === memoryUntil ||
+      active.coolingUntil === captured?.coolingUntil
+    ) {
+      state.consecutiveRefreshFailures = 0;
+      releaseCooldown(state, "auth");
+    }
+    if (captured) {
+      await clearAccountCooldown(key, captured.coolingUntil, "auth");
+    }
+  };
 }
 
 function formatReauthMessage(labels: string | string[]): string {
