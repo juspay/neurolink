@@ -541,7 +541,12 @@ async function runWebExtract(
     const result = await generator.generate({
       input: {
         text: buildExtractPrompt(
-          page.markdown ?? "",
+          // The model reads this and nothing renders it, so it gets the tags
+          // without the word joiner that the converter adds.
+          (page.markdown ?? "").replaceAll(
+            `<${String.fromCharCode(0x2060)}`,
+            "<",
+          ),
           page.finalUrl,
           parsed.data.instructions,
         ),

@@ -72,6 +72,19 @@ footer and widget forms are removed, `<main>` / `<article>` is preferred, and
 Mozilla Readability picks the content when the page marks none. A form that
 wraps the page's content is kept. Links and images are made absolute.
 
+In the markdown of a converted page, code or text that looks like an HTML tag
+carries an invisible word joiner (U+2060) after its `<`, so that a renderer
+shows it as text. This includes code blocks, so copied code holds it too. On
+very deeply nested pages, text outside `<pre>` is written as `&lt;` instead.
+Where the markdown will not be rendered, for example before running or
+searching code from it, remove it with `markdown.replaceAll("<\u2060", "<")`.
+`webExtract` gives the model the page without it. The `html` and `text` formats
+and markdown returned by a remote backend do not get it.
+Quotes and square brackets in image text and titles are kept as text: they are
+written as character references such as `&quot;` and `&#91;`. Two code spans
+that touch are kept apart with a word joiner, which `webExtract` passes on to
+the model.
+
 `include` / `exclude` patterns are globs tested against the URL's path (and
 the path plus query string): `/blog/**`, `/docs/*`, `/products/*?page=*`.
 `**` spans path segments, `*` stays within one, `?` is one character. At most
