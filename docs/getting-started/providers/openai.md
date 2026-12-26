@@ -166,11 +166,17 @@ OPENAI_MODEL=gpt-4o
 | `GPT_4_TURBO`         | `gpt-4-turbo`         | GPT-4 Legacy | 128K           |                          |
 | `GPT_3_5_TURBO`       | `gpt-3.5-turbo`       | Legacy       | 16K            |                          |
 
-GPT-6.3 Astra takes no function tools through Chat Completions, the API NeuroLink uses for OpenAI, so NeuroLink turns tools off for it and logs a warning.
+GPT-6.3 Astra takes no function tools through Chat Completions, and NeuroLink does not send it to the Responses API, so NeuroLink turns tools off for it and logs a warning.
 
 `gpt-5.6` (`-sol`, `-terra`, `-luna`), `gpt-6-sol`, `gpt-6-luna` and `gpt-6.1-terra` take function tools on Chat Completions only with reasoning off. NeuroLink sends `reasoning_effort: "none"` on requests that carry tools to these models, so they do not reason on those requests. Requests without tools keep the model's default reasoning.
 
-`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.2-astra` take function tools only through OpenAI's Responses API. A request with tools to one of them fails with OpenAI's error; pass `disableTools: true`.
+`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.2-astra` take function tools only through OpenAI's Responses API. NeuroLink sends a request to one of these models to `/v1/responses` when it carries tools and the base URL host is `api.openai.com`. `generate()` and `stream()` behave as with other models, including tool loops and structured output. On these requests:
+
+- The Responses API has no `stop`, `seed`, `presencePenalty` or `frequencyPenalty`. NeuroLink leaves them out and logs a warning.
+- Requests are sent with `store: false`, and the model's encrypted reasoning is sent back between the steps of a tool loop.
+- The smallest output budget the API accepts is 16 tokens; a lower `maxTokens` is raised to 16.
+
+Requests without tools, and requests to any other base URL (a gateway or proxy set with `OPENAI_BASE_URL`), stay on Chat Completions. Behind such a base URL, pass `disableTools: true` for these four models.
 
 Context window sizes are sourced from `src/lib/constants/contextWindows.ts`. Models without explicit entries use the provider default of 128K.
 

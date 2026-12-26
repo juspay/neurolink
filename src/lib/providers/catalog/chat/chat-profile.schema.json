@@ -78,6 +78,7 @@
         },
         "omitMaxTokensFor": { "const": "gemini25" },
         "reasoningOffForTools": { "type": "boolean" },
+        "responsesApiForTools": { "type": "boolean" },
         "structuredOutputWithTools": { "type": "boolean" },
         "streamingGenerateEnv": { "$ref": "#/definitions/env" },
         "tools": { "enum": ["model-config", "discovered"] },

@@ -30,6 +30,7 @@
   "request": {
     "completionBudget": "maxCompletionTokens",
     "reasoningOffForTools": true,
+    "responsesApiForTools": true,
     "structuredOutputWithTools": true
   },
   "validation": "api-key",

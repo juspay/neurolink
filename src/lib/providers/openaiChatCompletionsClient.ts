@@ -29,6 +29,7 @@ import type {
   OpenAICompatToolCallWire,
   OpenAICompatToolChoiceWire,
   OpenAICompatUsage,
+  OpenAIResponsesTurn,
   OpenAICompatV3CallToolChoice,
   OpenAICompatV3CallTools,
   DeferredUsage,
@@ -136,11 +137,15 @@ export const buildAddedToolNameMaps = (
  * Image parts are billed at the flat IMAGE_TOKEN_ESTIMATE, never by the length
  * of their base64 data URL: a PDF rendered to 10 page images otherwise
  * stringifies to ~1.2M "tokens" and is rejected before it is ever sent.
+ *
+ * Reasoning items a message carries are charged only when `replaysReasoning`
+ * says the request goes to /responses; Chat Completions does not send them.
  */
 export const estimateWireTokens = (
   messages: ReadonlyArray<OpenAICompatChatMessage>,
   tools: OpenAICompatChatTool[] | undefined,
   provider?: string,
+  replaysReasoning = false,
 ): number => {
   let total = 0;
   for (const message of messages) {
@@ -168,6 +173,10 @@ export const estimateWireTokens = (
       .reasoning_content;
     if (reasoning) {
       total += estimateTokens(reasoning, provider);
+    }
+    const carried = replaysReasoning ? carriedReasoningText(message) : "";
+    if (carried) {
+      total += estimateTokens(carried, provider);
     }
   }
   if (tools && tools.length > 0) {
@@ -516,6 +525,24 @@ export const openAIToMessageBuilder = (
  * reaches the wire body.
  */
 export const KEPT_REASONING = Symbol("neurolink.keptReasoning");
+
+/**
+ * The Responses API turn a history message carries: a symbol, so it survives
+ * the engine copying its messages and never serializes into a Chat
+ * Completions body.
+ */
+export const RESPONSES_TURN = Symbol("neurolink.responsesTurn");
+
+/** The reasoning items a message will replay, as text to estimate; or "". */
+export const carriedReasoningText = (
+  message: OpenAICompatChatMessage,
+): string => {
+  const turn = Reflect.get(message, RESPONSES_TURN) as
+    | OpenAIResponsesTurn
+    | undefined;
+  const items = turn?.items.filter((entry) => entry.type === "reasoning") ?? [];
+  return items.length > 0 ? safeStringify(items) : "";
+};
 
 /**
  * Whether structuredClone can copy the value faithfully: primitives, arrays,

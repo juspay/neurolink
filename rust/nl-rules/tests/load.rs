@@ -393,3 +393,30 @@ fn an_aborted_call_is_not_retried_or_classified() {
         "{classified:?}"
     );
 }
+
+#[cfg(feature = "embed")]
+#[test]
+fn tools_that_need_the_responses_api_are_refused() {
+    let rules = Rules::embedded().expect("rules");
+    let request = |model: &str, tools: bool| nl_rules::ChatRequest {
+        model: model.into(),
+        messages: vec![serde_json::json!({ "role": "user", "content": "hello" })],
+        tools: tools.then(|| {
+            vec![serde_json::json!({
+                "type": "function",
+                "function": { "name": "lookup", "parameters": { "type": "object" } }
+            })]
+        }),
+        wire_schemas: true,
+        ..Default::default()
+    };
+    for model in ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"] {
+        let refused = rules.chat_body("openai", &request(model, true));
+        assert!(
+            matches!(&refused, Err(RulesError::Unsupported(what)) if what.contains("Responses API")),
+            "{model}: {refused:?}"
+        );
+        assert!(rules.chat_body("openai", &request(model, false)).is_ok());
+    }
+    assert!(rules.chat_body("openai", &request("gpt-5.4", true)).is_ok());
+}
