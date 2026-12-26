@@ -26,6 +26,13 @@ import type {
 } from "../../types/index.js";
 import { markContextCarried } from "../utils/carriedContextMark.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import {
+  saysUnshared,
+  saysVaried,
+  UNSHARED_REPLY,
+  VARIED_REPLY,
+} from "../utils/authenticatedRequest.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -65,6 +72,8 @@ function isHonoPattern(path: string): boolean {
  */
 
 export class HonoServerAdapter extends BaseServerAdapter {
+  protected override readonly ignoresPathCase = false;
+
   private app!: Hono;
   private server?: unknown;
   private rateLimitStore = new Map<string, HonoRateLimitEntry>();
@@ -80,6 +89,10 @@ export class HonoServerAdapter extends BaseServerAdapter {
   // otherwise generated once, so every step reports the same id. With no header
   // every step used to invent its own.
   private requestIds = new WeakMap<Request, string>();
+  /** Requests whose middleware said the reply is not to be shared. */
+  private readonly unsharedReplies = new WeakSet<HonoContext>();
+  /** Requests whose middleware said the reply depends on a request header. */
+  private readonly variedReplies = new WeakSet<HonoContext>();
   // Populated by initializeFramework's dynamic imports; used by methods that
   // run after initialization (route registration, streaming) and so cannot
   // rely on initializeFramework's own local closure variables.
@@ -455,6 +468,12 @@ export class HonoServerAdapter extends BaseServerAdapter {
           }
           ctx = created;
         }
+        if (this.unsharedReplies.has(c)) {
+          ctx.metadata[UNSHARED_REPLY] = true;
+        }
+        if (this.variedReplies.has(c)) {
+          ctx.metadata[VARIED_REPLY] = true;
+        }
 
         // The handler learns of a client that went away through the request's
         // own signal, and of the request timeout through the same controller
@@ -816,7 +835,24 @@ export class HonoServerAdapter extends BaseServerAdapter {
       }
 
       // Execute middleware
-      return middleware.handler(ctx, next);
+      let passedOn = false;
+      const value = await middleware.handler(ctx, () => {
+        passedOn = true;
+        // The route handler may build its own context, without these headers.
+        if (saysUnshared(ctx.responseHeaders)) {
+          this.unsharedReplies.add(c);
+        }
+        if (saysVaried(ctx.responseHeaders)) {
+          this.variedReplies.add(c);
+        }
+        return next();
+      });
+      if (passedOn || value === undefined || value === null) {
+        return value;
+      }
+      const reply = toMiddlewareReply(value, ctx);
+      // A bare Response would drop what earlier middleware set with `c.header`.
+      return c.newResponse(reply.body, reply);
     };
 
     // Patterns go first so a match keeps its route parameters. An empty

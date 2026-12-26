@@ -677,6 +677,16 @@ export type MiddlewareDefinition = {
   handler: MiddlewareHandler;
 
   /**
+   * `true` when this middleware works on the route handler's reply: it runs
+   * after the other middleware, its `next()` resolves to what the handler
+   * returned, and what it returns is sent. It is not run for a streaming
+   * route or a request that no route answers. A web `Response` it returns is
+   * treated as a route handler's: all adapters but Hono read it to its end
+   * before they send it. `createCacheMiddleware` sets it.
+   */
+  wrapsHandler?: boolean;
+
+  /**
    * Paths to apply middleware to (default: all). An entry matches the path
    * itself and everything under it at a segment boundary (`/api/agent` matches
    * `/api/agent/execute`, never `/api/agents`). An entry with a pattern can
@@ -1623,7 +1633,9 @@ export type ServerCacheConfig = {
 
   /**
    * Custom key generator
-   * Default: method + path + sorted query params
+   * Default: method, host, path, user id and query, for a `GET` or `HEAD`
+   * without a body; a request with credentials and no user id is not cached.
+   * A generator of your own decides alone: what it returns is the whole key.
    */
   keyGenerator?: (ctx: ServerContext) => string;
 
@@ -1649,8 +1661,8 @@ export type ServerCacheConfig = {
   store?: CacheStore;
 
   /**
-   * Whether to include query params in cache key
-   * Default: true
+   * Whether to include query params in cache key.
+   * No effect yet: the default key always includes them.
    */
   includeQuery?: boolean;
 
@@ -1714,6 +1726,8 @@ export type CacheEntry = {
   createdAt: number;
   ttlMs: number;
   headers?: Record<string, string>;
+  /** `true` when the route handler itself set the `Cache-Control` in `headers`. */
+  handlerCacheControl?: boolean;
 };
 
 /** Voice-server conversation turn — superset role set. */

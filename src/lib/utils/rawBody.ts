@@ -155,13 +155,18 @@ export function isWebResponse(value: unknown): value is Response {
 /** Status, headers and body bytes of a web `Response`, for adapters that write to a Node response. */
 export async function readWebResponse(response: Response): Promise<{
   status: number;
-  headers: Record<string, string>;
+  headers: Record<string, string | string[]>;
   body: Buffer;
 }> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string | string[]> = {};
   response.headers.forEach((value, key) => {
     headers[key] = value;
   });
+  // `forEach` yields each cookie by itself, so the last one won.
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length > 0) {
+    headers["set-cookie"] = cookies;
+  }
   return {
     status: response.status,
     headers,

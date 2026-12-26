@@ -116,6 +116,14 @@ Provides common functionality and defines the interface for framework-specific i
 
 > `protected` `readonly` **shutdownConfig**: [`RequiredShutdownConfig`](../type-aliases/RequiredShutdownConfig.md)
 
+---
+
+### ignoresPathCase
+
+> `protected` `readonly` **ignoresPathCase**: `boolean` = `true`
+
+Whether the framework's router ignores letter case in a path.
+
 ## Methods
 
 ### hasAuthenticationMiddleware()
