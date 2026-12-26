@@ -65,9 +65,14 @@ export class TokenChunker extends BaseChunker {
           this.createChunk(chunkText, chunkIndex++, startOffset, endOffset),
         );
 
-        // Keep overlap words
-        const overlapCount = Math.ceil(overlapTokens / 1.3);
-        currentWords = currentWords.slice(-overlapCount);
+        // Keep overlap words, always fewer than the chunk had so the next one
+        // moves forward. slice(-0) would keep all of them.
+        const overlapCount = Math.min(
+          Math.ceil(overlapTokens / 1.3),
+          currentWords.length - 1,
+        );
+        currentWords =
+          overlapCount > 0 ? currentWords.slice(-overlapCount) : [];
         currentStart = endOffset - currentWords.join(" ").length;
       }
 
