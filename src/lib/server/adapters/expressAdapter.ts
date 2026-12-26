@@ -25,7 +25,7 @@ import type {
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
-import { pathMatchesAny } from "../utils/pathMatch.js";
+import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import {
   toNodeStream,
@@ -601,64 +601,70 @@ export class ExpressServerAdapter extends BaseServerAdapter {
   ): void {
     const paths = middleware.paths || ["/"];
 
-    for (const path of paths) {
-      this.app.use(
-        path,
-        async (req: Request, res: Response, next: NextFunction) => {
-          // Skip excluded paths. `req.path` is relative to the mount path.
-          if (pathMatchesAny(req.baseUrl + req.path, middleware.excludePaths)) {
-            return next();
-          }
+    const handled = new WeakSet<Request>();
+    const run = async (req: Request, res: Response, next: NextFunction) => {
+      handled.add(req);
+      // Skip excluded paths. `req.path` is relative to the mount path.
+      if (pathIsExempt(req.baseUrl + req.path, middleware.excludePaths)) {
+        return next();
+      }
 
-          // Initialize response headers storage in res.locals if not present
-          if (!res.locals.responseHeaders) {
-            res.locals.responseHeaders = {};
-          }
+      // Initialize response headers storage in res.locals if not present
+      if (!res.locals.responseHeaders) {
+        res.locals.responseHeaders = {};
+      }
 
-          // Create context with existing response headers from previous middleware
-          const ctx = this.createContext({
-            requestId:
-              (req.headers["x-request-id"] as string) ||
-              this.generateRequestId(),
-            method: req.method,
-            path: req.path,
-            headers: req.headers as Record<string, string>,
-            query: req.query as Record<string, string>,
-            params: req.params as Record<string, string>,
-            body: req.body,
-            remoteAddress: req.socket?.remoteAddress,
+      // Create context with existing response headers from previous middleware
+      const ctx = this.createContext({
+        requestId:
+          (req.headers["x-request-id"] as string) || this.generateRequestId(),
+        method: req.method,
+        path: req.path,
+        headers: req.headers as Record<string, string>,
+        query: req.query as Record<string, string>,
+        params: req.params as Record<string, string>,
+        body: req.body,
+        remoteAddress: req.socket?.remoteAddress,
+      });
+
+      // Copy existing response headers to context
+      ctx.responseHeaders = { ...res.locals.responseHeaders };
+      this.restoreCarriedContext(ctx, res.locals.carriedContext);
+
+      // Execute middleware
+      try {
+        await middleware.handler(ctx, async () => {
+          // What this middleware set (ctx.user included) is for the next
+          // middleware and the route handler, which build their own contexts.
+          res.locals.carriedContext = this.captureCarriedContext(ctx);
+          // After middleware execution, merge response headers back to res.locals
+          if (ctx.responseHeaders) {
+            Object.assign(res.locals.responseHeaders, ctx.responseHeaders);
+          }
+          return new Promise<void>((resolve) => {
+            next();
+            resolve();
           });
+        });
 
-          // Copy existing response headers to context
-          ctx.responseHeaders = { ...res.locals.responseHeaders };
-          this.restoreCarriedContext(ctx, res.locals.carriedContext);
+        // Also merge headers after handler returns (for middleware that set headers after next())
+        if (ctx.responseHeaders) {
+          Object.assign(res.locals.responseHeaders, ctx.responseHeaders);
+        }
+      } catch (error) {
+        next(error);
+      }
+    };
 
-          // Execute middleware
-          try {
-            await middleware.handler(ctx, async () => {
-              // What this middleware set (ctx.user included) is for the next
-              // middleware and the route handler, which build their own contexts.
-              res.locals.carriedContext = this.captureCarriedContext(ctx);
-              // After middleware execution, merge response headers back to res.locals
-              if (ctx.responseHeaders) {
-                Object.assign(res.locals.responseHeaders, ctx.responseHeaders);
-              }
-              return new Promise<void>((resolve) => {
-                next();
-                resolve();
-              });
-            });
-
-            // Also merge headers after handler returns (for middleware that set headers after next())
-            if (ctx.responseHeaders) {
-              Object.assign(res.locals.responseHeaders, ctx.responseHeaders);
-            }
-          } catch (error) {
-            next(error);
-          }
-        },
-      );
+    for (const path of paths) {
+      this.app.use(path, run);
     }
+    // Entries the mounts above did not run for.
+    this.app.use((req: Request, res: Response, next: NextFunction) =>
+      !handled.has(req) && pathIsCovered(req.path, paths, true, /^/)
+        ? run(req, res, next)
+        : next(),
+    );
   }
 
   /**

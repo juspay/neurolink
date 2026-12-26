@@ -32,7 +32,7 @@ import type {
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
-import { pathMatchesAny, stripQuery } from "../utils/pathMatch.js";
+import { pathIsCovered, pathIsExempt, stripQuery } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import {
   BODYLESS_STATUSES,
@@ -670,12 +670,26 @@ export class FastifyServerAdapter extends BaseServerAdapter {
         const requestPath = stripQuery(request.url);
 
         // Skip excluded paths
-        if (pathMatchesAny(requestPath, middleware.excludePaths)) {
+        if (pathIsExempt(requestPath, middleware.excludePaths)) {
           return;
         }
 
         // Check if path matches
-        if (!pathMatchesAny(requestPath, middleware.paths || ["/"])) {
+        // The matched route's pattern counts too, without an optional last
+        // parameter that this request leaves out.
+        const optional = /\/:([^/:().-][^/().-]*)[^/()]*\?$/.exec(
+          request.routeOptions.url ?? "",
+        );
+        const route =
+          optional && !(optional[1] in (request.params as object))
+            ? optional.input.slice(0, optional.index) || "/"
+            : request.routeOptions.url;
+        const covered = [requestPath, route].some(
+          (path) =>
+            path !== undefined &&
+            pathIsCovered(path, middleware.paths || ["/"], false),
+        );
+        if (!covered) {
           return;
         }
 

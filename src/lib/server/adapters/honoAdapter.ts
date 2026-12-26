@@ -27,7 +27,7 @@ import type {
 import { markContextCarried } from "../utils/carriedContextMark.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
 import { shapeRouteError } from "../utils/clientError.js";
-import { pathMatchesAny } from "../utils/pathMatch.js";
+import { pathIsCovered, pathIsExempt } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
 import { discardLateResult, toWireResponse } from "../utils/wireResponse.js";
 import {
@@ -43,6 +43,9 @@ declare const Bun: { serve: (options: unknown) => unknown } | undefined;
 declare const Deno:
   | { serve: (options: unknown, handler: unknown) => unknown }
   | undefined;
+
+/** A parameter as Hono reads it: any name, a constraint, optional or not. */
+const HONO_PARAMETER = /^:[^{}]+(?:\{.+\})?\??$/;
 
 /**
  * `true` when a `paths` entry uses Hono pattern syntax (`:param`, `{regex}`,
@@ -107,7 +110,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
   ) => Promise<Response | void> {
     return async (c: HonoContext, next: Next): Promise<Response | void> => {
       // Skip rate limiting for excluded paths
-      if (pathMatchesAny(c.req.path, this.config.rateLimit.skipPaths)) {
+      if (pathIsExempt(c.req.path, this.config.rateLimit.skipPaths)) {
         return next();
       }
 
@@ -768,7 +771,6 @@ export class HonoServerAdapter extends BaseServerAdapter {
     // Plain prefixes match at segment boundaries, as in the other adapters;
     // Hono patterns ("/users/:id") go to `app.use()` unchanged.
     const paths = middleware.paths ?? ["*"];
-    const prefixes = paths.filter((path) => !isHonoPattern(path));
     const patterns = paths.filter(isHonoPattern);
 
     // A dispatch that matches more than one entry runs the middleware once.
@@ -780,7 +782,7 @@ export class HonoServerAdapter extends BaseServerAdapter {
       }
 
       // Skip excluded paths
-      if (pathMatchesAny(c.req.path, middleware.excludePaths)) {
+      if (pathIsExempt(c.req.path, middleware.excludePaths)) {
         return next();
       }
       handled.add(c);
@@ -809,6 +811,9 @@ export class HonoServerAdapter extends BaseServerAdapter {
         if (this.carriesMiddlewareState() || c.req.header("X-Request-ID")) {
           this.requestContextStore.set(c.req.raw, ctx);
         }
+      } else {
+        // Those of this match, not of an earlier middleware's.
+        ctx.params = params;
       }
 
       // Execute middleware
@@ -820,9 +825,12 @@ export class HonoServerAdapter extends BaseServerAdapter {
     for (const pattern of patterns) {
       this.app.use(pattern, run);
     }
-    if (prefixes.length > 0) {
+    // Patterns too; `run` acts once per request.
+    if (paths.length > 0) {
       this.app.use("*", (c, next) =>
-        pathMatchesAny(c.req.path, prefixes) ? run(c, next) : next(),
+        pathIsCovered(c.req.path, paths, false, HONO_PARAMETER)
+          ? run(c, next)
+          : next(),
       );
     }
   }
