@@ -14,7 +14,12 @@ Response headers set by this middleware:
 
 - `X-Cache`: "HIT" if served from cache, "MISS" if freshly generated
 - `X-Cache-Age`: Seconds since the response was cached (only on HIT)
-- `Cache-Control`: Caching directive with max-age (only on MISS)
+- `Cache-Control`: the route handler's own, else one with max-age; a hit
+  repeats it
+
+A reply with `Cache-Control: no-store`, `no-cache` or `private`, from the
+handler or other middleware, or with a `Set-Cookie` of the handler's, is not
+stored.
 
 ## Parameters
 

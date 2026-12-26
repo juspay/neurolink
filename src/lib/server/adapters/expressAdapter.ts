@@ -23,6 +23,7 @@ import type {
   ServerContext,
 } from "../../types/index.js";
 import { resolveClientAddress } from "../utils/clientAddress.js";
+import { toMiddlewareReply } from "../utils/middlewareReply.js";
 import { shapeRouteError } from "../utils/clientError.js";
 import { pathMatchesAny } from "../utils/pathMatch.js";
 import { isErrorResponse } from "../utils/validation.js";
@@ -588,7 +589,9 @@ export class ExpressServerAdapter extends BaseServerAdapter {
 
           // Execute middleware
           try {
-            await middleware.handler(ctx, async () => {
+            let passedOn = false;
+            const value = await middleware.handler(ctx, async () => {
+              passedOn = true;
               // What this middleware set (ctx.user included) is for the next
               // middleware and the route handler, which build their own contexts.
               res.locals.carriedContext = this.captureCarriedContext(ctx);
@@ -601,6 +604,17 @@ export class ExpressServerAdapter extends BaseServerAdapter {
                 resolve();
               });
             });
+
+            if (!passedOn && value !== undefined && value !== null) {
+              const reply = await readWebResponse(
+                toMiddlewareReply(value, ctx),
+              );
+              for (const [key, header] of Object.entries(reply.headers)) {
+                res.setHeader(key, header);
+              }
+              res.status(reply.status).send(reply.body);
+              return;
+            }
 
             // Also merge headers after handler returns (for middleware that set headers after next())
             if (ctx.responseHeaders) {

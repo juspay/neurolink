@@ -3190,6 +3190,489 @@ async function testSdkRegistrationBeforeInitialize(): Promise<boolean | null> {
 }
 
 /** A route group's middleware covers its prefix and everything under it, at a segment boundary. */
+/**
+ * A request the cache middleware, or any middleware that answers without
+ * `next()`, gets the same reply on every adapter.
+ */
+async function testMiddlewareAnswers(): Promise<boolean | null> {
+  logSection("Testing replies made by middleware");
+  const mod = await getServerModule();
+  if (!mod) {
+    return skipTest("Middleware replies", getServerModuleError());
+  }
+  const server = mod as unknown as typeof import("../dist/server/index.js");
+  const { NeuroLink } = await import("../dist/index.js");
+  const failures: string[] = [];
+
+  const results: Record<string, () => unknown> = {
+    json: () => ({ n: 1 }),
+    text: () => "hi",
+    typed: () => "a,b",
+    response: () =>
+      new Response("tea", {
+        status: 201,
+        headers: { "content-type": "text/plain" },
+      }),
+    stream: () =>
+      (async function* () {
+        yield "one";
+      })(),
+    refused: () => ({
+      httpStatus: 409,
+      error: { code: "CONFLICT", message: "no" },
+    }),
+  };
+  /** Kinds answered from the cache; the others run the handler every time. */
+  const cached = new Set(["json", "text", "typed"]);
+
+  for (const framework of SERVE_FRAMEWORKS) {
+    const adapter = await server.createServer(new NeuroLink(), {
+      framework,
+      config: {
+        port: 0,
+        host: "127.0.0.1",
+        rateLimit: { enabled: false },
+        logging: { enabled: false },
+      },
+    });
+    adapter.registerMiddleware(
+      server.createCacheMiddleware({
+        ttlMs: 400,
+        methods: ["GET", "POST"],
+        paths: ["/cache"],
+      }),
+    );
+    adapter.registerMiddleware({
+      ...server.createRateLimitMiddleware({
+        maxRequests: 0,
+        windowMs: 60_000,
+        keyGenerator: () => "one",
+        onRateLimitExceeded: async () => ({
+          error: { code: "RATE_LIMIT_EXCEEDED", message: "slow down" },
+        }),
+      }),
+      paths: ["/limited"],
+    });
+    adapter.registerMiddleware({
+      ...server.createRateLimitMiddleware({
+        maxRequests: 0,
+        windowMs: 60_000,
+        keyGenerator: () => "two",
+        onRateLimitExceeded: async () => ({ httpStatus: 429 }),
+      }),
+      name: "rate-limit-status-only",
+      paths: ["/status-only"],
+    });
+    let runs = 0;
+    /** Headers a handler sets; all but the last keep the reply out of the cache. */
+    const own: Record<string, Record<string, string>> = {
+      "no-store": { "cache-control": "no-store" },
+      "no-cache": { "Cache-Control": "No-Cache" },
+      private: { "CACHE-CONTROL": "private, max-age=5" },
+      cookie: { "set-cookie": "seen=1" },
+      public: { "cache-control": "public, max-age=7" },
+    };
+    for (const [name, headers] of Object.entries(own)) {
+      adapter.registerRoute({
+        method: "GET",
+        path: `/cache/own/${name}`,
+        description: name,
+        handler: async (ctx) => {
+          runs++;
+          ctx.responseHeaders = { ...ctx.responseHeaders, ...headers };
+          return { n: 1 };
+        },
+      });
+    }
+    adapter.registerRoute({
+      method: "GET",
+      path: "/status-only",
+      description: "limited, with a status alone",
+      handler: async () => {
+        runs++;
+        return { ran: true };
+      },
+    });
+    for (const [kind, result] of Object.entries(results)) {
+      for (const method of ["GET", "POST"] as const) {
+        adapter.registerRoute({
+          method,
+          path: `/cache/${kind}`,
+          description: kind,
+          handler: async (ctx) => {
+            runs++;
+            if (kind === "typed") {
+              ctx.responseHeaders = {
+                ...ctx.responseHeaders,
+                "Content-Type": "application/x-typed+json",
+              };
+            }
+            return result();
+          },
+        });
+      }
+    }
+    adapter.registerRoute({
+      method: "GET",
+      path: "/limited",
+      description: "limited",
+      handler: async () => {
+        runs++;
+        return { ran: true };
+      },
+    });
+    try {
+      await adapter.initialize();
+      const boundary = listenerBoundary();
+      await adapter.start();
+      const port = await nativeListenerPort(
+        adapter,
+        boundary,
+        TEST_CONFIG.timeout,
+      );
+      const call = async (method: string, route: string) => {
+        const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+          method,
+          signal: AbortSignal.timeout(5000),
+        });
+        const text = await response.text();
+        const json = text.startsWith("{") ? JSON.parse(text) : undefined;
+        return {
+          status: response.status,
+          type: response.headers.get("content-type"),
+          cache: response.headers.get("x-cache"),
+          control: response.headers.get("cache-control"),
+          cookie: response.headers.get("set-cookie"),
+          // `metadata` describes one request, so it differs on every reply.
+          body: JSON.stringify(json ? { ...json, metadata: undefined } : text),
+        };
+      };
+      for (const kind of Object.keys(results)) {
+        for (const method of ["GET", "POST"]) {
+          const label = `${framework}: ${method} ${kind}`;
+          runs = 0;
+          const miss = await call(method, `/cache/${kind}`);
+          const hit = await call(method, `/cache/${kind}`);
+          for (const key of ["status", "type", "body", "control"] as const) {
+            if (hit[key] !== miss[key]) {
+              failures.push(`${label}: second ${key} differs`);
+            }
+          }
+          // The default key leaves a request with a body alone.
+          const keep = method === "GET" && cached.has(kind);
+          if (runs !== (keep ? 1 : 2)) {
+            failures.push(`${label}: handler ran ${runs} time(s)`);
+          }
+          const marks = keep ? "MISS,HIT" : "null,null";
+          if (`${miss.cache},${hit.cache}` !== marks) {
+            failures.push(`${label}: X-Cache ${miss.cache},${hit.cache}`);
+          }
+        }
+      }
+      for (const [name, headers] of Object.entries(own)) {
+        const label = `${framework}: handler's ${name}`;
+        runs = 0;
+        const first = await call("GET", `/cache/own/${name}`);
+        const second = await call("GET", `/cache/own/${name}`);
+        const keep = name === "public";
+        if (runs !== (keep ? 1 : 2)) {
+          failures.push(`${label}: handler ran ${runs} time(s)`);
+        }
+        const marks = keep ? "MISS,HIT" : "null,null";
+        if (`${first.cache},${second.cache}` !== marks) {
+          failures.push(`${label}: X-Cache ${first.cache},${second.cache}`);
+        }
+        const [header, value] = Object.entries(headers)[0];
+        const sent = header === "set-cookie" ? "cookie" : "control";
+        if (first[sent] !== value || second[sent] !== value) {
+          failures.push(`${label}: sent ${first[sent]}, ${second[sent]}`);
+        }
+      }
+      runs = 0;
+      const statusOnly = await call("GET", "/status-only");
+      if (statusOnly.status !== 429 || runs !== 0) {
+        failures.push(`${framework}: a status alone got ${statusOnly.status}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      runs = 0;
+      const expired = await call("GET", "/cache/json");
+      if (expired.cache !== "MISS" || runs !== 1) {
+        failures.push(`${framework}: an expired entry was not refreshed`);
+      }
+      runs = 0;
+      const limited = await call("GET", "/limited");
+      if (limited.status !== 429 || !limited.body.includes("slow down")) {
+        failures.push(`${framework}: limit hook answered ${limited.status}`);
+      }
+      if (runs !== 0) {
+        failures.push(`${framework}: a limited request reached the handler`);
+      }
+    } catch (error) {
+      failures.push(
+        `${framework}: ${error instanceof Error ? error.name : "error"}`,
+      );
+    } finally {
+      await adapter.stop();
+    }
+  }
+  // What other middleware put on the reply keeps it out of the cache too.
+  for (const framework of SERVE_FRAMEWORKS) {
+    for (const [name, carry] of [
+      ["directive", false],
+      ["directive", true],
+      ["cookie list", true],
+    ] as const) {
+      const label = `${framework}, carry ${carry}: middleware's ${name}`;
+      const adapter = await server.createServer(new NeuroLink(), {
+        framework,
+        config: {
+          port: 0,
+          host: "127.0.0.1",
+          carryMiddlewareState: carry,
+          rateLimit: { enabled: false },
+          logging: { enabled: false },
+        },
+      });
+      adapter.registerMiddleware(
+        server.createCacheMiddleware({ ttlMs: 60_000 }),
+      );
+      adapter.registerMiddleware({
+        name: "marks the reply",
+        order: 1,
+        handler: async (ctx, next) => {
+          ctx.responseHeaders = {
+            ...ctx.responseHeaders,
+            ...(name === "directive"
+              ? { "Cache-Control": "no-store" }
+              : { "Set-Cookie": ["a=1"] as unknown as string }),
+          };
+          return next();
+        },
+      });
+      let runs = 0;
+      adapter.registerRoute({
+        method: "GET",
+        path: "/marked",
+        description: name,
+        handler: async (ctx) => {
+          runs++;
+          if (name === "cookie list") {
+            const list: unknown = ctx.responseHeaders?.["Set-Cookie"];
+            if (Array.isArray(list)) {
+              list.push("b=2");
+            }
+          }
+          return { n: 1 };
+        },
+      });
+      try {
+        await adapter.initialize();
+        const boundary = listenerBoundary();
+        await adapter.start();
+        const port = await nativeListenerPort(
+          adapter,
+          boundary,
+          TEST_CONFIG.timeout,
+        );
+        for (let call = 0; call < 2; call++) {
+          const response = await fetch(`http://127.0.0.1:${port}/marked`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          await response.text();
+          const mark = response.headers.get("x-cache");
+          if (response.status !== 200 || mark !== null) {
+            failures.push(`${label}: ${response.status}, X-Cache ${mark}`);
+          }
+        }
+        if (runs !== 2) {
+          failures.push(`${label}: handler ran ${runs} time(s)`);
+        }
+      } catch (error) {
+        failures.push(
+          `${label}: ${error instanceof Error ? error.name : "error"}`,
+        );
+      } finally {
+        await adapter.stop();
+      }
+    }
+  }
+  for (const failure of failures) {
+    log(`  ${failure}`, "red");
+  }
+  logTest("Middleware replies", failures.length === 0 ? "PASS" : "FAIL");
+  return failures.length === 0;
+}
+
+/** With the default key, no caller is answered with another's reply. */
+async function testCacheKeepsCallersApart(): Promise<boolean | null> {
+  logSection("Testing what the cache shares between callers");
+  const mod = await getServerModule();
+  if (!mod) {
+    return skipTest("Cache callers", getServerModuleError());
+  }
+  const server = mod as unknown as typeof import("../dist/server/index.js");
+  const { NeuroLink } = await import("../dist/index.js");
+  const failures: string[] = [];
+
+  /** Each makes the request of one caller, told apart by `who`. */
+  const credentials: Record<
+    string,
+    (who: string) => { headers?: Record<string, string>; query?: string }
+  > = {
+    authorization: (who) => ({ headers: { authorization: `Bearer ${who}` } }),
+    cookie: (who) => ({ headers: { cookie: `sid=${who}` } }),
+    "x-api-key": (who) => ({ headers: { "x-api-key": who } }),
+    "api-key": (who) => ({ headers: { "api-key": who } }),
+    "x-goog-api-key": (who) => ({ headers: { "x-goog-api-key": who } }),
+    "own header": (who) => ({ headers: { "x-tenant-pass": who } }),
+    "query key": (who) => ({ query: `?key=${who}` }),
+    "signed query": (who) => ({ query: `?X-Amz-Signature=${who}` }),
+  };
+
+  for (const framework of SERVE_FRAMEWORKS) {
+    for (const carry of [false, true]) {
+      // The cache is registered first: it must still run after authentication.
+      for (const auth of [false, true]) {
+        const label = `${framework}, carry ${carry}, auth ${auth}`;
+        const adapter = await server.createServer(new NeuroLink(), {
+          framework,
+          config: {
+            port: 0,
+            host: "127.0.0.1",
+            carryMiddlewareState: carry,
+            rateLimit: { enabled: false },
+            logging: { enabled: false },
+          },
+        });
+        adapter.registerMiddleware(
+          server.createCacheMiddleware({
+            ttlMs: 60_000,
+            methods: ["GET", "POST"],
+          }),
+        );
+        if (auth) {
+          adapter.registerMiddleware(
+            server.createAuthMiddleware({
+              type: "custom",
+              extractToken: (ctx) => ctx.headers["x-forwarded-for"] ?? null,
+              validate: async (token) =>
+                token.startsWith("user-") ? { id: token } : null,
+              skipDevPlayground: false,
+            }),
+          );
+        }
+        let runs = 0;
+        for (const method of ["GET", "POST"] as const) {
+          adapter.registerRoute({
+            method,
+            path: "/who",
+            description: "answers differently on every run",
+            handler: async () => ({ run: ++runs }),
+          });
+        }
+        const fail = (what: string) => failures.push(`${label}: ${what}`);
+        try {
+          await adapter.initialize();
+          const boundary = listenerBoundary();
+          await adapter.start();
+          const port = await nativeListenerPort(
+            adapter,
+            boundary,
+            TEST_CONFIG.timeout,
+          );
+          const call = async (
+            headers: Record<string, string> = {},
+            query = "",
+            method = "GET",
+            body?: string,
+          ) => {
+            const response = await fetch(
+              `http://127.0.0.1:${port}/who${query}`,
+              { method, headers, body, signal: AbortSignal.timeout(5000) },
+            );
+            const json = (await response.json()) as { data?: { run: number } };
+            return {
+              status: response.status,
+              run: json.data?.run,
+              cache: response.headers.get("x-cache"),
+              control: response.headers.get("cache-control"),
+            };
+          };
+          if (auth) {
+            // A header the default key takes as anonymous, so that only the
+            // authentication itself can keep these callers apart.
+            const as = (who: string) => ({ "x-forwarded-for": who });
+            const first = await call(as("user-a"));
+            const again = await call(as("user-a"));
+            const other = await call(as("user-b"));
+            if (first.status !== 200 || other.run === first.run) {
+              fail("two users got one answer");
+            }
+            // The user reaches the cache only when middleware state is carried.
+            if (carry) {
+              if (again.cache !== "HIT" || again.run !== first.run) {
+                fail("a user's second request missed");
+              }
+              if (!first.control?.startsWith("private, max-age=")) {
+                fail(`a user's reply said ${first.control}`);
+              }
+            } else if (again.run === first.run) {
+              fail("an unknown user was cached");
+            }
+            for (const headers of [{}, as("wrong")]) {
+              const refused = await call(headers);
+              if (refused.status !== 401) {
+                fail(`a refused request got ${refused.status}`);
+              }
+            }
+          } else {
+            const first = await call();
+            const again = await call();
+            if (again.cache !== "HIT" || again.run !== first.run) {
+              fail("the same anonymous request missed");
+            }
+            for (const [name, request] of Object.entries(credentials)) {
+              const a = request("a");
+              const b = request("b");
+              const answers = [
+                await call(a.headers, a.query),
+                await call(b.headers, b.query),
+                await call(a.headers, a.query),
+              ];
+              if (
+                new Set(answers.map(({ run }) => run)).size !== 3 ||
+                answers.some(({ cache }) => cache !== null) ||
+                answers.some(({ run }) => run === first.run)
+              ) {
+                fail(`${name}: a reply was shared or cached`);
+              }
+            }
+            const one = await call({}, "", "POST", '{"q":1}');
+            const two = await call({}, "", "POST", '{"q":2}');
+            if (one.run === two.run) {
+              fail("two bodies got one answer");
+            }
+            const joined = await call({}, "?a=1%26b%3D2");
+            const split = await call({}, "?a=1&b=2");
+            if (joined.run === split.run) {
+              fail("two queries share a key");
+            }
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error.name : "error");
+        } finally {
+          await adapter.stop();
+        }
+      }
+    }
+  }
+  for (const failure of failures) {
+    log(`  ${failure}`, "red");
+  }
+  logTest("Cache callers", failures.length === 0 ? "PASS" : "FAIL");
+  return failures.length === 0;
+}
+
 async function testRouteGroupMiddlewareScope(): Promise<boolean | null> {
   logSection("Testing route-group middleware covers the group's routes");
   const mod = await getServerModule();
@@ -3495,6 +3978,8 @@ async function runAllTests(): Promise<void> {
       name: "SDK Registration Before Initialize",
       fn: testSdkRegistrationBeforeInitialize,
     },
+    { name: "Middleware Replies", fn: testMiddlewareAnswers },
+    { name: "Cache Callers", fn: testCacheKeepsCallersApart },
     {
       name: "Route-Group Middleware Scope",
       fn: testRouteGroupMiddlewareScope,
