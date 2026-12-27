@@ -1396,9 +1396,9 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
     category: "general",
   },
 
-  // Chat Completions, which the OpenAI provider calls, answers function tools
-  // on this model with a 400 and has no reasoning_effort "none" to lift it
-  // (probed live 2026-12-24), so tools are off here.
+  // Chat Completions answers function tools on this model with a 400 at every
+  // reasoning_effort; /v1/responses takes them (probed live 2026-12-27), and
+  // the responsesApiForTools family sends tool requests there.
   [OpenAIModels.GPT_6_3_ASTRA]: {
     id: OpenAIModels.GPT_6_3_ASTRA,
     name: "GPT-6.3 Astra",
@@ -1406,7 +1406,7 @@ const LEGACY_MODEL_REGISTRY: Record<string, ModelInfo> = {
     description: "Reasoning-heavy coding, visual design and research",
     capabilities: {
       vision: true,
-      functionCalling: false,
+      functionCalling: true,
       codeGeneration: true,
       reasoning: true,
       multimodal: true,

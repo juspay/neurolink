@@ -46,7 +46,8 @@ export function profileRequestBody(
     inModelFamily("chatToolsNeedReasoningOff", modelId.replace(/^.*\//, ""))
   ) {
     const target = `${chat.profile.id}/${modelId}`;
-    if (!warnedReasoningOff.has(target)) {
+    // Remembered only when it is shown: a later switch to debug still gets it.
+    if (logger.shouldLog("warn") && !warnedReasoningOff.has(target)) {
       warnedReasoningOff.add(target);
       logger.warn(
         `${target}: reasoning is off for this request because it carries tools`,
@@ -75,6 +76,15 @@ export function profileRequestBody(
  * function tools only there, a request that carries tools, and OpenAI's own
  * host. A gateway behind the same provider may not serve that path.
  */
+/**
+ * The base URL when the Responses route is taken: OpenAI's own host only. A
+ * base URL that does not parse is left to the HTTP client, unrouted.
+ */
+function responsesRouteBase(baseURL: string): URL | undefined {
+  const url = URL.canParse(baseURL) ? new URL(baseURL) : undefined;
+  return url?.hostname === "api.openai.com" ? url : undefined;
+}
+
 export function profileResponsesURL(
   chat: ReturnType<typeof resolveProfile>,
   body: OpenAICompatChatRequest,
@@ -87,8 +97,8 @@ export function profileResponsesURL(
   ) {
     return undefined;
   }
-  const url = new URL(chat.config.baseURL);
-  if (url.hostname !== "api.openai.com") {
+  const url = responsesRouteBase(chat.config.baseURL);
+  if (!url) {
     return undefined;
   }
   url.pathname = `${url.pathname.replace(/\/+$/, "")}/responses`;
@@ -99,6 +109,19 @@ export function profileToolSupport(
   chat: ReturnType<typeof resolveProfile>,
   modelName: string,
 ): boolean | undefined {
+  // A model whose tools were off before the Responses route existed keeps
+  // them off where that route is not taken: a caller behind a gateway goes on
+  // getting an answer, not the 400 Chat Completions gives this model.
+  if (
+    chat.profile.request?.responsesApiForTools &&
+    inModelFamily(
+      "toolsOffWithoutResponsesApi",
+      (modelName || chat.defaultModel()).replace(/^.*\//, ""),
+    ) &&
+    !responsesRouteBase(chat.config.baseURL)
+  ) {
+    return false;
+  }
   const policy = chat.profile.request?.tools;
   if (policy === "model-config") {
     const config = modelConfig.getProviderConfiguration(chat.profile.id);

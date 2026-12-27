@@ -233,22 +233,39 @@ function sseAsChatResponse(
   };
 }
 
-/** Dropped-field warnings already given: a tool loop sends the same body. */
-const warnedDroppedFields = new Set<string>();
+/** Translation warnings already given: a tool loop sends the same body. */
+const warnedResponsesWire = new Set<string>();
+
+function warnResponsesWireOnce(warning: string): void {
+  // Remembered only when it is shown: a later switch to debug still gets it.
+  if (logger.shouldLog("warn") && !warnedResponsesWire.has(warning)) {
+    warnedResponsesWire.add(warning);
+    logger.warn(warning);
+  }
+}
 
 /**
  * A final Chat Completions body in the form /responses takes, with a warning
- * naming the fields that have no equivalent there, once per combination.
+ * naming the fields that have no equivalent there, once per combination, and
+ * one when the output budget was raised to the smallest the API accepts.
  */
 function toResponsesWire(
   body: OpenAICompatChatRequest,
   providerName: string,
 ): OpenAIResponsesRequest {
   const { body: wire, droppedFields } = toResponsesRequest(body);
-  const warning = `${providerName}/${body.model}: the Responses API has no equivalent for ${droppedFields.join(", ")}; not sent`;
-  if (droppedFields.length > 0 && !warnedDroppedFields.has(warning)) {
-    warnedDroppedFields.add(warning);
-    logger.warn(warning);
+  const target = `${providerName}/${body.model}`;
+  if (droppedFields.length > 0) {
+    warnResponsesWireOnce(
+      `${target}: the Responses API has no equivalent for ${droppedFields.join(", ")}; not sent`,
+    );
+  }
+  const budget = body.max_completion_tokens ?? body.max_tokens;
+  const sentBudget = wire.max_output_tokens;
+  if (budget !== undefined && sentBudget !== undefined && sentBudget > budget) {
+    warnResponsesWireOnce(
+      `${target}: the Responses API takes no output budget below ${sentBudget} tokens; a lower one was raised to it`,
+    );
   }
   return wire;
 }
@@ -973,6 +990,8 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
         // provider's wire preference; the 400 fallback below can flip it
         // when a backend rejects `stream`/`stream_options` outright.
         let wireIsStreaming = sseWire;
+        // A 400 retry replaces the body; `request.body` reports the one sent.
+        let sentBody = body;
         const responses = responsesURL(body, modelId);
         const target = responses ?? url;
         const serialize = (chat: OpenAICompatChatRequest): string =>
@@ -1034,6 +1053,7 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
             if (!retryBody) {
               throw apiErr;
             }
+            sentBody = retryBody;
             res = await fetchImpl(target, {
               method: "POST",
               headers: {
@@ -1146,7 +1166,9 @@ export abstract class OpenAIChatCompletionsProvider extends BaseProvider {
           },
           warnings: [],
           request: {
-            body: responses ? toResponsesWire(body, providerName) : body,
+            body: responses
+              ? toResponsesWire(sentBody, providerName)
+              : sentBody,
           },
           response: {
             ...(json.id ? { id: json.id } : {}),

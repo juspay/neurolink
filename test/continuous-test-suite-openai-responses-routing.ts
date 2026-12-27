@@ -90,14 +90,23 @@ const { estimateWireTokens } =
   await import("../dist/providers/openaiChatCompletionsClient.js");
 const { withResponsesTurn } =
   await import("../dist/providers/openaiResponsesTranslator.js");
-const { registerRuntimeContextWindow, clearRuntimeContextWindow } =
-  await import("../dist/constants/contextWindows.js");
+const {
+  registerRuntimeContextWindow,
+  clearRuntimeContextWindow,
+  getContextWindowSize,
+} = await import("../dist/constants/contextWindows.js");
 
 const { test, runSuite, section } = defineSuite("OpenAI Responses routing", {
   offline: true,
 });
 
-const ROUTED = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"];
+const ROUTED = [
+  "gpt-6-astra",
+  "gpt-6.1-sol",
+  "gpt-6.2-sol",
+  "gpt-6.2-astra",
+  "gpt-6.3-astra",
+];
 
 const USAGE = {
   input_tokens: 100,
@@ -304,7 +313,7 @@ for (const mode of ["generate", "stream"] as const) {
 
   section(`${mode}(): routing and the tool loop`);
 
-  await test(`${mode}(): each of the four models sends tools to /v1/responses`, async () => {
+  await test(`${mode}(): each routed model sends tools to /v1/responses`, async () => {
     for (const model of ROUTED) {
       reset();
       const turn = await run(mode, base(model));
@@ -492,7 +501,6 @@ for (const mode of ["generate", "stream"] as const) {
   await test(`${mode}(): no tools, other models and other hosts are not routed`, async () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ["no tools", { ...base(), tools: undefined, disableTools: true }],
-      ["gpt-6.3-astra", base("gpt-6.3-astra")],
       ["gpt-5.5", base("gpt-5.5")],
       [
         "openai at another host",
@@ -515,6 +523,26 @@ for (const mode of ["generate", "stream"] as const) {
       same(sent[0]?.path, "/v1/chat/completions", `${name} path`);
       same(sent[0]?.body.input, undefined, `${name} input`);
     }
+  });
+
+  await test(`${mode}(): gpt-6.3-astra keeps its tools off at another host`, async () => {
+    // Chat Completions rejects tools on this model, and before the Responses
+    // route NeuroLink left them out: a caller behind a gateway still gets an
+    // answer.
+    reset();
+    await run(mode, {
+      ...base("gpt-6.3-astra"),
+      credentials: {
+        openai: {
+          apiKey: "sk-fake-gateway-000000000000000000",
+          baseURL: "https://gateway.invalid/v1",
+        },
+      },
+    }).catch(() => undefined);
+    assert(sent.length > 0, "nothing was sent");
+    same(sent[0]?.path, "/v1/chat/completions", "path");
+    same(sent[0]?.body.tools, undefined, "tools");
+    same(toolRuns, 0, "tool runs");
   });
 }
 
@@ -575,6 +603,116 @@ await test("doGenerate sends tools to /v1/responses and reads the reply", async 
     "call_9",
     "tool call",
   );
+});
+
+type SingleRequestReply = {
+  request: { body: Record<string, unknown> };
+};
+
+/** One doGenerate call with a tool, on the model generate() drives. */
+async function singleRequest(
+  modelId: string,
+  maxOutputTokens: number,
+): Promise<SingleRequestReply> {
+  const provider = await AIProviderFactory.createProvider("openai", modelId);
+  const model = await (
+    Reflect.get(provider, "getAISDKModel") as () => Promise<{
+      doGenerate: (options: unknown) => Promise<SingleRequestReply>;
+    }>
+  ).call(provider);
+  return model.doGenerate({
+    prompt: [{ role: "user", content: [{ type: "text", text: "Weather?" }] }],
+    maxOutputTokens,
+    tools: [
+      {
+        type: "function",
+        name: "lookupWeather",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ],
+  });
+}
+
+await test("doGenerate reports the body a 400 retry sent", async () => {
+  const overflow: Reply = {
+    status: 400,
+    json: {
+      error: {
+        message:
+          "This model's maximum context length is 100000 tokens. However, your messages resulted in 98000 tokens.",
+        type: "invalid_request_error",
+        code: "context_length_exceeded",
+      },
+    },
+  };
+  for (const [modelId, budgetField] of [
+    ["gpt-6.2-sol", "max_output_tokens"],
+    ["gpt-5.5", "max_completion_tokens"],
+  ] as const) {
+    // Control: with no retry the one body sent is reported.
+    reset();
+    const first = await singleRequest(modelId, 4000);
+    same(sent.length, 1, `${modelId} control requests`);
+    same(first.request.body, sent[0]?.body, `${modelId} control body`);
+    same(first.request.body[budgetField], 4000, `${modelId} control budget`);
+
+    reset(overflow);
+    try {
+      const retried = await singleRequest(modelId, 4000);
+      same(sent.length, 2, `${modelId} requests`);
+      assert(
+        Number(sent[1]?.body[budgetField]) < 4000,
+        `${modelId}: the retry did not lower the budget`,
+      );
+      same(retried.request.body, sent[1]?.body, `${modelId} reported body`);
+    } finally {
+      // The error's window is remembered for the model.
+      clearRuntimeContextWindow("openai", modelId);
+    }
+  }
+});
+
+await test("a budget below 16 is raised for /responses with one warning", async () => {
+  const raised = () =>
+    logger
+      .getLogs("warn")
+      .filter((entry) => /output budget below 16/.test(entry.message));
+  process.env.NEUROLINK_DEBUG = "true";
+  logger.setLogLevel("warn");
+  logger.clearLogs();
+  try {
+    // Controls: the smallest accepted budget, and a Chat Completions request.
+    reset();
+    await singleRequest("gpt-6.2-astra", 16);
+    await singleRequest("gpt-5.5", 5);
+    same(sent[0]?.body.max_output_tokens, 16, "accepted budget");
+    same(sent[1]?.body.max_completion_tokens, 5, "chat budget");
+    same(raised().length, 0, "warnings without a raise");
+
+    reset();
+    await singleRequest("gpt-6.2-astra", 5);
+    await singleRequest("gpt-6.2-astra", 7);
+    same(
+      sent.map((request) => request.body.max_output_tokens),
+      [16, 16],
+      "raised budgets",
+    );
+    same(raised().length, 1, "warnings for one model");
+    assert(
+      raised()[0]?.message.startsWith("openai/gpt-6.2-astra:") === true,
+      "the warning does not name the provider and model",
+    );
+  } finally {
+    delete process.env.NEUROLINK_DEBUG;
+  }
+});
+
+section("context windows");
+
+await test("the routed models have their context window listed", () => {
+  for (const model of ROUTED) {
+    same(getContextWindowSize("openai", model), 1_050_000, `${model} window`);
+  }
 });
 
 section("context estimate");
