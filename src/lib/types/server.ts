@@ -207,7 +207,8 @@ export type RateLimitConfig = {
    * everything under it at a segment boundary: `/api/health` matches
    * `/api/health` and `/api/health/live`, never `/api/healthz`. The
    * health probes (`/health`, `/health/live`, `/health/ready` and `/ready`
-   * under the base path) are never counted and need no entry.
+   * under the base path) are never counted for `GET` and `HEAD` requests and
+   * need no entry.
    */
   skipPaths?: string[];
 
