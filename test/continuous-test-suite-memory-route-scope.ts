@@ -23,8 +23,8 @@
  * `userId` in `context`, against OpenAI behind `installMockFetch` and a fake key,
  * so nothing leaves the machine.
  *
- * Two memory managers are covered. The in-memory manager keys sessions by id
- * alone, so ownership is the session's own `userId`. The Redis manager keys them
+ * Two memory managers are covered. The in-memory manager also finds a session by
+ * its id alone, so ownership is the session's own `userId`. The Redis manager keys them
  * by user (`<keyPrefix><userId>:<sessionId>`, neither part escaped); those cases
  * run against a throwaway `redis-server` this suite starts on a free port.
  *
@@ -67,6 +67,7 @@ import { assert, assertEqual, defineSuite, Skip } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 import { installMockFetch } from "./utils/mockFetch.js";
 import {
+  AuthProviderRegistry,
   MissingDependencyError,
   NeuroLink,
   createAuthMiddleware,
@@ -311,21 +312,45 @@ function openAIResponse(): unknown {
   };
 }
 
+/** The same answer as a stream. */
+const OPENAI_STREAM = [
+  { delta: { role: "assistant", content: "noted" }, finish_reason: null },
+  { delta: {}, finish_reason: "stop" },
+]
+  .map((choice) => ({
+    id: "chatcmpl-mock",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "gpt-4o-mini",
+    choices: [{ index: 0, ...choice }],
+  }))
+  .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+  .concat("data: [DONE]\n\n")
+  .join("");
+
 /** A fake key and a mocked OpenAI for the duration of `fn`. */
-async function withMockedProvider<T>(fn: () => Promise<T>): Promise<T> {
+async function withMockedProvider<T>(
+  fn: (sent: { bodyText?: string | null }[]) => Promise<T>,
+  beforeAnswer?: (bodyText: string) => Promise<void>,
+): Promise<T> {
   const originalKey = process.env.OPENAI_API_KEY;
   const originalBase = process.env.OPENAI_BASE_URL;
   process.env.OPENAI_API_KEY = "test-fake-openai-credential-for-memory-scope";
   delete process.env.OPENAI_BASE_URL;
-  const { unset } = installMockFetch([
+  const { calls, unset } = installMockFetch([
     {
       method: "POST",
       url: "api.openai.com/v1/chat/completions",
-      respond: { status: 200, json: openAIResponse() },
+      respond: async ({ bodyJson, bodyText }) => {
+        await beforeAnswer?.(bodyText ?? "");
+        return (bodyJson as { stream?: boolean } | undefined)?.stream
+          ? { contentType: "text/event-stream", text: OPENAI_STREAM }
+          : { status: 200, json: openAIResponse() };
+      },
     },
   ]);
   try {
-    return await fn();
+    return await fn(calls);
   } finally {
     unset();
     if (originalKey === undefined) {
@@ -339,20 +364,24 @@ async function withMockedProvider<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Create a session the way a deployment does: through generate(). */
+/**
+ * Create a session the way a deployment does: through generate(). Returns the
+ * request the model got.
+ */
 async function seed(
   nl: NeuroLink,
   sessionId: string,
   userId: string | undefined,
   text: string,
-): Promise<void> {
-  await withMockedProvider(async () => {
+): Promise<string> {
+  return withMockedProvider(async (sent) => {
     await nl.generate({
       input: { text },
       provider: "openai",
       model: "gpt-4o-mini",
       context: { sessionId, ...(userId ? { userId } : {}) },
     });
+    return sent.map(({ bodyText }) => bodyText ?? "").join("\n");
   });
 }
 
@@ -362,6 +391,21 @@ const mayRead = (reply: Reply, secret: string): boolean =>
 // ===========================================================================
 // In-memory manager, perUserAuth: true
 // ===========================================================================
+
+const ONE_SKILL = {
+  enabled: true,
+  storage: {
+    type: "memory" as const,
+    skills: [
+      {
+        id: "look",
+        name: "look",
+        description: "how to look",
+        instructions: "Look twice.",
+      },
+    ],
+  },
+};
 
 const SCOPED: RouteOptions = { perUserAuth: true };
 
@@ -1180,6 +1224,613 @@ await test("perUserAuth through createMemoryRoutes directly: scoped only on a se
   assertEqual(health.status, 200, "not carrying: health answers");
 });
 
+await test("in-memory: users who choose the same session id each continue their own conversation", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+  });
+  try {
+    await seed(nl, "chat", "alice", `remember ${ALICE_SECRET}`);
+    const first = await seed(nl, "chat", "bob", `remember ${BOB_SECRET}`);
+    assert(!first.includes(ALICE_SECRET), "bob starts a new conversation");
+    const alice = await seed(nl, "chat", "alice", "go on");
+    const bob = await seed(nl, "chat", "bob", "go on");
+    assert(
+      alice.includes(ALICE_SECRET) && !alice.includes(BOB_SECRET),
+      "alice continues her own conversation",
+    );
+    assert(
+      bob.includes(BOB_SECRET) && !bob.includes(ALICE_SECRET),
+      "bob continues his own conversation",
+    );
+
+    for (const [user, own, other] of [
+      ["alice", ALICE_SECRET, BOB_SECRET],
+      ["bob", BOB_SECRET, ALICE_SECRET],
+    ]) {
+      const exported = JSON.stringify(await nl.exportAllSessions(user));
+      assert(
+        exported.includes(own) && !exported.includes(other),
+        `an export for ${user} holds their conversation alone`,
+      );
+    }
+
+    const app = await buildApp(nl, "people", SCOPED);
+    const path = "/api/memory/sessions/chat";
+    for (const [token, own, other] of [
+      ["token-alice", ALICE_SECRET, BOB_SECRET],
+      ["token-bob", BOB_SECRET, ALICE_SECRET],
+    ]) {
+      for (const url of [path, `${path}/messages`]) {
+        const reply = await call(app, "GET", url, token);
+        assert(mayRead(reply, own), `${token} reads their own conversation`);
+        assert(!reply.text.includes(other), `${token} reads only their own`);
+      }
+    }
+    const erased = await call(app, "DELETE", path, "token-bob");
+    assertEqual(erased.status, 200, "bob erases his conversation");
+    assertEqual(
+      (await call(app, "GET", path, "token-bob")).status,
+      404,
+      "bob's conversation is gone",
+    );
+    assert(
+      mayRead(await call(app, "GET", path, "token-alice"), ALICE_SECRET),
+      "alice keeps hers",
+    );
+
+    await seed(nl, "chat", "bob", "a new start");
+    assert(await nl.clearConversationSession("chat"), "cleared by its id");
+    assertEqual(
+      (await nl.getConversationHistory("chat")).length,
+      0,
+      "clearing by the id alone leaves nothing under it",
+    );
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+await test("in-memory: a user named beside context goes on with one conversation, in generate() and stream()", async () => {
+  const longTerm: string[] = [];
+  const nl = new NeuroLink({
+    conversationMemory: {
+      enabled: true,
+      enableSummarization: false,
+      memory: {
+        enabled: true,
+        client: {
+          add: async (owner) => {
+            longTerm.push(`add ${owner}`);
+            return "";
+          },
+          get: async (owner) => {
+            longTerm.push(`get ${owner}`);
+            return null;
+          },
+          delete: async () => {},
+          close: async () => {},
+        },
+      },
+    },
+  });
+  const as = (userId: string, text: string, inside?: string) => ({
+    input: { text },
+    provider: "openai",
+    model: "gpt-4o-mini",
+    disableTools: true,
+    userId,
+    context: { sessionId: "chat", ...(inside ? { userId: inside } : {}) },
+  });
+  try {
+    const sent = await withMockedProvider(async (calls) => {
+      await nl.generate(as("alice", `remember ${ALICE_SECRET}`));
+      await nl.generate(as("bob", `remember ${BOB_SECRET}`));
+      for await (const _ of (await nl.stream(as("bob", "go on"))).stream) {
+        // Read to its end, so that the turn is stored.
+      }
+      return calls.at(-1)?.bodyText ?? "";
+    });
+    assert(
+      sent.includes(BOB_SECRET) && !sent.includes(ALICE_SECRET),
+      "bob's stream goes on with his own conversation",
+    );
+    const counts = await Promise.all(
+      ["alice", "bob"].map(async (user) =>
+        (await nl.exportAllSessions(user)).map(
+          ({ messages }) => messages.length,
+        ),
+      ),
+    );
+    assertEqual(counts.join(), "2,4", "the stream's turn is stored with bob's");
+
+    // The user inside context wins, and is the only one long-term memory sees.
+    await withMockedProvider(async () => {
+      for await (const _ of (await nl.stream(as("bob", "hello", "carol")))
+        .stream) {
+        // Read to its end, so that the turn is stored.
+      }
+    });
+    for (let i = 0; i < 100 && !longTerm.includes("add carol"); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assertEqual(
+      longTerm.join(),
+      "get carol,add carol",
+      "long-term memory takes only a user inside context",
+    );
+    assertEqual((await nl.exportAllSessions("carol")).length, 1, "carol's own");
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+await test("in-memory: tool routing reads the caller's own conversation", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+    toolRouting: {
+      enabled: true,
+      servers: ["alpha", "beta"].map((id) => ({ id, description: id })),
+      routerModel: { provider: "openai", model: "gpt-4o-mini" },
+    },
+  });
+  for (const id of ["alpha", "beta"]) {
+    nl.registerTool(`${id}_look`, {
+      name: `${id}_look`,
+      description: `looks at ${id}`,
+      execute: async () => ({ ok: true }),
+    });
+  }
+  const bob = {
+    input: { text: "go on" },
+    provider: "openai",
+    model: "gpt-4o-mini",
+    userId: "bob",
+    context: { sessionId: "chat" },
+  };
+  try {
+    await seed(nl, "chat", "alice", `remember ${ALICE_SECRET}`);
+    await seed(nl, "chat", "bob", `remember ${BOB_SECRET}`);
+    for (const how of ["generate", "stream"]) {
+      const sent = await withMockedProvider(async (calls) => {
+        if (how === "stream") {
+          for await (const _ of (await nl.stream({ ...bob })).stream) {
+            // Read to its end, so that the turn is stored.
+          }
+        } else {
+          await nl.generate({ ...bob });
+        }
+        return calls.map(({ bodyText }) => bodyText ?? "");
+      });
+      assert(sent.length > 1, `${how}: the router was asked too`);
+      assert(
+        sent.every(
+          (body) => body.includes(BOB_SECRET) && !body.includes(ALICE_SECRET),
+        ),
+        `${how}: every request holds bob's conversation alone`,
+      );
+    }
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+for (const [named, fact] of [
+  ["beside context", true],
+  ["in requestContext", true],
+  ["by a token", false],
+] as const) {
+  await test(`in-memory: knowledge grounding never goes by another user's conversation (user named ${named})`, async () => {
+    const facts = { almond: "FACT-OF-ALICE", bison: "FACT-OF-BOB" };
+    const nl = new NeuroLink({
+      conversationMemory: { enabled: true, enableSummarization: false },
+      knowledgeGrounding: {
+        enabled: true,
+        timeoutMs: 10_000,
+        sources: [
+          {
+            id: "facts",
+            entries: Object.entries(facts).map(([title, summary]) => ({
+              id: title,
+              title,
+              summary,
+              domain: "facts",
+              integrations: [],
+            })),
+          },
+        ],
+      },
+    });
+    await AuthProviderRegistry.registerAllProviders();
+    await nl.setAuthProvider({
+      type: "custom",
+      config: {
+        type: "custom",
+        validateToken: async () => ({
+          valid: true,
+          user: { id: "bob", roles: [], permissions: [] },
+        }),
+      },
+    });
+    const user = {
+      "beside context": { userId: "bob" },
+      "in requestContext": { requestContext: { userId: "bob" } },
+      "by a token": { auth: { token: "token-bob" } },
+    }[named];
+    try {
+      for (const how of ["generate", "stream"]) {
+        await seed(nl, how, "alice", `almond ${ALICE_SECRET}`);
+        await seed(nl, how, "bob", `bison ${BOB_SECRET}`);
+        const options = {
+          input: { text: "please continue" },
+          provider: "openai",
+          model: "gpt-4o-mini",
+          disableTools: true,
+          useKnowledgeGrounding: true,
+          context: { sessionId: how },
+          ...user,
+        };
+        const body = await withMockedProvider(async (calls) => {
+          if (how === "stream") {
+            for await (const _ of (await nl.stream(options)).stream) {
+              // Read to its end, so that the turn is stored.
+            }
+          } else {
+            await nl.generate(options);
+          }
+          return calls.at(-1)?.bodyText ?? "";
+        });
+        assert(
+          body.includes(BOB_SECRET) && !body.includes(ALICE_SECRET),
+          `${how}: the answer goes on with bob's conversation`,
+        );
+        assert(!body.includes(facts.almond), `${how}: no fact of alice's`);
+        assertEqual(
+          body.includes(facts.bison),
+          fact,
+          `${how}: a fact by bob's earlier turns`,
+        );
+      }
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
+await test("in-memory: an admin who names a user reads and erases that user's session only", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+  });
+  try {
+    await seed(nl, "chat", "alice", `remember ${ALICE_SECRET}`);
+    await seed(nl, "chat", "bob", `remember ${BOB_SECRET}`);
+    await seed(nl, "open", undefined, `remember ${ORPHAN_SECRET}`);
+    const app = await buildApp(nl, "people", SCOPED);
+    const path = "/api/memory/sessions/chat";
+    for (const url of [path, `${path}/messages`]) {
+      const reply = await call(app, "GET", `${url}?userId=bob`, "token-root");
+      assert(mayRead(reply, BOB_SECRET), "the named user's conversation");
+      assert(!reply.text.includes(ALICE_SECRET), "and no other");
+    }
+    for (const [url, why] of [
+      [`${path}?userId=carol`, "carol has no such session"],
+      ["/api/memory/sessions/open?userId=bob", "it is not bob's"],
+    ]) {
+      for (const method of ["GET", "DELETE"] as const) {
+        const reply = await call(app, method, url, "token-root");
+        assertEqual(reply.status, 404, `${method}: ${why}`);
+      }
+    }
+    for (const [method, url] of [
+      ["GET", path],
+      ["GET", `${path}/messages`],
+      ["GET", "/api/memory/sessions"],
+      ["DELETE", path],
+    ] as const) {
+      const reply = await call(app, method, `${url}?userId=`, "token-root");
+      assertEqual(reply.status, 400, `${method} ${url}: an empty name`);
+    }
+    const open = "/api/memory/sessions/open";
+    assert(
+      mayRead(await call(app, "GET", open, "token-root"), ORPHAN_SECRET),
+      "an admin who names no user finds it by its id",
+    );
+
+    const erased = await call(
+      app,
+      "DELETE",
+      `${path}?userId=bob`,
+      "token-root",
+    );
+    assertEqual(erased.status, 200, "bob's conversation is erased");
+    assertEqual(
+      (await call(app, "GET", path, "token-bob")).status,
+      404,
+      "bob's conversation is gone",
+    );
+    assert(
+      mayRead(await call(app, "GET", path, "token-alice"), ALICE_SECRET),
+      "alice keeps hers",
+    );
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+await test("in-memory: a call without a user finds a conversation by its session id, as before", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+  });
+  try {
+    await seed(nl, "anonymous", undefined, `remember ${ORPHAN_SECRET}`);
+    const next = await seed(nl, "anonymous", undefined, "go on");
+    assert(next.includes(ORPHAN_SECRET), "a session without a user goes on");
+    const signedIn = await seed(nl, "anonymous", "alice", "go on");
+    assert(
+      signedIn.includes(ORPHAN_SECRET),
+      "it goes on for a user who signs in",
+    );
+    assertEqual(
+      (await nl.getConversationHistory("anonymous")).length,
+      6,
+      "all three turns are found by the session id",
+    );
+
+    await seed(nl, "named", "alice", `remember ${ALICE_SECRET}`);
+    await seed(nl, "named", "bob", `remember ${BOB_SECRET}`);
+    const byId = await seed(nl, "named", undefined, "go on");
+    assert(
+      byId.includes(ALICE_SECRET) && !byId.includes(BOB_SECRET),
+      "of two users' sessions the oldest is found by the id",
+    );
+
+    const numeric = 42 as unknown as string;
+    await seed(nl, "number", numeric, `remember ${ORPHAN_SECRET}`);
+    const more = await seed(nl, "number", numeric, "go on");
+    assert(more.includes(ORPHAN_SECRET), "a user id that is a number goes on");
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+await test("in-memory: a history that was read does not grow with another user's turns", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+  });
+  try {
+    await nl.setSessionMessages("chat", [
+      { id: "1", role: "user", content: "started without a user" },
+    ]);
+    const held = await nl.getConversationHistory("chat");
+    await seed(nl, "chat", "alice", `remember ${ALICE_SECRET}`);
+    assertEqual(
+      (await nl.getSessionMessages("chat", "alice")).length > 1,
+      true,
+      "alice went on with it",
+    );
+    assertEqual(held.length, 1, "messages in the history read before");
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+await test("in-memory: at the session limit, a write to the oldest session is kept while a new one opens", async () => {
+  // Where the two writes meet differs, so each case is tried at many moments.
+  for (const how of ["replace", "tool step"]) {
+    for (let moment = 0; moment < 40; moment++) {
+      const nl = new NeuroLink({
+        conversationMemory: {
+          enabled: true,
+          enableSummarization: false,
+          maxSessions: 2,
+        },
+      });
+      const turn = (sessionId: string) =>
+        nl.recordConversationTurn({
+          sessionId,
+          userId: sessionId,
+          userMessage: "hello",
+          aiResponse: "hi",
+        });
+      try {
+        for (const sessionId of ["oldest", "second"]) {
+          await turn(sessionId);
+          // So that no two sessions were last used in the same millisecond.
+          await new Promise((resolve) => setTimeout(resolve, 2));
+        }
+        const opened = turn("new");
+        for (let i = 0; i < moment; i++) {
+          await Promise.resolve();
+        }
+        await (how === "replace"
+          ? nl.setSessionMessages(
+              "oldest",
+              [{ id: "1", role: "user", content: "kept" }],
+              "oldest",
+            )
+          : nl.storeToolExecutions(
+              "oldest",
+              "oldest",
+              [{ toolCallId: "1", toolName: "look" }],
+              [{ toolCallId: "1", output: "kept" }],
+            ));
+        await opened;
+        const kept = await nl.getSessionMessages("oldest", "oldest");
+        assert(
+          kept.some(({ content }) => content === "kept"),
+          `${how}, moment ${moment}: the written session is gone`,
+        );
+      } finally {
+        await nl.shutdown();
+      }
+    }
+  }
+});
+
+for (const how of ["generate", "stream"] as const) {
+  await test(`in-memory: a skill stays with the user who loaded it, when another turn ends first (${how})`, async () => {
+    const nl = new NeuroLink({
+      conversationMemory: { enabled: true, enableSummarization: false },
+      skills: ONE_SKILL,
+    });
+    const turn = async (userId: string, preload: string[]) => {
+      const options = {
+        input: { text: `hello from ${userId}` },
+        provider: "openai",
+        model: "gpt-4o-mini",
+        context: { sessionId: "chat", userId },
+        skills: { preload },
+      };
+      if (how === "generate") {
+        await nl.generate(options);
+        return;
+      }
+      for await (const _ of (await nl.stream(options)).stream) {
+        // Read to its end, so that the turn is stored.
+      }
+    };
+    let bob: Promise<void> | undefined;
+    try {
+      await withMockedProvider(
+        async () => {
+          await turn("alice", ["look"]);
+          assert(bob !== undefined, "bob's turn ran during alice's");
+        },
+        async (bodyText) => {
+          if (!bob && bodyText.includes("hello from alice")) {
+            bob = turn("bob", []);
+            await bob;
+          }
+        },
+      );
+      const loaded = async (userId: string) =>
+        (await nl.getSessionMessages("chat", userId)).filter(
+          ({ metadata }) => metadata?.isSkill,
+        ).length;
+      assertEqual(await loaded("alice"), 1, "skills in alice's conversation");
+      assertEqual(await loaded("bob"), 0, "skills in bob's conversation");
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
+await test("in-memory: a session started without a user goes to the first user who continues it", async () => {
+  const nl = new NeuroLink({
+    conversationMemory: { enabled: true, enableSummarization: false },
+  });
+  try {
+    await seed(nl, "started", undefined, `remember ${ORPHAN_SECRET}`);
+    const alice = await seed(nl, "started", "alice", `note ${ALICE_SECRET}`);
+    assert(alice.includes(ORPHAN_SECRET), "alice continues it");
+    assertEqual(
+      (await nl.listSessions("alice")).map(({ id }) => id).join(),
+      "started",
+      "it is alice's now",
+    );
+    const bob = await seed(nl, "started", "bob", "hello");
+    assert(
+      !bob.includes(ORPHAN_SECRET) && !bob.includes(ALICE_SECRET),
+      "bob, who comes later, starts a new conversation",
+    );
+    const again = await seed(nl, "started", "alice", "go on");
+    assert(
+      again.includes(ORPHAN_SECRET) && again.includes(ALICE_SECRET),
+      "alice still has the whole conversation",
+    );
+  } finally {
+    await nl.shutdown();
+  }
+});
+
+for (const how of ["generate", "generate with tools", "stream"]) {
+  await test(`in-memory: a long conversation is shortened in time, whichever one a call without a user finds (${how})`, async () => {
+    const nl = new NeuroLink({
+      conversationMemory: { enabled: true, enableSummarization: false },
+    });
+    /** What the model is sent of the conversation a call without a user finds. */
+    const goOn = (): Promise<number> =>
+      withMockedProvider(async (sent) => {
+        const options = {
+          input: { text: "go on" },
+          provider: "openai",
+          model: "gpt-4o-mini",
+          disableTools: how !== "generate with tools",
+          // Leaves little room for the conversation.
+          maxTokens: 120_000,
+          context: { sessionId: "chat" },
+        };
+        if (how === "stream") {
+          for await (const _ of (await nl.stream(options)).stream) {
+            // Read to its end, so that the turn is stored.
+          }
+        } else {
+          await nl.generate(options);
+        }
+        return sent.at(-1)?.bodyText?.match(/word/g)?.length ?? 0;
+      });
+    try {
+      // Alice's conversation has many short messages, Bob's a few long ones.
+      for (let turn = 0; turn < 20; turn++) {
+        await seed(nl, "chat", "alice", "word ".repeat(400));
+      }
+      for (let turn = 0; turn < 4; turn++) {
+        await seed(nl, "chat", "bob", "word ".repeat(2000));
+      }
+      const alice = await goOn();
+      assert(alice > 0 && alice < 8000, `alice's is shortened: ${alice}`);
+
+      const app = await buildApp(nl, "people", SCOPED);
+      const path = "/api/memory/sessions/chat";
+      const erased = await call(app, "DELETE", path, "token-alice");
+      assertEqual(erased.status, 200, "alice erases hers");
+      const bob = await goOn();
+      assert(bob > 0 && bob < 8000, `bob's is shortened: ${bob}`);
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
+for (const when of ["first turn", "stored before"]) {
+  await test(`in-memory: a long history the caller sends is shortened again after the conversation was erased (${when})`, async () => {
+    const nl = new NeuroLink({
+      conversationMemory: { enabled: true, enableSummarization: false },
+    });
+    const send = (turns: number, words: number): Promise<number> =>
+      withMockedProvider(async (sent) => {
+        await nl.generate({
+          input: { text: "go on" },
+          provider: "openai",
+          model: "gpt-4o-mini",
+          disableTools: true,
+          maxTokens: 120_000,
+          conversationMessages: Array.from({ length: turns * 2 }, (_, at) => ({
+            id: `m${at}`,
+            role: at % 2 ? ("assistant" as const) : ("user" as const),
+            content: at % 2 ? "noted" : "word ".repeat(words),
+          })),
+          context: { sessionId: "chat", userId: "alice" },
+        });
+        return sent.at(-1)?.bodyText?.match(/word/g)?.length ?? 0;
+      });
+    try {
+      if (when === "stored before") {
+        await seed(nl, "chat", "alice", "hello");
+      }
+      const many = await send(20, 400);
+      assert(many > 0 && many < 8000, `many short turns: ${many}`);
+      const app = await buildApp(nl, "people", SCOPED);
+      const path = "/api/memory/sessions/chat";
+      const erased = await call(app, "DELETE", path, "token-alice");
+      assertEqual(erased.status, 200, "alice erases hers");
+      const few = await send(4, 2000);
+      assert(few > 0 && few < 8000, `a few long turns: ${few}`);
+    } finally {
+      await nl.shutdown();
+    }
+  });
+}
+
 await test("in-memory: under perUserAuth a ':' is refused the same way, whatever the manager", async () => {
   for (const [path, token, what] of [
     ["/api/memory/sessions/x%3Ay", "token-a", "a session id with ':'"],
@@ -1332,6 +1983,7 @@ async function redisFixture(): Promise<{ nl: NeuroLink; app: HonoLike }> {
         enableSummarization: false,
         redisConfig: { host: "127.0.0.1", port, keyPrefix: "memscope:conv:" },
       },
+      skills: ONE_SKILL,
     });
     await seed(nl, "r-alice", "alice", `remember ${ALICE_SECRET}`);
     await seed(nl, "r-bob", "bob", `remember ${BOB_SECRET}`);
@@ -1698,5 +2350,39 @@ await test("redis: erasing is scoped to the caller, and clear-all needs an admin
   );
   assertEqual(gone.status, 404, "it is gone");
 });
+
+for (const how of ["generate", "stream"] as const) {
+  await test(`redis: a skill loaded by a user named beside context is stored (${how})`, async () => {
+    const { nl } = await redisFixture();
+    const sessionId = `r-skill-${how}`;
+    const options = {
+      input: { text: "hello" },
+      provider: "openai",
+      model: "gpt-4o-mini",
+      userId: "alice",
+      context: { sessionId },
+      skills: { preload: ["look"] },
+    };
+    await withMockedProvider(async () => {
+      if (how === "generate") {
+        await nl.generate(options);
+        return;
+      }
+      for await (const _ of (await nl.stream(options)).stream) {
+        // Read to its end, so that the turn is stored.
+      }
+    });
+    // stream() keeps such a turn on Redis under the session id alone.
+    const stored = await nl.getSessionMessages(
+      sessionId,
+      how === "generate" ? "alice" : undefined,
+    );
+    assertEqual(
+      stored.filter(({ metadata }) => metadata?.isSkill).length,
+      1,
+      "skills in the stored conversation",
+    );
+  });
+}
 
 await runSuite();

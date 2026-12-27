@@ -37,7 +37,7 @@ import {
 import { extractIsErrorText } from "../utils/toolResultStatus.js";
 
 export class ConversationMemoryManager implements IConversationMemoryManager {
-  private sessions: Map<string, SessionMemory> = new Map();
+  private sessions: Set<SessionMemory> = new Set();
   public config: ConversationMemoryConfig;
   private isInitialized: boolean = false;
   private summarizationEngine: SummarizationEngine = new SummarizationEngine();
@@ -45,7 +45,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
   /**
    * Track sessions currently being summarized to prevent race conditions
    */
-  private summarizationInProgress: Set<string> = new Set();
+  private summarizationInProgress: Set<SessionMemory> = new Set();
 
   constructor(config: ConversationMemoryConfig) {
     this.config = config;
@@ -115,16 +115,14 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
         await this.ensureInitialized();
 
         try {
-          // Get or create session
-          let session = this.sessions.get(options.sessionId);
-          if (!session) {
-            session = this.createNewSession(options.sessionId, options.userId);
-            this.sessions.set(options.sessionId, session);
-          }
-
-          if (isTurnAlreadyStored(session.messages, options.turnId)) {
+          // Looked at before the session is opened: a repeat changes nothing.
+          const stored = this.findSession(options.sessionId, options.userId);
+          if (stored && isTurnAlreadyStored(stored.messages, options.turnId)) {
             return;
           }
+
+          // Get or create session
+          const session = this.openSession(options.sessionId, options.userId);
 
           const tokenThreshold = options.providerDetails
             ? getEffectiveTokenThreshold(
@@ -176,7 +174,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
 
           if (shouldSummarize) {
             // Only trigger summarization if not already in progress for this session
-            if (!this.summarizationInProgress.has(options.sessionId)) {
+            if (!this.summarizationInProgress.has(session)) {
               const summarizeWithContext = context.bind(
                 context.active(),
                 async () => {
@@ -280,7 +278,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
     requestId?: string,
   ): Promise<void> {
     // Acquire lock - if already in progress, skip
-    if (this.summarizationInProgress.has(session.sessionId)) {
+    if (this.summarizationInProgress.has(session)) {
       logger.debug(
         "[ConversationMemoryManager] Summarization already in progress, skipping",
         {
@@ -290,7 +288,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
       return;
     }
 
-    this.summarizationInProgress.add(session.sessionId);
+    this.summarizationInProgress.add(session);
 
     try {
       await this.summarizationEngine.checkAndSummarize(
@@ -307,7 +305,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
       });
     } finally {
       // Release lock when done
-      this.summarizationInProgress.delete(session.sessionId);
+      this.summarizationInProgress.delete(session);
     }
   }
 
@@ -332,7 +330,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
    */
   async buildContextMessages(
     sessionId: string,
-    _userId?: string,
+    userId?: string,
     _enableSummarization?: boolean,
     requestId?: string,
   ): Promise<ChatMessage[]> {
@@ -347,9 +345,10 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
         },
       },
       async (span) => {
-        const session = this.sessions.get(sessionId);
+        const session = this.findSession(sessionId, userId);
+        // A copy: the session can go to another user while the caller holds it.
         const messages = session
-          ? buildContextFromPointer(session, requestId)
+          ? [...buildContextFromPointer(session, requestId)]
           : [];
         span.setAttribute("memory.message_count", messages.length);
         return messages;
@@ -359,9 +358,48 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
 
   public getSession(
     sessionId: string,
-    _userId?: string,
+    userId?: string,
   ): SessionMemory | undefined {
-    return this.sessions.get(sessionId);
+    return this.findSession(sessionId, userId);
+  }
+
+  /**
+   * The session of this id and user, as on Redis. One stored without a user is
+   * open to whoever names its id, and a call without a user gets the oldest
+   * session of the id.
+   */
+  private findSession(
+    sessionId: string,
+    userId?: string,
+  ): SessionMemory | undefined {
+    let unowned: SessionMemory | undefined;
+    for (const session of this.sessions) {
+      if (session.sessionId !== sessionId) {
+        continue;
+      }
+      // A caller without types may pass an id that is not text. generate()
+      // stores its turns without one, so reading must not tell it apart.
+      if (!userId || typeof userId !== "string" || session.userId === userId) {
+        return session;
+      }
+      if (!session.userId) {
+        unowned ??= session;
+      }
+    }
+    return unowned;
+  }
+
+  /** The session to write to: created if missing, and the user's from then on. */
+  private openSession(sessionId: string, userId?: string): SessionMemory {
+    const owner = typeof userId === "string" ? userId : undefined;
+    const found = this.findSession(sessionId, owner);
+    if (found) {
+      found.userId ||= owner;
+      return found;
+    }
+    const session = this.createNewSession(sessionId, owner);
+    this.sessions.add(session);
+    return session;
   }
 
   public createSummarySystemMessage(
@@ -404,23 +442,23 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
       return;
     }
 
-    const sessions = Array.from(this.sessions.entries()).sort(
-      ([, a], [, b]) => a.lastActivity - b.lastActivity,
+    const sessions = Array.from(this.sessions).sort(
+      (a, b) => a.lastActivity - b.lastActivity,
     );
     const sessionsToRemove = sessions.slice(
       0,
       this.sessions.size - maxSessions,
     );
 
-    for (const [sessionId] of sessionsToRemove) {
-      this.sessions.delete(sessionId);
+    for (const session of sessionsToRemove) {
+      this.sessions.delete(session);
     }
   }
 
   public async getStats(): Promise<ConversationMemoryStats> {
     await this.ensureInitialized();
 
-    const sessions = Array.from(this.sessions.values());
+    const sessions = Array.from(this.sessions);
     // Pinned skill messages are extra rows inside a turn — exclude them so
     // a skill-activating turn still counts as one turn.
     const totalTurns = sessions.reduce(
@@ -445,7 +483,7 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
   public async listSessions(userId?: string): Promise<SessionListItem[]> {
     await this.ensureInitialized();
 
-    const sessions = Array.from(this.sessions.values());
+    const sessions = Array.from(this.sessions);
     const now = Date.now();
 
     return sessions
@@ -489,7 +527,11 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
     return "just now";
   }
 
-  public async clearSession(sessionId: string): Promise<boolean> {
+  /** Clears the user's session, or without a user every session of the id. */
+  public async clearSession(
+    sessionId: string,
+    userId?: string,
+  ): Promise<boolean> {
     return withSpan(
       {
         name: "memory.clear",
@@ -501,12 +543,15 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
         },
       },
       async (span) => {
-        const session = this.sessions.get(sessionId);
+        let session = this.findSession(sessionId, userId);
         if (!session) {
           span.setAttribute("memory.session_found", false);
           return false;
         }
-        this.sessions.delete(sessionId);
+        while (session) {
+          this.sessions.delete(session);
+          session = userId ? undefined : this.findSession(sessionId);
+        }
         span.setAttribute("memory.session_found", true);
         logger.info("Session cleared", { sessionId });
         return true;
@@ -515,9 +560,9 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
   }
 
   public async clearAllSessions(): Promise<void> {
-    const sessionIds = Array.from(this.sessions.keys());
+    const clearedCount = this.sessions.size;
     this.sessions.clear();
-    logger.info("All sessions cleared", { clearedCount: sessionIds.length });
+    logger.info("All sessions cleared", { clearedCount });
   }
 
   /**
@@ -527,10 +572,10 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
    */
   async getSessionMessages(
     sessionId: string,
-    _userId?: string,
+    userId?: string,
   ): Promise<ChatMessage[]> {
     await this.ensureInitialized();
-    const session = this.sessions.get(sessionId);
+    const session = this.findSession(sessionId, userId);
     return session ? session.messages.map((msg) => ({ ...msg })) : [];
   }
 
@@ -545,10 +590,11 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
     userId?: string,
   ): Promise<void> {
     await this.ensureInitialized();
-    let session = this.sessions.get(sessionId);
-    if (!session) {
-      session = this.createNewSession(sessionId, userId);
-      this.sessions.set(sessionId, session);
+    const count = this.sessions.size;
+    const session = this.openSession(sessionId, userId);
+    // Only for a new one: a session found here may be the oldest until it is
+    // written.
+    if (this.sessions.size > count) {
       this.enforceSessionLimit();
     }
     session.messages = [...messages];
@@ -592,14 +638,13 @@ export class ConversationMemoryManager implements IConversationMemoryManager {
   ): Promise<void> {
     await this.ensureInitialized();
 
-    let session = this.sessions.get(sessionId);
-    if (!session) {
-      session = this.createNewSession(sessionId, userId);
-      this.sessions.set(sessionId, session);
+    const timestamp = (currentTime ?? new Date()).toISOString();
+    const count = this.sessions.size;
+    const session = this.openSession(sessionId, userId);
+    if (this.sessions.size > count) {
       this.enforceSessionLimit();
     }
 
-    const timestamp = (currentTime ?? new Date()).toISOString();
     const toolNameById = new Map<string, string>();
 
     for (const toolCall of toolCalls ?? []) {

@@ -478,6 +478,7 @@ import type {
   TTSOptions,
   SessionExport,
   SessionListItem,
+  SessionMemory,
 } from "./types/index.js";
 import {
   getConversationMessages,
@@ -1487,6 +1488,8 @@ export class NeuroLink {
   // Compaction watermark: prevents re-triggering compaction on already-compacted messages
   // Per-session map to avoid cross-session pollution in server mode
   private lastCompactionMessageCount = new Map<string, number>();
+  /** The same for conversations in memory: a count lives as long as they do. */
+  private conversationCompactionCount = new WeakMap<SessionMemory, number>();
   /**
    * Anthropic message threads left for sessions' next calls (opt-in, in memory,
    * per process). Forgetting one here does not delete it on the server: the API
@@ -1500,6 +1503,77 @@ export class NeuroLink {
       ((options.context as Record<string, unknown> | undefined)
         ?.sessionId as string) || "__default__"
     );
+  }
+
+  /**
+   * The user a call names beside `context`, when `context` has a session id and
+   * no user. generate() takes that one too, so each part of a call has to find
+   * the same in-memory conversation with it. Not for Redis: that would leave
+   * behind what earlier streams stored without the user.
+   */
+  private userBesideContext(options: {
+    context?: Record<string, unknown>;
+  }): string | undefined {
+    const { userId } = options as { userId?: unknown };
+    return this.conversationMemory instanceof ConversationMemoryManager &&
+      options.context?.sessionId &&
+      !options.context.userId &&
+      typeof userId === "string" &&
+      userId
+      ? userId
+      : undefined;
+  }
+
+  /**
+   * What a compaction count belongs to: the in-memory conversation the call
+   * finds, so the count goes when the conversation goes. No count is kept for
+   * one that is not stored yet. Elsewhere it is the session id.
+   */
+  private compactionCountOwner(options: {
+    context?: unknown;
+  }): SessionMemory | string | undefined {
+    const { sessionId, userId } = (options.context ?? {}) as Record<
+      string,
+      unknown
+    >;
+    if (
+      sessionId &&
+      typeof sessionId === "string" &&
+      this.conversationMemory instanceof ConversationMemoryManager
+    ) {
+      return this.conversationMemory.getSession(
+        sessionId,
+        typeof userId === "string" ? userId : undefined,
+      );
+    }
+    return this.getCompactionSessionId(options);
+  }
+
+  private getCompactionCount(
+    owner: SessionMemory | string | undefined,
+  ): number {
+    if (!owner) {
+      return 0;
+    }
+    return (
+      (typeof owner === "string"
+        ? this.lastCompactionMessageCount.get(owner)
+        : this.conversationCompactionCount.get(owner)) ?? 0
+    );
+  }
+
+  /** Keeps the count of a compaction; 0 lets the next call compact again. */
+  private setCompactionCount(
+    owner: SessionMemory | string | undefined,
+    count: number,
+  ): void {
+    if (typeof owner === "object") {
+      this.conversationCompactionCount.set(owner, count);
+    } else if (owner && count) {
+      this.lastCompactionMessageCount.set(owner, count);
+    } else if (owner) {
+      this.lastCompactionMessageCount.delete(owner);
+    }
   }
 
   // MCP Enhancement modules - wired into core execution path
@@ -3566,9 +3640,7 @@ export class NeuroLink {
       const sessionId =
         this.resolveSkillSessionId(options.context) ??
         this.resolveSkillSessionId(options);
-      const userId =
-        this.resolveSkillUserId(options.context) ??
-        this.resolveSkillUserId(options);
+      const userId = this.resolveSkillUserId(options);
       // Pinning requires somewhere to pin: without conversation memory the
       // drained messages would be silently discarded while dedup reports
       // already_loaded — so persistence is only on when memory is
@@ -3600,7 +3672,9 @@ export class NeuroLink {
           : null;
 
       const callTools = createSkillCallTools(() => this.ensureSkillsReady(), {
-        ...(sessionId ? { sessionId } : {}),
+        ...(sessionId
+          ? { sessionId, pinKey: this.skillPinKey(sessionId, userId) }
+          : {}),
         ...(scopeId !== undefined ? { scopeId } : {}),
         sessionPersistence,
         discovery,
@@ -3653,12 +3727,28 @@ export class NeuroLink {
       : undefined;
   }
 
-  /** User id for skill-session hydration (Redis keys sessions by userId). */
-  private resolveSkillUserId(context: unknown): string | undefined {
-    const fromContext = (context as { userId?: unknown } | undefined)?.userId;
-    return typeof fromContext === "string" && fromContext
-      ? fromContext
-      : undefined;
+  /**
+   * User id for skill-session hydration (Redis keys sessions by userId) and
+   * for the pins: `context`, else beside it.
+   */
+  private resolveSkillUserId(options: {
+    context?: unknown;
+    userId?: unknown;
+  }): string | undefined {
+    const userId =
+      (options.context as { userId?: unknown } | undefined)?.userId ||
+      options.userId;
+    return typeof userId === "string" && userId ? userId : undefined;
+  }
+
+  /**
+   * What skill activations are kept under: the session and its user, as the
+   * conversations are. A session id that looks like such a pair becomes one.
+   */
+  private skillPinKey(sessionId: string, userId?: string): string {
+    return userId || sessionId.startsWith("[")
+      ? JSON.stringify([sessionId, userId ?? null])
+      : sessionId;
   }
 
   /**
@@ -3692,8 +3782,9 @@ export class NeuroLink {
         // Always hydrate (empty history when memory isn't initialized yet):
         // the tracker derives truth from stored pins + this turn's pending,
         // never from stale in-process records.
+        const pinKey = this.skillPinKey(sessionId, userId);
         manager.sessions.hydrate(
-          sessionId,
+          pinKey,
           this.conversationMemory
             ? await this.conversationMemory.getSessionMessages(
                 sessionId,
@@ -3701,10 +3792,10 @@ export class NeuroLink {
               )
             : [],
         );
-        if (manager.sessions.isActive(sessionId, skill.id, skill.name)) {
+        if (manager.sessions.isActive(pinKey, skill.id, skill.name)) {
           continue;
         }
-        block = manager.sessions.recordActivation(sessionId, skill).content;
+        block = manager.sessions.recordActivation(pinKey, skill).content;
       } else {
         block = buildSkillActivationMessage(skill).content;
       }
@@ -3719,15 +3810,21 @@ export class NeuroLink {
    * StoreConversationTurnOptions.skillMessages. Empty when skills are off
    * or nothing was activated.
    */
-  private drainPendingSkillMessages(sessionId: unknown): ChatMessage[] {
-    if (typeof sessionId !== "string" || !sessionId) {
+  private drainPendingSkillMessages(options: {
+    context?: unknown;
+    userId?: unknown;
+  }): ChatMessage[] {
+    const sessionId = this.resolveSkillSessionId(options.context);
+    if (!sessionId) {
       return [];
     }
     const manager = this.skillsManagerInstance;
     if (!manager) {
       return [];
     }
-    return manager.sessions.drainPending(sessionId);
+    return manager.sessions.drainPending(
+      this.skillPinKey(sessionId, this.resolveSkillUserId(options)),
+    );
   }
 
   /**
@@ -8628,9 +8725,7 @@ Current user's request: ${currentInput}`;
         result,
         new Date(startTime),
         requestId,
-        this.drainPendingSkillMessages(
-          (options.context as Record<string, unknown> | undefined)?.sessionId,
-        ),
+        this.drainPendingSkillMessages(options),
       );
       this.recordMemorySpan(
         "memory.store",
@@ -9743,8 +9838,9 @@ Current user's request: ${currentInput}`;
     }
 
     const compactionSessionId = this.getCompactionSessionId(options);
-    const lastCompactionCount =
-      this.lastCompactionMessageCount.get(compactionSessionId) ?? 0;
+    const lastCompactionCount = this.getCompactionCount(
+      this.compactionCountOwner(options),
+    );
     if (
       !budgetResult.shouldCompact ||
       !this.conversationMemory ||
@@ -9798,6 +9894,8 @@ Current user's request: ${currentInput}`;
       estimatedInputTokens,
       compactionSessionId,
     } = context;
+    // Before the wait: the conversation may be erased during it.
+    const countOwner = this.compactionCountOwner(options);
     logger.info(
       "[NeuroLink] Context budget exceeded, triggering auto-compaction",
       {
@@ -9851,10 +9949,7 @@ Current user's request: ${currentInput}`;
     if (compactionResult.compacted) {
       const repairedResult = repairToolPairs(compactionResult.messages);
       compactedMessages = repairedResult.messages;
-      this.lastCompactionMessageCount.set(
-        compactionSessionId,
-        compactedMessages.length,
-      );
+      this.setCompactionCount(countOwner, compactedMessages.length);
       logger.info("[NeuroLink] Context compacted successfully", {
         stagesUsed: compactionResult.stagesUsed,
         tokensSaved: compactionResult.tokensSaved,
@@ -9914,7 +10009,7 @@ Current user's request: ${currentInput}`;
 
     if (!finalBudget.withinBudget) {
       // Clear watermark so handleContextOverflow recovery can re-compact
-      this.lastCompactionMessageCount.delete(compactionSessionId);
+      this.setCompactionCount(countOwner, 0);
 
       throw new ContextBudgetExceededError(
         `Context exceeds model budget after all compaction stages. ` +
@@ -10242,7 +10337,7 @@ Current user's request: ${currentInput}`;
           budgetCheck.shouldCompact &&
           (this.conversationMemory || dpgHasInlineMessages) &&
           dpgMessageCount >
-            (this.lastCompactionMessageCount.get(dpgCompactionSessionId) ?? 0)
+            this.getCompactionCount(this.compactionCountOwner(options))
         ) {
           conversationMessages = await this.compactHistoryForDispatch(
             options,
@@ -10694,6 +10789,8 @@ Current user's request: ${currentInput}`;
   ): Promise<ChatMessage[]> {
     let conversationMessages = history;
     const dpgCompactionSessionId = compactionSessionId;
+    // Before the wait: the conversation may be erased during it.
+    const countOwner = this.compactionCountOwner(options);
     const compactor = new ContextCompactor(
       {
         provider: providerName,
@@ -10719,10 +10816,7 @@ Current user's request: ${currentInput}`;
     if (compactionResult.compacted) {
       const repairedResult = repairToolPairs(compactionResult.messages);
       conversationMessages = repairedResult.messages;
-      this.lastCompactionMessageCount.set(
-        dpgCompactionSessionId,
-        conversationMessages.length,
-      );
+      this.setCompactionCount(countOwner, conversationMessages.length);
     }
 
     // POST-COMPACTION BUDGET RE-CHECK (BUG-003 fix)
@@ -10797,7 +10891,7 @@ Current user's request: ${currentInput}`;
 
       if (!finalBudget.withinBudget) {
         // Clear watermark so handleContextOverflow recovery can re-compact
-        this.lastCompactionMessageCount.delete(dpgCompactionSessionId);
+        this.setCompactionCount(countOwner, 0);
 
         // Curator P1-2: emit `compaction.insufficient` so cost / audit
         // listeners can record the specific failure mode (separate
@@ -12740,6 +12834,7 @@ Current user's request: ${currentInput}`;
    */
   private async fetchRecentRoutingHistory(
     options: KnowledgeGroundingCallOptions,
+    beforeSignIn = false,
   ): Promise<ChatMessage[]> {
     try {
       const requestContext = options.context as
@@ -12784,8 +12879,25 @@ Current user's request: ${currentInput}`;
       // routing cheap and free of any summary-LLM side effect. The remaining
       // tool_call/tool_result turns are dropped at transcript-render time
       // (buildRoutingQueryFromHistory) to mirror what the main model is sent.
+      let context = requestContext;
+      if (memory instanceof ConversationMemoryManager) {
+        const { auth, requestContext: request } = options as {
+          auth?: { token?: string };
+          requestContext?: Record<string, unknown>;
+        };
+        if (beforeSignIn && auth?.token) {
+          // Whose conversation it is, is not known yet.
+          return [];
+        }
+        const userId =
+          (beforeSignIn && request?.userId) || this.userBesideContext(options);
+        if (userId) {
+          context = { ...requestContext, userId };
+        }
+      }
       const messages = await getConversationMessages(memory, {
         ...options,
+        context,
         enableSummarization: false,
       } as TextGenerationOptions);
       logger.debug("[ToolRouting] Loaded conversation history for router", {
@@ -12879,7 +12991,7 @@ Current user's request: ${currentInput}`;
       const conversationMessages =
         options.conversationMessages !== undefined
           ? options.conversationMessages
-          : await this.fetchRecentRoutingHistory(options);
+          : await this.fetchRecentRoutingHistory(options, true);
       const recentTurns = conversationMessages
         .filter(
           (message) => message.role === "user" || message.role === "assistant",
@@ -13964,6 +14076,13 @@ Current user's request: ${currentInput}`;
       }
     }
 
+    const userId = this.userBesideContext(options);
+    if (userId) {
+      enhancedOptions.context = { ...options.context, userId };
+      // As in generate(), long-term memory takes only the user in `context`.
+      enhancedOptions.memory = { ...options.memory, write: false };
+    }
+
     return { enhancedOptions, factoryResult };
   }
 
@@ -14497,7 +14616,8 @@ Current user's request: ${currentInput}`;
 
       const memStoreStart = Date.now();
       try {
-        const pendingSkillMessages = this.drainPendingSkillMessages(sessionId);
+        const pendingSkillMessages =
+          this.drainPendingSkillMessages(enhancedOptions);
         await this.conversationMemory.storeConversationTurn({
           sessionId,
           userId,
@@ -14743,7 +14863,6 @@ Current user's request: ${currentInput}`;
     });
 
     const streamMessageCount = conversationMessages?.length || 0;
-    const streamCompactionSessionId = this.getCompactionSessionId(options);
     // Reviewer follow-up: gate the hard cap on the *actual compactable
     // history* rather than `this.conversationMemory`. A configured-but-
     // empty memory store leaves nothing to compact yet still satisfies
@@ -14788,7 +14907,7 @@ Current user's request: ${currentInput}`;
       streamBudget.shouldCompact &&
       (hasCallerConversationHistory || this.conversationMemory) &&
       streamMessageCount >
-        (this.lastCompactionMessageCount.get(streamCompactionSessionId) ?? 0)
+        this.getCompactionCount(this.compactionCountOwner(options))
     ) {
       conversationMessages = await this.compactStreamHistory(
         options,
@@ -14868,6 +14987,8 @@ Current user's request: ${currentInput}`;
   ): Promise<ChatMessage[] | undefined> {
     let conversationMessages = history;
     const streamCompactionSessionId = this.getCompactionSessionId(options);
+    // Before the wait: the conversation may be erased during it.
+    const countOwner = this.compactionCountOwner(options);
     const compactor = new ContextCompactor(
       {
         provider: providerName,
@@ -14897,10 +15018,7 @@ Current user's request: ${currentInput}`;
       // (e.g. handleStreamFallback) use the compacted history rather than
       // re-reading from conversationMemory.
       options.conversationMessages = conversationMessages;
-      this.lastCompactionMessageCount.set(
-        streamCompactionSessionId,
-        conversationMessages.length,
-      );
+      this.setCompactionCount(countOwner, conversationMessages.length);
     }
 
     // POST-COMPACTION BUDGET RE-CHECK (mirrors tryMCPGeneration / directProviderGeneration)
@@ -14976,7 +15094,7 @@ Current user's request: ${currentInput}`;
 
       if (!finalBudget.withinBudget) {
         // Clear watermark so handleContextOverflow recovery can re-compact
-        this.lastCompactionMessageCount.delete(streamCompactionSessionId);
+        this.setCompactionCount(countOwner, 0);
 
         // Curator P1-2: emit `compaction.insufficient` on the terminal
         // failure path so cost / audit listeners can record the specific
@@ -15580,7 +15698,7 @@ Current user's request: ${currentInput}`;
             const fallbackSessionId =
               sessionId || (options.context?.sessionId as string);
             const pendingSkillMessages =
-              self.drainPendingSkillMessages(fallbackSessionId);
+              self.drainPendingSkillMessages(enhancedOptions);
             await self.conversationMemory.storeConversationTurn({
               sessionId: fallbackSessionId,
               userId: userId || (options.context?.userId as string),
@@ -19805,6 +19923,7 @@ Current user's request: ${currentInput}`;
     }
 
     this.lastCompactionMessageCount.clear();
+    this.conversationCompactionCount = new WeakMap();
     await this.conversationMemory.clearAllSessions();
   }
 
@@ -19866,6 +19985,15 @@ Current user's request: ${currentInput}`;
     sessionId: string,
     options: { includeMetadata?: boolean; format?: "json" | "csv" } = {},
   ): Promise<SessionExport | null> {
+    return this.exportSessionOf(undefined, sessionId, options);
+  }
+
+  /** Exports the session one user has of this id; without a user, by id alone. */
+  private async exportSessionOf(
+    userId: string | undefined,
+    sessionId: string,
+    options: { includeMetadata?: boolean; format?: "json" | "csv" },
+  ): Promise<SessionExport | null> {
     // First ensure memory is initialized
     const initId = `export-session-init-${Date.now()}`;
     await this.initializeConversationMemoryForGeneration(
@@ -19886,7 +20014,7 @@ Current user's request: ${currentInput}`;
 
     try {
       const messages = await withTimeout(
-        this.conversationMemory.buildContextMessages(sessionId),
+        this.conversationMemory.buildContextMessages(sessionId, userId),
         MEMORY_OPERATION_TIMEOUT,
         new Error("buildContextMessages operation timed out after 30s"),
       );
@@ -19896,7 +20024,10 @@ Current user's request: ${currentInput}`;
         return null;
       }
 
-      const sessionResult = this.conversationMemory.getSession(sessionId);
+      const sessionResult = this.conversationMemory.getSession(
+        sessionId,
+        userId,
+      );
       const session = await withTimeout(
         sessionResult instanceof Promise
           ? sessionResult
@@ -19975,9 +20106,15 @@ Current user's request: ${currentInput}`;
       );
       const exports: SessionExport[] = [];
 
+      // Redis lists a session that has no user under a made-up name.
+      const byUser = !this.conversationMemory.isRedisConfigured;
       for (const session of sessions) {
         const exportData = await withTimeout(
-          this.exportSession(session.id, options),
+          this.exportSessionOf(
+            byUser ? session.userId : undefined,
+            session.id,
+            options,
+          ),
           EXPORT_SESSION_TIMEOUT,
           new Error(
             `exportSession operation timed out after 60s for session ${session.id}`,
@@ -20330,9 +20467,10 @@ Current user's request: ${currentInput}`;
    * Whether a stored conversation is owned by someone other than `userId`.
    *
    * The Redis manager includes the user in the key, so a different user simply
-   * never finds the conversation. The in-process manager keys sessions by id
-   * alone and only records the owner, so ownership is checked here: a session
-   * that exists with no recorded owner, or another one, is not `userId`'s.
+   * never finds the conversation. The in-process manager also finds a session
+   * by its id alone, so ownership is checked here: when `userId` has none of
+   * that id, one that exists with no recorded owner, or another one, is not
+   * theirs.
    */
   private async isOwnedByAnotherUser(
     sessionId: string,
@@ -20342,7 +20480,9 @@ Current user's request: ${currentInput}`;
     if (!memory || memory.isRedisConfigured) {
       return false;
     }
-    const session = await memory.getSession(sessionId);
+    const session =
+      (await memory.getSession(sessionId, userId)) ??
+      (await memory.getSession(sessionId));
     return session !== undefined && session.userId !== userId;
   }
 
@@ -24329,6 +24469,7 @@ Current user's request: ${currentInput}`;
 
     // Clear per-session compaction watermarks
     this.lastCompactionMessageCount.clear();
+    this.conversationCompactionCount = new WeakMap();
     this.anthropicThreadStore.forget();
 
     const cleanupErrors: Error[] = [];

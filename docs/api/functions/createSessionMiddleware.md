@@ -14,21 +14,23 @@ Reads a session id from `X-Session-Id` (or the configured header) and sets
 `ctx.session.id`. When the header is absent or empty and `cookieName` is set,
 that cookie supplies the id instead. When a user is authenticated the id
 becomes `<urlencoded-userId>~<id>`, so two users who send the same id get
-different sessions: the in-memory conversation manager keys sessions by id
-alone, and without the prefix one user could read and extend another's
-conversation by guessing its id. The delimiter is `~` rather than `:`,
-because Redis session ids and the perUserAuth memory routes reject `:`. A
-request with no id gets no session.
+different sessions, also where a lookup names no user: the in-memory
+conversation manager then finds a session by its id alone. The delimiter is
+`~` rather than `:`, because Redis session ids and the perUserAuth memory
+routes reject `:`. A request with no id gets no session.
 
-The prefix isolates the conversations the agent routes keep. It is not an
-access check on the memory routes. Without `perUserAuth` they look a session
-up by the id in the URL (on the in-memory manager by that id alone, on Redis
-by it together with the `userId` query parameter), so a caller who can reach
-them and knows a prefixed id such as `bob~chat-1` reads that session unless
-the server prevents it. With `perUserAuth` they are scoped to the caller and
-refuse a session id that contains `:`. The `~` form this middleware writes
-is accepted there, so a session it created can be listed, read and deleted
-through the memory routes as well as used through the agent routes.
+The prefix keeps apart the ids made here for different users. It does not
+limit an id from a request body: where the agent routes take the session from
+the body, they use that id as given. With `perUserAuth: true` they do not
+take it from there. The prefix is not an access check on the memory routes.
+Without `perUserAuth` they look a session up by the id in the URL (on the
+in-memory manager by that id alone, on Redis by it together with the `userId`
+query parameter), so a caller who can reach them and knows a prefixed id such
+as `bob~chat-1` reads that session unless the server prevents it. With
+`perUserAuth` they are scoped to the caller and refuse a session id that
+contains `:`. The `~` form this middleware writes is accepted there, so a
+session it created can be listed, read and deleted through the memory routes
+as well as used through the agent routes.
 
 The prefix also relies on `ctx.user` naming one person: when every client
 shares one credential they share one `ctx.user`, and one prefix.
