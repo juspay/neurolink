@@ -1119,6 +1119,47 @@ await test("rate limiter: health probes and skipPaths are never counted, other r
   }
 });
 
+await test("rate limiter: a probe is exempt for HEAD, and counted for POST", async () => {
+  for (const framework of FRAMEWORKS) {
+    const running = await startAdapter({
+      framework,
+      config: {
+        rateLimit: { enabled: true, maxRequests: 2, windowMs: 60_000 },
+      },
+      routes: { allowUnauthenticated: true },
+      // Fastify counts only requests that reach a route, so POST needs one.
+      extraRoutes: (adapter) =>
+        adapter.registerRoute({
+          method: "POST",
+          path: "/api/health/live",
+          handler: async () => ({ ok: true }),
+        }),
+    });
+    try {
+      const send = async (method: string, times: number): Promise<number[]> => {
+        const statuses: number[] = [];
+        for (let i = 0; i < times; i++) {
+          const reply = await http(method, `${running.url}/api/health/live`);
+          statuses.push(reply.status);
+        }
+        return statuses;
+      };
+      assertEqual(
+        (await send("HEAD", 4)).join(","),
+        "200,200,200,200",
+        `${framework}: a HEAD probe must not be limited`,
+      );
+      assertEqual(
+        (await send("POST", 3)).join(","),
+        "200,200,429",
+        `${framework}: a POST to a probe's address must be counted`,
+      );
+    } finally {
+      await running.stop();
+    }
+  }
+});
+
 await test("rate limiter: the built-in probes are exempt whatever the base path looks like", async () => {
   for (const framework of FRAMEWORKS) {
     for (const basePath of ["/", "/svc", "/svc/"]) {
