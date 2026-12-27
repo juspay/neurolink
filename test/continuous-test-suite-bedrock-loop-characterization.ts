@@ -30,6 +30,7 @@ import "./helpers/credentialFreeEnv.js";
  *      pnpm run test:bedrock-loop-characterization
  */
 
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Http2Server } from "node:http2";
 import { crc32 } from "node:zlib";
 import { z } from "zod";
@@ -43,7 +44,7 @@ const { test, section, runSuite } = defineSuite(
   { offline: true },
 );
 
-const { NeuroLink } = await import("../dist/index.js");
+const { AIProviderFactory, NeuroLink } = await import("../dist/index.js");
 
 // Already carries a geography prefix, so it is a concrete routable id under
 // any inference-profile resolution the provider may grow.
@@ -208,12 +209,13 @@ function toolResults(
 }
 
 /**
- * `reply` is called once per request with the zero-based request index and
+ * `reply` is called once per request with the zero-based request index (and
+ * whether the request streams) and
  * decides that request's response: event frames for a streaming call, a JSON
  * string for a non-streaming one.
  */
 async function startStandIn(
-  reply: (callIndex: number) => EventFrame[] | string,
+  reply: (callIndex: number, streaming: boolean) => EventFrame[] | string,
 ): Promise<StandIn> {
   const calls: StandIn["calls"] = [];
   const server: Http2Server = createServer();
@@ -232,7 +234,7 @@ async function startStandIn(
         }
       };
       const body = parseBody();
-      const responseSpec = reply(calls.length);
+      const responseSpec = reply(calls.length, streaming);
       calls.push({
         streaming,
         modelId: match ? decodeURIComponent(match[1]) : "",
@@ -244,6 +246,15 @@ async function startStandIn(
       if (response === "RETRYABLE_503") {
         stream.respond({ ":status": 503, "content-type": "application/json" });
         stream.end(JSON.stringify({ message: "service unavailable" }));
+        return;
+      }
+      if (response === "ACCESS_DENIED_403") {
+        stream.respond({
+          ":status": 403,
+          "content-type": "application/json",
+          "x-amzn-errortype": "AccessDeniedException",
+        });
+        stream.end(JSON.stringify({ message: "not authorized" }));
         return;
       }
       if (typeof response === "string") {
@@ -1407,6 +1418,816 @@ await test("cap-only fallback exemption still retries an ordinary empty Bedrock 
         server.calls[1].streaming &&
         server.calls[1].modelId === fallback,
       "the original empty turn or configured fallback never reached the owned endpoint",
+    );
+  } finally {
+    restore();
+    await nl.shutdown();
+    await server.close();
+  }
+});
+
+section("earlier turns of a text conversation");
+
+type WireMessage = { role: string; content: Array<{ text?: string }> };
+const wireMessages = (call: StandInCall | undefined): WireMessage[] =>
+  (call?.body?.messages ?? []) as WireMessage[];
+const roles = (call: StandInCall | undefined): string =>
+  wireMessages(call)
+    .map((m) => m.role)
+    .join();
+const texts = (call: StandInCall | undefined): string[] =>
+  wireMessages(call).flatMap((m) => m.content.map((c) => c.text ?? ""));
+
+/** Runs one request on each path against its own stand-in; returns its calls. */
+async function onBothPaths(
+  request: Record<string, unknown>,
+  check: (path: string, calls: StandIn["calls"]) => void,
+  options: Record<string, unknown> = {},
+): Promise<void> {
+  for (const path of ["generate", "stream"]) {
+    const server = await startStandIn(() =>
+      path === "generate" ? converseText("ok") : textFrames("ok"),
+    );
+    const restore = withEnv(server.port);
+    const nl = new NeuroLink(options);
+    try {
+      const full = {
+        provider: "bedrock",
+        model: MODEL,
+        disableTools: true,
+        ...request,
+      } as Parameters<typeof nl.stream>[0];
+      if (path === "generate") {
+        await nl.generate(full as Parameters<typeof nl.generate>[0]);
+      } else {
+        for await (const chunk of (await nl.stream(full)).stream) {
+          void chunk;
+        }
+      }
+      check(path, server.calls);
+    } finally {
+      restore();
+      await nl.shutdown();
+      await server.close();
+    }
+  }
+}
+
+await test("a text request carries the caller's earlier turns, then the question once", async () => {
+  await onBothPaths(
+    {
+      input: { text: "What is my name?" },
+      systemPrompt: "Be brief.",
+      conversationMessages: [
+        { role: "user", content: "My name is Asha." },
+        { role: "assistant", content: "Hello Asha." },
+      ],
+    },
+    (path, calls) => {
+      assert(calls.length === 1, `${path}: expected one call`);
+      assert(roles(calls[0]) === "user,assistant,user", `${path}: roles`);
+      assert(
+        texts(calls[0]).join("|") ===
+          "My name is Asha.|Hello Asha.|What is my name?",
+        `${path}: the turns are not the earlier ones and then the question`,
+      );
+    },
+  );
+});
+
+await test("a text request without earlier turns is one message, as written", async () => {
+  await onBothPaths({ input: { text: " hi \n" } }, (path, calls) => {
+    assert(roles(calls[0]) === "user", `${path}: roles`);
+    assert(texts(calls[0]).join("|") === " hi \n", `${path}: text changed`);
+  });
+});
+
+await test("conversation memory reaches Bedrock on later turns", async () => {
+  const server = await startStandIn((index) =>
+    index < 2 ? converseText(`answer ${index}`) : textFrames("answer 2"),
+  );
+  const restore = withEnv(server.port);
+  const nl = new NeuroLink({ conversationMemory: { enabled: true } });
+  try {
+    const turn = (text: string) => ({
+      input: { text },
+      provider: "bedrock",
+      model: MODEL,
+      disableTools: true,
+      context: { sessionId: "bedrock-history", userId: "user-1" },
+    });
+    await nl.generate(turn("question 0"));
+    await nl.generate(turn("question 1"));
+    for await (const chunk of (await nl.stream(turn("question 2"))).stream) {
+      void chunk;
+    }
+    assert(server.calls.length === 3, "expected one call per turn");
+    assert(
+      texts(server.calls[1]).join("|") === "question 0|answer 0|question 1",
+      "generate did not carry the stored turn and the question once",
+    );
+    assert(
+      texts(server.calls[2]).join("|") ===
+        "question 0|answer 0|question 1|answer 1|question 2",
+      "stream did not carry the stored turns and the question once",
+    );
+  } finally {
+    restore();
+    await nl.shutdown();
+    await server.close();
+  }
+});
+
+await test("an uneven history is sent in the order Converse accepts", async () => {
+  await onBothPaths(
+    {
+      input: { text: "five" },
+      conversationMessages: [
+        { role: "assistant", content: "before any question" },
+        { role: "system", content: "one" },
+        { role: "user", content: "two" },
+        { role: "assistant", content: "  " },
+        { role: "assistant", content: "three" },
+        { role: "user", content: "four" },
+      ],
+    },
+    (path, calls) => {
+      assert(roles(calls[0]) === "user,assistant,user", `${path}: roles`);
+      assert(
+        texts(calls[0]).join("|") === "one\n\ntwo|three|four\n\nfive",
+        `${path}: a turn was lost, repeated or moved`,
+      );
+    },
+  );
+});
+
+await test("earlier tool steps follow the replay mode, as text", async () => {
+  const tools = {
+    lookup: {
+      description: "Looks a city up",
+      inputSchema: z.object({ city: z.string() }),
+      execute: async () => "unused",
+    },
+  };
+  for (const [mode, named, result] of [
+    ["full", true, true],
+    ["marker", true, false],
+    ["off", false, false],
+  ] as const) {
+    await onBothPaths(
+      {
+        input: { text: "And tomorrow?" },
+        disableTools: false,
+        tools,
+        replayToolSteps: mode,
+        conversationMessages: [
+          { id: "1", role: "user", content: "Weather in Pune?" },
+          {
+            id: "2",
+            role: "tool_call",
+            content: "",
+            tool: "lookup",
+            toolCallId: "call_1",
+            args: { city: "Pune" },
+            metadata: { stepIndex: 0 },
+          },
+          {
+            id: "3",
+            role: "tool_result",
+            content: "31 degrees",
+            tool: "lookup",
+            toolCallId: "call_1",
+            result: { success: true },
+            metadata: { stepIndex: 0 },
+          },
+          { id: "4", role: "assistant", content: "It is warm." },
+        ],
+      },
+      (path, calls) => {
+        const all = texts(calls[0]).join("|");
+        assert(all.includes("lookup") === named, `${mode} ${path}: call`);
+        assert(
+          all.includes(
+            "[tool_result:call_1] Recorded output of the tool:\n31 degrees\n[end of tool_result:call_1]",
+          ) === result && all.includes("31 degrees") === result,
+          `${mode} ${path}: result`,
+        );
+        assert(
+          all.includes("It is warm.") && all.endsWith("And tomorrow?"),
+          `${mode} ${path}: the text turns`,
+        );
+        const order = roles(calls[0]).split(",");
+        assert(
+          order[0] === "user" &&
+            order.every((role, i) => role !== order[i - 1]),
+          `${mode} ${path}: roles do not alternate`,
+        );
+      },
+    );
+  }
+});
+
+await test("a stream answered through generate keeps the earlier turns", async () => {
+  const server = await startStandIn((index) =>
+    index === 0 ? "ACCESS_DENIED_403" : converseText("ok"),
+  );
+  const restore = withEnv(server.port);
+  const nl = new NeuroLink();
+  try {
+    const { stream } = await nl.stream({
+      input: { text: "What is my name?" },
+      provider: "bedrock",
+      model: MODEL,
+      disableTools: true,
+      conversationMessages: [
+        { id: "1", role: "user", content: "My name is Asha." },
+        { id: "2", role: "assistant", content: "Hello Asha." },
+      ],
+    });
+    for await (const chunk of stream) {
+      void chunk;
+    }
+    assert(
+      server.calls.length === 2 &&
+        server.calls[0].streaming &&
+        !server.calls[1].streaming,
+      "the refused stream was not answered through generate",
+    );
+    assert(
+      texts(server.calls[1]).join("|") ===
+        "My name is Asha.|Hello Asha.|What is my name?",
+      "the earlier turns were lost on the way to generate",
+    );
+  } finally {
+    restore();
+    await nl.shutdown();
+    await server.close();
+  }
+});
+
+const PART_REQUEST = {
+  text: "A question:",
+  content: [{ type: "text" as const, text: "What is my name?" }],
+};
+const partHistory = (endsWithUser: boolean) => [
+  { id: "1", role: "user" as const, content: "My name is Asha." },
+  { id: "2", role: "assistant" as const, content: "Hello Asha." },
+  ...(endsWithUser
+    ? [{ id: "3", role: "user" as const, content: "One moment." }]
+    : []),
+];
+const partTexts = (endsWithUser: boolean) =>
+  `My name is Asha.|Hello Asha.|${endsWithUser ? "One moment.\n\n" : ""}A question:\n\nWhat is my name?`;
+
+await test("text given as content parts keeps the earlier turns", async () => {
+  for (const endsWithUser of [false, true]) {
+    for (const systemPrompt of [undefined, "Be brief."]) {
+      await onBothPaths(
+        {
+          input: PART_REQUEST,
+          conversationMessages: partHistory(endsWithUser),
+          ...(systemPrompt && { systemPrompt }),
+        },
+        (path, calls) => {
+          assert(calls.length === 1, `${path}: expected one call`);
+          assert(roles(calls[0]) === "user,assistant,user", `${path}: roles`);
+          assert(
+            texts(calls[0]).join("|") === partTexts(endsWithUser),
+            `${path}: the turns are not the earlier ones and then the question`,
+          );
+        },
+      );
+    }
+  }
+});
+
+await test("a stream of content parts answered through generate keeps the turns in order", async () => {
+  for (const endsWithUser of [false, true]) {
+    const server = await startStandIn((index) =>
+      index === 0 ? "ACCESS_DENIED_403" : converseText("ok"),
+    );
+    const restore = withEnv(server.port);
+    const nl = new NeuroLink();
+    try {
+      const { stream } = await nl.stream({
+        input: PART_REQUEST,
+        provider: "bedrock",
+        model: MODEL,
+        disableTools: true,
+        conversationMessages: partHistory(endsWithUser),
+      });
+      for await (const chunk of stream) {
+        void chunk;
+      }
+      assert(
+        server.calls.length === 2 && !server.calls[1].streaming,
+        "the refused stream was not answered through generate",
+      );
+      for (const call of server.calls) {
+        assert(roles(call) === "user,assistant,user", "roles");
+        assert(
+          texts(call).join("|") === partTexts(endsWithUser),
+          "the turns are not the earlier ones and then the question",
+        );
+      }
+    } finally {
+      restore();
+      await nl.shutdown();
+      await server.close();
+    }
+  }
+});
+
+await test("a request with an attachment has alternating roles", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  for (const input of [
+    { text: "What is this?", images: [png] },
+    {
+      text: "A question:",
+      content: [
+        { type: "text", text: "What is this?" },
+        { type: "image", data: png, mediaType: "image/png" },
+      ],
+    },
+    { text: "What is this?", csvFiles: [Buffer.from("city,temp\nPune,31\n")] },
+  ]) {
+    await onBothPaths(
+      {
+        input,
+        systemPrompt: "Be brief.",
+        conversationMessages: partHistory(true),
+      },
+      (path, calls) => {
+        const kind =
+          "images" in input ? "image" : "content" in input ? "part" : "csv";
+        assert(
+          roles(calls[0]) === "user,assistant,user",
+          `${kind} ${path}: roles`,
+        );
+        const all = texts(calls[0]).join("|");
+        assert(
+          ["My name is Asha.", "Hello Asha.", "One moment.", "What is this?"]
+            .map((turn) => all.split(turn).length - 1)
+            .join() === "1,1,1,1",
+          `${kind} ${path}: a turn was lost or repeated`,
+        );
+        assert(
+          kind !== "csv"
+            ? JSON.stringify(calls[0].body).includes(png.toString("base64"))
+            : /Pune\D+31/.test(all),
+          `${kind} ${path}: the attachment was lost`,
+        );
+      },
+    );
+  }
+});
+
+/** A one-sample WAV: enough for the file to be recognised and described. */
+function tinyWav(): Buffer {
+  const wav = Buffer.alloc(46);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(38, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(2, 40);
+  return wav;
+}
+
+/** Earlier turns with one tool step, whose result only "full" replays. */
+const stepHistory = [
+  { id: "1", role: "user" as const, content: "Weather in Pune?" },
+  {
+    id: "2",
+    role: "tool_call" as const,
+    content: "",
+    tool: "lookup",
+    toolCallId: "call_1",
+    args: { city: "Pune" },
+    metadata: { stepIndex: 0 },
+  },
+  {
+    id: "3",
+    role: "tool_result" as const,
+    content: "31 degrees",
+    tool: "lookup",
+    toolCallId: "call_1",
+    result: { success: true },
+    metadata: { stepIndex: 0 },
+  },
+  { id: "4", role: "assistant" as const, content: "It is warm." },
+];
+
+await test("an audio or video file beside text parts is still sent", async () => {
+  const wav = tinyWav();
+  const partsLength =
+    PART_REQUEST.text.length +
+    PART_REQUEST.content.reduce((n, part) => n + part.text.length, 0);
+  for (const field of ["audioFiles", "videoFiles"] as const) {
+    await onBothPaths(
+      {
+        input: { ...PART_REQUEST, [field]: [wav] },
+        audioOptions: { provider: "no-such-backend" },
+      },
+      (path, calls) => {
+        // The file's description names the backend that was asked for.
+        assert(
+          field !== "audioFiles" ||
+            texts(calls[0]).join("|").includes("no-such-backend"),
+          `${field} ${path}: the audio options were left out`,
+        );
+        assert(
+          texts(calls[0]).join("|").length > partsLength + 20,
+          `${field} ${path}: the file was left out`,
+        );
+      },
+    );
+  }
+});
+
+await test("a history that starts with a tool step sends no result without its call", async () => {
+  await onBothPaths(
+    {
+      input: { text: "And tomorrow?" },
+      disableTools: false,
+      tools: {
+        lookup: {
+          description: "Looks a city up",
+          inputSchema: z.object({ city: z.string() }),
+          execute: async () => "unused",
+        },
+      },
+      replayToolSteps: "full",
+      conversationMessages: [
+        {
+          id: "1",
+          role: "tool_call",
+          content: "",
+          tool: "lookup",
+          toolCallId: "call_1",
+          args: { city: "Pune" },
+          metadata: { stepIndex: 0 },
+        },
+        {
+          id: "2",
+          role: "tool_result",
+          content: "31 degrees",
+          tool: "lookup",
+          toolCallId: "call_1",
+          result: { success: true },
+          metadata: { stepIndex: 0 },
+        },
+        { id: "3", role: "assistant", content: "It is warm." },
+        { id: "4", role: "user", content: "And tonight?" },
+        { id: "5", role: "assistant", content: "Cooler." },
+      ],
+    },
+    (path, calls) => {
+      assert(
+        texts(calls[0]).join("|") === "And tonight?|Cooler.|And tomorrow?",
+        `${path}: expected the turns after the cut tool step, and only those`,
+      );
+    },
+  );
+});
+
+await test("an earlier tool step stays text beside a tool filter", async () => {
+  await onBothPaths(
+    {
+      input: { text: "And tomorrow?" },
+      disableTools: false,
+      tools: {
+        lookup: {
+          description: "Looks a city up",
+          inputSchema: z.object({ city: z.string() }),
+          execute: async () => "unused",
+        },
+      },
+      toolFilter: ["no-such-tool"],
+      replayToolSteps: "full",
+      conversationMessages: [
+        { id: "1", role: "user", content: "How warm is Pune?" },
+        {
+          id: "2",
+          role: "tool_call",
+          content: "",
+          tool: "lookup",
+          toolCallId: "call_1",
+          args: { city: "Pune" },
+          metadata: { stepIndex: 0 },
+        },
+        {
+          id: "3",
+          role: "tool_result",
+          content: "31 degrees",
+          tool: "lookup",
+          toolCallId: "call_1",
+          result: { success: true },
+          metadata: { stepIndex: 0 },
+        },
+        { id: "4", role: "assistant", content: "It is warm." },
+      ],
+    },
+    (path, calls) => {
+      const sent = JSON.stringify(calls[0].body);
+      assert(sent.includes("lookup"), `${path}: the step was left out`);
+      assert(
+        !/"tool(Use|Result)"/.test(sent),
+        `${path}: the step was sent as tool blocks`,
+      );
+    },
+  );
+});
+
+await test("parallel calls are sent as given", async () => {
+  const server = await startStandIn((_index, streaming) =>
+    streaming ? textFrames("ok") : converseText("ok"),
+  );
+  const restore = withEnv(server.port);
+  try {
+    const provider = await AIProviderFactory.createProvider("bedrock", MODEL);
+    const ask = (who: string) => ({
+      input: { text: `question of ${who}` },
+      disableTools: true,
+      conversationMessages: [
+        { id: "1", role: "user" as const, content: `I am ${who}.` },
+        { id: "2", role: "assistant" as const, content: `Hello ${who}.` },
+      ],
+    });
+    const drained = async (who: string) => {
+      for await (const chunk of (await provider.stream(ask(who))).stream) {
+        void chunk;
+      }
+    };
+    await Promise.all([
+      provider.generate(ask("A")),
+      provider.generate(ask("B")),
+    ]);
+    await Promise.all([drained("C"), drained("D")]);
+    assert(
+      server.calls
+        .map((call) => texts(call).join("|"))
+        .sort()
+        .join() ===
+        ["A", "B", "C", "D"]
+          .map((who) => `I am ${who}.|Hello ${who}.|question of ${who}`)
+          .join(),
+      "the requests are not the ones given",
+    );
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("a stream answered by the non-streaming fallback keeps the earlier turns", async () => {
+  const server = await startStandIn((_index, streaming) =>
+    streaming ? "RETRYABLE_503" : converseText("ok"),
+  );
+  const restore = withEnv(server.port);
+  const nl = new NeuroLink();
+  try {
+    const { stream } = await nl.stream({
+      input: { text: "What is my name?" },
+      provider: "bedrock",
+      model: MODEL,
+      tools: {
+        lookup: {
+          description: "Looks a city up",
+          inputSchema: z.object({ city: z.string() }),
+          execute: async () => "unused",
+        },
+      },
+      conversationMessages: [
+        { id: "1", role: "user", content: "My name is Asha." },
+        { id: "2", role: "assistant", content: "Hello Asha." },
+      ],
+    });
+    for await (const chunk of stream) {
+      void chunk;
+    }
+    const answered = server.calls.filter((call) => !call.streaming);
+    assert(answered.length > 0, "nothing was answered through generate");
+    assert(
+      answered.every(
+        (call) =>
+          texts(call).join("|") ===
+          "My name is Asha.|Hello Asha.|What is my name?",
+      ),
+      "a turn was lost or repeated on the way to generate",
+    );
+  } finally {
+    restore();
+    await nl.shutdown();
+    await server.close();
+  }
+});
+
+await test("a stream answered through generate keeps the replay mode and the audio options", async () => {
+  for (const refusal of ["ACCESS_DENIED_403", "RETRYABLE_503"]) {
+    const server = await startStandIn((_index, streaming) =>
+      streaming ? refusal : converseText("ok"),
+    );
+    const restore = withEnv(server.port);
+    const nl = new NeuroLink();
+    try {
+      const { stream } = await nl.stream({
+        input: { ...PART_REQUEST, audioFiles: [tinyWav()] },
+        provider: "bedrock",
+        model: MODEL,
+        tools: {
+          lookup: {
+            description: "Looks a city up",
+            inputSchema: z.object({ city: z.string() }),
+            execute: async () => "unused",
+          },
+        },
+        replayToolSteps: "off",
+        audioOptions: { provider: "no-such-backend" },
+        conversationMessages: stepHistory,
+      } as unknown as Parameters<typeof nl.stream>[0]);
+      for await (const chunk of stream) {
+        void chunk;
+      }
+      const answered = server.calls.filter((call) => !call.streaming);
+      assert(answered.length > 0, `${refusal}: not answered through generate`);
+      for (const call of answered) {
+        const all = texts(call).join("|");
+        assert(
+          all.split("Weather in Pune?").length === 2 &&
+            all.split("What is my name?").length === 2,
+          `${refusal}: a turn was lost or repeated`,
+        );
+        assert(
+          !all.includes("lookup"),
+          `${refusal}: a tool step the caller left out was sent`,
+        );
+        assert(
+          all.includes("no-such-backend"),
+          `${refusal}: the audio options were left out`,
+        );
+      }
+    } finally {
+      restore();
+      await nl.shutdown();
+      await server.close();
+    }
+  }
+});
+
+/** A local OpenAI chat endpoint. Keeps the requests it gets. */
+async function startOpenAIStandIn(): Promise<{
+  url: string;
+  requests: Array<{ stream?: boolean; messages: unknown[] }>;
+  close: () => Promise<void>;
+}> {
+  const requests: Array<{ stream?: boolean; messages: unknown[] }> = [];
+  const reply = (object: string, choice: Record<string, unknown>) =>
+    JSON.stringify({
+      id: "1",
+      object,
+      created: 1,
+      model: "gpt-4o",
+      choices: [{ index: 0, ...choice }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+  const server = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (part: Buffer) => (body += part.toString()));
+    req.on("end", () => {
+      const request = JSON.parse(body);
+      requests.push(request);
+      if (request.stream !== true) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          reply("chat.completion", {
+            message: { role: "assistant", content: "ok" },
+            finish_reason: "stop",
+          }),
+        );
+      } else {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const delta = { role: "assistant", content: "ok" };
+        for (const choice of [
+          { delta, finish_reason: null },
+          { delta: {}, finish_reason: "stop" },
+        ]) {
+          res.write(`data: ${reply("chat.completion.chunk", choice)}\n\n`);
+        }
+        res.end("data: [DONE]\n\n");
+      }
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+  };
+}
+
+await test("another provider gets the earlier turns once beside a file sent as text", async () => {
+  for (const path of ["generate", "stream"]) {
+    const server = await startOpenAIStandIn();
+    const nl = new NeuroLink();
+    try {
+      const request = {
+        input: {
+          text: "What is my name?",
+          csvFiles: [Buffer.from("city,temp\nPune,31\n")],
+        },
+        provider: "openai",
+        model: "gpt-4o",
+        disableTools: true,
+        credentials: { openai: { apiKey: "local", baseURL: server.url } },
+        conversationMessages: partHistory(false),
+      };
+      if (path === "generate") {
+        await nl.generate(request);
+      } else {
+        for await (const chunk of (await nl.stream(request)).stream) {
+          void chunk;
+        }
+      }
+      assert(server.requests.length === 1, `${path}: expected one request`);
+      const sent = JSON.stringify(server.requests[0].messages);
+      assert(
+        ["My name is Asha.", "Hello Asha.", "What is my name?"]
+          .map((turn) => sent.split(turn).length - 1)
+          .join() === "1,1,1",
+        `${path}: a turn was lost or repeated`,
+      );
+      assert(/Pune\D+31/.test(sent), `${path}: the file was lost`);
+    } finally {
+      await nl.shutdown();
+      await server.close();
+    }
+  }
+});
+
+await test("a replaced stream request keeps the caller's replay mode", async () => {
+  const server = await startStandIn(() => "RETRYABLE_503");
+  const restore = withEnv(server.port);
+  const nl = new NeuroLink();
+  try {
+    await nl
+      .stream({
+        input: { text: "And tomorrow?" },
+        provider: "bedrock",
+        model: MODEL,
+        disableTools: true,
+        replayToolSteps: "off",
+        conversationMessages: [
+          { id: "1", role: "user", content: "Weather in Pune?" },
+          {
+            id: "2",
+            role: "tool_call",
+            content: "",
+            tool: "lookup",
+            toolCallId: "call_1",
+            args: { city: "Pune" },
+            metadata: { stepIndex: 0 },
+          },
+          {
+            id: "3",
+            role: "tool_result",
+            content: "31 degrees",
+            tool: "lookup",
+            toolCallId: "call_1",
+            result: { success: true },
+            metadata: { stepIndex: 0 },
+          },
+          { id: "4", role: "assistant", content: "It is warm." },
+        ],
+      })
+      .then(async ({ stream }) => {
+        for await (const chunk of stream) {
+          void chunk;
+        }
+      })
+      .catch(() => undefined);
+    // The AWS client's own retries of each request count too.
+    assert(server.calls.length === 18, "number of requests");
+    assert(
+      server.calls.every((call) => texts(call)[0] === "Weather in Pune?"),
+      "a later request lost the earlier turns",
+    );
+    assert(
+      server.calls.every((call) => !texts(call).join("|").includes("lookup")),
+      "a later request replayed a tool step the caller left out",
     );
   } finally {
     restore();

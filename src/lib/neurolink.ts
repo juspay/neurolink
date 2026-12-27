@@ -15603,6 +15603,7 @@ Current user's request: ${currentInput}`;
         turnTimeoutMs: options.turnTimeoutMs,
       }),
       ...(options.timeout !== undefined && { timeout: options.timeout }),
+      replayToolSteps: options.replayToolSteps,
     });
 
     // Create a wrapper around the fallback stream that accumulates content

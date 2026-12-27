@@ -30,6 +30,11 @@ import { composeAbortSignals } from "../../utils/timeout.js";
 import { createBedrockDialect } from "./dialect.js";
 import { createBedrockLoopAdapter } from "./loopAdapter.js";
 import {
+  alternateRoles,
+  buildTextConversation,
+  isTextInput,
+} from "./textConversation.js";
+import {
   bedrockChunksToV3Stream,
   bedrockConversationFromV3Prompt,
   bedrockV3StreamToChunks,
@@ -118,7 +123,6 @@ function novaImageFormat(mimeType?: string): string | undefined {
 
 export class AmazonBedrockProvider extends BaseProvider {
   private bedrockClient: BedrockRuntimeClient;
-  private conversationHistory: BedrockMessage[] = [];
   private region: string;
   /**
    * The caller's static AWS credentials, kept so the control-plane clients
@@ -336,22 +340,15 @@ export class AmazonBedrockProvider extends BaseProvider {
     const options =
       typeof optionsOrPrompt === "string"
         ? { prompt: optionsOrPrompt }
-        : optionsOrPrompt;
+        : { ...optionsOrPrompt };
 
-    // Clear conversation history for new generation
-    this.conversationHistory = [];
+    let conversation: BedrockMessage[];
 
     // Check for multimodal input (images, PDFs, CSVs, files)
     // Narrow to the StreamOptions input shape to access multimodal
     // properties (runtime check is safe)
     const input = options.input as StreamOptions["input"];
-    const hasMultimodalInput = !!(
-      input?.images?.length ||
-      input?.content?.length ||
-      input?.files?.length ||
-      input?.csvFiles?.length ||
-      input?.pdfFiles?.length
-    );
+    const hasMultimodalInput = !isTextInput(input);
 
     if (hasMultimodalInput) {
       logger.debug(
@@ -389,14 +386,15 @@ export class AmazonBedrockProvider extends BaseProvider {
       );
 
       // Convert to Bedrock format
-      this.conversationHistory =
-        this.convertToBedrockMessages(multimodalMessages);
+      conversation = alternateRoles(
+        this.convertToBedrockMessages(multimodalMessages),
+      );
     } else {
       logger.debug(
         `[AmazonBedrockProvider] Text-only input in generate(), using simple message builder`,
       );
 
-      // Add user message to conversation - simple text-only case.
+      // The earlier turns, then the user message - simple text-only case.
       // The public generate contract accepts either `prompt` or `input.text`
       // (see BaseProvider); reading only `prompt` here sent an empty user
       // message whenever a caller used the `input.text` shape.
@@ -406,15 +404,15 @@ export class AmazonBedrockProvider extends BaseProvider {
       // outright, so normalization never runs and the caller's raw options
       // land here — an empty `prompt` must fall through to `input.text`
       // rather than win by virtue of not being nullish.
-      const userMessage: BedrockMessage = {
-        role: "user",
-        content: [{ text: options.prompt || input?.text || "" }],
-      };
-      this.conversationHistory.push(userMessage);
+      this.applyToolReplayDefault(options);
+      conversation = await buildTextConversation(
+        options,
+        options.prompt || input?.text || "",
+      );
     }
 
     logger.debug(
-      `[AmazonBedrockProvider] Starting conversation with ${this.conversationHistory.length} message(s)`,
+      `[AmazonBedrockProvider] Starting conversation with ${conversation.length} message(s)`,
     );
 
     // Start conversation loop and return enhanced result
@@ -425,7 +423,7 @@ export class AmazonBedrockProvider extends BaseProvider {
     let toolExecutions: AgenticLoopResult<BedrockMessage[]>["toolExecutions"];
     try {
       ({ text, usage, finishReason, rawFinishReason, toolExecutions } =
-        await this.conversationLoop(options));
+        await this.conversationLoop(options, conversation));
     } catch (error) {
       // Emit failure generation:end so Pipeline B records the failed generation
       const failEmitter = this.neurolink?.getEventEmitter();
@@ -605,7 +603,10 @@ export class AmazonBedrockProvider extends BaseProvider {
     };
   }
 
-  private async conversationLoop(options: TextGenerationOptions): Promise<{
+  private async conversationLoop(
+    options: TextGenerationOptions,
+    initialConversation: BedrockMessage[],
+  ): Promise<{
     text: string;
     usage: {
       input: number;
@@ -629,13 +630,11 @@ export class AmazonBedrockProvider extends BaseProvider {
       turn.runTurn(...args).resultPromise;
 
     try {
-      const initialConversation = this.conversationHistory;
       let text: string;
       let finishReason: string | undefined;
       let rawFinishReason: string | undefined;
       let usage: AgenticLoopUsage;
       let toolExecutions: AgenticLoopResult<BedrockMessage[]>["toolExecutions"];
-      let conversationOut: BedrockMessage[];
 
       if (isTextOnlyBedrockConversation(initialConversation)) {
         // Model middleware (transformParams/wrapGenerate) applies only to a
@@ -771,7 +770,6 @@ export class AmazonBedrockProvider extends BaseProvider {
           }),
         };
         toolExecutions = loopResult?.toolExecutions ?? [];
-        conversationOut = loopResult?.conversation ?? initialConversation;
       } else {
         this.logMultimodalMiddlewareSkip(options);
         const loopResult = await runTurn(
@@ -786,10 +784,7 @@ export class AmazonBedrockProvider extends BaseProvider {
         rawFinishReason = loopResult.rawStopReason;
         usage = loopResult.usage;
         toolExecutions = loopResult.toolExecutions;
-        conversationOut = loopResult.conversation;
       }
-
-      this.conversationHistory = conversationOut;
 
       const input = usage.inputTokens;
       const output = usage.outputTokens;
@@ -1290,17 +1285,10 @@ export class AmazonBedrockProvider extends BaseProvider {
       logger.debug(
         "[TRACE] executeStream TRY block - about to call streamingConversationLoop",
       );
-      // Clear conversation history for new streaming session
-      this.conversationHistory = [];
+      let conversation: BedrockMessage[];
 
       // Check for multimodal input (images, PDFs, CSVs, files)
-      const hasMultimodalInput = !!(
-        options.input?.images?.length ||
-        options.input?.content?.length ||
-        options.input?.files?.length ||
-        options.input?.csvFiles?.length ||
-        options.input?.pdfFiles?.length
-      );
+      const hasMultimodalInput = !isTextInput(options.input);
 
       if (hasMultimodalInput) {
         logger.debug(
@@ -1334,30 +1322,34 @@ export class AmazonBedrockProvider extends BaseProvider {
         );
 
         // Convert to Bedrock format
-        this.conversationHistory =
-          this.convertToBedrockMessages(multimodalMessages);
+        conversation = alternateRoles(
+          this.convertToBedrockMessages(multimodalMessages),
+        );
       } else {
         logger.debug(
           `[AmazonBedrockProvider] Text-only input, using simple message builder`,
         );
 
-        // Add user message to conversation - simple text-only case
-        const userMessage: BedrockMessage = {
-          role: "user",
-          content: [{ text: options.input.text }],
-        };
-        this.conversationHistory.push(userMessage);
+        // The earlier turns, then the user message - simple text-only case
+        this.applyToolReplayDefault(options);
+        conversation = await buildTextConversation(
+          options,
+          options.input.text ?? "",
+        );
       }
 
       logger.debug(
-        `[AmazonBedrockProvider] Starting streaming conversation with ${this.conversationHistory.length} message(s)`,
+        `[AmazonBedrockProvider] Starting streaming conversation with ${conversation.length} message(s)`,
       );
 
       // Call the actual streaming implementation that already exists
       logger.debug(
         "[TRACE] executeStream - calling streamingConversationLoop NOW",
       );
-      const result = await this.streamingConversationLoop(options);
+      const result = await this.streamingConversationLoop(
+        options,
+        conversation,
+      );
       logger.debug(
         "[TRACE] executeStream - streamingConversationLoop SUCCESS, returning result",
       );
@@ -1413,6 +1405,14 @@ export class AmazonBedrockProvider extends BaseProvider {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
           systemPrompt: options.systemPrompt,
+          conversationMessages: options.conversationMessages,
+          replayToolSteps: options.replayToolSteps,
+          csvOptions: options.csvOptions,
+          pdfOptions: options.pdfOptions,
+          videoOptions: options.videoOptions,
+          audioOptions: options.audioOptions,
+          officeOptions: options.officeOptions,
+          attachmentPolicy: options.attachmentPolicy,
         });
 
         if (!generateResult) {
@@ -1720,6 +1720,7 @@ export class AmazonBedrockProvider extends BaseProvider {
 
   private async streamingConversationLoop(
     options: StreamOptions,
+    initialConversation: BedrockMessage[],
   ): Promise<StreamResult> {
     const startTime = Date.now();
 
@@ -1772,8 +1773,6 @@ export class AmazonBedrockProvider extends BaseProvider {
 
     const { toolConfig, sampling, systemPromptText, runTurn } =
       await this.prepareBedrockTurn(options, "stream", firstStepSent);
-
-    const initialConversation = this.conversationHistory;
 
     // Turn-scoped abort: a V3 stream's `cancel()` (consumer broke out early)
     // must tear this turn's request down even when the caller passed no
@@ -1907,7 +1906,6 @@ export class AmazonBedrockProvider extends BaseProvider {
           );
 
           if (outcome.result) {
-            self.conversationHistory = outcome.result.conversation;
             metadata.finishReason = outcome.result.finishReason;
             metadata.rawFinishReason = outcome.result.rawStopReason;
             // Read after drain by the facade's fallbackOnMaxSteps gate. Keep
