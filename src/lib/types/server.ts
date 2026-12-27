@@ -1928,8 +1928,8 @@ export type ServerMemoryRouteOptions = {
    * Leave it unset (default `false`) for no authentication or one shared API
    * key, such as `neurolink serve` with `NEUROLINK_SERVER_API_KEY`. A shared key
    * names no person, so the routes do not read `ctx.user` at all and behave as
-   * they always have: `?userId=` chooses the user on Redis, in-memory sessions
-   * are keyed by id alone, and statistics and clear-all are open to every
+   * they always have: `?userId=` chooses the user on Redis, an in-memory session
+   * is found by its id alone, and statistics and clear-all are open to every
    * caller that passes your authentication.
    *
    * The routes can only read `ctx.user` if the adapter hands it to the handler,

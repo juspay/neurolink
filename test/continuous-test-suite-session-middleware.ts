@@ -7,9 +7,9 @@
  * instead, but nothing set it, so a signed-in client had no conversation memory
  * through those routes. The session middleware sets it from a header (or an
  * opt-in cookie) and prefixes the authenticated user's id with `~` (not `:`,
- * which Redis session keys and the perUserAuth memory routes reject), because
- * the in-memory conversation manager keys sessions by id alone. It can only do either if the
- * server carries middleware state: by default (`carryMiddlewareState` off)
+ * which Redis session keys and the perUserAuth memory routes reject), so that
+ * the id names one user's session also in a lookup that names no user. It can
+ * only do either if the server carries middleware state: by default (`carryMiddlewareState` off)
  * Express, Fastify and Koa build a fresh context for every middleware step and
  * for the handler, so the middleware neither sees `ctx.user` nor reaches the
  * handler with `ctx.session`, and Hono shares the context only for a request
@@ -43,10 +43,10 @@
  *     the provider was actually sent. Every negative case first proves the
  *     earlier turn reached the provider, and that the turn under test did too.
  *
- * A control case shows the isolation probe can fail: a bare middleware that
- * does not prefix the user lets two users share one conversation, and with
- * `perUserAuth` off the same body `sessionId` that is ignored when it is on
- * reaches the earlier conversation. Likewise, an anonymous caller (optional
+ * Control cases show the isolation probe can fail: with `perUserAuth` off the
+ * same body `sessionId` that is ignored when it is on reaches the earlier
+ * conversation. A bare middleware that does not prefix the user still keeps two
+ * users apart, as the in-memory store finds a session by id and user. Likewise, an anonymous caller (optional
  * authentication) that sends `X-Session-Id` gets no conversation with
  * `perUserAuth` on, and with it off the same two requests share one. The cases
  * that send an `X-Request-ID` do so because the agent routes' default ignores
@@ -918,10 +918,10 @@ await test("a request with no session id starts fresh each time", async () => {
   });
 });
 
-await test("control: without the user prefix, two users share one conversation", async () => {
+await test("without the user prefix, the in-memory store still keeps two users' conversations apart", async () => {
   const app = await agentApp({ withPrefix: false, perUserAuth: true });
   await withMockedProvider(async (provider) => {
-    const marker = "BOB-LEAK-5563";
+    const marker = "BOB-UNPREFIXED-5563";
     await turn(
       provider,
       app,
@@ -939,9 +939,18 @@ await test("control: without the user prefix, two users share one conversation",
       "carol's turn",
     );
     assert(
-      carol.includes(marker),
-      "the probe does see history that leaks, so the isolation case above is a real negative",
+      !carol.includes(marker),
+      "carol's request carries nothing of bob's conversation",
     );
+    const bob = await turn(
+      provider,
+      app,
+      "token-bob",
+      "what did I say",
+      { session: "chat-1" },
+      "bob's second turn",
+    );
+    assert(bob.includes(marker), "bob's own conversation goes on");
   });
 });
 

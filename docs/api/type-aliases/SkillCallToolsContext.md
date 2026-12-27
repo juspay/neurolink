@@ -23,6 +23,14 @@ Session the call belongs to; absent → activation state is per-turn only.
 
 ---
 
+### pinKey?
+
+> `optional` **pinKey?**: `string`
+
+What activations are kept under. Default: `sessionId`.
+
+---
+
 ### scopeId?
 
 > `optional` **scopeId?**: `string`

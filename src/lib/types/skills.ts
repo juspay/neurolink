@@ -418,6 +418,8 @@ export type SkillsManagerLike = {
 export type SkillCallToolsContext = {
   /** Session the call belongs to; absent → activation state is per-turn only. */
   sessionId?: string;
+  /** What activations are kept under. Default: `sessionId`. */
+  pinKey?: string;
   /** Scope filter applied when resolving skills for this call. */
   scopeId?: string;
   /**

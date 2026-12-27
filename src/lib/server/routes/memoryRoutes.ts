@@ -158,6 +158,22 @@ function resolveSubjectUserId(
       ctx.requestId,
     );
   }
+  // With the in-memory manager an admin who names no user reaches every user's
+  // session of the id, so an empty name is not read as none.
+  const memory = ctx.neurolink.conversationMemory;
+  if (
+    actor.admin &&
+    requested === "" &&
+    memory &&
+    !("getUserSessionObject" in memory)
+  ) {
+    return createErrorResponse(
+      "VALIDATION_ERROR",
+      "userId must not be empty",
+      undefined,
+      ctx.requestId,
+    );
+  }
   if (requested?.includes(":")) {
     return refuseColon(ctx, "userId");
   }
@@ -179,16 +195,25 @@ function resolveSubjectUserId(
 }
 
 /**
- * The in-memory manager keys sessions by id alone, so under `perUserAuth`
- * ownership is the session's own `userId`. A session with none belongs to no one
- * a caller can prove to be themselves, so only an admin sees it.
+ * The user an in-memory session is looked up for: the caller, or the user an
+ * admin names in `?userId=`. An admin who names none reaches a session by its
+ * id alone, as does every caller without `perUserAuth`. Call it after
+ * `resolveSubjectUserId`, which has checked the name.
  */
-function ownsSession(actor: ServerMemoryActor, session: unknown): boolean {
-  if (!actor.user || actor.admin) {
-    return true;
-  }
-  const owner = (session as { userId?: unknown } | null)?.userId;
-  return typeof owner === "string" && owner === actor.user.id;
+function scopedUserId(
+  ctx: ServerContext,
+  actor: ServerMemoryActor,
+): string | undefined {
+  return actor.admin ? ctx.query.userId || undefined : actor.user?.id;
+}
+
+/**
+ * The in-memory manager also finds a session that has no user, so the session's
+ * own `userId` is compared. One without a user is nobody's a caller can prove
+ * to be, so only an admin who names no user sees it.
+ */
+function ownsSession(userId: string | undefined, session: unknown): boolean {
+  return !userId || (session as { userId?: unknown } | null)?.userId === userId;
 }
 
 /**
@@ -275,11 +300,12 @@ async function handleGetSessionMessages(
         memory as {
           getSession: (
             sessionId: string,
+            userId?: string,
           ) => { messages: unknown[]; userId?: string } | undefined;
         }
-      ).getSession(sessionId);
+      ).getSession(sessionId, scopedUserId(ctx, actor));
 
-      if (!session || !ownsSession(actor, session)) {
+      if (!session || !ownsSession(scopedUserId(ctx, actor), session)) {
         return createErrorResponse(
           "SESSION_NOT_FOUND",
           `Session '${sessionId}' not found`,
@@ -303,9 +329,12 @@ async function handleGetSessionMessages(
       }
       messages = await (
         memory as {
-          buildContextMessages: (sessionId: string) => Promise<unknown[]>;
+          buildContextMessages: (
+            sessionId: string,
+            userId?: string,
+          ) => Promise<unknown[]>;
         }
-      ).buildContextMessages(sessionId);
+      ).buildContextMessages(sessionId, scopedUserId(ctx, actor));
 
       // If no messages, session might not exist
       if (messages.length === 0) {
@@ -419,11 +448,14 @@ async function handleGetSession(
     else if ("getSession" in memory) {
       const session = (
         memory as {
-          getSession: (sessionId: string) => unknown | undefined;
+          getSession: (
+            sessionId: string,
+            userId?: string,
+          ) => unknown | undefined;
         }
-      ).getSession(sessionId);
+      ).getSession(sessionId, scopedUserId(ctx, actor));
 
-      if (!session || !ownsSession(actor, session)) {
+      if (!session || !ownsSession(scopedUserId(ctx, actor), session)) {
         return createErrorResponse(
           "SESSION_NOT_FOUND",
           `Session '${sessionId}' not found`,
@@ -687,14 +719,16 @@ async function handleClearSession(
 
   try {
     const redisBacked = "getUserSessionObject" in memory;
-    if (actor.user && !actor.admin && !redisBacked) {
+    if (!redisBacked && scopedUserId(ctx, actor)) {
       const existing =
         "getSession" in memory
-          ? (memory as { getSession: (id: string) => unknown }).getSession(
-              sessionId,
-            )
+          ? (
+              memory as {
+                getSession: (id: string, userId?: string) => unknown;
+              }
+            ).getSession(sessionId, scopedUserId(ctx, actor))
           : undefined;
-      if (!existing || !ownsSession(actor, existing)) {
+      if (!existing || !ownsSession(scopedUserId(ctx, actor), existing)) {
         return createErrorResponse(
           "SESSION_NOT_FOUND",
           `Session '${sessionId}' not found`,
@@ -703,13 +737,14 @@ async function handleClearSession(
         );
       }
     }
-    // The Redis manager derives the key from the user, so under perUserAuth hand
-    // it the one this request is scoped to; the in-memory manager ignores the
-    // argument. Without perUserAuth the call is as it always was, with no user.
-    const cleared =
-      actor.user && redisBacked
-        ? await memory.clearSession?.(sessionId, subject.userId)
-        : await memory.clearSession?.(sessionId);
+    // Under perUserAuth hand over the user this request is scoped to; an admin
+    // who names none reaches an in-memory session by its id alone. Without
+    // perUserAuth the call is as it always was, with no user.
+    const user =
+      redisBacked && actor.user ? subject.userId : scopedUserId(ctx, actor);
+    const cleared = user
+      ? await memory.clearSession?.(sessionId, user)
+      : await memory.clearSession?.(sessionId);
 
     if (cleared === false) {
       return createErrorResponse(

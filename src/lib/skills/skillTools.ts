@@ -87,6 +87,7 @@ export function createSkillCallTools(
   resolveManager: () => SkillsManagerLike | null,
   context: SkillCallToolsContext,
 ): Record<string, Tool> {
+  const pinKey = context.pinKey ?? context.sessionId;
   /**
    * Rebuild activation state from stored history before every dedup
    * check. use_skill is rare, so one history read per attempt is cheap —
@@ -96,14 +97,14 @@ export function createSkillCallTools(
    */
   const ensureHydrated = async (manager: SkillsManagerLike): Promise<void> => {
     const { sessionId, getStoredMessages } = context;
-    if (!sessionId) {
+    if (!sessionId || !pinKey) {
       return;
     }
     try {
       const stored = getStoredMessages
         ? await getStoredMessages(sessionId)
         : [];
-      manager.sessions.hydrate(sessionId, stored);
+      manager.sessions.hydrate(pinKey, stored);
     } catch (error) {
       logger.warn("[SkillTools] Session hydration failed — continuing", {
         sessionId,
@@ -139,15 +140,13 @@ export function createSkillCallTools(
             };
           }
 
-          if (context.sessionId && context.sessionPersistence) {
+          if (pinKey && context.sessionPersistence) {
             await ensureHydrated(manager);
-            if (
-              manager.sessions.isActive(context.sessionId, skill.id, skill.name)
-            ) {
+            if (manager.sessions.isActive(pinKey, skill.id, skill.name)) {
               // Report the version the session actually follows — a
               // mid-session update must not masquerade as loaded.
               const activation = manager.sessions.getActivation(
-                context.sessionId,
+                pinKey,
                 skill.id,
                 skill.name,
               );
@@ -163,7 +162,7 @@ export function createSkillCallTools(
                 },
               };
             }
-            manager.sessions.recordActivation(context.sessionId, skill);
+            manager.sessions.recordActivation(pinKey, skill);
           }
 
           const pinned = Boolean(
@@ -223,15 +222,9 @@ export function createSkillCallTools(
               error: `No skill named "${args.skill}" is available.`,
             };
           }
-          if (context.sessionId && context.sessionPersistence) {
+          if (pinKey && context.sessionPersistence) {
             await ensureHydrated(manager);
-            if (
-              !manager.sessions.isActive(
-                context.sessionId,
-                skill.id,
-                skill.name,
-              )
-            ) {
+            if (!manager.sessions.isActive(pinKey, skill.id, skill.name)) {
               return {
                 success: false,
                 error: `Skill "${skill.name}" is not loaded — call use_skill first.`,

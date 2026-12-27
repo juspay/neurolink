@@ -256,13 +256,13 @@ function drainSkillMessages(
 }> {
   return (
     nl as unknown as {
-      drainPendingSkillMessages: (sid: unknown) => Array<{
+      drainPendingSkillMessages: (options: { context: unknown }) => Array<{
         role: string;
         content: string;
         metadata?: Record<string, unknown>;
       }>;
     }
-  ).drainPendingSkillMessages.call(nl, sessionId);
+  ).drainPendingSkillMessages.call(nl, { context: { sessionId } });
 }
 
 async function testSearch(): Promise<void> {

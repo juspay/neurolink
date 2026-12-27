@@ -320,7 +320,8 @@ always the authenticated user under `perUserAuth`.
 
 The memory routes follow the same switch, without the per-adapter exceptions in
 the table above. By default they behave as they always have: `?userId=` chooses
-the user on Redis, in-memory sessions are keyed by id alone, and
+the user on Redis, an in-memory session is found by its id alone (the oldest,
+if several users have one with that id), and
 `GET /memory/stats` and `DELETE /memory/sessions` are open to every caller that
 passes your authentication, whatever `carryMiddlewareState` says, because they
 never read `ctx.user`. With `perUserAuth: true` every memory route except
