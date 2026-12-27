@@ -1469,10 +1469,14 @@ export abstract class BaseProvider implements AIProvider {
         evaluationDomain: options.evaluationDomain,
         toolUsageContext: options.toolUsageContext,
         context: options.context as Record<string, JsonValue> | undefined,
+        conversationMessages: options.conversationMessages,
+        replayToolSteps: options.replayToolSteps,
         csvOptions: options.csvOptions,
         pdfOptions: options.pdfOptions,
         videoOptions: options.videoOptions,
+        audioOptions: options.audioOptions,
         officeOptions: options.officeOptions,
+        attachmentPolicy: options.attachmentPolicy,
         // Forward abort, tool filtering, and timeout options to prevent
         // silent bypass when falling back from real streaming to fake streaming
         abortSignal: options.abortSignal,

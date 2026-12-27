@@ -18,6 +18,7 @@ import { getAttachmentPolicy } from "./attachmentPolicy.js";
  *   - input.videoFiles: Video files (Buffer | string paths)
  *   - csvOptions: CSV parsing options
  *   - videoOptions: Video frame/quality/format/transcription options
+ *   - audioOptions: Audio transcription options
  *   - officeOptions: DOCX/XLSX sheet selection and output-format options
  *   - systemPrompt: System-level instructions
  *   - conversationMessages: Chat history
@@ -76,6 +77,7 @@ export function buildMultimodalOptions(
     // `StreamOptions` never reach VideoProcessor on the Bedrock branch, and
     // it silently falls back to the duration-tier default.
     videoOptions: options.videoOptions,
+    audioOptions: options.audioOptions,
     // Same #1259 whitelist-drop bug class as audioFiles/videoFiles above:
     // omitted here, Bedrock's multimodal generate()/stream() path always got
     // sheetName/formatStyle undefined regardless of what the caller passed.

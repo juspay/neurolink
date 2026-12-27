@@ -2415,8 +2415,13 @@ export async function buildMultimodalModelMessages(
 
     // Already model messages, providerOptions included; the replay mode
     // decided here has to travel with them.
+    const textOptions = options as TextGenerationOptions;
     return buildMessagesArray({
-      ...(options as TextGenerationOptions),
+      ...textOptions,
+      // This builder's callers name the history `conversationHistory`.
+      conversationMessages:
+        textOptions.conversationMessages ??
+        (options.conversationHistory as ChatMessage[] | undefined),
       replayToolSteps: replayMode,
     });
   }
@@ -2626,7 +2631,7 @@ export async function buildMultimodalModelMessages(
  * appendCsvContentToText's append-after-base-text shape; unlike CSV this
  * needs no async decoding, just string concatenation.
  */
-function appendTextContentToText(
+export function appendTextContentToText(
   textItems: TextContent[],
   baseText: string,
 ): string {

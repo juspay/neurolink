@@ -169,11 +169,11 @@ compacted]`), never a fabricated outcome. A result whose call was lost is
 - **Native replay is unchanged.** Claude-on-Vertex and Gemini already replay
   tool steps from the stored rows in their own wire shape and do not go
   through this option; it governs the direct Anthropic, OpenAI-compatible
-  and SageMaker `generate()` / `stream()` paths. On Amazon Bedrock only a
-  turn that carries images or files goes through the shared history builder
-  (where `"full"` degrades to `"marker"`, since that path cannot carry tool
-  turns); a text-only Bedrock turn sends the current prompt without stored
-  history, so no mode applies to it. SageMaker's `stream()` sends no tools
+  and SageMaker `generate()` / `stream()` paths. On Amazon Bedrock a
+  text-only turn sends the calls and results of `"full"` as text: a result is
+  sent in a user message, between a line that names it as recorded tool output
+  and a line that ends it. For a request that declares no tools, or a turn that
+  carries images or files, `"full"` degrades to `"marker"`. SageMaker's `stream()` sends no tools
   at all, so `tools`, `toolChoice` and `prepareStep` apply to its `generate()`
   only.
 - **Context budget.** Tool rows are stored at full size, but the budget check
