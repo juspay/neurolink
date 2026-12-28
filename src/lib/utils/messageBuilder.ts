@@ -24,6 +24,7 @@ import {
   enforceAggregateFileBudget,
   FILE_READ_BUDGET_PERCENT,
 } from "../context/fileTokenBudget.js";
+import { currentFileOwner, runWithFileOwner } from "../files/fileOwner.js";
 import type { FileReferenceRegistry } from "../files/fileReferenceRegistry.js";
 import {
   isCSVContent,
@@ -32,6 +33,7 @@ import {
 } from "../types/index.js";
 import type {
   AttachmentPolicy,
+  FileOwner,
   ChatMessage,
   Content,
   CSVContent,
@@ -1708,6 +1710,7 @@ export async function processUnifiedFilesArray(
       inp2.text = inp2.text || "";
       let includedCount = 0;
 
+      const owner = currentFileOwner() ?? {};
       const fileRegistry = options.fileRegistry as
         | FileReferenceRegistry
         | undefined;
@@ -1780,6 +1783,7 @@ export async function processUnifiedFilesArray(
               fileRegistry,
               fileIdx,
               getAttachmentPolicy(options),
+              owner,
             );
             if (registered) {
               logger.info(
@@ -1838,16 +1842,21 @@ export async function processUnifiedFilesArray(
 
       span.setAttribute(ATTR.FILE_INCLUDED_COUNT, includedCount);
 
-      // After processing all files, inject previews for any lazily-registered files
-      if (fileRegistry && fileRegistry.size > 0) {
-        const previewText = await fileRegistry.generatePromptPreview();
+      // After processing all files, inject previews for the lazily-registered
+      // files of this turn and of the earlier turns of its session
+      const registeredFiles = fileRegistry
+        ? runWithFileOwner(owner, () => fileRegistry.list())
+        : [];
+      if (fileRegistry && registeredFiles.length > 0) {
+        const previewText = await runWithFileOwner(owner, () =>
+          fileRegistry.generatePromptPreview(),
+        );
         if (previewText) {
           inp2.text = (inp2.text || "") + previewText;
           logger.info(
-            `[FileDetector] Injected previews for ${fileRegistry.size} lazily-registered file(s)`,
+            `[FileDetector] Injected previews for ${registeredFiles.length} lazily-registered file(s)`,
           );
         }
-        const registeredFiles = fileRegistry.list();
         for (const ref of registeredFiles) {
           if (ref.extractedImages && ref.extractedImages.length > 0) {
             inp2.images = [...(inp2.images || []), ...ref.extractedImages];
@@ -4330,6 +4339,7 @@ async function tryRegisterFileReference(
   registry: FileReferenceRegistry,
   index: number = 0,
   policy: AttachmentPolicy = resolveAttachmentPolicy(),
+  owner: FileOwner = {},
 ): Promise<boolean> {
   try {
     const buffer = await getFileBuffer(file, policy);
@@ -4344,6 +4354,7 @@ async function tryRegisterFileReference(
     await registry.register(buffer, getFileSource(file), {
       filename,
       mimetype,
+      owner,
     });
     logger.info(
       `[FileDetector] Registered "${filename}" (${(fileSize / 1024).toFixed(0)} KB) ` +

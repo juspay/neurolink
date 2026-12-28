@@ -298,9 +298,17 @@ import {
 import { createToolEventPayload } from "./core/toolEvents.js";
 import { ProviderFactory } from "./factories/providerFactory.js";
 import { ProviderRegistry } from "./factories/providerRegistry.js";
+import {
+  captureFileOwner,
+  currentFileOwner,
+  identifyFileOwner,
+  newFileOwner,
+  runFileTurn,
+  runWithFileOwner,
+} from "./files/fileOwner.js";
 import { FileReferenceRegistry } from "./files/fileReferenceRegistry.js";
 import { resolveAttachmentPolicy } from "./utils/attachmentPolicy.js";
-import { createFileTools } from "./files/fileTools.js";
+import { createFileTools, isFileTool } from "./files/fileTools.js";
 import { HITLManager, DEFAULT_ALLOW_MODIFICATION } from "./hitl/hitlManager.js";
 import {
   bindApprovalServer,
@@ -2682,8 +2690,10 @@ export class NeuroLink {
         this.resolveFileToolRoots(undefined),
       );
     }
-    this.fileRegistry = new FileReferenceRegistry();
     this.attachmentPolicy = resolveAttachmentPolicy(config?.attachments);
+    this.fileRegistry = new FileReferenceRegistry({
+      shareInSession: this.attachmentPolicy.shareInSession,
+    });
     this.sttConfig = config?.stt;
     this.observabilityConfig = config?.observability;
     if (this.observabilityConfig) {
@@ -6093,12 +6103,20 @@ Current user's request: ${currentInput}`;
       typeof optionsOrPrompt === "string"
         ? undefined
         : this.turnIdentityOf((optionsOrPrompt as GenerateOptions).context);
-    return identity
-      ? this.turnIdentityContext.run(
-          { identity, scope: this.conversationEventContext.getStore() },
-          run,
-        )
-      : run();
+    const owner = newFileOwner(
+      typeof optionsOrPrompt === "string"
+        ? undefined
+        : (optionsOrPrompt as GenerateOptions).context,
+      this.toolExecutionContext,
+    );
+    return runFileTurn(owner, () =>
+      identity
+        ? this.turnIdentityContext.run(
+            { identity, scope: this.conversationEventContext.getStore() },
+            run,
+          )
+        : run(),
+    );
   }
 
   /**
@@ -6776,6 +6794,7 @@ Current user's request: ${currentInput}`;
     this.applyMiddlewareDefaults(options);
     this.applyGenerateLifecycleMiddleware(options);
     await this.applyAuthenticatedRequestContext(options);
+    identifyFileOwner(currentFileOwner(), options.context);
 
     return { options, originalPrompt };
   }
@@ -8487,10 +8506,17 @@ Current user's request: ${currentInput}`;
   async generateText(
     options: TextGenerationOptions,
   ): Promise<TextGenerationResult> {
-    return this.withCredentialPolicy(options.credentials, () =>
-      logger.runInInstanceScope(this.logInstanceId, () =>
-        this.generateTextInInstanceScope(options),
+    return runFileTurn(
+      newFileOwner(
+        (options as { context?: unknown }).context,
+        this.toolExecutionContext,
       ),
+      () =>
+        this.withCredentialPolicy(options.credentials, () =>
+          logger.runInInstanceScope(this.logInstanceId, () =>
+            this.generateTextInInstanceScope(options),
+          ),
+        ),
     );
   }
 
@@ -11418,26 +11444,32 @@ Current user's request: ${currentInput}`;
     const credentialPolicy = this.credentialPolicyFor(
       (options as StreamOptions).credentials,
     );
-    const streamed = runWithCredentialPolicy(credentialPolicy, () =>
-      this.conversationEventContext.run(eventScope, () =>
-        logger.runInInstanceScope(this.logInstanceId, async () => {
-          this.holdTelemetry();
-          const result = await this.streamInInstanceScope(options);
-          return preserveLiveStreamAccessors(
-            result,
-            {
-              ...result,
-              stream: this.bindConversationEventStream(
-                bindAsyncIterableToCredentialPolicy(
-                  result.stream,
-                  credentialPolicy,
+    const owner = newFileOwner(
+      (options as StreamOptions).context,
+      this.toolExecutionContext,
+    );
+    const streamed = runWithFileOwner(owner, () =>
+      runWithCredentialPolicy(credentialPolicy, () =>
+        this.conversationEventContext.run(eventScope, () =>
+          logger.runInInstanceScope(this.logInstanceId, async () => {
+            this.holdTelemetry();
+            const result = await this.streamInInstanceScope(options);
+            return preserveLiveStreamAccessors(
+              result,
+              {
+                ...result,
+                stream: this.bindConversationEventStream(
+                  bindAsyncIterableToCredentialPolicy(
+                    result.stream,
+                    credentialPolicy,
+                  ),
+                  eventScope,
                 ),
-                eventScope,
-              ),
-            },
-            ["stream"],
-          );
-        }),
+              },
+              ["stream"],
+            );
+          }),
+        ),
       ),
     );
     // Every error that leaves stream(), at the call or while it is read, is
@@ -11448,6 +11480,7 @@ Current user's request: ${currentInput}`;
         return result;
       },
       (error: unknown) => {
+        owner.ended = true;
         throw scrubErrorUrls(error);
       },
     );
@@ -11458,21 +11491,38 @@ Current user's request: ${currentInput}`;
     stream: AsyncIterable<T>,
     eventScope: symbol,
   ): AsyncIterableIterator<T> {
-    const scope = this.conversationEventContext;
+    const owner = currentFileOwner();
+    const inTurn = <R>(callback: () => R): R =>
+      runWithFileOwner(owner, () =>
+        this.conversationEventContext.run(eventScope, callback),
+      );
+    const toTheEnd = <R>(callback: () => Promise<R>): Promise<R> =>
+      owner ? runFileTurn(owner, () => inTurn(callback)) : inTurn(callback);
     const iterator = stream[Symbol.asyncIterator]();
     const bound: AsyncIterableIterator<T> = {
-      next: () => scope.run(eventScope, () => iterator.next()),
+      async next(): Promise<IteratorResult<T>> {
+        let done: boolean | undefined = true;
+        try {
+          const result = await inTurn(() => iterator.next());
+          done = result.done;
+          return result;
+        } finally {
+          if (done && owner) {
+            owner.ended = true;
+          }
+        }
+      },
       async return(): Promise<IteratorResult<T>> {
-        await scope.run(eventScope, async () => iterator.return?.());
+        await toTheEnd(async () => iterator.return?.());
         return { done: true, value: undefined };
       },
       async throw(error: Error): Promise<IteratorResult<T>> {
         const forward = iterator.throw;
         if (forward === undefined) {
-          await scope.run(eventScope, async () => iterator.return?.());
+          await toTheEnd(async () => iterator.return?.());
           throw error;
         }
-        return scope.run(eventScope, () => forward.call(iterator, error));
+        return toTheEnd(() => forward.call(iterator, error));
       },
       [Symbol.asyncIterator]() {
         return bound;
@@ -13128,6 +13178,7 @@ Current user's request: ${currentInput}`;
 
     this.enforceSessionBudget(options.maxBudgetUsd);
     await this.applyAuthenticatedRequestContext(options);
+    identifyFileOwner(currentFileOwner(), options.context);
     this.emitStreamStartEvents(options, startTime);
     this.applyMiddlewareDefaults(options);
     this.applyStreamLifecycleMiddleware(options);
@@ -16998,8 +17049,14 @@ Current user's request: ${currentInput}`;
     params: unknown,
     callOptions?: ProviderToolExecutorOptions,
   ) => Promise<unknown> {
+    const owner = currentFileOwner();
     return (toolName, params, callOptions) =>
-      this.executeTool(toolName, params, { ...callOptions, disableToolCache });
+      runWithFileOwner(owner, () =>
+        this.executeTool(toolName, params, {
+          ...callOptions,
+          disableToolCache,
+        }),
+      );
   }
 
   /**
@@ -17077,9 +17134,11 @@ Current user's request: ${currentInput}`;
     // options, and only this path keeps it to one run. Nor is a call with an
     // identity (its own authContext, or a turn's session and user): the
     // batch runs it from whichever call flushes, so its hooks would see that
-    // call's identity instead.
+    // call's identity instead. Nor is a file tool's: what it may read depends
+    // on the turn it is called in.
     if (
       this.mcpToolBatcher &&
+      !isFileTool(toolName) &&
       !options?.bypassBatcher &&
       options?.maxRetries !== 0 &&
       options?.authContext === undefined &&
@@ -17091,11 +17150,10 @@ Current user's request: ${currentInput}`;
       // The batch runs it later, possibly from another request's flush: the
       // call counts its start against the attempt that submitted it, when an
       // executor actually runs.
-      return this.mcpToolBatcher.execute(
-        toolName,
-        params,
-        undefined,
-        captureTurnAttempt(),
+      const inAttempt = captureTurnAttempt();
+      const inFileTurn = captureFileOwner();
+      return this.mcpToolBatcher.execute(toolName, params, undefined, (run) =>
+        inFileTurn(() => inAttempt(run)),
       ) as Promise<T>;
     }
 
@@ -17104,26 +17162,33 @@ Current user's request: ${currentInput}`;
       params,
       options,
     );
-    return tracers.mcp.startActiveSpan(
-      toolSpanName(toolName),
-      {
-        attributes: {
-          "tool.name": toolName,
-          "tool.type": executionContext.toolType,
-          "tool.input_size": executionContext.inputSize,
+    const run = (): Promise<T> =>
+      tracers.mcp.startActiveSpan(
+        toolSpanName(toolName),
+        {
+          attributes: {
+            "tool.name": toolName,
+            "tool.type": executionContext.toolType,
+            "tool.input_size": executionContext.inputSize,
+          },
         },
-      },
-      (toolSpan) => {
-        observe(toolSpan, "tool", { input: params });
-        return this.executeToolWithSpan<T>(
-          toolName,
-          params,
-          options,
-          executionContext,
-          toolSpan,
-        );
-      },
-    ) as Promise<T>;
+        (toolSpan) => {
+          observe(toolSpan, "tool", { input: params });
+          return this.executeToolWithSpan<T>(
+            toolName,
+            params,
+            options,
+            executionContext,
+            toolSpan,
+          );
+        },
+      ) as Promise<T>;
+    // A direct call, and what its tool calls in turn, reaches the attached
+    // files of the user and session it names. The instance's tool context
+    // does not count.
+    return options?.authContext
+      ? runFileTurn(newFileOwner(options.authContext), run)
+      : run();
   }
 
   private createToolExecutionContext(
@@ -18287,6 +18352,8 @@ Current user's request: ${currentInput}`;
       !options.disableToolCache &&
       !this._disableToolCacheForCurrentRequest &&
       !this.uncacheableTools.has(toolName) &&
+      // What a file tool returns depends on the turn, which is not in the key.
+      !isFileTool(toolName) &&
       !toolAnnotations?.destructiveHint;
     const toolResultCache = this.mcpToolResultCache;
 

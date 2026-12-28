@@ -12,6 +12,7 @@ import type {
   ToolExecuteRequest,
   ToolExecuteResponse,
 } from "../../types/index.js";
+import { newFileOwner, runFileTurn } from "../../files/fileOwner.js";
 import { withSpan } from "../../telemetry/withSpan.js";
 import { tracers } from "../../telemetry/tracers.js";
 import { shapeRouteError } from "../utils/clientError.js";
@@ -47,6 +48,25 @@ export function refuseUnauthenticatedExecution(
     ctx.requestId,
     403,
   );
+}
+
+/**
+ * Run a tool for the signed-in user of an execution route, so that the file
+ * tools find the files of their session. Ids in the request body do not count:
+ * without a signed-in user the file tools find no request's files.
+ */
+function executeForCaller(
+  ctx: ServerContext,
+  toolName: string,
+  args: unknown,
+): Promise<unknown> {
+  const run = () => ctx.toolRegistry.executeTool(toolName, args);
+  return ctx.user
+    ? runFileTurn(
+        newFileOwner({ userId: ctx.user.id, sessionId: ctx.session?.id }),
+        run,
+      )
+    : run();
 }
 
 /**
@@ -211,7 +231,8 @@ export function createToolRoutes(
                 }
 
                 // Execute the tool
-                const result = await ctx.toolRegistry.executeTool(
+                const result = await executeForCaller(
+                  ctx,
                   request.name,
                   request.arguments,
                 );
@@ -323,7 +344,7 @@ export function createToolRoutes(
                 }
 
                 // Execute the tool
-                const result = await ctx.toolRegistry.executeTool(name, args);
+                const result = await executeForCaller(ctx, name, args);
 
                 span.setAttribute("tool.success", true);
                 return {

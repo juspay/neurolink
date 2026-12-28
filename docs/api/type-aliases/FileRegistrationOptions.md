@@ -12,6 +12,14 @@ Options for registering a file
 
 ## Properties
 
+### owner?
+
+> `optional` **owner?**: [`FileOwner`](FileOwner.md)
+
+The turn the file came with
+
+---
+
 ### filename?
 
 > `optional` **filename?**: `string`

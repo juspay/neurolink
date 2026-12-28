@@ -2599,7 +2599,7 @@ export type BatchExecutor<T> = (
     serverId?: string;
     /**
      * Runs a function in the turn-attempt context that submitted the request
-     * (the restart guard's scope, from `captureTurnAttempt()`). Other
+     * (the restart guard's scope and the turn's attached files). Other
      * async-local values of the submitter are not restored.
      */
     runInContext?: <R>(fn: () => R) => R;

@@ -47,6 +47,7 @@ import {
 import { StreamingReader } from "./streamingReader.js";
 import { SIZE_TIER_THRESHOLDS } from "../types/index.js";
 import { ownedPrefix } from "../utils/ownedString.js";
+import { mayUseFile } from "./fileOwner.js";
 
 /** Default maximum files in registry before LRU eviction */
 const DEFAULT_MAX_FILES = 100;
@@ -121,7 +122,10 @@ export class FileReferenceRegistry {
   private currentTempBytes: number = 0;
   private tempDirCreated: boolean = false;
 
+  private readonly shareInSession: boolean;
+
   constructor(options: FileRegistryOptions = {}) {
+    this.shareInSession = options.shareInSession ?? false;
     // A host-supplied directory is used as given; otherwise the directory is
     // minted with `mkdtemp` (0o700) on first use, so its name is unguessable
     // and nothing else on the host can read what lands in it.
@@ -212,6 +216,7 @@ export class FileReferenceRegistry {
     // Create reference
     const ref: FileReference = {
       id: randomUUID(),
+      owner: options.owner,
       source,
       filename,
       sizeBytes,
@@ -313,6 +318,7 @@ export class FileReferenceRegistry {
 
     const ref: FileReference = {
       id: randomUUID(),
+      owner: options.owner,
       source: "path",
       originalPath: filePath,
       filename,
@@ -352,9 +358,10 @@ export class FileReferenceRegistry {
    */
   get(id: string): FileReference | undefined {
     const ref = this.files.get(id);
-    if (ref) {
-      ref.lastAccessedAt = Date.now();
+    if (!ref || !mayUseFile(ref.owner, this.shareInSession)) {
+      return undefined;
     }
+    ref.lastAccessedAt = Date.now();
     return ref;
   }
 
@@ -376,7 +383,7 @@ export class FileReferenceRegistry {
 
     // Fallback: search by filename (case-insensitive)
     const lowerName = idOrName.toLowerCase();
-    for (const ref of this.files.values()) {
+    for (const ref of this.list()) {
       if (ref.filename.toLowerCase() === lowerName) {
         ref.lastAccessedAt = Date.now();
         return ref;
@@ -384,7 +391,7 @@ export class FileReferenceRegistry {
     }
 
     // Fallback: search by basename (without path)
-    for (const ref of this.files.values()) {
+    for (const ref of this.list()) {
       const refBasename = ref.filename.split("/").pop()?.toLowerCase() ?? "";
       if (refBasename === lowerName) {
         ref.lastAccessedAt = Date.now();
@@ -724,11 +731,14 @@ export class FileReferenceRegistry {
   }
 
   /**
-   * List all registered files.
+   * List the registered files the running turn may use. Every look-up goes
+   * through this or `get()`.
    * Returns a lightweight summary suitable for the LLM.
    */
   list(): FileReference[] {
-    return Array.from(this.files.values());
+    return Array.from(this.files.values()).filter((ref) =>
+      mayUseFile(ref.owner, this.shareInSession),
+    );
   }
 
   /**
@@ -914,7 +924,7 @@ export class FileReferenceRegistry {
    * Store a summary for a file reference.
    */
   setSummary(fileId: string, summary: string): void {
-    const ref = this.files.get(fileId);
+    const ref = this.get(fileId);
     if (ref) {
       ref.summary = summary;
       ref.status = "processed";

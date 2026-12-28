@@ -26,6 +26,8 @@ const neurolink = new NeuroLink({
     followRedirects: true,
     // Upper bound for any single attachment read or download, in bytes.
     maxBytes: 64 * 1024 * 1024,
+    // Let every user of a session read its files. Default false.
+    shareInSession: false,
   },
 });
 ```
@@ -37,6 +39,7 @@ const neurolink = new NeuroLink({
 | `allowPrivateNetwork` | `NEUROLINK_ATTACHMENT_ALLOW_PRIVATE_NETWORK=1`             | `false`                  |
 | `followRedirects`     | `NEUROLINK_ATTACHMENT_FOLLOW_REDIRECTS=0` to disable       | `true`                   |
 | `maxBytes`            | `NEUROLINK_ATTACHMENT_MAX_BYTES`                           | each loader's own cap    |
+| `shareInSession`      | `NEUROLINK_ATTACHMENT_SHARE_IN_SESSION=1`                  | `false`                  |
 
 ## URLs
 

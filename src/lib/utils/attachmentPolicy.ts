@@ -54,6 +54,7 @@ const READ_CHUNK_BYTES = 1024 * 1024;
 const ENV_ROOTS = "NEUROLINK_ATTACHMENT_ROOTS";
 const ENV_ALLOW_INSECURE = "NEUROLINK_ATTACHMENT_ALLOW_INSECURE_URLS";
 const ENV_ALLOW_PRIVATE = "NEUROLINK_ATTACHMENT_ALLOW_PRIVATE_NETWORK";
+const ENV_SHARE_IN_SESSION = "NEUROLINK_ATTACHMENT_SHARE_IN_SESSION";
 const ENV_FOLLOW_REDIRECTS = "NEUROLINK_ATTACHMENT_FOLLOW_REDIRECTS";
 const ENV_MAX_BYTES = "NEUROLINK_ATTACHMENT_MAX_BYTES";
 
@@ -139,6 +140,8 @@ export function resolveAttachmentPolicy(
     followRedirects:
       config?.followRedirects ?? envFlag(ENV_FOLLOW_REDIRECTS) ?? true,
     maxBytes,
+    shareInSession:
+      config?.shareInSession ?? envFlag(ENV_SHARE_IN_SESSION) ?? false,
   });
 }
 

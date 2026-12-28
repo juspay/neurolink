@@ -46,3 +46,9 @@ consume. `allowedRoots` holds absolute paths; `undefined` means unrestricted.
 ### maxBytes
 
 > `readonly` **maxBytes**: `number` \| `undefined`
+
+---
+
+### shareInSession?
+
+> `readonly` `optional` **shareInSession?**: `boolean`

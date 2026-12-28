@@ -593,6 +593,28 @@ const result = await neurolink.generate({
 });
 ```
 
+### Files Across Requests
+
+Text and CSV files above 10 KiB, and larger files of a type NeuroLink does not recognize, are attached as a preview, and the model reads the rest through the file tools (`list_attached_files`, `read_file_section`, `search_in_file`, `extract_file_content`). All other files go into the request itself: attach them again when a later request needs them. A request sees its own files. To keep the previewed ones for the next request, pass the same `context.sessionId` and `context.userId`; without a `sessionId`, files belong to the one request. A call that names neither takes both ids from `setToolContext()`, as they are when it starts; inside a running request, from that request. A call made inside a running request, for example by a worker, can read the files that request can read, unless it names another user than the request. If the request names no user, a call inside it that names one can read them too: name the user on the outer request to prevent that. Do not rely on `setToolContext()` on an instance that serves several users: pass both ids on every call.
+
+The browser build cannot tell requests apart: there, all requests of a `NeuroLink` instance share its attached files, with or without ids. Use one instance per user.
+
+```typescript
+const context = { sessionId: "chat-1", userId: "user-1" };
+await neurolink.generate({
+  input: { text: "Summarize this log", files: ["./server.log"] },
+  context,
+});
+await neurolink.generate({
+  input: { text: "What happens after line 400?" },
+  context,
+});
+```
+
+When several people share a conversation, set `attachments: { shareInSession: true }` on the instance. The session id is then the only key: every caller who can send it, signed in or not, can read the session's files. Do not turn it on where callers can choose the session id.
+
+`executeTool()` reads the files of the `sessionId` and `userId` in its `authContext`. On the server, `POST /api/tools/execute` and `POST /api/tools/:name/execute` read those of the signed-in user, in the session that `createSessionMiddleware()` sets. This needs `perUserAuth: true` in `registerAllRoutes()`, or `carryMiddlewareState: true` on the server. Ids in the request body do not count, and without a signed-in user they find no request's files. Callers that sign in with one shared key are one user there.
+
 ### Streaming with Multimodal
 
 ```typescript

@@ -22,6 +22,7 @@ over its variable.
 | `allowPrivateNetwork` | `NEUROLINK_ATTACHMENT_ALLOW_PRIVATE_NETWORK=1`              | `false`                   |
 | `followRedirects`     | `NEUROLINK_ATTACHMENT_FOLLOW_REDIRECTS=0`                   | `true`                    |
 | `maxBytes`            | `NEUROLINK_ATTACHMENT_MAX_BYTES`                            | each loader's own cap     |
+| `shareInSession`      | `NEUROLINK_ATTACHMENT_SHARE_IN_SESSION=1`                   | `false`                   |
 
 ## Properties
 
@@ -75,3 +76,14 @@ re-validated against the same URL policy, and caller-supplied headers
 
 Upper bound, in bytes, for any single attachment read or download. A
 loader's own cap still applies when it is lower.
+
+---
+
+### shareInSession?
+
+> `optional` **shareInSession?**: `boolean`
+
+Let every user of a session read the files attached in it. Default
+`false`: a file stays with the user and session that attached it. For
+conversations that several people share, in a host that chooses the
+session id itself.
