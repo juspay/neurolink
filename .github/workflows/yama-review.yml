@@ -5,7 +5,7 @@
 # .yama/prompts.json top to bottom in one session — review and post, then
 # validate what landed — reading code from the LOCAL checkout and recalling
 # earlier reviews' learnings from the COMMITTED memory database at
-# .yama/memory/hippocampus.sqlite (updated post-merge by yama-learn.yml).
+# .yama/memory/hippocampus.sqlite (updated by yama-learn.yml, started by hand).
 #
 # Verdict contract (v6, amended 2026-10): the verdict is DELIVERED as the pull
 # request's review state, where reviewers read it — CHANGES_REQUESTED for
