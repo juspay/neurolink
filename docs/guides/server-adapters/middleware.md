@@ -1163,19 +1163,39 @@ With the default key:
   says. A request body is
   not part of the key.
 - With a user id (`ctx.user.id`), replies are cached for that user and session
-  alone, unless several callers share the user (`ctx.user.shared`), and
+  alone, as long as `ctx.user` (id, email, roles and so on) and the sign-in
+  metadata (`ctx.metadata.auth`) stay the same when written as JSON, unless
+  several callers share the user (`ctx.user.shared`), and
   the reply says `Cache-Control: private` unless the handler set its own. A
   `Cache-Control` from other middleware is replaced for them.
   Middleware hands the user to the cache when the server has
   `carryMiddlewareState: true`.
-- Without one, a request is not cached when authentication middleware applies to
+- `createAuthMiddleware()` puts id, email, roles and `shared` in `ctx.user`.
+  Permissions or a tenant that your `validate` returns count when they are in its
+  `metadata`.
+- The order of `ctx.user.roles` and `ctx.user.permissions` does not count, and a
+  field that is `undefined` counts as missing. Other fields in another order make
+  another entry.
+- A user gets cached replies only if this data is plain: text, finite numbers,
+  `true`, `false`, `null`, and plain objects and lists of these, up to 100,000
+  characters and values in all. A `Date`, a `Set`, an instance of a class (a user
+  object of a database library, say), a getter or a hidden field rules it out. To
+  get cached replies, put plain data there, such as
+  `{ id: user.id, since: user.since.toISOString() }`. Sign-in data that
+  changes with every request, such as a time stamp or a request id, makes one
+  entry per request and pushes other entries out of the built-in store, so keep
+  such fields out of what sign-in returns.
+- Without a user id, a request is not cached when authentication middleware applies to
   it, or it carries `Authorization`, `Cookie`, an API key or token, or any
   other header the cache does not know, `sec-` headers included.
 - A credential name in the query counts too, but only the common ones (`token`,
   `api_key` and so on). Any other query value is part of the key.
-- The key is made of the method, host (also as a proxy forwards it), path, user
-  id, session id and query.
+- The key is made of the method, host (also as a proxy forwards it), path, user,
+  session id and query.
   `includeQuery: false` has no effect yet: the query is always part of it.
+
+A role or tenant kept anywhere else, in a header or another field of the context,
+is not part of the key: use a `keyGenerator` of your own for it.
 
 A `keyGenerator` of your own replaces all of these rules: what it returns is the
 whole key.

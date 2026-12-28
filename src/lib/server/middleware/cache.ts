@@ -3,6 +3,7 @@
  * Provides response caching for server adapters
  */
 
+import { createHash } from "node:crypto";
 import { SENSITIVE_URL_QUERY_PARAM_DENYLIST } from "../../utils/logSanitize.js";
 import { isWebResponse } from "../../utils/rawBody.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "../utils/authenticatedRequest.js";
 import { isErrorResponse } from "../utils/validation.js";
 import type {
+  AuthenticatedUser,
   CacheEntry,
   MiddlewareDefinition,
   ResponseCacheEntry,
@@ -173,7 +175,8 @@ export function createCacheMiddleware(
       }
 
       // Check cache
-      const cached = await store.get(cacheKey);
+      const stores = Boolean(keyGenerator) || cacheKey !== NO_ACCOUNT_KEY;
+      const cached = stores ? await store.get(cacheKey) : undefined;
       if (cached) {
         // Set cache headers in responseHeaders for actual HTTP response
         ctx.responseHeaders = ctx.responseHeaders || {};
@@ -249,20 +252,22 @@ export function createCacheMiddleware(
       ];
 
       // Store in cache
-      await store.set(cacheKey, {
-        data: result,
-        createdAt: Date.now(),
-        ttlMs: pathTtl,
-        ...(control && before[control[0]] !== control[1]
-          ? { handlerCacheControl: true }
-          : {}),
-        // What the reply cannot do without: its cache directive, and a content
-        // type and `Vary` the handler set. Its other headers are not repeated.
-        headers: {
-          [directiveName]: directive,
-          ...Object.fromEntries(own),
-        },
-      });
+      if (stores) {
+        await store.set(cacheKey, {
+          data: result,
+          createdAt: Date.now(),
+          ttlMs: pathTtl,
+          ...(control && before[control[0]] !== control[1]
+            ? { handlerCacheControl: true }
+            : {}),
+          // What the reply cannot do without: its cache directive, and a content
+          // type and `Vary` the handler set. Its other headers are not repeated.
+          headers: {
+            [directiveName]: directive,
+            ...Object.fromEntries(own),
+          },
+        });
+      }
 
       // Set cache headers in responseHeaders for actual HTTP response
       ctx.responseHeaders = ctx.responseHeaders || {};
@@ -362,6 +367,99 @@ function carriesCredentials(ctx: ServerContext): boolean {
 }
 
 /**
+ * Whether JSON writes down all of a value: text, finite numbers, true, false,
+ * null, and plain objects and lists of these. Anything else could tell two
+ * sign-ins apart without changing the JSON. An `undefined` field counts as
+ * missing, as it does in JSON.
+ */
+function isPlainData(value: unknown, budget: { left: number }): boolean {
+  budget.left -= typeof value === "string" ? value.length : 0;
+  if (budget.left < 0) {
+    return false;
+  }
+  if (typeof value !== "object" || value === null) {
+    return (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "boolean" ||
+      Number.isFinite(value)
+    );
+  }
+  const isList = Array.isArray(value);
+  // Kind and length first: the fields of a large buffer or list are many.
+  if (
+    Object.getPrototypeOf(value) !==
+      (isList ? Array.prototype : Object.prototype) ||
+    (isList && value.length > budget.left)
+  ) {
+    return false;
+  }
+  const keys = Reflect.ownKeys(value);
+  // Taken before going deeper, so that data that holds itself ends soon.
+  budget.left -= keys.length;
+  // A list has its places, without a gap, and its length.
+  if (budget.left < 0 || (isList && keys.length !== value.length + 1)) {
+    return false;
+  }
+  return keys.every((key, index) => {
+    if (isList) {
+      if (index === value.length) {
+        return key === "length";
+      }
+      if (key !== String(index)) {
+        return false;
+      }
+    }
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !field?.enumerable || !("value" in field)) {
+      return false;
+    }
+    budget.left -= isList ? 0 : key.length;
+    return !isList && field.value === undefined
+      ? budget.left >= 0
+      : isPlainData(field.value, budget);
+  });
+}
+
+/**
+ * A digest of the user and the sign-in data of a request, or `undefined` when
+ * two different ones could have the same.
+ */
+function accountDigest(ctx: ServerContext): string | undefined {
+  // The order of names does not matter.
+  const listed = (names: unknown): unknown =>
+    Array.isArray(names) && names.every((name) => typeof name === "string")
+      ? [...names].sort()
+      : names;
+  try {
+    // Not read through a getter, which may answer only once.
+    const held = Object.getOwnPropertyDescriptor(ctx.metadata, "auth");
+    if ("auth" in ctx.metadata && !(held?.enumerable && "value" in held)) {
+      return undefined;
+    }
+    const account = { user: ctx.user, auth: held?.value as unknown };
+    if (!isPlainData(account, { left: 100_000 })) {
+      return undefined;
+    }
+    const { roles, permissions } = (ctx.user ??
+      {}) as Partial<AuthenticatedUser>;
+    const user = {
+      ...ctx.user,
+      roles: listed(roles),
+      permissions: listed(permissions),
+    };
+    return createHash("sha256")
+      .update(JSON.stringify({ ...account, user }))
+      .digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The default key of a user whose sign-in data is not plain: never stored. */
+const NO_ACCOUNT_KEY = "";
+
+/**
  * Default cache key, or `undefined` for a request that is not to be cached: one
  * that is not a plain GET or HEAD (a body is not part of the key), or one with
  * no user id that was authenticated or carries credentials. The ids of user and
@@ -388,6 +486,10 @@ function defaultCacheKey(ctx: ServerContext): string | undefined {
   ) {
     return undefined;
   }
+  const account = user ? accountDigest(ctx) : undefined;
+  if (user && !account) {
+    return NO_ACCOUNT_KEY;
+  }
   // As JSON, so no value can read as a separator between two others.
   return JSON.stringify([
     method,
@@ -398,7 +500,7 @@ function defaultCacheKey(ctx: ServerContext): string | undefined {
     ),
     ctx.headers.forwarded?.match(/\b(?:host|proto)=[^;,]*/gi) ?? null,
     ctx.path,
-    user ?? null,
+    user ? [user, account] : null,
     ctx.session?.id ?? null,
     Object.keys(ctx.query)
       .sort()
