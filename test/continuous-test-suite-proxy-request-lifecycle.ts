@@ -926,6 +926,50 @@ cases.push([
     }
   },
 ]);
+for (const stream of [false, true]) {
+  cases.push([
+    `deadline does not cut a finished ${stream ? "stream" : "JSON reply"} while its usage settles`,
+    async () => {
+      const f = fixture(async () => ({
+        stream: (async function* () {
+          yield { content: "whole reply" };
+        })(),
+        model: "actual",
+        provider: "openai",
+        // After the attempt's deadline, within the wait for usage.
+        analytics: delay(600, {
+          provider: "openai",
+          requestDuration: 1,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          tokenUsage: { input: 41, output: 17, total: 58 },
+        }),
+      }));
+      const keepAlive = setTimeout(() => {}, 3000);
+      try {
+        const args = {
+          ...f.args,
+          format: "openai" as const,
+          attemptTimeoutMs: 300,
+        };
+        const response = stream
+          ? await handleTranslatedStreamRequest(args)
+          : await handleTranslatedJsonRequest(args);
+        const text =
+          response instanceof Response
+            ? await response.text()
+            : JSON.stringify(response);
+        assert.match(text, /whole reply/);
+        assert.equal(f.finals.length, 1);
+        assert.equal(f.finals[0].responseStatus, 200);
+        assert.equal(f.finals[0].inputTokens, 41);
+        assert.equal(f.finals[0].outputTokens, 17);
+      } finally {
+        clearTimeout(keepAlive);
+        f.stop();
+      }
+    },
+  ]);
+}
 cases.push([
   "exhausted JSON attempt deadline is 504 without aborting the client",
   async () => {
@@ -1959,9 +2003,12 @@ for (const outcome of [
           f.finals[0].responseStatus,
           outcome === "cancel"
             ? 499
-            : outcome.endsWith("error") || outcome.endsWith("exception")
-              ? 502
-              : 200,
+            : // A body the bridge cannot read is the caller's mistake.
+              outcome === "generic-exception"
+              ? 400
+              : outcome.endsWith("error")
+                ? 502
+                : 200,
         );
         assert.equal(parentAtLog?.accountingScope, "client");
         assert.equal(f.finals[0].accountingScope, "client");

@@ -77,7 +77,13 @@ export function nimExtraBody(
     typeof fullOpts.maxTokens === "number" ? fullOpts.maxTokens : undefined;
   const extra = buildNvidiaNimExtraBody(thinkingEnabled, maxTokens);
   return Object.keys(extra).length > 0
-    ? { ...opts, extraBody: extra as Record<string, unknown> }
+    ? {
+        ...opts,
+        extraBody: {
+          ...(fullOpts.extraBody as Record<string, unknown> | undefined),
+          ...extra,
+        },
+      }
     : opts;
 }
 

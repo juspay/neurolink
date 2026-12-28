@@ -65,7 +65,7 @@ Claude and OpenAI stream serializers from the unified translation engine.
 
 ### finish()
 
-> **finish**(`finishReason`, `usage`): `Iterable`\<`string`\>
+> **finish**(`finishReason`, `usage`, `jsonModeDropped?`): `Iterable`\<`string`\>
 
 #### Parameters
 
@@ -76,6 +76,10 @@ Claude and OpenAI stream serializers from the unified translation engine.
 ##### usage
 
 [`TokenUsage`](TokenUsage.md)
+
+##### jsonModeDropped?
+
+`boolean`
 
 #### Returns
 

@@ -68,4 +68,14 @@ OpenAI streaming chunk.
 
 ### usage?
 
-> `optional` **usage?**: [`OpenAIUsage`](OpenAIUsage.md)
+> `optional` **usage?**: [`OpenAIUsage`](OpenAIUsage.md) \| `null`
+
+With `stream_options.include_usage`: null on every chunk but the last.
+
+---
+
+### neurolink?
+
+> `optional` **neurolink?**: [`OpenAIReplyNote`](OpenAIReplyNote.md)
+
+On the chunk with the finish reason

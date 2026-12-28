@@ -30,6 +30,12 @@ One paired call/result from a session's history, ready to replay.
 
 ---
 
+### rawArguments?
+
+> `optional` **rawArguments?**: `string`
+
+---
+
 ### output
 
 > **output**: `string`

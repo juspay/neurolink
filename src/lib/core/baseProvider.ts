@@ -170,6 +170,7 @@ import { validateExecutionControl } from "../utils/parameterValidation.js";
 import { extractTokenUsage } from "../utils/tokenUtils.js";
 import { preserveLiveStreamAccessors } from "../utils/streamResultAccessors.js";
 import { ownedPrefix } from "../utils/ownedString.js";
+import { toolTurnsAsText } from "../utils/toolHistoryText.js";
 
 /**
  * Abstract base class for all AI providers
@@ -419,7 +420,10 @@ export abstract class BaseProvider implements AIProvider {
     // Runtime model limits must land before normalizeStreamOptions resolves
     // maxTokens (getSafeMaxTokens consults the discovered output ceiling).
     await this.ensureModelLimits();
-    let options = this.normalizeStreamOptions(optionsOrPrompt);
+    const normalized = this.normalizeStreamOptions(optionsOrPrompt);
+    let options = toolTurnsAsText(this.providerName, normalized, {
+      model: normalized.model ?? this.modelName,
+    });
     // `stepWire` is the engine's own switch for generate(); a caller of
     // stream() cannot select that wire.
     if (options.stepWire !== undefined) {
@@ -2044,7 +2048,10 @@ export abstract class BaseProvider implements AIProvider {
         options.replayToolSteps = configured;
       }
     }
-    if (options.replayToolSteps !== "full") {
+    if (
+      options.replayToolSteps !== "full" ||
+      options.conversationMessages?.some((row) => row.metadata?.fromWire)
+    ) {
       return;
     }
     const declaredTools = options.tools;
@@ -2128,7 +2135,10 @@ export abstract class BaseProvider implements AIProvider {
     // Runtime model limits must land before normalizeTextOptions resolves
     // maxTokens (getSafeMaxTokens consults the discovered output ceiling).
     await this.ensureModelLimits();
-    const options = this.normalizeTextOptions(optionsOrPrompt);
+    const normalized = this.normalizeTextOptions(optionsOrPrompt);
+    const options = toolTurnsAsText(this.providerName, normalized, {
+      model: normalized.model ?? this.modelName,
+    });
     this.validateOptions(options);
     this.applyFileToolRoots(options);
     const startTime = Date.now();

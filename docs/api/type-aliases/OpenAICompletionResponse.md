@@ -69,3 +69,9 @@ OpenAI non-streaming response.
 ### usage
 
 > **usage**: [`OpenAIUsage`](OpenAIUsage.md)
+
+---
+
+### neurolink?
+
+> `optional` **neurolink?**: [`OpenAIReplyNote`](OpenAIReplyNote.md)

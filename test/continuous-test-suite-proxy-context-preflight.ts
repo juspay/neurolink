@@ -406,6 +406,52 @@ await test("never strands a tool result from its originating call", () => {
   const newest = kept[kept.length - 1] as { content: Array<{ text: string }> };
   assert.equal(newest.content[0].text, "latest");
 });
+await test("keeps the question and tool turns of a translated request that ends with a result", () => {
+  registerRuntimeContextWindow("deepinfra", "chat", 1_000_000);
+  const filler = "word ".repeat(4000);
+  const round = (id: string, question: string) => [
+    { role: "user", content: question },
+    { role: "tool_call", content: "", toolCallId: id, tool: "lookup" },
+    { role: "tool_result", content: filler, toolCallId: id, tool: "lookup" },
+  ];
+  const current = round("now", "current question");
+  const compact = (compactToTokens: number, text = "") =>
+    prepareProxyRequestContext({
+      provider: "deepinfra",
+      model: "chat",
+      body: {
+        input: { text },
+        conversationMessages: [
+          ...round("a", "first"),
+          ...round("b", "second"),
+          ...round("c", "third"),
+          ...current,
+        ],
+      },
+      policy: {
+        models: {
+          "deepinfra/chat": {
+            contextWindow: 1_000_000,
+            compactAtTokens: compactToTokens + 1,
+            compactToTokens,
+          },
+        },
+      },
+    });
+  const kept = compact(8_000).body.conversationMessages;
+  assert.ok(kept.length < 12, "nothing was removed");
+  assert.deepEqual(kept.slice(-3), current);
+  const calls = kept.filter((row) => row.role === "tool_call");
+  const results = kept.filter((row) => row.role === "tool_result");
+  assert.deepEqual(
+    results.map((row) => "toolCallId" in row && row.toolCallId),
+    calls.map((row) => "toolCallId" in row && row.toolCallId),
+  );
+  // Too small for the current turn alone: refused, not sent without it.
+  assert.throws(() => compact(100), /Compaction could not bring/);
+  // A new question makes those tool turns earlier history, which may go.
+  assert.equal(compact(100, "next").body.conversationMessages.length, 0);
+});
 await test("preserves Claude tool_use and tool_result pairing while truncating", () => {
   registerRuntimeContextWindow("anthropic", "opus", 1_000_000);
   const filler = "word ".repeat(4000);

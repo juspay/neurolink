@@ -13,6 +13,7 @@
  */
 
 import {
+  formatOpenAISSE,
   buildOpenAIError,
   convertClaudeToOpenAIResponse,
   convertOpenAIToClaudeRequest,
@@ -54,6 +55,7 @@ import type {
 import { raceWithAbort, withTimeout } from "../../utils/async/withTimeout.js";
 import { sanitizeForLog } from "../../utils/logSanitize.js";
 import { logger } from "../../utils/logger.js";
+import { shapeRouteError } from "../utils/clientError.js";
 
 // Maximum time the internal loopback fetch is allowed to take before we
 // give up — keeps a stuck inner /v1/messages handler from hanging the outer
@@ -81,6 +83,8 @@ function resolveStreamCancellationLifecycle(
       };
 }
 
+const UNREADABLE_BODY = "the request body could not be read";
+
 /**
  * Build an OpenAI-shaped error as a typed Response with the intended status.
  *
@@ -94,6 +98,27 @@ function buildOpenAIErrorResponse(status: number, message: string): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+/**
+ * Anything a handler throws is answered in the OpenAI error shape too, with
+ * the status and safe message the server would have given it.
+ */
+function withOpenAIErrors(
+  handler: (ctx: ServerContext) => Promise<unknown>,
+): (ctx: ServerContext) => Promise<unknown> {
+  return async (ctx) => {
+    try {
+      return await handler(ctx);
+    } catch (error) {
+      const { status, message } = shapeRouteError(
+        "proxy:openai",
+        ctx.requestId,
+        error,
+      );
+      return buildOpenAIErrorResponse(status, message);
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -415,11 +440,14 @@ async function handleOpenAIToAnthropicBridge(args: {
   // Bound the self-call with a timeout so a stuck inner handler can't hang
   // the outer /v1/chat/completions request indefinitely.
   let upstream: Response;
+  let reading = false;
   try {
     signal.throwIfAborted();
     // Preparation can reject malformed inputs before dispatch. Keep it within
     // lifecycle cleanup so the internal capability and parent maps are released.
+    reading = true;
     const claudeBody = convertOpenAIToClaudeRequest(body);
+    reading = false;
     claudeBody.model = targetModel;
     const forwardHeaders = buildBridgeHeaders(ctx, stream, internal.token);
     const requestOptions = {
@@ -438,17 +466,28 @@ async function handleOpenAIToAnthropicBridge(args: {
     );
   } catch (error) {
     internal.dispose();
-    const status = ctx.abortSignal?.aborted ? 499 : signal.aborted ? 504 : 502;
+    const status = ctx.abortSignal?.aborted
+      ? 499
+      : signal.aborted
+        ? 504
+        : reading
+          ? 400
+          : 502;
     cancellation.abort(error);
     await writeLifecycle(status, {
       errorType: ctx.abortSignal?.aborted
         ? "client_cancelled"
         : status === 504
           ? "loopback_timeout"
-          : "loopback_exception",
+          : status === 400
+            ? "invalid_request_error"
+            : "loopback_exception",
       errorMessage: error instanceof Error ? error.message : String(error),
     });
-    return errorResponse(status, "Anthropic loopback failed");
+    return errorResponse(
+      status,
+      status === 400 ? UNREADABLE_BODY : "Anthropic loopback failed",
+    );
   }
 
   if (!upstream.ok) {
@@ -487,6 +526,7 @@ async function handleOpenAIToAnthropicBridge(args: {
     let terminalStreamError: string | undefined;
     const transformed = upstream.body.pipeThrough(
       createClaudeToOpenAIStreamTransform(body.model, {
+        usageAsked: body.stream_options?.include_usage === true,
         onError: (message) => {
           terminalStreamError = sanitizeForLog(message);
         },
@@ -551,8 +591,13 @@ async function handleOpenAIToAnthropicBridge(args: {
           const message = sanitizeForLog(
             error instanceof Error ? error.message : String(error),
           );
+          const frame = new TextEncoder().encode(
+            formatOpenAISSE(buildOpenAIError(502, "Anthropic loopback failed")),
+          );
+          clientCapture.append(frame);
           await finishLifecycle(502, "loopback_stream_error", message);
-          controller.error(error);
+          controller.enqueue(frame);
+          controller.close();
         }
       },
       async cancel(reason) {
@@ -630,7 +675,7 @@ export function createOpenAIProxyRoutes(
         method: "POST",
         path: `${basePath}/v1/chat/completions`,
         description: "OpenAI-compatible chat completions (translation mode)",
-        handler: async (ctx: ServerContext) => {
+        handler: withOpenAIErrors(async (ctx: ServerContext) => {
           const requestModelRouter = runtimeConfigProvider
             ? runtimeConfigProvider().modelRouter
             : modelRouter;
@@ -643,6 +688,9 @@ export function createOpenAIProxyRoutes(
               400,
               "Request must include 'model' and 'messages' fields",
             );
+          }
+          if (typeof body.model !== "string") {
+            return buildOpenAIErrorResponse(400, UNREADABLE_BODY);
           }
 
           // --- Resolve target provider/model ---
@@ -722,11 +770,22 @@ export function createOpenAIProxyRoutes(
             }
           }
 
-          // --- Parse request ---
-          const parsed = parseOpenAIRequest(body);
+          // --- Read the request ---
+          // Only a body that cannot be read is the caller's mistake here. What
+          // is thrown after this step is not.
+          let parsed: ReturnType<typeof parseOpenAIRequest>;
+          let adapted: ReturnType<typeof adaptForTranslationPlan>;
+          try {
+            parsed = parseOpenAIRequest(body);
+            adapted = adaptForTranslationPlan(parsed);
+          } catch (error) {
+            logger.debug(
+              `[proxy:openai] unreadable request: ${sanitizeForLog(error instanceof Error ? error.message : String(error))}`,
+            );
+            return buildOpenAIErrorResponse(400, UNREADABLE_BODY);
+          }
 
           // --- Build translation plan ---
-          const adapted = adaptForTranslationPlan(parsed);
           const plan = buildProxyTranslationPlan(
             {
               provider: targetProvider ?? "auto",
@@ -801,7 +860,7 @@ export function createOpenAIProxyRoutes(
             tracer?.end(500, Date.now() - requestStartTime);
             return buildOpenAIErrorResponse(500, "Internal proxy error");
           }
-        },
+        }),
       },
 
       // =================================================================

@@ -57,3 +57,12 @@
 > `optional` **stepIndex?**: `number`
 
 Zero-based loop step that ran this tool, when the loop tracks one.
+
+---
+
+### callerArguments?
+
+> `optional` **callerArguments?**: `string`
+
+Set when the tool was declared without `execute`, so the caller runs it:
+the model's arguments text.

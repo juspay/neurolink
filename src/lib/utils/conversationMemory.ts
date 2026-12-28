@@ -320,6 +320,21 @@ export async function getConversationMessages(
 }
 
 /**
+ * The user side of a turn to remember. A request that ends in a caller's tool
+ * result carries no new text, so the question it answers is kept instead.
+ */
+export function userTextForMemory(
+  prompt: string | undefined,
+  history: ChatMessage[] | undefined,
+): string {
+  const last = history?.at(-1);
+  if (prompt || last?.role !== "tool_result" || !last.metadata?.fromWire) {
+    return prompt ?? "";
+  }
+  return history?.findLast((row) => row.role === "user")?.content ?? "";
+}
+
+/**
  * Store conversation turn for future context
  * Saves user messages and AI responses for conversation memory
  */
@@ -378,8 +393,10 @@ export async function storeConversationTurn(
     return;
   }
 
-  const userMessage =
-    originalOptions.originalPrompt || originalOptions.prompt || "";
+  const userMessage = userTextForMemory(
+    originalOptions.originalPrompt || originalOptions.prompt,
+    originalOptions.conversationMessages,
+  );
 
   const aiResponse = result.content ?? "";
 

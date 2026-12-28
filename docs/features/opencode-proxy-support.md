@@ -228,21 +228,64 @@ SSE Response ◀────────────────────┘
 
 ### Request: OpenAI → Internal
 
-| OpenAI Field                                     | NeuroLink Internal                             | Notes                                |
-| ------------------------------------------------ | ---------------------------------------------- | ------------------------------------ |
-| `messages[role="system"].content`                | `systemPrompt`                                 | Concatenate multiple system messages |
-| `messages[role="user/assistant/tool"]`           | `conversationMessages[]`                       | Flatten to `{role, content}`         |
-| Last user message `.content`                     | `prompt`                                       | Extracted as string                  |
-| `messages[role="assistant"].tool_calls`          | Inline as `[tool_use:id:name] {args}`          | Same pattern as `claudeFormat.ts`    |
-| `messages[role="tool"]`                          | Inline as `[tool_result:tool_call_id] content` | Same pattern as `claudeFormat.ts`    |
-| `content[type="image_url"].image_url.url`        | `images[]`                                     | From latest user message only        |
-| `tools[].function.{name,description,parameters}` | `tools{}` via `jsonSchema()`                   | AI SDK format                        |
-| `tool_choice: "auto"/"required"/"none"`          | `toolChoice`                                   | Direct mapping                       |
-| `tool_choice: {type:"function",function:{name}}` | `toolChoice: "required"` + `toolChoiceName`    | Named tool                           |
-| `max_tokens` / `max_completion_tokens`           | `maxTokens`                                    | Default 4096 if unset                |
-| `temperature`, `top_p`                           | `temperature`, `topP`                          | Direct                               |
-| `stop`                                           | `stopSequences`                                | Direct                               |
-| `stream`                                         | `stream`                                       | Direct                               |
+| OpenAI Field                                     | NeuroLink Internal                          | Notes                                |
+| ------------------------------------------------ | ------------------------------------------- | ------------------------------------ |
+| `messages[role="system"].content`                | `systemPrompt`                              | Concatenate multiple system messages |
+| `messages[role="user/assistant"]`                | `conversationMessages[]`                    | Flatten to `{role, content}`         |
+| Last user message `.content`                     | `prompt`                                    | Extracted as string                  |
+| `messages[role="assistant"].tool_calls`          | `tool_call` history rows                    | Sent upstream as `tool_calls`        |
+| `messages[role="tool"]`                          | `tool_result` history rows                  | Sent upstream as a `tool` message    |
+| `content[type="image_url"].image_url.url`        | `images[]`                                  | From latest user message only        |
+| `tools[].function.{name,description,parameters}` | `tools{}` via `jsonSchema()`                | AI SDK format                        |
+| `tool_choice: "auto"/"required"/"none"`          | `toolChoice`                                | Direct mapping                       |
+| `tool_choice: {type:"function",function:{name}}` | `toolChoice: "required"` + `toolChoiceName` | Named tool                           |
+| `max_tokens` / `max_completion_tokens`           | `maxTokens`                                 | Default 4096 if unset                |
+| `temperature`, `top_p`                           | `temperature`, `topP`                       | Direct                               |
+| `stop`                                           | `stopSequences`                             | Direct                               |
+| `stream`                                         | `stream`                                    | Direct                               |
+
+### Fields the route carries or ignores
+
+The caller runs its own tools: the route returns `tool_calls` and never
+executes them.
+
+A field marked as sent goes to a target that takes it and is left out
+otherwise. If the upstream refuses such a request with a `400` or `422` before
+any output, the route asks the same target once more in the plain form: without
+these fields or JSON mode, and with tool turns written as text. A request that
+has none of these, or that is too long for the model, is not repeated. Where the
+target is a model pool, another member may answer the repeat.
+A `json_object`
+request whose messages do not mention JSON also carries a system message asking
+for JSON only. Tool turns go to Gemini 3, and to
+Claude on Vertex when the request declares no tools, as text from the start.
+
+If the repeated request had asked for JSON with `response_format`, its reply
+need not be JSON. It then carries `"neurolink": { "response_format_dropped": true }`
+at the top level; in a stream, on the chunk with the `finish_reason`. Check it
+before parsing the text as JSON. A request that is not repeated carries no mark,
+also where the target ignores `response_format` (see the table).
+
+| Request field                                                                      | Behaviour                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `seed`, non-zero penalties, non-empty `logit_bias`, `parallel_tool_calls: false`   | Sent to a Chat Completions target; ignored by any other target. A model served through the Responses API gets only `parallel_tool_calls`                                                   |
+| `response_format` (`json_object`, `json_schema`)                                   | Sent to an OpenAI-compatible target; a route that names Gemini (AI Studio, Vertex) uses its JSON output, when the request declares no tools; any other target ignores it and answers `200` |
+| `n`, `logprobs`, `top_logprobs`, `tool_choice` of type `allowed_tools` or `custom` | Ignored: one choice, no log probabilities, any declared tool may be called                                                                                                                 |
+| A body that cannot be read                                                         | `400`                                                                                                                                                                                      |
+
+### Tool turns and other fields
+
+| Request field                                                                       | Behaviour                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user`, `reasoning_effort`, `store`, `metadata`, `developer` messages, other fields | Ignored                                                                                                                                                                                                                    |
+| A `tool` message without its call, or a call without its result                     | The tool turns are sent as plain text; the `anthropic` provider gets them as they are                                                                                                                                      |
+| A tool turn served by Bedrock or SageMaker                                          | Not sent as tool turns: the calls and results arrive as text, with the question they answer, and each turn that is not the user's starts with a label (`[assistant]`, `[tool_use:…]`, `[tool_result:…]`)                   |
+| A tool call Bedrock makes                                                           | Not returned: the request ends in an error, as before. A tool turn is answered when Bedrock replies with text                                                                                                              |
+| `stream_options.include_usage`                                                      | When `true`, usage comes in a chunk of its own with empty `choices`, after the chunk with the finish reason; it is left out when the upstream reports none. Otherwise no usage is sent, except by the `anthropic` provider |
+
+Through `createServer()` or the other server adapters, a non-streaming body is
+wrapped in `{ data, metadata }` like every adapter route. `neurolink proxy`
+returns the OpenAI object bare.
 
 ### Response: Internal → OpenAI
 
@@ -263,14 +306,15 @@ SSE Response ◀────────────────────┘
 
 ### Streaming: Internal → OpenAI SSE
 
-| Event           | SSE Frame                                                                                                                               |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Stream start    | `data: {"choices":[{"delta":{"role":"assistant"}}]}`                                                                                    |
-| Text chunk      | `data: {"choices":[{"delta":{"content":"text"}}]}`                                                                                      |
-| Tool call start | `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xx","type":"function","function":{"name":"Read","arguments":""}}]}}]}` |
-| Tool call args  | `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"chunk"}}]}}]}`                                           |
-| Finish          | `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{...}}`                                                                 |
-| Done            | `data: [DONE]`                                                                                                                          |
+| Event           | SSE Frame                                                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stream start    | `data: {"choices":[{"delta":{"role":"assistant"}}]}`                                                                                                                    |
+| Text chunk      | `data: {"choices":[{"delta":{"content":"text"}}]}`                                                                                                                      |
+| Tool call start | `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xx","type":"function","function":{"name":"Read","arguments":""}}]}}]}`                                 |
+| Tool call args  | `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"chunk"}}]}}]}`                                                                           |
+| Finish          | `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`                                                                                                               |
+| Usage           | `data: {"choices":[],"usage":{...}}`, only with `stream_options.include_usage: true`. Without the option only the `anthropic` provider sends usage, on the finish chunk |
+| Done            | `data: [DONE]`                                                                                                                                                          |
 
 ---
 
@@ -452,7 +496,7 @@ After auto-config, users select models in OpenCode's TUI model picker. Available
 | Reasoning/thinking content              | Not in standard OpenAI format — drop (OpenCode handles this per-provider via `ProviderTransform`) |
 | Image content in messages               | `image_url` blocks → extract to `images[]`                                                        |
 | Legacy `functions` field                | Not supported — `tools` only (matches OpenCode's behavior)                                        |
-| `stream_options: {include_usage: true}` | Include usage in final streaming chunk                                                            |
+| `stream_options: {include_usage: true}` | Send usage in a last chunk of its own, with empty `choices`                                       |
 | Auth (`Authorization: Bearer`)          | Accept any token (validate against proxy config if auth is enabled)                               |
 
 ---

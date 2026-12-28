@@ -387,6 +387,25 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
   }
 
   /**
+   * Hold a `response_format` that arrived in `extraBody` to the rules the
+   * SDK's own already follows; a no-op for the latter.
+   */
+  private applyResponseFormatRules(
+    body: OpenAICompatChatRequest,
+    modelId: string,
+  ): OpenAICompatChatRequest {
+    if (!body.response_format) {
+      return body;
+    }
+    const { response_format: format, ...rest } = body;
+    const kept =
+      body.tools?.length && this.suppressResponseFormatWithTools()
+        ? undefined
+        : this.adjustResponseFormat(format, modelId);
+    return kept ? { ...rest, response_format: kept } : rest;
+  }
+
+  /**
    * Apply catalog-scoped budget, streaming and message dialects to the final
    * request body. Reapplying these adjustments during a retry preserves the
    * same endpoint contract without changing an already normalized budget.
@@ -395,7 +414,10 @@ export class ConfiguredOpenAICompatProvider extends OpenAIChatCompletionsProvide
     body: OpenAICompatChatRequest,
     modelId: string,
   ): OpenAICompatChatRequest {
-    let adjusted = super.adjustRequestBody(body, modelId);
+    let adjusted = this.applyResponseFormatRules(
+      super.adjustRequestBody(body, modelId),
+      modelId,
+    );
     if (!this.entry) {
       return this.chat
         ? profileRequestBody(this.chat, adjusted, modelId)

@@ -61,3 +61,17 @@ Thinking/reasoning text from provider (Anthropic thinking blocks, Gemini thought
 #### args
 
 > **args**: `Record`\<`string`, `unknown`\>
+
+#### rawArguments?
+
+> `optional` **rawArguments?**: `string`
+
+The model's arguments text, sent to an OpenAI caller unchanged.
+
+---
+
+### jsonModeDropped?
+
+> `optional` **jsonModeDropped?**: `boolean`
+
+The target refused the asked-for JSON mode and answered without it.

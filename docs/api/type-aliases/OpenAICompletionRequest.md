@@ -99,3 +99,33 @@ OpenAI Chat Completions request body.
 #### include_usage?
 
 > `optional` **include_usage?**: `boolean`
+
+---
+
+### seed?
+
+> `optional` **seed?**: `number` \| `null`
+
+---
+
+### presence_penalty?
+
+> `optional` **presence_penalty?**: `number` \| `null`
+
+---
+
+### frequency_penalty?
+
+> `optional` **frequency_penalty?**: `number` \| `null`
+
+---
+
+### logit_bias?
+
+> `optional` **logit_bias?**: `Record`\<`string`, `number`\> \| `null`
+
+---
+
+### parallel_tool_calls?
+
+> `optional` **parallel_tool_calls?**: `boolean`

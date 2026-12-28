@@ -78,6 +78,7 @@ import { ImageProcessor } from "../../utils/imageProcessor.js";
 import { logger } from "../../utils/logger.js";
 import { buildMultimodalMessagesArray } from "../../utils/messageBuilder.js";
 import { buildMultimodalOptions } from "../../utils/multimodalOptionsBuilder.js";
+import { toolTurnsAsText } from "../../utils/toolHistoryText.js";
 import { convertZodToJsonSchema } from "../../utils/schemaConversion.js";
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 
@@ -337,10 +338,12 @@ export class AmazonBedrockProvider extends BaseProvider {
     );
 
     const generateStartTime = Date.now();
-    const options =
+    const options = toolTurnsAsText<TextGenerationOptions>(
+      this.providerName,
       typeof optionsOrPrompt === "string"
         ? { prompt: optionsOrPrompt }
-        : { ...optionsOrPrompt };
+        : { ...optionsOrPrompt },
+    );
 
     let conversation: BedrockMessage[];
 

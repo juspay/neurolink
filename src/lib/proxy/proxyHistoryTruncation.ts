@@ -62,6 +62,9 @@ function definedCallIds(item: unknown): string[] {
   ) {
     ids.push(item.call_id);
   }
+  if (item.role === "tool_call" && typeof item.toolCallId === "string") {
+    ids.push(item.toolCallId);
+  }
   for (const block of blocksOf(item)) {
     if (
       record(block) &&
@@ -92,6 +95,9 @@ function referencedCallIds(item: unknown): string[] {
     typeof item.call_id === "string"
   ) {
     ids.push(item.call_id);
+  }
+  if (item.role === "tool_result" && typeof item.toolCallId === "string") {
+    ids.push(item.toolCallId);
   }
   for (const block of blocksOf(item)) {
     if (
@@ -160,6 +166,29 @@ function historyFieldOf(
 }
 
 /**
+ * How many of the oldest units may go from a translated request's history.
+ *
+ * A new question is in object-valued `input`, so all of them may. A request
+ * that ends with a tool result has no text there: its question and the tool
+ * turns after it are the newest rows of the history, and they must survive.
+ */
+function removableHistoryUnits(
+  input: unknown,
+  items: readonly unknown[],
+  units: number[][],
+): number {
+  const roles = items.map((item) => (record(item) ? item.role : undefined));
+  const asksAnew =
+    record(input) && typeof input.text === "string" && input.text.trim() !== "";
+  if (asksAnew || roles.at(-1) !== "tool_result") {
+    return units.length;
+  }
+  const question = roles.lastIndexOf("user");
+  const kept = units.findIndex((unit) => unit.some((at) => at >= question));
+  return Math.max(kept, 0);
+}
+
+/**
  * Remove the oldest complete units until the estimate reaches `targetTokens`.
  *
  * Returns the body unchanged when there is nothing safe to remove. The newest
@@ -195,12 +224,12 @@ export function truncateHistoryForBudget<T extends object>(args: {
     args.estimate(unit.map((index) => items[index])),
   );
 
-  // The translated shape keeps the current turn in object-valued `input`, so
-  // every `conversationMessages` unit is prior history and all of them may go.
-  // The other shapes carry the current turn in the array itself, so the newest
-  // unit there is the turn being answered and must survive.
+  // Outside the translated shape the current turn is in the array itself, so
+  // the newest unit there is the turn being answered and must survive.
   const removable =
-    field === "conversationMessages" ? units.length : units.length - 1;
+    field === "conversationMessages"
+      ? removableHistoryUnits(wire.input, items, units)
+      : units.length - 1;
 
   let removedUnits = 0;
   let projected = args.inputTokensEstimate;

@@ -63,6 +63,7 @@ const { test, section, runSuite } = defineSuite(
 );
 
 const { NeuroLink } = await import("../dist/index.js");
+const { createOpenAIProxyRoutes } = await import("../dist/server/index.js");
 
 const MODEL = "claude-3-5-sonnet-v2@20241022";
 
@@ -549,6 +550,219 @@ await test("the generate path reaches the same endpoint with the same credential
   assert(
     server.calls[0]?.authorization === "Bearer express-key",
     "the generate request did not carry the express key as its bearer credential",
+  );
+});
+
+section("a request that continues from a caller's tool result");
+
+for (const path of ["generate", "stream"] as const) {
+  await test(`${path}: the image stays with its question and the result as sent`, async () => {
+    for (const declared of [true, false]) {
+      const server = await startStandIn(() => textTurn("ok"));
+      const restore = withVertexEnv();
+      const nl = new NeuroLink();
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+      try {
+        const request = {
+          input: { text: "", images: [Buffer.from(png, "base64")] },
+          provider: "vertex",
+          model: MODEL,
+          maxTokens: 32,
+          credentials: credentialsFor(server.port),
+          replayToolSteps: "full" as const,
+          ...(declared
+            ? {
+                tools: {
+                  look: {
+                    description: "Looks",
+                    inputSchema: z.object({ at: z.string() }),
+                    execute: async () => "unused",
+                  },
+                },
+              }
+            : { disableTools: true }),
+          conversationMessages: [
+            { id: "1", role: "user" as const, content: "What is this?" },
+            {
+              id: "2",
+              role: "tool_call" as const,
+              content: "",
+              tool: "look",
+              toolCallId: "a",
+              args: { at: "it" },
+              metadata: { fromWire: true, stepIndex: 0 },
+            },
+            {
+              id: "3",
+              role: "tool_result" as const,
+              content: "",
+              tool: "look",
+              toolCallId: "a",
+              metadata: { fromWire: true, stepIndex: 0 },
+            },
+          ],
+        };
+        if (path === "generate") {
+          await nl.generate(request);
+        } else {
+          for await (const chunk of (await nl.stream(request)).stream) {
+            void chunk;
+          }
+        }
+      } finally {
+        await nl.shutdown();
+        restore();
+        await server.close();
+      }
+      assert(server.calls.length === 1, "expected one request");
+      const turns = (server.calls[0].body.messages ?? []) as Array<{
+        role: string;
+        content: string | Array<Record<string, unknown>>;
+      }>;
+      const blocks = turns.map((turn) =>
+        typeof turn.content === "string"
+          ? [{ type: "text", text: turn.content } as Record<string, unknown>]
+          : turn.content,
+      );
+      const shape = blocks
+        .map((turn) => turn.map((block) => block.type).join("+"))
+        .join(" ");
+      if (declared) {
+        assert(
+          shape === "text+image tool_use tool_result",
+          "the turns are not the question with its image, the call, the result",
+        );
+        assert(
+          blocks[2][0].content === "",
+          "the empty result was not sent as empty",
+        );
+      } else {
+        assert(!shape.includes("tool_"), "tool turns without a declared tool");
+        assert(
+          ["What is this?", "[tool_use:a:look]", "[tool_result:a]"].every(
+            (part) => JSON.stringify(blocks).includes(part),
+          ),
+          "the question, the call or the result is missing",
+        );
+        assert(shape.includes("image"), "the image is missing");
+      }
+    }
+  });
+}
+
+await test("/v1/chat/completions sends Claude the same request with and without response_format", async () => {
+  const server = await startStandIn(() => textTurn("ok"));
+  const restore = withVertexEnv();
+  const nl = new NeuroLink({ credentials: credentialsFor(server.port) });
+  const route = createOpenAIProxyRoutes(
+    {
+      resolve: (model: string) => ({ provider: "vertex", model }),
+      getFallbackChain: () => [],
+      isClaudeTarget: () => false,
+    } as unknown as Parameters<typeof createOpenAIProxyRoutes>[0],
+    "",
+  ).routes.find((one) => one.path === "/v1/chat/completions");
+  const schema = { type: "object", properties: { city: { type: "string" } } };
+  try {
+    for (const extra of [
+      {},
+      {
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: "place", schema },
+        },
+      },
+    ]) {
+      await route?.handler({
+        requestId: `format-${Object.keys(extra).length}`,
+        method: "POST",
+        path: "/v1/chat/completions",
+        headers: {},
+        query: {},
+        params: {},
+        body: {
+          model: MODEL,
+          messages: [{ role: "user", content: "Hello" }],
+          ...extra,
+        },
+        neurolink: nl,
+        toolRegistry: nl.getToolRegistry(),
+        timestamp: Date.now(),
+        metadata: {},
+      });
+    }
+  } finally {
+    await nl.shutdown();
+    restore();
+    await server.close();
+  }
+  assert(server.calls.length === 2, "expected two requests");
+  const [plain, asked] = server.calls.map((call) =>
+    JSON.stringify([call.body.system, call.body.tools, call.body.messages]),
+  );
+  assert(plain === asked, "response_format changed the request to Claude");
+});
+
+await test("the image goes to the later question when an earlier one had a tool step too", async () => {
+  const server = await startStandIn(() => textTurn("ok"));
+  const restore = withVertexEnv();
+  const nl = new NeuroLink();
+  const step = (stepIndex: number) =>
+    (["tool_call", "tool_result"] as const).map((role) => ({
+      id: `${role}${stepIndex}`,
+      role,
+      content: role === "tool_result" ? "seen" : "",
+      tool: "look",
+      toolCallId: `c${stepIndex}`,
+      args: {},
+      metadata: { fromWire: true, stepIndex },
+    }));
+  try {
+    await nl.generate({
+      input: {
+        text: "",
+        images: [
+          Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+            "base64",
+          ),
+        ],
+      },
+      provider: "vertex",
+      model: MODEL,
+      maxTokens: 32,
+      credentials: credentialsFor(server.port),
+      replayToolSteps: "full",
+      tools: {
+        look: {
+          description: "Looks",
+          inputSchema: z.object({}),
+          execute: async () => "unused",
+        },
+      },
+      conversationMessages: [
+        { id: "q1", role: "user", content: "First question" },
+        ...step(0),
+        { id: "q2", role: "user", content: "Second question" },
+        ...step(1),
+      ],
+    });
+  } finally {
+    await nl.shutdown();
+    restore();
+    await server.close();
+  }
+  const turns = (server.calls[0]?.body.messages ?? []) as Array<{
+    content: string | Array<{ type: string }>;
+  }>;
+  const withImage = turns.filter((turn) =>
+    JSON.stringify(turn.content).includes('"image"'),
+  );
+  assert(withImage.length === 1, "expected the image once");
+  assert(
+    JSON.stringify(withImage[0].content).includes("Second question"),
+    "the image is not on the question it came with",
   );
 });
 

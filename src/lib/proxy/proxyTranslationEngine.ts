@@ -44,11 +44,23 @@ import {
   registerProxyResponseObserver,
 } from "./proxyActivity.js";
 import { getProxyUpstreamFailure } from "./proxyFailureDetails.js";
+import { jsonSchema } from "../utils/tool.js";
+import { toolTurnsAsText } from "../utils/toolHistoryText.js";
+import { isContextOverflowError } from "../context/errorDetection.js";
+import { normalizeJsonSchemaObject } from "../utils/schemaConversion.js";
 import { createProxyImageVetter } from "./proxyImageInput.js";
 import { sanitizeForLog } from "../utils/logSanitize.js";
+import { logger } from "../utils/logger.js";
 import { createProxyRouteBodyCapture } from "./proxyRouteBodyCapture.js";
 import { DEFAULT_PROXY_MODEL_IDS } from "../constants/proxyModels.js";
-import { matchesProviderTrait } from "../factories/providerDescriptors.js";
+import {
+  findBuiltInDescriptor,
+  matchesProviderTrait,
+} from "../factories/providerDescriptors.js";
+import {
+  isGeminiProvider,
+  isToolsSchemaExclusionInForce,
+} from "../core/modules/structuredOutputPolicy.js";
 import { inModelFamily } from "../providers/rules/modelFamilies.js";
 import { logRequest, logRequestAttempt } from "./requestLogger.js";
 import { buildClientAttribution } from "./clientAttribution.js";
@@ -61,6 +73,7 @@ import {
 import type {
   InternalResult,
   RequestLogEntry,
+  StreamOptions,
   StreamResult,
   ProxyContextEvidence,
   ProxyTokenBudgetLease,
@@ -264,7 +277,11 @@ export function buildTranslationOptions(
   parsed: ParsedClaudeRequest | ParsedOpenAIRequest | ParsedGeminiRequest,
   overrides: { provider?: string; model?: string } = {},
 ): Record<string, unknown> {
-  const historyMessages = parsed.conversationMessages.slice(0, -1);
+  // Whether a provider can take these as tool turns is its own concern: the one
+  // that serves the call decides (toolTurnsAsText).
+  const { toolHistory } = parsed as Partial<ParsedOpenAIRequest>;
+  const historyMessages =
+    toolHistory ?? parsed.conversationMessages.slice(0, -1);
   const toolNames = Object.keys(parsed.tools);
 
   // Claude-specific fields: topK and thinkingConfig
@@ -316,10 +333,52 @@ export function buildTranslationOptions(
     ...(historyMessages.length > 0
       ? { conversationMessages: historyMessages }
       : {}),
+    ...(toolHistory ? { replayToolSteps: "full" as const } : {}),
+    // Read by the Chat Completions body builder; other providers ignore it.
+    ...(toolChoiceParsed.wireFields
+      ? { extraBody: toolChoiceParsed.wireFields }
+      : {}),
+    ...structuredOutputOptions(
+      overrides,
+      toolChoice === "none" ? 0 : toolNames.length,
+      toolChoiceParsed.wireFields,
+    ),
     disableInternalFallback: true,
     skipToolPromptInjection: true,
     maxSteps: 1,
   };
+}
+
+/**
+ * The asked-for JSON, as a schema option, for a target that has its own
+ * structured output and does not read the Chat Completions field.
+ */
+function structuredOutputOptions(
+  { provider, model }: { provider?: string; model?: string },
+  toolCount: number,
+  wireFields: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const format = wireFields?.response_format as
+    | { json_schema?: { schema?: Record<string, unknown> } }
+    | undefined;
+  const name = findBuiltInDescriptor(provider)?.name ?? provider ?? "";
+  if (
+    !format ||
+    !matchesProviderTrait(provider, "nativeResponseSchema", {
+      aliases: true,
+      caseSensitive: false,
+    }) ||
+    // Vertex serves Claude too, which has no JSON output of its own.
+    !isGeminiProvider(name, model) ||
+    isToolsSchemaExclusionInForce(name, model, true, toolCount)
+  ) {
+    return {};
+  }
+  // A schema that is not an object cannot be asked for; plain JSON still can.
+  const schema = format.json_schema?.schema;
+  return schema && typeof schema === "object" && !Array.isArray(schema)
+    ? { schema: jsonSchema(normalizeJsonSchemaObject(schema)) }
+    : { output: { format: "json" } };
 }
 
 // ---------------------------------------------------------------------------
@@ -338,13 +397,22 @@ function createClaudeSerializerAdapter(model: string): StreamSerializerAdapter {
   };
 }
 
-function createOpenAISerializerAdapter(model: string): StreamSerializerAdapter {
-  const inner = new OpenAIStreamSerializer(model);
+function createOpenAISerializerAdapter(
+  model: string,
+  includeUsage: boolean,
+): StreamSerializerAdapter {
+  const inner = new OpenAIStreamSerializer(model, includeUsage);
   return {
     start: () => inner.start(),
     pushDelta: (text) => inner.pushDelta(text),
     pushToolUse: (id, name, input) => inner.pushToolUse(id, name, input),
-    finish: (finishReason, usage) => inner.finish(finishReason, usage),
+    finish: (finishReason, usage, jsonModeDropped) =>
+      inner.finish(
+        finishReason,
+        // No numbers from the target means no usage chunk, not one of zeros.
+        includeUsage && usage.total > 0 ? usage : undefined,
+        jsonModeDropped,
+      ),
     emitError: (message) => inner.emitError(message),
   };
 }
@@ -355,6 +423,27 @@ function generateToolId(format: ProxyFormat): string {
 
 function defaultFinishReason(format: ProxyFormat): string {
   return format === "claude" ? "end_turn" : "stop";
+}
+
+function speaksOpenAI(format: ProxyFormat): boolean {
+  return format !== "claude" && format !== "gemini";
+}
+
+/**
+ * The reply's finish reason. A step that only asked for tools can finish as
+ * "stop" or at the step cap, so calls to run take that reason's place.
+ */
+function finishReasonFor(
+  format: ProxyFormat,
+  finishReason: string | undefined,
+  toolCalls: number,
+): string {
+  const reason = finishReason ?? defaultFinishReason(format);
+  return speaksOpenAI(format) &&
+    toolCalls > 0 &&
+    !["length", "content-filter", "content_filter"].includes(reason)
+    ? "tool-calls"
+    : reason;
 }
 
 /** Preserve unknown usage as absent; zero is only reported when observed. */
@@ -642,6 +731,64 @@ function createTranslationRequest(args: {
   };
 }
 
+/**
+ * A request without what an OpenAI caller's request may add to a plain one:
+ * the optional fields, the JSON output mode and the tool turns, which become
+ * text. Undefined when the target is sent that form anyway.
+ */
+function plainTranslationForm(
+  provider: string | undefined,
+  body: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const isA = (trait: "noToolHistory" | "nativeResponseSchema") =>
+    matchesProviderTrait(provider, trait, {
+      aliases: true,
+      caseSensitive: false,
+    });
+  const options = body as StreamOptions;
+  const asText = toolTurnsAsText(provider ?? "", options, { always: true });
+  const sent = toolTurnsAsText(provider ?? "", options, {
+    model: options.model,
+  });
+  const takesTurns = asText !== options && sent === options;
+  // Of the optional fields, a target with its own JSON output mode reads only
+  // that mode, and one that takes no tool turns reads none.
+  const takesFields = isA("nativeResponseSchema")
+    ? "schema" in body || "output" in body
+    : "extraBody" in body && !isA("noToolHistory");
+  if (!takesTurns && !takesFields) {
+    return undefined;
+  }
+  const plain: Record<string, unknown> = { ...asText };
+  delete plain.extraBody;
+  // Only an OpenAI request's JSON mode comes with optional fields.
+  if ("extraBody" in body) {
+    delete plain.schema;
+    delete plain.output;
+  }
+  return plain;
+}
+
+/** The turn's token counts from analytics; undefined when none were reported. */
+async function settledUsage(
+  result: StreamResult,
+): Promise<StreamResult["usage"]> {
+  if (!result.analytics) {
+    return undefined;
+  }
+  try {
+    const analytics = await withTimeout(
+      Promise.resolve(result.analytics),
+      1000,
+      "Translation usage timed out",
+    );
+    const usage = analytics?.tokenUsage;
+    return usage && usage.total > 0 ? usage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** An attempt deadline covers setup AND stream consumption and aborts the SDK. */
 async function* runTranslationAttempts(args: {
   ctx: ServerContext;
@@ -654,7 +801,14 @@ async function* runTranslationAttempts(args: {
   options?: Parameters<ServerContext["neurolink"]["stream"]>[0];
   attemptTimeoutMs?: number;
 }): AsyncGenerator<
-  { text?: string; result?: StreamResult; reset?: boolean; admitted?: boolean },
+  {
+    text?: string;
+    result?: StreamResult;
+    /** Comes with `result`: it was made without the asked-for JSON mode. */
+    jsonModeDropped?: boolean;
+    reset?: boolean;
+    admitted?: boolean;
+  },
   void
 > {
   const { ctx, parsed, attempts, request, requestStartTime } = args;
@@ -742,74 +896,123 @@ async function* runTranslationAttempts(args: {
         "text/event-stream",
         index + 1,
       );
-      request.capture.log({
-        phase: "sdk_request",
-        contentType: "application/json",
-        body: {
-          ...prepared.body,
-          abortSignal: undefined,
-          tools:
-            !("tools" in prepared.body) || prepared.body.tools === undefined
-              ? undefined
-              : Object.fromEntries(
-                  Object.entries(
-                    (prepared.body.tools ?? {}) as typeof parsed.tools,
-                  ).map(([name, tool]) => [
-                    name,
-                    {
-                      description: tool.description,
-                      inputSchema:
-                        tool.inputSchema &&
-                        typeof tool.inputSchema === "object" &&
-                        "jsonSchema" in tool.inputSchema
-                          ? tool.inputSchema.jsonSchema
-                          : tool.inputSchema,
-                    },
-                  ]),
-                ),
-        },
-        attempt: index + 1,
-        metadata: {
-          representation: "neurolink_sdk_options",
-          omittedRuntimeFields: ["abortSignal", "tools.*.execute"],
-          schemaRepresentation: "json_schema",
-          wireCapture: false,
-        },
-      });
+      const captureRequest = (
+        sent: Record<string, unknown>,
+        repeatAfterStatus?: number,
+      ) => {
+        request.capture.log({
+          phase: "sdk_request",
+          contentType: "application/json",
+          body: {
+            ...sent,
+            abortSignal: undefined,
+            tools:
+              sent.tools === undefined
+                ? undefined
+                : Object.fromEntries(
+                    Object.entries(sent.tools as typeof parsed.tools).map(
+                      ([name, tool]) => [
+                        name,
+                        {
+                          description: tool.description,
+                          inputSchema:
+                            tool.inputSchema &&
+                            typeof tool.inputSchema === "object" &&
+                            "jsonSchema" in tool.inputSchema
+                              ? tool.inputSchema.jsonSchema
+                              : tool.inputSchema,
+                        },
+                      ],
+                    ),
+                  ),
+          },
+          attempt: index + 1,
+          metadata: {
+            representation: "neurolink_sdk_options",
+            omittedRuntimeFields: ["abortSignal", "tools.*.execute"],
+            schemaRepresentation: "json_schema",
+            wireCapture: false,
+            ...(repeatAfterStatus ? { repeatAfterStatus } : {}),
+          },
+        });
+      };
+      captureRequest(prepared.body);
       recordAttempt(attempt.label ?? "translation", "translation");
-      const modelCall = () =>
-        ctx.neurolink.stream(
-          request.withVettedImages(prepared.body) as Parameters<
-            typeof ctx.neurolink.stream
-          >[0],
-        );
-      const result = await raceWithAbort(
-        args.tracer ? args.tracer.runModelCall(modelCall) : modelCall(),
-        signal,
-      );
-      request.setResult(result);
-      const source = (result.stream as AsyncIterable<unknown>)[
-        Symbol.asyncIterator
-      ]();
-      const iterator = args.tracer ? args.tracer.modelStream(source) : source;
-      request.setIterator(iterator);
+      let body: Record<string, unknown> = prepared.body;
+      let plain = plainTranslationForm(attempt.provider, body);
+      if (plain) {
+        body = { ...body, repeatsRefusal: true };
+      }
+      let result: StreamResult;
       let hasText = false;
-      while (true) {
-        const next = await raceWithAbort(
-          Promise.resolve(iterator.next()),
-          signal,
-        );
-        if (next.done) {
+      let jsonModeDropped = false;
+      for (;;) {
+        let delivered = false;
+        try {
+          const modelCall = () =>
+            ctx.neurolink.stream(
+              request.withVettedImages(body) as Parameters<
+                typeof ctx.neurolink.stream
+              >[0],
+            );
+          result = await raceWithAbort(
+            args.tracer ? args.tracer.runModelCall(modelCall) : modelCall(),
+            signal,
+          );
+          request.setResult(result);
+          const source = (result.stream as AsyncIterable<unknown>)[
+            Symbol.asyncIterator
+          ]();
+          const iterator = args.tracer
+            ? args.tracer.modelStream(source)
+            : source;
+          request.setIterator(iterator);
+          while (true) {
+            const next = await raceWithAbort(
+              Promise.resolve(iterator.next()),
+              signal,
+            );
+            if (next.done) {
+              break;
+            }
+            sdkResponse?.appendEvent(next.value);
+            const text = extractText(next.value);
+            if (text) {
+              delivered = true;
+              hasText ||= text.trim().length > 0;
+              // Any delivered text prevents replay, including whitespace.
+              outputVisible = request.stream;
+              request.output();
+              yield { text };
+            }
+          }
           break;
-        }
-        sdkResponse?.appendEvent(next.value);
-        const text = extractText(next.value);
-        if (text) {
-          hasText ||= text.trim().length > 0;
-          // Any delivered text prevents replay, including whitespace.
-          outputVisible = request.stream;
-          request.output();
-          yield { text };
+        } catch (error) {
+          // A target may refuse what the caller's request adds to a plain
+          // one. It is asked once more, for the plain reply.
+          const refused = getProxyUpstreamFailure(error)?.status;
+          if (
+            !plain ||
+            delivered ||
+            signal.aborted ||
+            (refused !== 400 && refused !== 422) ||
+            // The provider already retried an overflow; the plain form
+            // would overflow too.
+            isContextOverflowError(error)
+          ) {
+            throw error;
+          }
+          logger.warn("[proxy] refused request repeated in plain form", {
+            provider: attempt.provider ?? "auto",
+            model: attempt.model ?? parsed.model,
+            status: refused,
+          });
+          captureRequest(plain, refused);
+          jsonModeDropped =
+            (body.extraBody as Record<string, unknown> | undefined)
+              ?.response_format !== undefined;
+          body = plain;
+          plain = undefined;
         }
       }
       sdkResponse?.appendEvent({
@@ -819,7 +1022,18 @@ async function* runTranslationAttempts(args: {
         toolCalls: result.toolCalls,
         finishReason: result.finishReason,
       });
-      if (!hasText && !result.toolCalls?.length) {
+      // Provider work is complete before usage settles and before downstream
+      // terminal frames are read. Neither may retain provider admission or
+      // trigger an upstream timeout.
+      clearTimeout(timer);
+      // The engines report usage through analytics, settled by the drain.
+      result.usage ??= await settledUsage(result);
+      // A filtered reply is an answer, with or without text.
+      const filtered =
+        speaksOpenAI(args.format) &&
+        (result.finishReason === "content-filter" ||
+          result.finishReason === "content_filter");
+      if (!hasText && !result.toolCalls?.length && !filtered) {
         throw new Error(
           `Translated provider ${attempt.label} returned no content or tool calls`,
         );
@@ -827,11 +1041,8 @@ async function* runTranslationAttempts(args: {
       if (result.toolCalls?.length) {
         request.output();
       }
-      // Provider work is complete before downstream terminal frames are read.
-      // Slow clients must not retain provider admission or trigger an upstream timeout.
-      clearTimeout(timer);
       await request.settleBudget();
-      yield { result };
+      yield { result, jsonModeDropped };
       return;
     } catch (error) {
       lastError =
@@ -1046,7 +1257,10 @@ export async function handleTranslatedStreamRequest(args: {
       ? createClaudeSerializerAdapter(requestModel)
       : format === "gemini"
         ? createGeminiSerializerAdapter(requestModel)
-        : createOpenAISerializerAdapter(requestModel);
+        : createOpenAISerializerAdapter(
+            requestModel,
+            (args.parsed as Partial<ParsedOpenAIRequest>).includeUsage === true,
+          );
   let visible = false;
   const source = runTranslationAttempts({ ...args, request });
   let primed: Awaited<ReturnType<typeof source.next>> | undefined;
@@ -1100,6 +1314,7 @@ export async function handleTranslatedStreamRequest(args: {
     {
       text?: string;
       result?: StreamResult;
+      jsonModeDropped?: boolean;
       reset?: boolean;
       admitted?: boolean;
     },
@@ -1119,17 +1334,20 @@ export async function handleTranslatedStreamRequest(args: {
           yield* serializer.pushDelta(item.text);
         }
         if (item.result) {
-          for (const tool of item.result.toolCalls ?? []) {
+          const calls = item.result.toolCalls ?? [];
+          for (const tool of calls) {
             visible = true;
             yield* serializer.pushToolUse(
               tool.toolCallId || generateToolId(format),
               tool.toolName || "unknown",
-              extractToolArgs(tool),
+              (speaksOpenAI(format) && tool.rawArguments) ||
+                extractToolArgs(tool),
             );
           }
           yield* serializer.finish(
-            item.result.finishReason ?? defaultFinishReason(format),
+            finishReasonFor(format, item.result.finishReason, calls.length),
             extractUsageFromStreamResult(item.result.usage),
+            item.jsonModeDropped,
           );
         }
       }
@@ -1286,6 +1504,7 @@ export async function handleTranslatedJsonRequest(args: {
   const request = createTranslationRequest({ ...args, stream: false });
   let content = "";
   let result: StreamResult | undefined;
+  let jsonModeDropped: boolean | undefined;
   try {
     for await (const item of runTranslationAttempts({ ...args, request })) {
       if (item.reset) {
@@ -1296,6 +1515,7 @@ export async function handleTranslatedJsonRequest(args: {
       }
       if (item.result) {
         result = item.result;
+        jsonModeDropped = item.jsonModeDropped;
       }
     }
     request.signal.throwIfAborted();
@@ -1306,9 +1526,14 @@ export async function handleTranslatedJsonRequest(args: {
     const internal: InternalResult = {
       content,
       model: result?.model,
-      finishReason: result?.finishReason ?? defaultFinishReason(args.format),
+      finishReason: finishReasonFor(
+        args.format,
+        result?.finishReason,
+        result?.toolCalls?.length ?? 0,
+      ),
       usage,
       toolCalls: result?.toolCalls as InternalResult["toolCalls"],
+      jsonModeDropped,
     };
     const response =
       args.format === "claude"

@@ -26,6 +26,7 @@ import { transformToolExecutions } from "../utils/transformationUtils.js";
 import { convertZodToJsonSchema } from "../utils/schemaConversion.js";
 import { withProviderRetry } from "../utils/providerRetry.js";
 import { resolveToolChoice } from "../utils/toolChoice.js";
+import { toolTurnsAsText } from "../utils/toolHistoryText.js";
 import { DEFAULT_MAX_STEPS } from "../core/constants.js";
 import { runGenerateOnEngine } from "../core/generateOnEngine.js";
 import {
@@ -178,7 +179,10 @@ export class AmazonSageMakerProvider extends BaseProvider {
     analysisSchema?: ValidationSchema,
   ): Promise<EnhancedGenerateResult | null> {
     await this.ensureModelLimits();
-    const options = this.normalizeTextOptions(optionsOrPrompt);
+    const options = toolTurnsAsText(
+      this.providerName,
+      this.normalizeTextOptions(optionsOrPrompt),
+    );
     if (resolveRequestKind(options, this.modelName) !== "text") {
       return super.generate(options, analysisSchema);
     }

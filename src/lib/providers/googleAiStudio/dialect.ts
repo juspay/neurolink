@@ -15,6 +15,7 @@ import {
   buildGeminiResponseSchema,
   buildNativeConfig,
   buildUserPartsWithMultimodal,
+  appendUserTurn,
   prependConversationMessages,
   geminiContentsToV3Prompt,
   v3PromptToGeminiContents,
@@ -93,7 +94,7 @@ export async function createAiStudioDialect(
     `[GoogleAIStudio:${operation}]`,
     modelName,
   );
-  currentContents.push({ role: "user", parts });
+  appendUserTurn(currentContents, parts);
   const declarationsResult =
     options.tools &&
     Object.keys(options.tools).length > 0 &&

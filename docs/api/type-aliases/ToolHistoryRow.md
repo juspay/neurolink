@@ -81,3 +81,11 @@ Row id; a `repair-*` prefix marks a placeholder `repairToolPairs` invented.
 #### isSkill?
 
 > `optional` **isSkill?**: `boolean`
+
+#### fromWire?
+
+> `optional` **fromWire?**: `boolean`
+
+#### rawArguments?
+
+> `optional` **rawArguments?**: `string`

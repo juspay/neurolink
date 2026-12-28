@@ -21,6 +21,7 @@ import type {
   StandardRecord,
   StringArray,
   ValidationSchema,
+  ToolHistoryRow,
 } from "../types/index.js";
 import { ErrorFactory, type NeuroLinkError } from "./errorHandling.js";
 import { isNonNullObject } from "./typeUtils.js";
@@ -422,7 +423,7 @@ export function validateTextGenerationOptions(
   ).stt?.audio;
 
   // Validate prompt (skipped for modality dispatch + STT-driven flows)
-  if (!isMediaModalityMode && !hasSttAudio) {
+  if (!isMediaModalityMode && !hasSttAudio && !endsWithToolResult(opts)) {
     const promptError = validateRequiredString(opts.prompt, "prompt", 1);
     if (promptError) {
       errors.push(promptError);
@@ -495,6 +496,33 @@ export function validateTextGenerationOptions(
 }
 
 /**
+ * A request taken off the wire that ends with a tool result has no new text to
+ * send: the model continues from that result. Only full replay of such rows
+ * puts the result in front of the provider; every other history needs text.
+ */
+export function endsWithToolResult(options: {
+  conversationMessages?: ReadonlyArray<ToolHistoryRow>;
+  replayToolSteps?: StreamOptions["replayToolSteps"];
+  workflow?: unknown;
+  workflowConfig?: unknown;
+}): boolean {
+  // A workflow takes only the user and assistant text, never the result.
+  if (options.workflow || options.workflowConfig) {
+    return false;
+  }
+  const last = options.conversationMessages?.at(-1);
+  return (
+    options.replayToolSteps === "full" &&
+    last?.role === "tool_result" &&
+    last.metadata?.fromWire === true &&
+    // A result without its call is not replayed.
+    options.conversationMessages?.some(
+      (row) => row.role === "tool_call" && row.toolCallId === last.toolCallId,
+    ) === true
+  );
+}
+
+/**
  * Validate stream options
  */
 export function validateStreamOptions(
@@ -527,7 +555,7 @@ export function validateStreamOptions(
         ["Provide input: { text: 'your prompt here' }"],
       ),
     );
-  } else {
+  } else if (!endsWithToolResult(opts)) {
     const inputError = validateRequiredString(
       (opts.input as { text?: unknown }).text,
       "input.text",

@@ -85,6 +85,7 @@ globalThis.fetch = (input, init) => {
 };
 
 const { NeuroLink, AIProviderFactory } = await import("../dist/index.js");
+const { createOpenAIProxyRoutes } = await import("../dist/server/index.js");
 const { logger } = await import("../dist/utils/logger.js");
 const { estimateWireTokens } =
   await import("../dist/providers/openaiChatCompletionsClient.js");
@@ -299,6 +300,21 @@ function same(actual: unknown, expected: unknown, what: string): void {
     );
   }
   assert(equal, `${what} is not as expected`);
+}
+
+/** What a route handler answered, as the text a client would read. */
+async function textOfReply(reply: unknown): Promise<string> {
+  if (reply instanceof Response) {
+    return reply.text();
+  }
+  if (reply && typeof reply === "object" && Symbol.asyncIterator in reply) {
+    let text = "";
+    for await (const chunk of reply as AsyncIterable<unknown>) {
+      text += typeof chunk === "string" ? chunk : JSON.stringify(chunk);
+    }
+    return text;
+  }
+  return JSON.stringify(reply);
 }
 
 const input = (request: Sent | undefined): Array<Record<string, unknown>> => {
@@ -1082,6 +1098,99 @@ for (const mode of ["generate", "stream"] as const) {
       );
     });
   }
+}
+
+section("through the OpenAI route");
+
+for (const stream of [false, true]) {
+  await test(`a client's tool turn goes to /v1/responses and its call comes back, stream ${stream}`, async () => {
+    const route = createOpenAIProxyRoutes(
+      {
+        resolve: (model: string) => ({ provider: "openai", model }),
+        getFallbackChain: () => [],
+        isClaudeTarget: () => false,
+      } as never,
+      "",
+    ).routes.find((entry) => entry.path === "/v1/chat/completions");
+    if (!route) {
+      throw new HardFail("the chat route is missing");
+    }
+    // Spacing the SDK's own JSON would not reproduce.
+    const earlier = '{ "city": "Pune" }';
+    const next = '{ "city":"Goa" }';
+    // The route streams from the upstream for both kinds of reply.
+    reset(answer(true, [reasoning("sealed"), call("call_2", next)]));
+    const nl = new NeuroLink({ conversationMemory: { enabled: false } });
+    const reply: unknown = await route.handler({
+      requestId: "responses-route",
+      method: "POST",
+      path: "/v1/chat/completions",
+      headers: {},
+      query: {},
+      params: {},
+      body: {
+        model: "gpt-6.2-sol",
+        stream,
+        tool_choice: "required",
+        messages: [
+          { role: "user", content: "Weather in Pune, then Goa?" },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "lookupWeather", arguments: earlier },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_1", content: "31 C" },
+        ],
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "lookupWeather",
+              parameters: {
+                type: "object",
+                properties: { city: { type: "string" } },
+              },
+            },
+          },
+        ],
+      },
+      neurolink: nl,
+      toolRegistry: nl.getToolRegistry(),
+      timestamp: Date.now(),
+      metadata: {},
+    } as never);
+    const text = await textOfReply(reply);
+    same(sent.length, 1, "requests sent");
+    same(sent[0]?.path, "/v1/responses", "path");
+    same(sent[0]?.body.stream, true, "upstream stream");
+    same(sent[0]?.body.tool_choice, "required", "tool choice");
+    same(
+      input(sent[0])
+        .filter((item) => "call_id" in item)
+        .map((item) => [
+          item.type,
+          item.call_id,
+          item.arguments ?? item.output,
+        ]),
+      [
+        ["function_call", "call_1", earlier],
+        ["function_call_output", "call_1", "31 C"],
+      ],
+      "replayed tool turn",
+    );
+    assert(text.includes("call_2"), "the call's id did not reach the client");
+    assert(
+      text.includes(JSON.stringify(next).slice(1, -1)),
+      "the call's arguments did not reach the client as written",
+    );
+    assert(text.includes('"tool_calls"'), "the reply is not a tool call");
+  });
 }
 
 await runSuite();

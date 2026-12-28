@@ -152,6 +152,28 @@ Providers that return embeddings or images, never text.
 
 ---
 
+### nativeResponseSchema?
+
+> `optional` **nativeResponseSchema?**: `string`[]
+
+---
+
+### noToolHistory?
+
+> `optional` **noToolHistory?**: `string`[]
+
+Cannot be sent earlier tool calls and results as tool turns.
+
+---
+
+### replaysThoughtSignature?
+
+> `optional` **replaysThoughtSignature?**: `string`[]
+
+A replayed tool call needs the model's thought signature.
+
+---
+
 ### proxyVertex?
 
 > `optional` **proxyVertex?**: `string`[]

@@ -1724,9 +1724,15 @@ export function prependConversationMessages(
       const step = getOrCreateStep(msg.metadata?.stepIndex);
       let responsePayload: unknown;
       try {
+        // A caller's result stays the text it is: parsing would round a long
+        // number.
         responsePayload =
           msg.content !== undefined && msg.content !== null
-            ? { result: JSON.parse(msg.content) }
+            ? {
+                result: msg.metadata?.fromWire
+                  ? msg.content
+                  : JSON.parse(msg.content),
+              }
             : { result: "success" };
       } catch {
         responsePayload = { result: msg.content ?? "success" };
@@ -2296,6 +2302,35 @@ export async function appendNativeVideoParts(
     logger.debug(
       `${logPrefix} Added native video part for ${base} (${video.mimeType})`,
     );
+  }
+}
+
+/**
+ * Add the newest user turn. A request that continues from a tool result has no
+ * new text: Gemini gets no empty turn after the result, and any media goes to
+ * the question it came with.
+ */
+export function appendUserTurn(
+  contents: Array<{ role: string; parts: unknown[] }>,
+  parts: VertexNativePart[],
+): void {
+  const isResult = (part: unknown) =>
+    typeof part === "object" && part !== null && "functionResponse" in part;
+  const text = parts
+    .map((part) => ("text" in part && part.text) || "")
+    .join("");
+  if (text.trim() || !contents.at(-1)?.parts.some(isResult)) {
+    contents.push({ role: "user", parts });
+    return;
+  }
+  const media = parts.filter((part) => !("text" in part));
+  const question = contents.findLast(
+    (turn) => turn.role === "user" && !turn.parts.some(isResult),
+  );
+  if (question) {
+    question.parts.push(...media);
+  } else if (media.length > 0) {
+    contents.push({ role: "user", parts: media });
   }
 }
 

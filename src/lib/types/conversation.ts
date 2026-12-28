@@ -93,7 +93,13 @@ export type ToolHistoryRow = {
   toolCallId?: string;
   args?: Record<string, unknown>;
   result?: { success?: boolean; error?: string };
-  metadata?: { stepIndex?: number; isSummary?: boolean; isSkill?: boolean };
+  metadata?: {
+    stepIndex?: number;
+    isSummary?: boolean;
+    isSkill?: boolean;
+    fromWire?: boolean;
+    rawArguments?: string;
+  };
 };
 
 /**
@@ -109,6 +115,7 @@ export type ToolReplayStep = {
   callId: string;
   toolName: string;
   args: Record<string, unknown>;
+  rawArguments?: string;
   output: string;
   outcome: ToolReplayOutcome;
 };
@@ -371,6 +378,17 @@ export type ChatMessageMetadata = {
   summarizesFrom?: string;
   /** Last message ID that this summary covers */
   summarizesTo?: string;
+  /**
+   * A tool row taken from a caller's wire request. Replay keeps it where it
+   * is and, with `replayToolSteps: "full"`, as a tool turn even when the
+   * request declares no tools.
+   */
+  fromWire?: boolean;
+  /**
+   * A wire tool call's arguments as the caller wrote them. A Chat Completions
+   * target gets this text, so parsing cannot change it.
+   */
+  rawArguments?: string;
   /** Was this message truncated due to token limits? */
   truncated?: boolean;
   /** Source of the message (e.g., provider name, user input) */
@@ -1095,6 +1113,7 @@ export type MinimalChatMessage = {
   args?: Record<string, unknown>;
   metadata?: {
     stepIndex?: number;
+    fromWire?: boolean;
     thoughtSignature?: string;
   };
 };

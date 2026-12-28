@@ -431,6 +431,11 @@ export type ProviderTraitLists = {
   defaultVeoModel?: string[];
   perplexityAttribution?: string[];
   proxyMessages?: string[];
+  nativeResponseSchema?: string[];
+  /** Cannot be sent earlier tool calls and results as tool turns. */
+  noToolHistory?: string[];
+  /** A replayed tool call needs the model's thought signature. */
+  replaysThoughtSignature?: string[];
   proxyVertex?: string[];
   proxyCodex?: string[];
   proxyOmitThinking?: string[];
