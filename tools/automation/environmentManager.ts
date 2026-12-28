@@ -7,6 +7,7 @@
  */
 
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import { PROVIDER_DESCRIPTORS } from "../../src/lib/factories/providerDescriptors.js";
@@ -49,16 +50,56 @@ const declaresAnyEnvVar = (
  */
 const FULL_SCORE_PROVIDER_COUNT = 5;
 
+/** Where an {@link EnvironmentManager} reads and writes; each has a default. */
+type EnvironmentManagerOptions = {
+  envFile?: string;
+  envExample?: string;
+  backupDir?: string;
+  legacyBackupDir?: string;
+  /** The home folder the default backup folder lies in. */
+  homeDir?: string;
+};
+
+/** A backup found by {@link EnvironmentManager.findBackups}. */
+type EnvironmentBackup = {
+  file: string;
+  path: string;
+  metadata?: { timestamp: string; variableCount: number; size: number };
+};
+
+/**
+ * Backups are kept outside the working tree, in a folder of the user's own:
+ * one per project folder, so two checkouts never mix their backups.
+ */
+const defaultBackupDir = (projectDir: string, homeDir: string): string =>
+  path.join(
+    homeDir,
+    ".neurolink",
+    "env-backups",
+    `${path.basename(projectDir)}-${crypto
+      .createHash("sha256")
+      .update(projectDir)
+      .digest("hex")
+      .slice(0, 12)}`,
+  );
+
 class EnvironmentManager {
   envFile: string;
   envExample: string;
   backupDir: string;
+  /** Where earlier versions kept backups; still listed, never written. */
+  legacyBackupDir: string;
   validationRules: Record<string, any>;
 
-  constructor() {
-    this.envFile = ".env";
-    this.envExample = ".env.example";
-    this.backupDir = "./env-backups";
+  constructor(options: EnvironmentManagerOptions = {}) {
+    this.envFile = options.envFile ?? ".env";
+    this.envExample = options.envExample ?? ".env.example";
+    const projectDir = path.dirname(path.resolve(this.envFile));
+    this.backupDir =
+      options.backupDir ??
+      defaultBackupDir(projectDir, options.homeDir ?? os.homedir());
+    this.legacyBackupDir =
+      options.legacyBackupDir ?? path.join(projectDir, "env-backups");
     this.validationRules = {
       required: [
         "OPENAI_API_KEY",
@@ -87,9 +128,6 @@ class EnvironmentManager {
     console.log("  ✅ Validate provider configurations");
 
     try {
-      // Ensure backup directory exists
-      await fs.mkdir(this.backupDir, { recursive: true });
-
       // Check if .env already exists
       const envExists = await this.fileExists(this.envFile);
 
@@ -174,15 +212,21 @@ class EnvironmentManager {
   async backupExistingEnv() {
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
     const backupFile = path.join(this.backupDir, `.env.backup.${timestamp}`);
+    const ownerOnly = { mode: 0o600 };
 
     try {
+      // Only the owner may read the folder and what is in it.
+      await fs.mkdir(this.backupDir, { recursive: true, mode: 0o700 });
+      await fs.chmod(this.backupDir, 0o700);
+
       // Copy the file
       await fs.copyFile(this.envFile, backupFile);
+      await fs.chmod(backupFile, ownerOnly.mode);
 
       // Create integrity hash
       const content = await fs.readFile(this.envFile, "utf-8");
       const hash = crypto.createHash("sha256").update(content).digest("hex");
-      await fs.writeFile(`${backupFile}.hash`, hash);
+      await fs.writeFile(`${backupFile}.hash`, hash, ownerOnly);
 
       // Create metadata
       const metadata = {
@@ -202,6 +246,7 @@ class EnvironmentManager {
       await fs.writeFile(
         `${backupFile}.metadata.json`,
         JSON.stringify(metadata, null, 2),
+        ownerOnly,
       );
 
       return backupFile;
@@ -445,34 +490,84 @@ class EnvironmentManager {
     }
   }
 
+  /** Backups in the current folder and in the one earlier versions used. */
+  async findBackups(): Promise<EnvironmentBackup[]> {
+    const found: EnvironmentBackup[] = [];
+    let currentFolderError: unknown;
+    for (const dir of new Set([this.backupDir, this.legacyBackupDir])) {
+      let files: string[];
+      try {
+        files = await fs.readdir(dir);
+      } catch (error: any) {
+        if (error.code === "ENOENT") {
+          continue;
+        }
+        // A problem in one folder must not hide the backups in the other.
+        if (dir === this.backupDir) {
+          currentFolderError = error;
+          console.error(`❌ Could not read ${dir}: ${error.message}`);
+        } else {
+          console.warn(`⚠️  Could not read ${dir}: ${error.message}`);
+        }
+        continue;
+      }
+      for (const file of files.sort()) {
+        if (!/^\.env\.backup\.[^.]+$/.test(file)) {
+          continue;
+        }
+        const backup: EnvironmentBackup = { file, path: path.join(dir, file) };
+        if (files.includes(`${file}.metadata.json`)) {
+          // A broken side file costs the details, not the backup.
+          try {
+            const details = JSON.parse(
+              await fs.readFile(`${backup.path}.metadata.json`, "utf-8"),
+            );
+            if (typeof details?.timestamp !== "string") {
+              throw new Error("it holds no timestamp");
+            }
+            backup.metadata = details;
+          } catch (error: any) {
+            console.warn(
+              `⚠️  Could not read the details of ${backup.path}: ${error.message}`,
+            );
+          }
+        }
+        found.push(backup);
+      }
+    }
+    // "No backups found" would be wrong when the folder could not be read.
+    if (currentFolderError && found.length === 0) {
+      throw currentFolderError;
+    }
+    return found;
+  }
+
   async listBackups() {
     console.log("💾 Available environment backups:");
 
     try {
-      const files = await fs.readdir(this.backupDir);
-      const backups = files.filter((file) => file.endsWith(".backup"));
+      const backups = await this.findBackups();
 
       if (backups.length === 0) {
         console.log("  No backups found");
+        // The folder is named after the checkout's path, so a checkout that
+        // was moved or renamed left its backups in a neighbouring folder.
+        console.log(
+          `  If this checkout was moved or renamed, its earlier backups are in another folder of ${path.dirname(this.backupDir)}`,
+        );
         return;
       }
 
-      for (const backup of backups) {
-        const metadataFile = `${backup}.metadata.json`;
-
-        if (files.includes(metadataFile)) {
-          const metadata = JSON.parse(
-            await fs.readFile(path.join(this.backupDir, metadataFile), "utf-8"),
-          );
-
-          console.log(`  📄 ${backup}`);
+      for (const { path: backupPath, metadata } of backups) {
+        if (metadata) {
+          console.log(`  📄 ${backupPath}`);
           console.log(
             `     Created: ${new Date(metadata.timestamp).toLocaleString()}`,
           );
           console.log(`     Variables: ${metadata.variableCount}`);
           console.log(`     Size: ${metadata.size} bytes`);
         } else {
-          console.log(`  📄 ${backup} (no metadata)`);
+          console.log(`  📄 ${backupPath} (no metadata)`);
         }
       }
     } catch (error: any) {

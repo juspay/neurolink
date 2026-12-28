@@ -53,6 +53,8 @@ Thumbs.db
 .env.*
 !.env.example
 !.env.test
+env-backups/
+setup-report.json
 
 # Vite
 vite.config.js.timestamp-*

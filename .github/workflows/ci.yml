@@ -927,6 +927,11 @@ jobs:
       # made that visible. Offline against a local replay endpoint: every
       # assertion passes with the environment stripped, none skip, ~2s.
       #
+      # test:env-backups covers the setup tool's backups of .env: written
+      # outside the working tree, owner-only, with the folder an earlier
+      # version used still listed. Offline, inside one temporary folder the
+      # suite creates; all 7 assertions pass with the environment stripped.
+      #
       # test:image-exif fetches its URL fixtures from a loopback server and
       # opts that one instance into the attachment policy. It sat in test:unit
       # but in no workflow, so the 2026-10 policy hardening broke three of its
@@ -969,6 +974,7 @@ jobs:
         run: |
           pnpm run test:bugfixes
           pnpm run test:file-tool-roots
+          pnpm run test:env-backups
           pnpm run test:server-boundaries
           pnpm run test:tool-replay
           pnpm run test:stream-tool-telemetry
