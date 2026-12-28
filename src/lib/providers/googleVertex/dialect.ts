@@ -219,7 +219,8 @@ function collectHistorySegments(
     }
     if (msg.role === "tool_result") {
       getStep(msg.metadata?.stepIndex).resultParts.push(
-        msg.content && msg.content.length > 0 ? msg.content : "(no output)",
+        // An empty result off the wire is what the caller sent.
+        msg.content || (msg.metadata?.fromWire ? "" : "(no output)"),
       );
       continue;
     }
@@ -361,7 +362,32 @@ export function appendUserMessage(
     const tail = Array.isArray(content)
       ? content
       : [{ type: "text" as const, text: content }];
-    last.content = [...head, ...tail];
+    // Anthropic refuses an empty text block.
+    const added = tail.filter(
+      (block) => block.type !== "text" || block.text?.trim(),
+    );
+    // A request that continues from a tool result has no new text; its media
+    // belongs to the question before the calls.
+    const question =
+      head.some((block) => block.type === "tool_result") &&
+      !added.some((block) => block.type === "text")
+        ? messages.findLast(
+            (turn) =>
+              turn.role === "user" &&
+              (!Array.isArray(turn.content) ||
+                turn.content.some((block) => block.type === "text")),
+          )
+        : undefined;
+    if (question) {
+      question.content = [
+        ...(Array.isArray(question.content)
+          ? question.content
+          : [{ type: "text" as const, text: question.content }]),
+        ...added,
+      ];
+      return;
+    }
+    last.content = [...head, ...added];
     return;
   }
   messages.push({ role: "user", content });

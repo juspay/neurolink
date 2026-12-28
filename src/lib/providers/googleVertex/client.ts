@@ -24,6 +24,7 @@ import { unwrapImagePayload } from "../../adapters/imageFormatSupport.js";
 import {
   appendNativeAudioParts,
   appendNativeVideoParts,
+  appendUserTurn,
 } from "../googleNativeGemini3/utils.js";
 import { getMimeTypeForExtension } from "../../processors/config/mimeConstants.js";
 import {
@@ -37,6 +38,8 @@ import {
 import { resolveRequestKind } from "../../core/resolveRequestKind.js";
 import { ModelConfigurationManager } from "../../core/modelConfiguration.js";
 import { redactUrlForError } from "../../utils/logSanitize.js";
+import { toolTurnsAsText } from "../../utils/toolHistoryText.js";
+import { endsWithToolResult } from "../../utils/parameterValidation.js";
 import type { NeuroLink } from "../../neurolink.js";
 import { googleSdkProxyHttpOptions } from "../../proxy/proxyFetch.js";
 import type {
@@ -1889,7 +1892,12 @@ export class GoogleVertexProvider extends BaseProvider {
     ) {
       return options.input.text;
     }
-    return options.input?.text || options.prompt || "Please respond.";
+    return (
+      options.input?.text ||
+      options.prompt ||
+      // A request that continues from a tool result has no new text.
+      (endsWithToolResult(options) ? "" : "Please respond.")
+    );
   }
 
   /**
@@ -2171,10 +2179,10 @@ export class GoogleVertexProvider extends BaseProvider {
       options.conversationMessages,
     );
 
-    contents.push({
-      role: "user",
-      parts: userParts,
-    });
+    appendUserTurn(
+      contents as Array<{ role: string; parts: unknown[] }>,
+      userParts,
+    );
 
     // Tool filter (a0269210): trust options.tools — already merged + filtered
     // upstream. Defensive guard on disableTools matches the AI Studio path
@@ -5474,10 +5482,13 @@ export class GoogleVertexProvider extends BaseProvider {
     optionsOrPrompt: TextGenerationOptions | string,
   ): Promise<EnhancedGenerateResult | null> {
     // Normalize options
-    const options =
+    const normalized: TextGenerationOptions =
       typeof optionsOrPrompt === "string"
         ? { prompt: optionsOrPrompt }
         : optionsOrPrompt;
+    const options = toolTurnsAsText(this.providerName, normalized, {
+      model: normalized.model || this.modelName || getDefaultVertexModel(),
+    });
 
     const modelName =
       options.model || this.modelName || getDefaultVertexModel();

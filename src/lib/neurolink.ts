@@ -4,6 +4,8 @@ import {
   completeOllamaDiagnostic,
   getOllamaDiagnosticErrorMessage,
 } from "./utils/ollamaDiagnostics.js";
+import { getProxyUpstreamFailure } from "./proxy/proxyFailureDetails.js";
+import { endsWithToolResult } from "./utils/parameterValidation.js";
 import type {
   StreamDispatchRoute,
   AttachmentPolicy,
@@ -117,6 +119,7 @@ import type {
   HITLConfig,
   ExporterStatus,
   ObservabilityConfig,
+  OpenAICompatRefusalRepeat,
   TaskManagerConfig,
   WorkflowConfig,
   ToolMiddleware,
@@ -483,6 +486,7 @@ import type {
 import {
   getConversationMessages,
   storeConversationTurn,
+  userTextForMemory,
 } from "./utils/conversationMemory.js";
 // Enhanced error handling imports
 import {
@@ -743,6 +747,13 @@ const isNonRetryableProviderError = sharedIsNonRetryableProviderError;
  * ModelPool catch sites; every other path keeps the general contract.
  */
 const isNonRetryableForPool = sharedIsNonRetryableForPool;
+
+/** A refusal the caller of this turn answers by sending a plainer request. */
+function isRepeatedRefusal(options: StreamOptions, error: unknown): boolean {
+  const { repeatsRefusal } = options as OpenAICompatRefusalRepeat;
+  const status = getProxyUpstreamFailure(error)?.status;
+  return !!repeatsRefusal && (status === 400 || status === 422);
+}
 
 /**
  * Ceiling on one background memory write (`Promise.all` of its `add()`
@@ -3835,6 +3846,59 @@ export class NeuroLink {
     return this.ensureSkillsReady();
   }
 
+  /**
+   * Put what memory holds for the user in front of the model: ahead of the
+   * request's text, or in the system prompt when a tool result ends the
+   * request, since text there would be a new user turn after the result.
+   */
+  private async addMemoryContext(
+    options: {
+      input?: { text?: string };
+      systemPrompt?: string;
+      memory?: { additionalUsers?: AdditionalMemoryUser[] };
+      conversationMessages?: ChatMessage[];
+      replayToolSteps?: ToolReplayMode;
+      workflow?: unknown;
+      workflowConfig?: unknown;
+    },
+    userId: string,
+  ): Promise<void> {
+    if (!options.input) {
+      return;
+    }
+    const text = options.input.text ?? "";
+    const augmented = await this.retrieveMemory(
+      text,
+      userId,
+      options.memory?.additionalUsers,
+    );
+    if (text || !endsWithToolResult(options)) {
+      options.input.text = augmented;
+    } else if (augmented) {
+      const context = augmented.replace(/\n+Current user's request: $/, "");
+      options.systemPrompt = [options.systemPrompt, context]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+  }
+
+  /**
+   * The instance's replay mode decides whether a wire tool result may end a
+   * request, and how a provider without tool turns gets them, so it is filled
+   * in before either is read.
+   */
+  private applyWireReplayDefault(options: {
+    conversationMessages?: ChatMessage[];
+    replayToolSteps?: ToolReplayMode;
+  }): void {
+    if (!options.conversationMessages?.some((row) => row.metadata?.fromWire)) {
+      return;
+    }
+    options.replayToolSteps ??=
+      this.conversationMemory?.config?.replayToolSteps ??
+      this.conversationMemoryConfig?.conversationMemory?.replayToolSteps;
+  }
+
   /** Format memory context for prompt inclusion */
   private formatMemoryContext(
     memoryContext: string,
@@ -6653,7 +6717,8 @@ Current user's request: ${currentInput}`;
     if (isMediaModalityMode && !options.input.text) {
       options.input.text = "";
     }
-    if (!hasSttAudio && !isMediaModalityMode) {
+    this.applyWireReplayDefault(options);
+    if (!hasSttAudio && !isMediaModalityMode && !endsWithToolResult(options)) {
       this.assertInputText(
         options.input?.text,
         "Input text is required and must be a non-empty string",
@@ -7398,13 +7463,7 @@ Current user's request: ${currentInput}`;
     }
 
     try {
-      if (options.input) {
-        options.input.text = await this.retrieveMemory(
-          options.input.text ?? "",
-          options.context.userId as string,
-          options.memory?.additionalUsers,
-        );
-      }
+      await this.addMemoryContext(options, options.context.userId as string);
       logger.debug("Memory retrieval successful (generate)");
     } catch (error) {
       logger.warn("Memory retrieval failed (generate):", error);
@@ -7939,7 +7998,10 @@ Current user's request: ${currentInput}`;
       const sessionId = options.context.sessionId;
       this.storeMemoryInBackground(
         {
-          prompt: originalPrompt ?? "",
+          prompt: userTextForMemory(
+            originalPrompt,
+            options.conversationMessages,
+          ),
           response: generateResult.content.trim(),
           userId: options.context.userId as string,
           ...(typeof sessionId === "string" ? { sessionId } : {}),
@@ -13957,11 +14019,7 @@ Current user's request: ${currentInput}`;
       options.context?.userId
     ) {
       try {
-        options.input.text = await this.retrieveMemory(
-          options.input.text ?? "",
-          options.context.userId as string,
-          options.memory?.additionalUsers,
-        );
+        await this.addMemoryContext(options, options.context.userId as string);
         logger.debug("Memory retrieval successful");
       } catch (error) {
         logger.warn("Memory retrieval failed:", error);
@@ -14621,7 +14679,10 @@ Current user's request: ${currentInput}`;
         await this.conversationMemory.storeConversationTurn({
           sessionId,
           userId,
-          userMessage: originalPrompt ?? "",
+          userMessage: userTextForMemory(
+            originalPrompt,
+            enhancedOptions.conversationMessages,
+          ),
           aiResponse: accumulatedContent,
           startTimeStamp: new Date(startTime),
           providerDetails,
@@ -14684,7 +14745,10 @@ Current user's request: ${currentInput}`;
       const toolsUsed = [...new Set(resultToolsUsed ?? [])];
       this.storeMemoryInBackground(
         {
-          prompt: originalPrompt ?? "",
+          prompt: userTextForMemory(
+            originalPrompt,
+            enhancedOptions.conversationMessages,
+          ),
           response: accumulatedContent.trim(),
           userId: enhancedOptions.context?.userId as string,
           ...(typeof streamSessionId === "string"
@@ -14725,7 +14789,8 @@ Current user's request: ${currentInput}`;
     // STT pre-recorded audio buffer counts as input — transcription will fill text.
     const hasSttAudio = !!(options?.stt?.enabled && options?.stt?.audio);
 
-    if (!hasText && !hasAudio && !hasSttAudio) {
+    this.applyWireReplayDefault(options);
+    if (!hasText && !hasAudio && !hasSttAudio && !endsWithToolResult(options)) {
       throw new Error(
         "Stream options must include either input.text, input.audio, or stt.audio",
       );
@@ -15221,7 +15286,10 @@ Current user's request: ${currentInput}`;
             yield* poolStreamResult.stream;
             streamPool.recordSuccess(capturedMember);
           } catch (streamConsumeErr) {
-            if (!isAbortError(streamConsumeErr)) {
+            if (
+              !isAbortError(streamConsumeErr) &&
+              !isRepeatedRefusal(options, streamConsumeErr)
+            ) {
               streamPool.recordFailure(
                 capturedMember,
                 classifyProviderError(streamConsumeErr),
@@ -15243,10 +15311,12 @@ Current user's request: ${currentInput}`;
         if (isAbortError(poolStreamError)) {
           throw poolStreamError;
         }
-        streamPool.recordFailure(
-          streamMember,
-          classifyProviderError(poolStreamError),
-        );
+        if (!isRepeatedRefusal(options, poolStreamError)) {
+          streamPool.recordFailure(
+            streamMember,
+            classifyProviderError(poolStreamError),
+          );
+        }
         // A member whose tool already ran is not replaced by the next one.
         if (!canRestartTurn(poolStreamError)) {
           throw poolStreamError;
@@ -15581,6 +15651,7 @@ Current user's request: ${currentInput}`;
       model: options.model,
       temperature: options.temperature,
       maxTokens: options.maxTokens,
+      ...(options.systemPrompt && { systemPrompt: options.systemPrompt }),
       conversationMessages: options.conversationMessages,
       ...(options.disableTools !== undefined && {
         disableTools: options.disableTools,
@@ -15703,7 +15774,10 @@ Current user's request: ${currentInput}`;
             await self.conversationMemory.storeConversationTurn({
               sessionId: fallbackSessionId,
               userId: userId || (options.context?.userId as string),
-              userMessage: originalPrompt ?? "",
+              userMessage: userTextForMemory(
+                originalPrompt,
+                options.conversationMessages,
+              ),
               aiResponse: fallbackAccumulatedContent,
               startTimeStamp: new Date(startTime),
               providerDetails,

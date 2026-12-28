@@ -47,6 +47,10 @@ fields actually read by `prependConversationMessages`.
 
 > `optional` **stepIndex?**: `number`
 
+#### fromWire?
+
+> `optional` **fromWire?**: `boolean`
+
 #### thoughtSignature?
 
 > `optional` **thoughtSignature?**: `string`

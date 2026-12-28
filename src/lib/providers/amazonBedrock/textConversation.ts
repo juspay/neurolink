@@ -9,6 +9,7 @@ import {
   appendTextContentToText,
   buildMessagesArray,
 } from "../../utils/messageBuilder.js";
+import { toolResultText } from "../../utils/toolHistoryText.js";
 
 /** One history message as text; a replayed tool step is labelled with its call. */
 function textOf(message: ModelMessage): string {
@@ -28,11 +29,10 @@ function textOf(message: ModelMessage): string {
             typeof output === "object" && output && "value" in output
               ? output.value
               : output;
-          return [
-            `[tool_result:${part.toolCallId}] Recorded output of the tool:`,
+          return toolResultText(
+            part.toolCallId,
             typeof value === "string" ? value : JSON.stringify(value),
-            `[end of tool_result:${part.toolCallId}]`,
-          ].join("\n");
+          );
         }
         default:
           return "";

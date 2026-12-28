@@ -36,6 +36,25 @@ Last message ID that this summary covers
 
 ---
 
+### fromWire?
+
+> `optional` **fromWire?**: `boolean`
+
+A tool row taken from a caller's wire request. Replay keeps it where it
+is and, with `replayToolSteps: "full"`, as a tool turn even when the
+request declares no tools.
+
+---
+
+### rawArguments?
+
+> `optional` **rawArguments?**: `string`
+
+A wire tool call's arguments as the caller wrote them. A Chat Completions
+target gets this text, so parsing cannot change it.
+
+---
+
 ### truncated?
 
 > `optional` **truncated?**: `boolean`

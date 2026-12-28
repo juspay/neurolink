@@ -688,6 +688,7 @@ export const messageBuilderToOpenAI = (
                 toolCallId?: string;
                 toolName?: string;
                 input?: unknown;
+                rawArguments?: string;
               };
               // History tool-call names must match the wire `tools` block —
               // forward-map when a wire-name map is in effect.
@@ -697,7 +698,9 @@ export const messageBuilderToOpenAI = (
                 type: "function",
                 function: {
                   name: toolNameToWire?.get(historyName) ?? historyName,
-                  arguments: stringifyToolInput(tc.input),
+                  arguments: tc.rawArguments?.trim()
+                    ? tc.rawArguments
+                    : stringifyToolInput(tc.input),
                 },
               });
             }

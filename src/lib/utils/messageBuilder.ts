@@ -2,6 +2,7 @@ import { constants as fsConstants, existsSync, statSync } from "fs";
 import { open as openAsync, stat as statAsync } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import pLimit from "p-limit";
+import { endsWithToolResult } from "./parameterValidation.js";
 import {
   downloadAttachment,
   getAttachmentPolicy,
@@ -620,7 +621,11 @@ const normalizeToolRowOrder = <TRow extends ToolHistoryRow>(
     const batch = rows.slice(i, j);
     const previous = out[out.length - 1];
     const next = rows[j];
-    if (isGenuineUserTurn(next) && !isGenuineUserTurn(previous)) {
+    if (
+      isGenuineUserTurn(next) &&
+      !isGenuineUserTurn(previous) &&
+      !batch.some((row) => row.metadata?.fromWire)
+    ) {
       out.push(next, ...batch);
       i = j + 1;
       continue;
@@ -734,16 +739,23 @@ const pairToolSteps = (
       if (isRepairPlaceholder(call)) {
         continue;
       }
+      // An empty result off the wire is what the caller sent; an empty stored
+      // one means the output was not kept.
       const output =
-        typeof result.content === "string" && result.content.length > 0
+        typeof result.content === "string" &&
+        (result.content.length > 0 || result.metadata?.fromWire)
           ? result.content
           : "(no output)";
       const { outcome, error } = resolveReplayOutcome(result);
       // A failed step's output is often `null` — the error lives only in
       // `result.error` — so the model saw "null" and could not tell why the
       // call failed, or that it had. Carry the error text into the output.
+      // What a caller sent stays as it is.
       const replayedOutput =
-        outcome === "error" && error && !output.includes(error)
+        !result.metadata?.fromWire &&
+        outcome === "error" &&
+        error &&
+        !output.includes(error)
           ? output === "null" || output === "(no output)"
             ? JSON.stringify({ error })
             : `${output}\n[error: ${error}]`
@@ -753,6 +765,9 @@ const pairToolSteps = (
           callId: allocateId(call.toolCallId),
           toolName: call.tool ?? result.tool ?? "unknown",
           args: call.args ?? {},
+          ...(call.metadata?.rawArguments !== undefined
+            ? { rawArguments: call.metadata.rawArguments }
+            : {}),
           output: replayedOutput,
           outcome,
         },
@@ -842,6 +857,7 @@ const toolStepMessages = (step: ToolReplayStep[]): ModelMessage[] => {
     toolCallId: s.callId,
     toolName: s.toolName,
     input: s.args,
+    ...(s.rawArguments !== undefined ? { rawArguments: s.rawArguments } : {}),
   }));
   const resultParts: ToolResultPart[] = step.map((s) => ({
     type: "tool-result",
@@ -2609,6 +2625,16 @@ export async function buildMultimodalModelMessages(
       });
     }
 
+    if (
+      !inp.text?.trim() &&
+      endsWithToolResult({
+        conversationMessages: options.conversationHistory,
+        replayToolSteps: replayMode,
+      })
+    ) {
+      rejoinImagesWithTheirTurn(messages);
+    }
+
     const reqId = (options.context as Record<string, unknown> | undefined)
       ?.requestId as string | undefined;
     logMessageComposition(messages, reqId);
@@ -2621,6 +2647,39 @@ export async function buildMultimodalModelMessages(
       imageCount: inp.images?.length || 0,
     });
     throw error;
+  }
+}
+
+/**
+ * A request that ends with a tool result has no new user turn, so the images
+ * it carries belong to the last user turn of its history. Move them back there
+ * instead of sending an extra, empty user turn after the result.
+ */
+function rejoinImagesWithTheirTurn(
+  messages: Array<MultimodalChatMessage | ModelMessage>,
+): void {
+  const current = messages.at(-1);
+  if (current?.role !== "user" || !Array.isArray(current.content)) {
+    return;
+  }
+  for (let i = messages.length - 2; i >= 0; i--) {
+    const turn = messages[i];
+    if (turn.role !== "user" || typeof turn.content !== "string") {
+      continue;
+    }
+    const text =
+      turn.content === "[image]"
+        ? []
+        : [{ type: "text" as const, text: turn.content }];
+    const media = (current.content as MessageContent[]).filter(
+      (part) => part.type !== "text" || !!part.text?.trim(),
+    );
+    messages[i] = {
+      role: "user",
+      content: [...text, ...media] as MessageContent[],
+    };
+    messages.pop();
+    return;
   }
 }
 

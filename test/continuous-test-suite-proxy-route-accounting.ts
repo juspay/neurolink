@@ -879,6 +879,64 @@ for (const [name, path, body] of cases) {
   logger.initRequestLogger(false);
   lifecycle.resetProxyLifecycleLoggerForTests();
 }
+{
+  // A Claude stream that breaks: the record holds what the client was sent.
+  const dir = process.env.HOME + "/openai-bridge-broken-stream";
+  mkdirSync(dir);
+  logger.initRequestLogger(true, dir);
+  const { createOpenAIProxyRoutes } = await import(
+    repo + "/src/lib/server/routes/openaiProxyRoutes.ts"
+  );
+  const route = createOpenAIProxyRoutes(
+    router,
+    "",
+    1,
+    undefined,
+    () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.error(new Error("connection reset"));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  ).routes.find((r: { path: string }) => r.path === "/v1/chat/completions");
+  const response: Response = await route.handler({
+    requestId: "broken-stream",
+    method: "POST",
+    path: "/v1/chat/completions",
+    headers: {},
+    query: {},
+    params: {},
+    body: {
+      model: "bridge-alias",
+      messages: [{ role: "user", content: "hi" }],
+      stream: true,
+    },
+    neurolink: { getToolRegistry: () => ({}) },
+    toolRegistry: {},
+    timestamp: Date.now(),
+    metadata: {},
+  });
+  const sent = await response.text();
+  assert.match(sent, /server_error/, "broken stream: no error frame");
+  await logger.flushRequestLogs();
+  const captured = readdirSync(dir)
+    .filter((n) => n.startsWith("proxy-debug-"))
+    .flatMap((n) => readFileSync(dir + "/" + n, "utf8").split("\n"))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((x) => x.phase === "client_response");
+  assert.equal(captured.length, 1, "broken stream: one client capture");
+  assert.equal(
+    captured[0].observedBodyBytes,
+    Buffer.byteLength(sent),
+    "broken stream: the error frame is recorded",
+  );
+  logger.initRequestLogger(false);
+  lifecycle.resetProxyLifecycleLoggerForTests();
+}
 globalThis.fetch = originalFetch;
 await tokenStore.clearTokens("anthropic:audit@example.test");
 console.log(JSON.stringify(results, null, 2));

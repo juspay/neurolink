@@ -12,6 +12,7 @@
 import { jsonSchema, tool } from "../utils/tool.js";
 import { randomBytes } from "crypto";
 import type {
+  ChatMessage,
   ClaudeContentBlock,
   ClaudeMessage,
   ClaudeRequest,
@@ -20,6 +21,7 @@ import type {
   OpenAICompletionRequest,
   OpenAICompletionResponse,
   OpenAIErrorResponse,
+  OpenAIReplyNote,
   OpenAIStreamChunk,
   OpenAIToolCall,
   OpenAIUsage,
@@ -133,12 +135,12 @@ export function parseOpenAIRequest(
     } else if (msg.role === "assistant") {
       const textParts: string[] = [];
       if (msg.content) {
-        textParts.push(msg.content);
+        textParts.push(openAIText(msg.content));
       }
       if (msg.tool_calls) {
         for (const tc of msg.tool_calls) {
           textParts.push(
-            `[tool_use:${tc.id}:${tc.function.name}] ${tc.function.arguments}`,
+            `[tool_use:${tc.id}:${tc.function.name}] ${argumentsText(tc.function.arguments)}`,
           );
         }
       }
@@ -147,7 +149,7 @@ export function parseOpenAIRequest(
     } else if (msg.role === "tool") {
       conversationMessages.push({
         role: "user",
-        content: `[tool_result:${msg.tool_call_id}] ${msg.content}`,
+        content: `[tool_result:${msg.tool_call_id}] ${openAIText(msg.content)}`,
       });
     }
   }
@@ -207,14 +209,43 @@ export function parseOpenAIRequest(
     };
   }
 
+  const endsInResult = dialogue(body.messages).at(-1)?.role === "tool";
+  const paired = pairsToolTurns(body.messages);
+  const toolHistory = paired
+    ? buildToolHistory(body, conversationMessages, images.length > 0)
+    : undefined;
+  const endsWithResult = endsInResult && toolHistory !== undefined;
+  // Tool turns that do not pair up stay as text, so whatever ends such a
+  // request, a call or a result included, is the newest thing to send.
+  const prompt = endsWithResult
+    ? ""
+    : paired
+      ? // Without any text a new image after a tool result would look like a
+        // request that continues from that result.
+        !lastUserPrompt.trim() &&
+        images.length > 0 &&
+        toolHistory?.at(-2)?.role === "tool_result"
+        ? "[image]"
+        : lastUserPrompt
+      : (conversationMessages.at(-1)?.content ?? lastUserPrompt);
+
+  const wire = collectOpenAIWireFields(body);
+
   return {
     model: body.model,
+    ...(Object.keys(wire).length > 0 ? { wireFields: wire } : {}),
     maxTokens: body.max_tokens ?? body.max_completion_tokens ?? 4096,
     temperature: body.temperature,
     topP: body.top_p,
     systemPrompt,
     stream: body.stream === true,
-    prompt: lastUserPrompt,
+    includeUsage: body.stream_options?.include_usage === true,
+    prompt,
+    ...(toolHistory
+      ? {
+          toolHistory: endsWithResult ? toolHistory : toolHistory.slice(0, -1),
+        }
+      : {}),
     images,
     conversationMessages,
     tools,
@@ -223,6 +254,237 @@ export function parseOpenAIRequest(
     stopSequences,
     responseFormat,
   };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** The text of a message's content, which OpenAI also allows as text parts. */
+function openAIText(content: unknown): string {
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part as { text?: unknown } | null)?.text)
+      .filter((text): text is string => typeof text === "string")
+      .join("\n");
+  }
+  return content === null || content === undefined ? "" : jsonText(content);
+}
+
+/** A string as it is; any other value as its JSON text. */
+function jsonText(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** Tool-call arguments as text, when the caller sent any. */
+function argumentsText(value: unknown): string | undefined {
+  return value === undefined || value === null ? undefined : jsonText(value);
+}
+
+function toolArguments(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The turns of the conversation: instructions are not turns. */
+function dialogue(
+  messages: OpenAICompletionRequest["messages"],
+): OpenAICompletionRequest["messages"] {
+  return messages.filter(
+    (m) => m.role !== "system" && (m.role as string) !== "developer",
+  );
+}
+
+/**
+ * Whether every assistant tool call has its result before the conversation
+ * moves on, and every result its call. The history replay drops an unpaired
+ * one, so such a request is not replayed as tool turns.
+ */
+function pairsToolTurns(
+  messages: OpenAICompletionRequest["messages"],
+): boolean {
+  const pending = new Set<string>();
+  for (const msg of dialogue(messages)) {
+    if (msg.role === "tool") {
+      if (!pending.delete(msg.tool_call_id)) {
+        return false;
+      }
+      continue;
+    }
+    if (pending.size > 0) {
+      return false;
+    }
+    if (msg.role === "assistant") {
+      for (const call of msg.tool_calls || []) {
+        // Two calls with one id cannot each get a result.
+        if (pending.has(call.id)) {
+          return false;
+        }
+        pending.add(call.id);
+      }
+    }
+  }
+  return pending.size === 0;
+}
+
+/**
+ * Paired messages with each batch of tool results in the order of its calls,
+ * for the providers that pair the two by position.
+ */
+function resultsInCallOrder(
+  messages: OpenAICompletionRequest["messages"],
+): OpenAICompletionRequest["messages"] {
+  const place = new Map<string, number>();
+  const ordered: OpenAICompletionRequest["messages"] = [];
+  for (const msg of messages) {
+    if (msg.role === "tool") {
+      // Paired, so every place after the calls is filled before the next turn.
+      ordered[place.get(msg.tool_call_id) ?? ordered.length] = msg;
+      continue;
+    }
+    ordered.push(msg);
+    if (msg.role === "assistant" && msg.tool_calls?.length) {
+      const first = ordered.length;
+      place.clear();
+      msg.tool_calls.forEach((call, index) =>
+        place.set(call.id, first + index),
+      );
+    }
+  }
+  return ordered;
+}
+
+/**
+ * The request's messages (system ones aside) as SDK history rows, with each
+ * assistant tool call and tool result as its own row so the provider receives
+ * them as tool turns. Undefined when the request has no tool turn.
+ * `flat` holds the same messages' text, one entry per non-system message.
+ */
+function buildToolHistory(
+  body: OpenAICompletionRequest,
+  flat: Array<{ role: string; content: string }>,
+  hasImages: boolean,
+): ChatMessage[] | undefined {
+  const messages = resultsInCallOrder(dialogue(body.messages));
+  if (
+    !messages.some(
+      (m) =>
+        m.role === "tool" || (m.role === "assistant" && m.tool_calls?.length),
+    )
+  ) {
+    return undefined;
+  }
+  const names = new Map<string, string>();
+  const rows: ChatMessage[] = [];
+  const push = (row: Omit<ChatMessage, "id">) =>
+    rows.push({ id: `openai-${rows.length}`, ...row });
+  let flatIndex = 0;
+  // Calls of one assistant message ran together, those of the next after them.
+  let stepIndex = -1;
+  const latestUser = messages.map((m) => m.role).lastIndexOf("user");
+  for (const [index, msg] of messages.entries()) {
+    // A role the flat list skips (not user, assistant or tool) has no entry.
+    if (
+      msg.role !== "user" &&
+      msg.role !== "assistant" &&
+      msg.role !== "tool"
+    ) {
+      continue;
+    }
+    // Nor has a user message whose content is neither text nor parts.
+    const listed =
+      msg.role !== "user" ||
+      typeof msg.content === "string" ||
+      Array.isArray(msg.content);
+    const entry = listed ? flat[flatIndex++] : undefined;
+    if (msg.role === "tool") {
+      push({
+        role: "tool_result",
+        content: openAIText(msg.content),
+        toolCallId: argumentsText(msg.tool_call_id),
+        tool: names.get(msg.tool_call_id),
+        metadata: { fromWire: true, stepIndex },
+      });
+    } else if (msg.role === "assistant" && msg.tool_calls?.length) {
+      if (msg.content) {
+        push({ role: "assistant", content: openAIText(msg.content) });
+      }
+      stepIndex++;
+      for (const call of msg.tool_calls) {
+        const name = argumentsText(call.function.name);
+        const raw = argumentsText(call.function.arguments);
+        names.set(call.id, name ?? "unknown");
+        push({
+          role: "tool_call",
+          content: "",
+          toolCallId: argumentsText(call.id),
+          tool: name,
+          args: toolArguments(raw ?? ""),
+          metadata: {
+            fromWire: true,
+            stepIndex,
+            rawArguments: raw,
+          },
+        });
+      }
+    } else {
+      // An image-only turn still needs a row: the builder puts the images of
+      // a tool turn back on it.
+      const placeholder = hasImages && index === latestUser ? "[image]" : "";
+      const text = entry?.content ?? "";
+      push({
+        role: msg.role,
+        content: text.trim() ? text : placeholder || text,
+      });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Request fields the SDK has no option for. They travel to the upstream body
+ * as written, which only a Chat Completions target reads. A value that asks
+ * for the default is left out, because some upstreams reject the field.
+ */
+export function collectOpenAIWireFields(
+  body: OpenAICompletionRequest,
+): Record<string, unknown> {
+  const wire: Record<string, unknown> = {};
+  if (Number.isInteger(body.seed)) {
+    wire.seed = body.seed;
+  }
+  if (typeof body.presence_penalty === "number" && body.presence_penalty) {
+    wire.presence_penalty = body.presence_penalty;
+  }
+  if (typeof body.frequency_penalty === "number" && body.frequency_penalty) {
+    wire.frequency_penalty = body.frequency_penalty;
+  }
+  const bias = Object.values(body.logit_bias ?? {});
+  if (
+    !Array.isArray(body.logit_bias) &&
+    bias.length > 0 &&
+    bias.every((value) => typeof value === "number")
+  ) {
+    wire.logit_bias = body.logit_bias;
+  }
+  if (body.parallel_tool_calls === false && body.tools?.length) {
+    wire.parallel_tool_calls = false;
+  }
+  const format = body.response_format;
+  if (
+    format?.type === "json_object" ||
+    (format?.type === "json_schema" &&
+      isRecord(format.json_schema) &&
+      !Array.isArray(format.json_schema))
+  ) {
+    wire.response_format = format;
+  }
+  return wire;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,6 +525,11 @@ function toOpenAIUsage(usage: TokenUsage | undefined): OpenAIUsage {
   };
 }
 
+/** The reply's mark, when it was made without the asked-for JSON mode. */
+function jsonModeNote(dropped = false): { neurolink?: OpenAIReplyNote } {
+  return dropped ? { neurolink: { response_format_dropped: true } } : {};
+}
+
 /** Serialize a NeuroLink GenerateResult into an OpenAI Chat Completions response. */
 export function serializeOpenAIResponse(
   result: InternalResult,
@@ -283,7 +550,7 @@ export function serializeOpenAIResponse(
       type: "function" as const,
       function: {
         name: tc.toolName,
-        arguments: JSON.stringify(tc.args ?? {}),
+        arguments: tc.rawArguments || JSON.stringify(tc.args ?? {}),
       },
     }));
   }
@@ -308,6 +575,7 @@ export function serializeOpenAIResponse(
       },
     ],
     usage: toOpenAIUsage(result.usage),
+    ...jsonModeNote(result.jsonModeDropped),
   };
 }
 
@@ -397,7 +665,14 @@ export class OpenAIStreamSerializer {
   private started = false;
   private toolCallIndex = -1;
 
-  constructor(model: string) {
+  /**
+   * `usageAsked`: the caller set `stream_options.include_usage`, so the usage
+   * goes in a chunk of its own after the one with the finish reason.
+   */
+  constructor(
+    model: string,
+    private readonly usageAsked = false,
+  ) {
     this.id = generateChatCompletionId();
     this.model = model;
   }
@@ -428,7 +703,7 @@ export class OpenAIStreamSerializer {
           finish_reason: finishReason,
         },
       ],
-      ...(usage ? { usage } : {}),
+      ...(usage ? { usage } : this.usageAsked ? { usage: null } : {}),
     };
   }
 
@@ -524,7 +799,9 @@ export class OpenAIStreamSerializer {
 
     yield* this.pushToolCallStart(id, name);
 
-    const jsonStr = JSON.stringify(input ?? {});
+    // A string is the model's own arguments text.
+    const jsonStr =
+      typeof input === "string" && input ? input : JSON.stringify(input || {});
     const CHUNK_SIZE = 100;
     const currentIndex = this.toolCallIndex;
 
@@ -542,7 +819,11 @@ export class OpenAIStreamSerializer {
   /**
    * Finalize the stream: emit finish_reason chunk, then `data: [DONE]`.
    */
-  *finish(finishReason?: string, usage?: TokenUsage): Generator<string> {
+  *finish(
+    finishReason?: string,
+    usage?: TokenUsage,
+    jsonModeDropped = false,
+  ): Generator<string> {
     if (this.state === "idle") {
       yield* this.start();
     }
@@ -554,7 +835,22 @@ export class OpenAIStreamSerializer {
     const mappedReason = mapFinishReason(finishReason) ?? "stop";
     const usagePayload = usage ? toOpenAIUsage(usage) : undefined;
 
-    yield formatOpenAISSE(this.makeChunk({}, mappedReason, usagePayload));
+    const note = jsonModeNote(jsonModeDropped);
+
+    if (this.usageAsked) {
+      yield formatOpenAISSE({ ...this.makeChunk({}, mappedReason), ...note });
+      if (usagePayload) {
+        yield formatOpenAISSE({
+          ...this.makeChunk({}, null, usagePayload),
+          choices: [],
+        });
+      }
+    } else {
+      yield formatOpenAISSE({
+        ...this.makeChunk({}, mappedReason, usagePayload),
+        ...note,
+      });
+    }
     yield "data: [DONE]\n\n";
 
     this.state = "done";
@@ -631,9 +927,13 @@ export function convertOpenAIToClaudeRequest(
         for (const tc of msg.tool_calls) {
           let input: Record<string, unknown>;
           try {
-            input = tc.function.arguments
-              ? (JSON.parse(tc.function.arguments) as Record<string, unknown>)
-              : {};
+            const args: unknown = tc.function.arguments;
+            // An object sent in place of its JSON text is taken as it is.
+            input = !args
+              ? {}
+              : isRecord(args) && !Array.isArray(args)
+                ? args
+                : (JSON.parse(String(args)) as Record<string, unknown>);
           } catch {
             input = {};
           }
@@ -659,7 +959,11 @@ export function convertOpenAIToClaudeRequest(
           {
             type: "tool_result",
             tool_use_id: msg.tool_call_id,
-            content: msg.content,
+            // An object is not a content Claude takes: send its JSON text.
+            content:
+              isRecord(msg.content) && !Array.isArray(msg.content)
+                ? jsonText(msg.content)
+                : msg.content,
           },
         ],
       });
@@ -785,9 +1089,16 @@ export function convertClaudeToOpenAIResponse(
  */
 export function createClaudeToOpenAIStreamTransform(
   requestModel: string,
-  options: { onError?: (message: string) => void } = {},
+  options: {
+    onError?: (message: string) => void;
+    /** The caller set `stream_options.include_usage`. */
+    usageAsked?: boolean;
+  } = {},
 ): TransformStream<Uint8Array, Uint8Array> {
-  const serializer = new OpenAIStreamSerializer(requestModel);
+  const serializer = new OpenAIStreamSerializer(
+    requestModel,
+    options.usageAsked,
+  );
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let buffer = "";

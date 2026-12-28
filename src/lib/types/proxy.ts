@@ -1,3 +1,4 @@
+import type { ChatMessage } from "./conversation.js";
 import type {
   ProxyTokenBudgetLease,
   ProxyTokenBudgetSnapshot,
@@ -316,7 +317,11 @@ export type InternalResult = {
     toolCallId: string;
     toolName: string;
     args: Record<string, unknown>;
+    /** The model's arguments text, sent to an OpenAI caller unchanged. */
+    rawArguments?: string;
   }>;
+  /** The target refused the asked-for JSON mode and answered without it. */
+  jsonModeDropped?: boolean;
 };
 
 /**
@@ -4169,7 +4174,11 @@ export type StreamSerializerAdapter = {
   start(): Iterable<string>;
   pushDelta(text: string): Iterable<string>;
   pushToolUse(id: string, name: string, input: unknown): Iterable<string>;
-  finish(finishReason: string, usage: TokenUsage): Iterable<string>;
+  finish(
+    finishReason: string,
+    usage: TokenUsage,
+    jsonModeDropped?: boolean,
+  ): Iterable<string>;
   emitError(message: string): Iterable<string>;
 };
 
@@ -4249,6 +4258,11 @@ export type OpenAICompletionRequest = {
     json_schema?: unknown;
   };
   stream_options?: { include_usage?: boolean };
+  seed?: number | null;
+  presence_penalty?: number | null;
+  frequency_penalty?: number | null;
+  logit_bias?: Record<string, number> | null;
+  parallel_tool_calls?: boolean;
 };
 
 /** OpenAI usage counters. */
@@ -4276,7 +4290,14 @@ export type OpenAICompletionResponse = {
     finish_reason: "stop" | "tool_calls" | "length" | "content_filter" | null;
   }>;
   usage: OpenAIUsage;
+  neurolink?: OpenAIReplyNote;
 };
+
+/**
+ * What NeuroLink adds to an OpenAI reply. `response_format_dropped`: the target
+ * refused the JSON mode and answered without it, so the text need not be JSON.
+ */
+export type OpenAIReplyNote = { response_format_dropped: true };
 
 /** OpenAI streaming chunk. */
 export type OpenAIStreamChunk = {
@@ -4298,7 +4319,10 @@ export type OpenAIStreamChunk = {
     };
     finish_reason: string | null;
   }>;
-  usage?: OpenAIUsage;
+  /** With `stream_options.include_usage`: null on every chunk but the last. */
+  usage?: OpenAIUsage | null;
+  /** On the chunk with the finish reason */
+  neurolink?: OpenAIReplyNote;
 };
 
 /** OpenAI error response. */
@@ -4368,6 +4392,16 @@ export type ParsedOpenAIRequest = {
   toolChoiceName?: string;
   stopSequences?: string[];
   responseFormat?: { type: string; jsonSchema?: unknown };
+  /**
+   * The history as SDK rows, tool calls and results included. Set only when
+   * the request carries a tool turn; it then replaces `conversationMessages`
+   * in the SDK call, and `prompt` is empty when a tool result ends the request.
+   */
+  toolHistory?: ChatMessage[];
+  /** Fields with no SDK option, added to a Chat Completions body as written. */
+  wireFields?: Record<string, unknown>;
+  /** `stream_options.include_usage`: the caller asked for usage in the stream. */
+  includeUsage?: boolean;
 };
 
 // =============================================================================

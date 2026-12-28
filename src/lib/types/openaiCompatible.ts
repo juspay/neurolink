@@ -362,6 +362,11 @@ export type ToolExecutionSummaryInternal = {
   endTime: Date;
   /** Zero-based loop step that ran this tool, when the loop tracks one. */
   stepIndex?: number;
+  /**
+   * Set when the tool was declared without `execute`, so the caller runs it:
+   * the model's arguments text.
+   */
+  callerArguments?: string;
 };
 
 // Arguments bundle for OpenAICompatibleProvider.runStreamLoop. Kept here per
@@ -658,6 +663,15 @@ export type OpenAICompatBuildBodyArgs = {
   toolChoice?: OpenAICompatToolChoiceWire;
   streaming: boolean;
   responseFormat?: OpenAICompatResponseFormat;
+};
+
+/** Set by the OpenAI route on a request it can also send in a plain form. */
+export type OpenAICompatRefusalRepeat = {
+  /**
+   * A 400 or 422 is answered by sending the plain form, so it is not held
+   * against a ModelPool member.
+   */
+  repeatsRefusal?: boolean;
 };
 
 /**

@@ -118,6 +118,7 @@ import {
   resolveToolExecutionRecords,
   toolCallsFromSummaries,
 } from "../../core/toolExecutionRecorder.js";
+import { toolTurnsAsText } from "../../utils/toolHistoryText.js";
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import {
   createAnthropicConfig,
@@ -1560,7 +1561,11 @@ export class AnthropicProvider extends BaseProvider {
     analysisSchema?: ValidationSchema,
   ): Promise<EnhancedGenerateResult | null> {
     await this.ensureModelLimits();
-    const options = this.normalizeTextOptions(optionsOrPrompt);
+    const options = toolTurnsAsText(
+      this.providerName,
+      this.normalizeTextOptions(optionsOrPrompt),
+      { model: this.modelName || getDefaultAnthropicModel() },
+    );
     if (resolveRequestKind(options, this.modelName) !== "text") {
       // Run outside any thread scope: a nested non-text call must not read, or
       // write into, the session of a text call that happens to be active.

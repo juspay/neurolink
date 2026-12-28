@@ -50,6 +50,7 @@ import type {
 import { AuthenticationError, ProviderError } from "../../types/index.js";
 import { ERROR_CODES, NeuroLinkError } from "../../utils/errorHandling.js";
 import { logger } from "../../utils/logger.js";
+import { toolTurnsAsText } from "../../utils/toolHistoryText.js";
 import { drainDetachedPump } from "../../utils/drainDetachedPump.js";
 import {
   attachStreamCancel,
@@ -2078,10 +2079,13 @@ export class GoogleAIStudioProvider extends BaseProvider {
     optionsOrPrompt: TextGenerationOptions | string,
   ): Promise<EnhancedGenerateResult | null> {
     // Normalize options
-    const options =
+    const normalized: TextGenerationOptions =
       typeof optionsOrPrompt === "string"
         ? { prompt: optionsOrPrompt }
         : optionsOrPrompt;
+    const options = toolTurnsAsText(this.providerName, normalized, {
+      model: normalized.model || this.modelName,
+    });
 
     const modelName = options.model || this.modelName;
 
