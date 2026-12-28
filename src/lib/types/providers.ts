@@ -1844,6 +1844,15 @@ export type SageMakerUsage = {
   estimatedCost?: number;
 };
 
+/** What a complete SageMaker reply held, read at its end. */
+export type SageMakerReadReply = {
+  text: string;
+  finishReason?: string;
+  usage?: SageMakerUsage;
+  /** Hugging Face reports only this count. */
+  generatedTokens?: number;
+};
+
 /**
  * Parameters for SageMaker endpoint invocation
  */

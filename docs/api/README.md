@@ -2413,6 +2413,7 @@ console.log(result.content);
 - [SageMakerModelConfig](type-aliases/SageMakerModelConfig.md)
 - [SageMakerEndpointInfo](type-aliases/SageMakerEndpointInfo.md)
 - [SageMakerUsage](type-aliases/SageMakerUsage.md)
+- [SageMakerReadReply](type-aliases/SageMakerReadReply.md)
 - [InvokeEndpointParams](type-aliases/InvokeEndpointParams.md)
 - [InvokeEndpointResponse](type-aliases/InvokeEndpointResponse.md)
 - [SageMakerStreamChunk](type-aliases/SageMakerStreamChunk.md)

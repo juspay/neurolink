@@ -427,10 +427,10 @@ export class SageMakerRuntimeClient {
       // Handle AWS SDK payload structure
       if (chunk && typeof chunk === "object" && "PayloadPart" in chunk) {
         const payloadChunk = chunk as {
-          PayloadPart?: { Data?: Uint8Array };
+          PayloadPart?: { Bytes?: Uint8Array };
         };
-        if (payloadChunk.PayloadPart?.Data) {
-          yield payloadChunk.PayloadPart.Data;
+        if (payloadChunk.PayloadPart?.Bytes) {
+          yield payloadChunk.PayloadPart.Bytes;
         }
       } else if (chunk instanceof Uint8Array) {
         yield chunk;

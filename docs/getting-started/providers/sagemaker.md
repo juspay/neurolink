@@ -8,7 +8,7 @@ keywords: aws sagemaker, custom endpoints, llama, mistral, huggingface, jumpstar
 
 **Custom model endpoints on AWS SageMaker infrastructure**
 
-> **Version:** 9.26.x | **Status:** General Availability | **Streaming:** Not Available (see warning below)
+> **Version:** 9.26.x | **Status:** General Availability | **Streaming:** Read to the end, then sent on (see note below)
 
 ---
 
@@ -16,8 +16,8 @@ keywords: aws sagemaker, custom endpoints, llama, mistral, huggingface, jumpstar
 
 Amazon SageMaker provides managed infrastructure for deploying custom AI model endpoints. Unlike AWS Bedrock (which offers serverless access to foundation models), SageMaker gives you full control over the hosting environment, letting you deploy fine-tuned models, Hugging Face models, JumpStart pre-built models, or entirely custom inference containers.
 
-:::danger[Streaming Is NOT Implemented]
-The SageMaker provider does **not** support streaming via `neurolink.stream()`. Calling `stream()` will throw a `SageMakerError` with status code 501. Use `generate()` for all SageMaker requests. Streaming support is planned for a future release.
+:::note[Streaming arrives at the end]
+`neurolink.stream()` works, but a reply in JSON or in server-sent events is read to its end first and then sent on in pieces. See [Streaming](#streaming).
 :::
 
 ### Key Benefits
@@ -282,19 +282,19 @@ neurolink loop --provider sagemaker
 
 ## Feature Support
 
-### Streaming: NOT Supported
+### Streaming
 
-:::danger[Streaming Limitation]
-Calling `neurolink.stream()` with the SageMaker provider will throw a `SageMakerError`:
+`neurolink.stream()` asks the endpoint for a streamed reply and reads these forms:
 
-```
-SageMaker streaming not yet fully implemented. Coming in next phase.
-```
+- JSON, such as `[{"generated_text": "..."}]` or a Chat Completions body
+- JSON lines
+- Server-sent events, as Hugging Face TGI and Chat Completions servers send them
 
-**Error details:** Code `MODEL_ERROR`, HTTP status 501.
+A reply in several pieces that carries no end mark, such as `[DONE]` or a finish reason, has `unknown` in `result.metadata.finishReason`. This includes the JSON lines of dynamic batching, which have none even when complete.
 
-**Workaround:** Use `neurolink.generate()` instead. If you need streaming behavior in your application, consider using a different provider (e.g., Bedrock, OpenAI) or implement application-level chunking of the generate response.
-:::
+Every reply is read to its end before the first text reaches you, so the text does not appear while the model writes it. When the streamed request fails before a reply starts, one for a plain reply follows. Each of the two is repeated as `SAGEMAKER_MAX_RETRIES` allows.
+
+Tools are not sent on `stream()`. Use `generate()` for tool calls.
 
 ### Embeddings: NOT Supported
 
@@ -514,21 +514,7 @@ aws configure
 export SAGEMAKER_DEFAULT_ENDPOINT=my-model-endpoint
 ```
 
-#### 3. "SageMaker streaming not yet fully implemented"
-
-**Problem**: Called `stream()` on the SageMaker provider.
-
-**Solution**: Use `generate()` instead:
-
-```typescript
-// Will throw an error
-const stream = await ai.stream({ ... provider: "sagemaker" });
-
-// Use this instead
-const result = await ai.generate({ ... provider: "sagemaker" });
-```
-
-#### 4. "SageMaker request timed out"
+#### 3. "SageMaker request timed out"
 
 **Problem**: Endpoint did not respond within the timeout period.
 
@@ -542,7 +528,7 @@ export SAGEMAKER_TIMEOUT=60000
 aws sagemaker describe-endpoint --endpoint-name my-endpoint
 ```
 
-#### 5. "ThrottlingException"
+#### 4. "ThrottlingException"
 
 **Problem**: Exceeded SageMaker invocation rate limits.
 
@@ -552,7 +538,7 @@ aws sagemaker describe-endpoint --endpoint-name my-endpoint
 - Increase the number of instances behind your endpoint
 - The provider automatically retries throttled requests with exponential backoff (up to `SAGEMAKER_MAX_RETRIES` attempts)
 
-#### 6. "Endpoint not found"
+#### 5. "Endpoint not found"
 
 **Problem**: The specified endpoint does not exist or is not in the correct region.
 

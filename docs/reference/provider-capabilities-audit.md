@@ -464,7 +464,7 @@ BEDROCK_MODEL=anthropic.claude-3-sonnet-20240229-v1:0
 
 #### Streaming ⚠️
 
-- **Not fully implemented for SageMaker custom endpoints**. Streaming returns a 501 error from SageMaker custom inference endpoints; non-streaming generation works.
+- `stream()` reads a reply to its end and then sends it on in pieces. Tools are not sent; use `generate()` for them.
 
 #### Tool Calling ✓
 

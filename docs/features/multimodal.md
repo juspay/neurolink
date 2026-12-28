@@ -611,6 +611,8 @@ await neurolink.generate({
 });
 ```
 
+#### Shared Sessions and Server Tools
+
 When several people share a conversation, set `attachments: { shareInSession: true }` on the instance. The session id is then the only key: every caller who can send it, signed in or not, can read the session's files. Do not turn it on where callers can choose the session id.
 
 `executeTool()` reads the files of the `sessionId` and `userId` in its `authContext`. On the server, `POST /api/tools/execute` and `POST /api/tools/:name/execute` read those of the signed-in user, in the session that `createSessionMiddleware()` sets. This needs `perUserAuth: true` in `registerAllRoutes()`, or `carryMiddlewareState: true` on the server. Ids in the request body do not count, and without a signed-in user they find no request's files. Callers that sign in with one shared key are one user there.

@@ -34,13 +34,15 @@
       "map": {
         "stop": "stop",
         "length": "length",
-        "eos_token": "stop"
+        "eos_token": "stop",
+        "stop_sequence": "stop"
       },
       "default": "unknown"
     },
     "openaiStream": {
       "map": {
         "stop": "stop",
+        "stop_sequence": "stop",
         "length": "length",
         "function_call": "tool-calls",
         "content_filter": "content-filter",
