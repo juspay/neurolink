@@ -1,12 +1,13 @@
-# Yama learn — post-merge knowledge update, delivered as a pull request.
+# Yama learn — knowledge update from a merged pull request, delivered as a pull
+# request.
 #
-# The merge event is the only trigger that reliably identifies which pull
-# request merged. Learn runs ONE agent turn (.yama/config.json `learnPrompt`)
-# that reads the merged PR's discussion and distills durable learnings into the
-# COMMITTED memory database at .yama/memory/hippocampus.sqlite — read by every
-# later review — then yama's deterministic write path commits exactly that file
-# locally. This workflow pushes that commit to a `yama/memory-<pr>-<run>` branch
-# and opens a pull request against `release`; it never pushes to `release`.
+# Started by hand only; nothing else in this repository waits for it. Learn runs
+# ONE agent turn (.yama/config.json `learnPrompt`) that reads the merged PR's
+# discussion and distills durable learnings into the COMMITTED memory database
+# at .yama/memory/hippocampus.sqlite — read by every later review — then yama's
+# deterministic write path commits exactly that file locally. This workflow
+# pushes that commit to a `yama/memory-<pr>-<run>` branch and opens a pull
+# request against `release`; it never pushes to `release`.
 #
 # TRUST BOUNDARY: what learn writes is DERIVED FROM PULL-REQUEST DISCUSSION,
 # and anyone who can comment on a pull request that later merges can influence
@@ -24,19 +25,8 @@
 name: Yama learn
 
 on:
-  # Chained AFTER the release workflow on the default branch: the release run
-  # has finished before learn is even queued.
-  # Safe: "Release and Publish" runs only on pushes to release, never on pull
-  # request code, so this event cannot carry an untrusted run.
-  workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Release and Publish"]
-    types: [completed]
-    branches: [release]
-
-  # Recovery lever: a learn that failed for an environmental reason can be
-  # re-run for the same pull request. The merged-and-human guard is re-checked
-  # below from GitHub's own record, so a dispatch cannot aim the write job at
-  # an unmerged or bot-authored pull request.
+  # The first step checks GitHub's own record, so a dispatch cannot aim the
+  # write job at an unmerged pull request or at one opened by this workflow.
   workflow_dispatch:
     inputs:
       pr:
@@ -58,11 +48,6 @@ permissions:
 
 jobs:
   learn:
-    # Only a MERGED pull request teaches anything. A closed-unmerged one was
-    # rejected, and learning from it would record conventions nobody adopted.
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -72,24 +57,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-          DISPATCH_PR: ${{ inputs.pr }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR: ${{ inputs.pr }}
         run: |
           set -euo pipefail
-          if [ -n "${DISPATCH_PR:-}" ]; then
-            PR="$DISPATCH_PR"
-          else
-            # Which pull request produced this commit. Works for squash, merge
-            # and rebase merges alike: GitHub associates the resulting commit
-            # with the pull request it came from.
-            PR=$(gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/pulls" \
-                   --jq '[.[] | select(.merged_at != null)] | sort_by(.merged_at) | reverse | .[0].number // empty')
-          fi
-          if [ -z "${PR:-}" ]; then
-            echo "::notice::No merged pull request behind ${HEAD_SHA} — a direct push has no discussion to learn from."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          # Only a MERGED pull request teaches anything. A closed-unmerged one was
+          # rejected, and learning from it would record conventions nobody adopted.
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::'${PR}' is not a pull request number"; exit 1; }
           merged=$(gh api "repos/${REPOSITORY}/pulls/${PR}" --jq '.merged')
           author=$(gh api "repos/${REPOSITORY}/pulls/${PR}" --jq '.user.login')
