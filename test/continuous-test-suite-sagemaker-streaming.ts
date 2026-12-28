@@ -25,6 +25,7 @@ import "dotenv/config";
  */
 
 import { createServer, type Server } from "node:http";
+import { crc32 } from "node:zlib";
 import { z } from "zod";
 import { assert, defineSuite } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
@@ -219,6 +220,329 @@ await test("a stream the endpoint refuses falls back to one JSON request with th
   } finally {
     restoreEnv();
     await server.close();
+  }
+});
+
+/** One AWS event-stream frame with a part of the endpoint's reply. */
+function payloadPart(text: string): Buffer {
+  const header = (name: string, value: string): Buffer => {
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(value.length);
+    return Buffer.concat([
+      Buffer.from([name.length]),
+      Buffer.from(name),
+      Buffer.from([7]),
+      length,
+      Buffer.from(value),
+    ]);
+  };
+  const headers = Buffer.concat([
+    header(":message-type", "event"),
+    header(":event-type", "PayloadPart"),
+    header(":content-type", "application/octet-stream"),
+  ]);
+  const body = Buffer.from(text, "utf8");
+  const checksum = (bytes: Buffer): Buffer => {
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(bytes));
+    return sum;
+  };
+  const prelude = Buffer.alloc(8);
+  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
+  prelude.writeUInt32BE(headers.length, 4);
+  const head = Buffer.concat([prelude, checksum(prelude), headers, body]);
+  return Buffer.concat([head, checksum(head)]);
+}
+
+/** The streamed text and finish reason for a reply that came in these parts. */
+async function streamedReply(
+  parts: string[],
+  { detected = "application/json", lost = false } = {},
+  requests: string[] = [],
+): Promise<{ text: string; finishReason?: string; output?: number }> {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests.push(req.url?.split("/").pop() ?? "");
+      if (req.url?.endsWith("/invocations-response-stream")) {
+        res.writeHead(200, {
+          "content-type": "application/vnd.amazon.eventstream",
+        });
+        const frames = Buffer.concat(parts.map(payloadPart));
+        if (lost) {
+          res.write(frames, () => setTimeout(() => res.destroy(), 50));
+        } else {
+          res.end(frames);
+        }
+      } else {
+        // The detector's plain requests: no hint of the streamed format.
+        res.writeHead(200, { "content-type": detected });
+        res.end('[{"generated_text":"probe"}]');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const restoreEnv = withoutAwsEnv();
+  try {
+    const { port } = server.address() as { port: number };
+    const result = await new NeuroLink().stream({
+      input: { text: "hi" },
+      provider: "sagemaker",
+      maxTokens: 32,
+      disableTools: true,
+      disableInternalFallback: true,
+      credentials: credentialsFor(port),
+    });
+    let text = "";
+    for await (const chunk of result.stream) {
+      text += ("content" in chunk ? chunk.content : undefined) ?? "";
+    }
+    const output = (await result.analytics)?.tokenUsage?.output;
+    // result.finishReason names only some reasons; metadata has the provider's.
+    const reported = result.metadata?.finishReason;
+    return { text, finishReason: reported as string | undefined, output };
+  } finally {
+    restoreEnv();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+const TEXT = "Hello\n\n  world";
+const dataLine = (body: unknown): string => `data:${JSON.stringify(body)}\n\n`;
+
+await test("a JSON reply in AWS stream parts reaches the caller unchanged", async () => {
+  const hugging = JSON.stringify([{ generated_text: TEXT }]);
+  const chat = JSON.stringify({ choices: [{ message: { content: TEXT } }] });
+  for (const [label, parts] of [
+    ["one part", [hugging]],
+    ["two parts", [hugging.slice(0, 25), hugging.slice(25)]],
+    ["Chat Completions", [chat]],
+    ["Completions", [JSON.stringify({ choices: [{ text: TEXT }] })]],
+    ["a list of texts", [JSON.stringify([TEXT])]],
+    ["generation", [JSON.stringify([{ generation: TEXT }])]],
+    ["a list of outputs", [JSON.stringify({ outputs: [TEXT] })]],
+    ["JSON lines", [`{"text":"Hello\\n\\n"}\n{"te`, `xt":"  world"}`]],
+  ] as const) {
+    const { text } = await streamedReply([...parts]);
+    assert(text === TEXT, `${label}: the text differs`);
+  }
+});
+
+await test("a reply in server-sent events reaches the caller unchanged", async () => {
+  const tokens =
+    dataLine({ token: { text: "Hello\n\n", special: false } }) +
+    dataLine({ token: { text: "  world", special: false } }) +
+    dataLine({
+      token: { text: "</s>", special: true },
+      generated_text: TEXT,
+      details: { finish_reason: "length" },
+    });
+  const chat =
+    dataLine({ choices: [{ index: 0, delta: { content: "Hello\n\n" } }] }) +
+    dataLine({ choices: [{ index: 0, delta: { content: "  world" } }] }) +
+    dataLine({ choices: [{ index: 0, delta: {}, finish_reason: "length" }] }) +
+    "data: [DONE]\n\n";
+  for (const [label, reply] of [
+    ["Hugging Face", tokens],
+    ["with a space", tokens.replaceAll("data:", "data: ")],
+    ["Chat Completions", chat],
+    ["old line ends", chat.replaceAll("\n", "\r")],
+    ["no empty lines", chat.replaceAll("\n\n", "\n")],
+  ] as const) {
+    // Cut in the middle of an event, and inside the first line's name.
+    for (const parts of [
+      [reply],
+      [reply.slice(0, 3), reply.slice(3, 40), reply.slice(40)],
+    ]) {
+      const { text, finishReason } = await streamedReply(parts);
+      assert(
+        text === TEXT,
+        `${label}, ${parts.length} parts: the text differs`,
+      );
+      assert(finishReason === "length", `${label}: wrong finish reason`);
+    }
+  }
+});
+
+await test("the end of a reply is the endpoint's own: reason, count, empty text", async () => {
+  const hugging = { finish_reason: "stop_sequence", generated_tokens: 7 };
+  const cases = [
+    {
+      parts: [dataLine({ generated_text: TEXT, details: hugging })],
+      want: [TEXT, "stop", 7],
+    },
+    {
+      parts: [JSON.stringify([{ generated_text: TEXT, details: hugging }])],
+      want: [TEXT, "stop", 7],
+    },
+    {
+      parts: [
+        JSON.stringify({
+          choices: [{ message: { content: TEXT }, finish_reason: "length" }],
+          usage: { prompt_tokens: 3, completion_tokens: 5, total_tokens: 8 },
+        }),
+      ],
+      want: [TEXT, "length", 5],
+    },
+    {
+      parts: [
+        JSON.stringify([
+          { generated_text: "", details: { ...hugging, generated_tokens: 0 } },
+        ]),
+      ],
+      want: ["", "stop", 0],
+    },
+    {
+      parts: [
+        JSON.stringify({
+          text: "",
+          finish_reason: "max_tokens",
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        }),
+      ],
+      want: ["", "length", 1],
+    },
+    {
+      parts: [
+        JSON.stringify({
+          choices: [
+            { message: { content: null }, finish_reason: "content_filter" },
+          ],
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        }),
+      ],
+      want: ["", "content-filter", 1],
+    },
+    {
+      parts: [
+        `${JSON.stringify({ text: TEXT, usage: { output_tokens: 3 } })}\n`,
+        JSON.stringify({ usage: { input_tokens: 12 } }),
+      ],
+      want: [TEXT, "unknown", 3],
+    },
+    {
+      parts: [
+        dataLine({
+          choices: [{ index: 0, delta: { content: "[DONE]" } }],
+          usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+        }),
+      ],
+      want: ["[DONE]", "unknown", 2],
+    },
+    {
+      parts: [
+        dataLine({
+          token: { text: TEXT },
+          usage: { input_tokens: 2, output_tokens: 6 },
+        }),
+      ],
+      want: [TEXT, "unknown", 6],
+    },
+    {
+      parts: [
+        dataLine({ token: { text: TEXT } }) +
+          dataLine({
+            token: { text: "</s>", special: true },
+            generated_text: TEXT,
+            details: null,
+          }) +
+          dataLine({ usage: { input_tokens: 2, output_tokens: 4 } }),
+      ],
+      want: [TEXT, "stop", 4],
+    },
+    {
+      parts: [
+        dataLine({
+          token: { text: "</s>", special: true },
+          details: { finish_reason: "eos_token", generated_tokens: 1 },
+        }),
+      ],
+      want: ["", "stop", 1],
+    },
+    {
+      parts: [
+        dataLine({ token: { text: "<s>", special: true } }) +
+          dataLine({
+            token: { text: "</s>", special: true },
+            details: { finish_reason: "eos_token", generated_tokens: 2 },
+          }),
+      ],
+      want: ["", "stop", 2],
+    },
+  ];
+  for (const [n, { parts, want }] of cases.entries()) {
+    const { text, finishReason, output } = await streamedReply(parts);
+    assert(
+      JSON.stringify([text, finishReason, output]) === JSON.stringify(want),
+      `case ${n}: text, finish reason or output count differs`,
+    );
+  }
+});
+
+await test("the reply's own format counts, not what a plain request returns", async () => {
+  const chat = JSON.stringify({ choices: [{ message: { content: TEXT } }] });
+  for (const detected of ["text/event-stream", "application/x-ndjson"]) {
+    const requests: string[] = [];
+    const { text } = await streamedReply([chat], { detected }, requests);
+    assert(text === TEXT, `${detected}: the text differs`);
+    assert(
+      requests.join() === "invocations-response-stream",
+      `${detected}: extra requests were sent`,
+    );
+  }
+});
+
+await test("a lost connection ends in an error, without a second request", async () => {
+  // The second reply is complete as far as it came: only the loss is wrong.
+  for (const part of ["dat", dataLine({ token: { text: TEXT } })]) {
+    const requests: string[] = [];
+    let failed = false;
+    try {
+      await streamedReply([part], { lost: true }, requests);
+    } catch {
+      failed = true;
+    }
+    assert(failed, "the lost connection was not reported");
+    assert(
+      requests.join() === "invocations-response-stream",
+      "another request followed",
+    );
+  }
+});
+
+await test("an error event ends the stream with an error", async () => {
+  const started = dataLine({ token: { text: "Hello" } });
+  // The second form is DJL Serving's, sent after the first token.
+  const failures = [
+    ["scripted failure", { error: { message: "scripted failure" } }],
+    [
+      "stopped with an error",
+      {
+        token: { id: -1, text: "", special_token: true },
+        generated_text: "",
+        details: { finish_reason: "error", generated_tokens: null },
+      },
+    ],
+    [
+      "stopped with an error",
+      { choices: [{ delta: { content: "x" }, finish_reason: "error" }] },
+    ],
+    ["stopped with an error", { text: "x", finish_reason: "error" }],
+    ["no text in a known format", { unknown: 1 }],
+  ] as const;
+  for (const [expected, event] of failures) {
+    const parts =
+      "unknown" in event
+        ? [dataLine(event), dataLine(event)]
+        : [started, dataLine(event)];
+    let message = "";
+    try {
+      await streamedReply(parts);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    assert(message.includes(expected), `"${expected}" is not reported`);
   }
 });
 

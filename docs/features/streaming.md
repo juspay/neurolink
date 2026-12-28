@@ -368,20 +368,20 @@ try {
 
 All NeuroLink providers support streaming:
 
-| Provider          | Streaming | Notes                                                       |
-| ----------------- | --------- | ----------------------------------------------------------- |
-| OpenAI            | Yes       | Full streaming with tool support                            |
-| Anthropic         | Yes       | Full streaming with tool support                            |
-| Google AI Studio  | Yes       | Full streaming with tool support                            |
-| Google Vertex AI  | Yes       | Full streaming with tool support                            |
-| Amazon Bedrock    | Yes       | Full streaming with tool support                            |
-| Azure OpenAI      | Yes       | Full streaming with tool support                            |
-| Mistral           | Yes       | Full streaming with tool support                            |
-| LiteLLM           | Yes       | Full streaming; tool support depends on underlying model    |
-| Ollama            | Yes       | Full streaming; tool support depends on model               |
-| Hugging Face      | Yes       | Streaming support; tool support varies by model             |
-| Amazon SageMaker  | Limited   | Falls back to fake streaming (generate then emit as chunks) |
-| OpenAI-Compatible | Yes       | Depends on the endpoint's streaming support                 |
+| Provider          | Streaming | Notes                                                    |
+| ----------------- | --------- | -------------------------------------------------------- |
+| OpenAI            | Yes       | Full streaming with tool support                         |
+| Anthropic         | Yes       | Full streaming with tool support                         |
+| Google AI Studio  | Yes       | Full streaming with tool support                         |
+| Google Vertex AI  | Yes       | Full streaming with tool support                         |
+| Amazon Bedrock    | Yes       | Full streaming with tool support                         |
+| Azure OpenAI      | Yes       | Full streaming with tool support                         |
+| Mistral           | Yes       | Full streaming with tool support                         |
+| LiteLLM           | Yes       | Full streaming; tool support depends on underlying model |
+| Ollama            | Yes       | Full streaming; tool support depends on model            |
+| Hugging Face      | Yes       | Streaming support; tool support varies by model          |
+| Amazon SageMaker  | Limited   | The reply is read to its end, then sent on in chunks     |
+| OpenAI-Compatible | Yes       | Depends on the endpoint's streaming support              |
 
 When real streaming is not available for a provider or model, NeuroLink transparently falls back to "fake streaming" -- it generates the full response and then emits it as chunks. Your consuming code does not need to change.
 

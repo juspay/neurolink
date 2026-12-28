@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import {
   estimateTokenUsage,
   createSageMakerStream,
+  extractTextFromResponse,
   parseUsageFromResponseBody,
 } from "./streaming.js";
 import type {
@@ -327,48 +328,6 @@ function flattenPrompt(options: Record<string, unknown>): string {
       return `${msg.role}: ${JSON.stringify(msg.content)}`;
     })
     .join("\n");
-}
-
-/**
- * Extract generated text from SageMaker response
- */
-function extractTextFromResponse(responseBody: UnknownRecord): string {
-  // Handle common SageMaker response formats
-  if (typeof responseBody === "string") {
-    return responseBody;
-  }
-
-  if (responseBody.generated_text) {
-    return responseBody.generated_text as string;
-  }
-
-  if (responseBody.outputs) {
-    return responseBody.outputs as string;
-  }
-
-  if (responseBody.text) {
-    return responseBody.text as string;
-  }
-
-  if (Array.isArray(responseBody) && responseBody[0]?.generated_text) {
-    return responseBody[0].generated_text;
-  }
-
-  // Handle response with tool calls
-  if (responseBody.choices && Array.isArray(responseBody.choices)) {
-    const choice = responseBody.choices[0];
-    if (typeof choice?.message?.content === "string") {
-      return choice.message.content;
-    }
-    // A tool-only assistant turn has no text. Serializing the entire
-    // endpoint response here would replay its envelope as assistant prose.
-    if (choice?.message?.tool_calls?.length) {
-      return "";
-    }
-  }
-
-  // Fallback: stringify the entire response
-  return JSON.stringify(responseBody);
 }
 
 /**

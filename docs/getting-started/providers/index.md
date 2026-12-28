@@ -109,7 +109,7 @@ Production-grade providers for enterprise deployments:
 
 - 🎯 Deploy fine-tuned, Hugging Face, or JumpStart models
 - 🔐 IAM, VPC, PrivateLink, KMS encryption
-- ⚠️ `generate()` only — streaming is not implemented
+- ⚠️ `stream()` reads a reply to its end before the first text arrives, and sends no tools
 - 💰 Full control over instance types and autoscaling
 
 [Setup Guide →](/docs/getting-started/providers/sagemaker)

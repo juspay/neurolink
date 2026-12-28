@@ -1,8 +1,8 @@
 /**
  * Streaming response handling for Amazon SageMaker Provider (Phase 2)
  *
- * This module provides full streaming support with automatic protocol detection
- * and model-specific parsing for various SageMaker deployment patterns.
+ * A streamed reply is read to its end, in whatever format the endpoint sent it,
+ * and then passed on in chunks.
  */
 
 import { ReadableStream } from "stream/web";
@@ -10,18 +10,27 @@ import type {
   SageMakerStreamChunk,
   SageMakerUsage,
   SageMakerConfig,
-  StreamingCapability,
-  StreamingParser,
+  SageMakerReadReply,
+  UnknownRecord,
 } from "../../types/index.js";
 import { handleSageMakerError, SageMakerError } from "./errors.js";
 import { logger } from "../../utils/logger.js";
 import { estimateTokens } from "../../utils/tokenEstimation.js";
-import { createSageMakerDetector } from "./detection.js";
-import { StreamingParserFactory } from "./parsers.js";
 import { getUsageDialect, readUsageCounts } from "../rules/wireUsage.js";
+import {
+  getFinishReasonMap,
+  translateFinishReason,
+} from "../rules/finishReasons.js";
 
 const BODY_USAGE = getUsageDialect("sagemaker", "responseBody");
 const HF_BODY_USAGE = getUsageDialect("sagemaker", "huggingface");
+
+const HF_FINISH = getFinishReasonMap("sagemaker", "huggingfaceStream");
+const OPENAI_FINISH = getFinishReasonMap("sagemaker", "openaiStream");
+const ENDPOINT_FINISH = getFinishReasonMap("sagemaker", "endpoint");
+
+/** The first line of a reply in server-sent events. */
+const EVENT_STREAM_START = /^\s*(?::|(?:data|event|id|retry):)/;
 
 /**
  * Synthetic streaming delay in milliseconds for simulating real-time response
@@ -29,10 +38,10 @@ const HF_BODY_USAGE = getUsageDialect("sagemaker", "huggingface");
 const SYNTHETIC_STREAMING_DELAY_MS = 50;
 
 /**
- * Create a SageMaker streaming response with automatic protocol detection
+ * Create a stream from the reply of a SageMaker endpoint
  *
  * @param responseStream - Raw response stream from SageMaker endpoint
- * @param endpointName - SageMaker endpoint name for capability detection
+ * @param endpointName - SageMaker endpoint name, for the log
  * @param config - SageMaker configuration
  * @param options - Stream options and metadata
  * @returns Promise resolving to ReadableStream compatible with AI SDK
@@ -49,244 +58,218 @@ export async function createSageMakerStream(
     onError?: (error: Error) => void;
   } = {},
 ): Promise<ReadableStream<unknown>> {
-  const detector = createSageMakerDetector(config);
-
-  try {
-    // Detect streaming capabilities for this endpoint
-    logger.debug("Detecting streaming capabilities", { endpointName });
-    const capability = await detector.detectStreamingCapability(endpointName);
-
-    if (!capability.supported) {
-      logger.info("Streaming not supported, falling back to synthetic stream", {
-        endpointName,
-        modelType: capability.modelType,
-      });
-
-      // Create synthetic stream from complete response
-      return createSyntheticStreamFromResponse(responseStream, options);
-    }
-
-    logger.info("Creating streaming response", {
-      endpointName,
-      protocol: capability.protocol,
-      modelType: capability.modelType,
-      confidence: capability.confidence,
-    });
-
-    // Create appropriate parser for detected protocol
-    const parser = StreamingParserFactory.createParser(capability.protocol);
-
-    return createProtocolSpecificStream(
-      responseStream,
-      parser,
-      capability,
-      options,
-    );
-  } catch (error) {
-    logger.error("Failed to create streaming response", {
-      endpointName,
-      error: error instanceof Error ? error.message : String(error),
-    });
-
-    // Fallback to synthetic stream on error
-    return createSyntheticStreamFromResponse(responseStream, options);
-  }
+  logger.debug("Reading streamed reply", { endpointName });
+  return createSyntheticStreamFromResponse(responseStream, options);
 }
 
 /**
- * Create a protocol-specific streaming implementation
+ * The text of a complete reply and how it ended. Its format is told from the
+ * reply itself: server-sent events, one JSON body, or JSON lines.
  */
-async function createProtocolSpecificStream(
-  responseStream: AsyncIterable<Uint8Array>,
-  parser: StreamingParser,
-  capability: StreamingCapability,
-  options: {
-    prompt?: string;
-    abortSignal?: AbortSignal;
-    onChunk?: (chunk: SageMakerStreamChunk) => void;
-    onComplete?: (usage: SageMakerUsage) => void;
-    onError?: (error: Error) => void;
-  },
-): Promise<ReadableStream<unknown>> {
-  return new ReadableStream({
-    async start(controller) {
-      const reader = responseStream[Symbol.asyncIterator]();
-      let accumulatedText = "";
-      let finalUsage: SageMakerUsage | undefined;
-
-      try {
-        parser.reset();
-
-        while (true) {
-          // Check for abort signal
-          if (options.abortSignal?.aborted) {
-            // Clean up upstream iterator before throwing
-            try {
-              await reader.return?.();
-            } catch {
-              // Ignore cleanup errors, still propagate original abort
-            }
-            throw new SageMakerError("Stream aborted by user", {
-              code: "NETWORK_ERROR",
-              statusCode: 499,
-              retryable: false,
-            });
-          }
-
-          const { done, value } = await reader.next();
-
-          if (done) {
-            // Stream ended - send final chunk if needed
-            if (!finalUsage && accumulatedText) {
-              finalUsage = estimateTokenUsage(
-                options.prompt ?? "",
-                accumulatedText,
-              );
-            }
-
-            const finalChunk = {
-              type: "finish" as const,
-              finishReason: "stop" as const,
-              usage: toLanguageModelV2Usage(finalUsage),
-            };
-
-            controller.enqueue(finalChunk);
-            options.onComplete?.(
-              finalUsage || {
-                promptTokens: 0,
-                completionTokens: 0,
-                total: 0,
-              },
-            );
-            controller.close();
-            break;
-          }
-
-          // Parse the chunk
-          const chunks = parser.parse(value);
-
-          for (const chunk of chunks) {
-            // Accumulate text content
-            if (chunk.content) {
-              accumulatedText += chunk.content;
-            }
-
-            // Phase 2.3: Handle streaming tool calls
-            if (chunk.toolCall) {
-              const toolCallPart = {
-                type: "tool-call-delta" as const,
-                toolCallType: "function" as const,
-                toolCallId: chunk.toolCall.id,
-                toolName: chunk.toolCall.name || "",
-                argsTextDelta: chunk.toolCall.argumentsDelta || "",
-              };
-
-              controller.enqueue(toolCallPart);
-              options.onChunk?.(chunk);
-
-              // If tool call is complete, send tool-call part
-              if (chunk.toolCall.complete && chunk.toolCall.arguments) {
-                const completedToolCall = {
-                  type: "tool-call" as const,
-                  toolCallType: "function" as const,
-                  toolCallId: chunk.toolCall.id,
-                  toolName: chunk.toolCall.name || "",
-                  args: JSON.parse(chunk.toolCall.arguments),
-                };
-
-                controller.enqueue(completedToolCall);
-              }
-
-              continue;
-            }
-
-            // Phase 2.3: Handle streaming tool results
-            if (chunk.toolResult) {
-              const toolResultPart = {
-                type: "tool-result" as const,
-                toolCallId: chunk.toolResult.toolCallId,
-                toolName: chunk.toolResult.toolName,
-                result: chunk.toolResult.result,
-                args: {}, // Tool args would be tracked separately
-              };
-
-              controller.enqueue(toolResultPart);
-              options.onChunk?.(chunk);
-              continue;
-            }
-
-            // Phase 2.3: Handle structured output streaming
-            if (chunk.structuredOutput) {
-              const structuredPart = {
-                type: "object-delta" as const,
-                objectDelta: chunk.structuredOutput.partialObject || {},
-                objectPath: chunk.structuredOutput.currentPath || "",
-                isComplete: chunk.structuredOutput.complete || false,
-                validationErrors: chunk.structuredOutput.validationErrors || [],
-              };
-
-              controller.enqueue(structuredPart);
-              options.onChunk?.(chunk);
-
-              // If structured output is complete, send object part
-              if (
-                chunk.structuredOutput.complete &&
-                chunk.structuredOutput.partialObject
-              ) {
-                const completedObject = {
-                  type: "object" as const,
-                  object: chunk.structuredOutput.partialObject,
-                };
-
-                controller.enqueue(completedObject);
-              }
-
-              continue;
-            }
-
-            // Regular text content
-            if (chunk.content) {
-              const streamPart = {
-                type: "text-delta" as const,
-                textDelta: chunk.content,
-              };
-
-              controller.enqueue(streamPart);
-              options.onChunk?.(chunk);
-            }
-
-            // Check for completion
-            if (parser.isComplete(chunk)) {
-              finalUsage =
-                parser.extractUsage(chunk) ||
-                estimateTokenUsage(options.prompt ?? "", accumulatedText);
-
-              const finalChunk = {
-                type: "finish" as const,
-                finishReason: chunk.finishReason || "stop",
-                usage: toLanguageModelV2Usage(finalUsage),
-              };
-
-              controller.enqueue(finalChunk);
-              options.onComplete?.(finalUsage);
-              controller.close();
-              return;
-            }
-          }
+function readReply(reply: string): SageMakerReadReply {
+  let bodies: unknown[];
+  let done = false;
+  if (EVENT_STREAM_START.test(reply)) {
+    bodies = reply
+      .replace(/\r\n?/g, "\n")
+      .split("\n\n")
+      .flatMap((event) => {
+        const lines = event
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim())
+          .filter((line) => {
+            done ||= line === "[DONE]";
+            return line && line !== "[DONE]";
+          });
+        if (lines.length < 2) {
+          return lines;
         }
-      } catch (error) {
-        const sagemakerError = handleSageMakerError(error);
-        logger.error("Streaming error", {
-          error: sagemakerError.message,
-          modelType: capability.modelType,
-          protocol: capability.protocol,
-        });
-
-        options.onError?.(sagemakerError);
-        controller.error(sagemakerError);
+        // One body over several lines, or events without an empty line between.
+        try {
+          JSON.parse(lines.join("\n"));
+          return [lines.join("\n")];
+        } catch {
+          return lines;
+        }
+      })
+      .map((data) => JSON.parse(data) as unknown);
+  } else {
+    try {
+      bodies = [JSON.parse(reply)];
+    } catch (error) {
+      const lines = reply.split("\n").filter((line) => line.trim());
+      if (lines.length < 2) {
+        throw error;
       }
-    },
-  });
+      bodies = lines.map((line) => JSON.parse(line) as unknown);
+    }
+  }
+
+  let text: string | undefined;
+  let tokens: string | undefined;
+  let partial = bodies.length > 1;
+  const ended: Omit<SageMakerReadReply, "text"> = {};
+  for (const body of bodies) {
+    const part = readBody(body);
+    text = part.text === undefined ? text : (text ?? "") + part.text;
+    partial ||= part.partial === true;
+    tokens = part.token === undefined ? tokens : (tokens ?? "") + part.token;
+    ended.finishReason = part.finishReason ?? ended.finishReason;
+    ended.generatedTokens = part.generatedTokens ?? ended.generatedTokens;
+    if (part.usage) {
+      // Input and output can be reported apart.
+      const promptTokens = part.usage.promptTokens || ended.usage?.promptTokens;
+      const completionTokens =
+        part.usage.completionTokens || ended.usage?.completionTokens;
+      const sum = (promptTokens ?? 0) + (completionTokens ?? 0);
+      ended.usage = {
+        promptTokens: promptTokens ?? 0,
+        completionTokens: completionTokens ?? 0,
+        total: Math.max(part.usage.total ?? 0, sum),
+      };
+    }
+  }
+  // One whole body, [DONE] or the whole text after the tokens marks the end.
+  if (partial && !done && (tokens === undefined || text === undefined)) {
+    ended.finishReason ??= "unknown";
+  }
+  // The last event of Hugging Face has the whole text again, at times with
+  // the prompt before it.
+  const known = tokens || (text ?? tokens);
+  if (known !== undefined) {
+    return { text: known, ...ended };
+  }
+  if (bodies.length !== 1) {
+    throw new SageMakerError(
+      "SageMaker streaming error: the reply has no text in a known format",
+      { code: "MODEL_ERROR", statusCode: 500, retryable: false },
+    );
+  }
+  const fallback: unknown = extractTextFromResponse(bodies[0] as UnknownRecord);
+  return {
+    text: typeof fallback === "string" ? fallback : JSON.stringify(fallback),
+    ...ended,
+  };
+}
+
+/** What one JSON body, event or line of a reply holds. */
+function readBody(value: unknown): Omit<SageMakerReadReply, "text"> & {
+  text?: string;
+  token?: string;
+  /** A piece of an answer: a token or a delta. */
+  partial?: boolean;
+} {
+  const first = Array.isArray(value) ? (value[0] as unknown) : value;
+  if (typeof first === "string") {
+    return { text: first };
+  }
+  if (!first || typeof first !== "object") {
+    return {};
+  }
+  const body = first as UnknownRecord;
+  const details = body.details as
+    | { finish_reason?: unknown; generated_tokens?: unknown }
+    | null
+    | undefined;
+  const choice = Array.isArray(body.choices)
+    ? (body.choices as UnknownRecord[]).find((c) => (c.index ?? 0) === 0)
+    : undefined;
+  const [table, reason] =
+    typeof details?.finish_reason === "string"
+      ? [HF_FINISH, details.finish_reason]
+      : choice
+        ? [OPENAI_FINISH, choice.finish_reason]
+        : [ENDPOINT_FINISH, body.finish_reason];
+  // A failure after the first token can be reported by this reason alone.
+  if (body.error || reason === "error") {
+    const { message } = (body.error ?? {}) as { message?: unknown };
+    throw new SageMakerError(
+      `SageMaker streaming error: ${String(message ?? body.error ?? "the model stopped with an error")}`,
+      { code: "MODEL_ERROR", statusCode: 500, retryable: false },
+    );
+  }
+  const delta = choice?.delta as { content?: unknown } | undefined;
+  const message = choice?.message as { content?: unknown } | undefined;
+  const token = body.token as
+    | { text?: unknown; special?: unknown; special_token?: unknown }
+    | null
+    | undefined;
+  const texts = [
+    delta?.content,
+    message?.content,
+    choice?.text,
+    body.generated_text,
+    body.generation,
+    Array.isArray(body.outputs) ? body.outputs[0] : body.outputs,
+    body.text,
+    body.output,
+    body.response,
+    body.content,
+  ].filter((text) => typeof text === "string");
+  return {
+    partial: Boolean(token || delta),
+    // A choice without text, such as the last event or a filtered one, adds none.
+    text: texts.find(Boolean) ?? texts[0] ?? (choice ? "" : undefined),
+    // A special token, such as the end mark, counts as a token without text.
+    token:
+      typeof token?.text !== "string"
+        ? undefined
+        : token.special === true || token.special_token === true
+          ? ""
+          : token.text,
+    finishReason:
+      typeof reason === "string"
+        ? (translateFinishReason(table, reason) ?? undefined)
+        : undefined,
+    generatedTokens:
+      typeof details?.generated_tokens === "number"
+        ? details.generated_tokens
+        : undefined,
+    usage: parseUsageFromResponseBody(body),
+  };
+}
+
+/**
+ * Extract generated text from SageMaker response
+ */
+export function extractTextFromResponse(responseBody: UnknownRecord): string {
+  // Handle common SageMaker response formats
+  if (typeof responseBody === "string") {
+    return responseBody;
+  }
+
+  if (responseBody.generated_text) {
+    return responseBody.generated_text as string;
+  }
+
+  if (responseBody.outputs) {
+    return responseBody.outputs as string;
+  }
+
+  if (responseBody.text) {
+    return responseBody.text as string;
+  }
+
+  if (Array.isArray(responseBody) && responseBody[0]?.generated_text) {
+    return responseBody[0].generated_text;
+  }
+
+  // Handle response with tool calls
+  if (responseBody.choices && Array.isArray(responseBody.choices)) {
+    const choice = responseBody.choices[0];
+    if (typeof choice?.message?.content === "string") {
+      return choice.message.content;
+    }
+    // A tool-only assistant turn has no text. Serializing the entire
+    // endpoint response here would replay its envelope as assistant prose.
+    if (choice?.message?.tool_calls?.length) {
+      return "";
+    }
+  }
+
+  // Fallback: stringify the entire response
+  return JSON.stringify(responseBody);
 }
 
 /**
@@ -334,23 +317,15 @@ async function createSyntheticStreamFromResponse(
         }
 
         const responseText = new TextDecoder().decode(completeData);
-        const parsedResponse = JSON.parse(responseText);
+        const { text, finishReason, usage, generatedTokens } =
+          readReply(responseText);
 
-        // Extract text content
-        const text =
-          parsedResponse.generated_text ||
-          parsedResponse.text ||
-          parsedResponse.output ||
-          parsedResponse[0]?.generated_text ||
-          String(parsedResponse);
-
-        // Create synthetic streaming by chunking the text
-        const words = text.split(/\s+/);
+        // Create synthetic streaming by chunking the text, white space kept
+        const words = text.match(/\s*\S+|\s+$/g) ?? [];
         const chunkSize = Math.max(1, Math.floor(words.length / 10)); // ~10 chunks
 
         for (let i = 0; i < words.length; i += chunkSize) {
-          const chunk = words.slice(i, i + chunkSize).join(" ");
-          const deltaChunk = i === 0 ? chunk : " " + chunk;
+          const deltaChunk = words.slice(i, i + chunkSize).join("");
 
           const streamPart = {
             type: "text-delta" as const,
@@ -370,15 +345,21 @@ async function createSyntheticStreamFromResponse(
         }
 
         // Final chunk with usage
-        const usage = estimateTokenUsage(options.prompt || "", text);
+        const estimate = estimateTokenUsage(options.prompt || "", text);
+        const completionTokens = generatedTokens ?? estimate.completionTokens;
+        const reported = usage ?? {
+          promptTokens: estimate.promptTokens,
+          completionTokens,
+          total: estimate.promptTokens + completionTokens,
+        };
         const finalChunk = {
           type: "finish" as const,
-          finishReason: "stop" as const,
-          usage: toLanguageModelV2Usage(usage),
+          finishReason: finishReason ?? "stop",
+          usage: toLanguageModelV2Usage(reported),
         };
 
         controller.enqueue(finalChunk);
-        options.onComplete?.(usage);
+        options.onComplete?.(reported);
         controller.close();
       } catch (error) {
         const sagemakerError = handleSageMakerError(error);
