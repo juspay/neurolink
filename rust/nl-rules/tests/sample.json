@@ -146,11 +146,7 @@
         "setupUrl": "https://aistudio.google.com/apikey"
       }
     },
-    {
-      "op": "resolve",
-      "args": { "name": "googleAiStudio" },
-      "expected": "google-ai"
-    },
+    { "op": "resolve", "args": { "name": "google" }, "expected": "google-ai" },
     {
       "op": "provider",
       "args": { "name": "ollama" },
@@ -253,7 +249,6 @@
         "setupUrl": "https://github.com/ggerganov/llama.cpp"
       }
     },
-    { "op": "resolve", "args": { "name": "LLAMACPP" }, "expected": "llamacpp" },
     {
       "op": "provider",
       "args": { "name": "cohere" },
@@ -271,6 +266,7 @@
         "setupUrl": "https://dashboard.cohere.com/api-keys"
       }
     },
+    { "op": "resolve", "args": { "name": "COHERE" }, "expected": "cohere" },
     {
       "op": "provider",
       "args": { "name": "replicate" },
@@ -408,11 +404,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "PERPLEXITY-DECIDER" },
-      "expected": "perplexity-decider"
-    },
-    {
       "op": "provider",
       "args": { "name": "cloudflare-clef" },
       "expected": {
@@ -446,6 +437,7 @@
         "setupUrl": "https://a2agent.me/keys"
       }
     },
+    { "op": "resolve", "args": { "name": "a2agent" }, "expected": "a2agent" },
     {
       "op": "provider",
       "args": { "name": "abliteration" },
@@ -617,11 +609,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "atlas-cloud" },
-      "expected": "atlas-cloud"
-    },
-    {
       "op": "provider",
       "args": { "name": "avian-io" },
       "expected": {
@@ -638,6 +625,7 @@
         "setupUrl": "https://avian.io/accounts/signup/"
       }
     },
+    { "op": "resolve", "args": { "name": "AVIAN-IO" }, "expected": "avian-io" },
     {
       "op": "provider",
       "args": { "name": "baidu-qianfan" },
@@ -775,11 +763,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "cheaperinference" },
-      "expected": "cheaper-inference"
-    },
-    {
       "op": "provider",
       "args": { "name": "chutes" },
       "expected": {
@@ -812,6 +795,11 @@
         "extraRequiredEnv": ["CLOUDFLARE_ACCOUNT_ID"],
         "setupUrl": "https://dash.cloudflare.com/profile/api-tokens"
       }
+    },
+    {
+      "op": "resolve",
+      "args": { "name": "workers-ai" },
+      "expected": "cloudflare"
     },
     {
       "op": "provider",
@@ -949,7 +937,6 @@
         "setupUrl": "https://suite.friendli.ai/"
       }
     },
-    { "op": "resolve", "args": { "name": "friendli" }, "expected": "friendli" },
     {
       "op": "provider",
       "args": { "name": "gmicloud" },
@@ -983,6 +970,11 @@
         "extraRequiredEnv": [],
         "setupUrl": "https://cloud.digitalocean.com/model-studio/manage-keys"
       }
+    },
+    {
+      "op": "resolve",
+      "args": { "name": "GRADIENTAI" },
+      "expected": "gradientai"
     },
     {
       "op": "provider",
@@ -1104,11 +1096,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "INFERENCE-NET" },
-      "expected": "inference-net"
-    },
-    {
       "op": "provider",
       "args": { "name": "io-intelligence" },
       "expected": {
@@ -1158,6 +1145,11 @@
         "extraRequiredEnv": [],
         "setupUrl": "https://lemonfox.ai/signup"
       }
+    },
+    {
+      "op": "resolve",
+      "args": { "name": "lemonfox" },
+      "expected": "lemonfox-ai"
     },
     {
       "op": "provider",
@@ -1295,7 +1287,6 @@
         "setupUrl": "https://moark.com/dashboard/tokens"
       }
     },
-    { "op": "resolve", "args": { "name": "moark" }, "expected": "moark" },
     {
       "op": "provider",
       "args": { "name": "modelscope" },
@@ -1347,6 +1338,7 @@
         "setupUrl": "https://morphllm.com/dashboard"
       }
     },
+    { "op": "resolve", "args": { "name": "morph" }, "expected": "morph" },
     {
       "op": "provider",
       "args": { "name": "naver-clova-studio" },
@@ -1467,11 +1459,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "PARETO-INFERENCE" },
-      "expected": "pareto-inference"
-    },
-    {
       "op": "provider",
       "args": { "name": "perplexity" },
       "expected": {
@@ -1539,6 +1526,7 @@
         "setupUrl": "https://platform.reka.ai/sign-up"
       }
     },
+    { "op": "resolve", "args": { "name": "REKA" }, "expected": "reka" },
     {
       "op": "provider",
       "args": { "name": "runinfra" },
@@ -1658,7 +1646,6 @@
         "setupUrl": "https://portal.stackit.cloud"
       }
     },
-    { "op": "resolve", "args": { "name": "STACKIT" }, "expected": "stackit" },
     {
       "op": "provider",
       "args": { "name": "stepfun" },
@@ -1745,6 +1732,11 @@
       }
     },
     {
+      "op": "resolve",
+      "args": { "name": "tinker" },
+      "expected": "thinking-machines"
+    },
+    {
       "op": "provider",
       "args": { "name": "tinfoil" },
       "expected": {
@@ -1776,6 +1768,23 @@
         "modelEnv": "TOGETHER_MODEL",
         "extraRequiredEnv": [],
         "setupUrl": "https://api.together.xyz/settings/api-keys"
+      }
+    },
+    {
+      "op": "provider",
+      "args": { "name": "trustedrouter" },
+      "expected": {
+        "name": "trustedrouter",
+        "aliases": [],
+        "credentialsKey": "trustedrouter",
+        "defaultModel": "deepseek/deepseek-v4-flash",
+        "toolSupport": "native",
+        "apiKeyEnv": "TRUSTEDROUTER_API_KEY",
+        "apiKeyFallbackEnvs": [],
+        "baseUrlEnv": "TRUSTEDROUTER_BASE_URL",
+        "modelEnv": "TRUSTEDROUTER_MODEL",
+        "extraRequiredEnv": [],
+        "setupUrl": "https://trustedrouter.com/console/api-keys?utm_source=neurolink"
       }
     },
     {
@@ -1829,7 +1838,6 @@
         "setupUrl": "https://venice.ai/settings/api"
       }
     },
-    { "op": "resolve", "args": { "name": "venice" }, "expected": "venice-ai" },
     {
       "op": "provider",
       "args": { "name": "vispark" },
@@ -1897,6 +1905,11 @@
         "extraRequiredEnv": [],
         "setupUrl": "https://wandb.ai/settings"
       }
+    },
+    {
+      "op": "resolve",
+      "args": { "name": "wandb" },
+      "expected": "wandb-inference"
     },
     {
       "op": "provider",
@@ -2001,11 +2014,6 @@
       }
     },
     {
-      "op": "resolve",
-      "args": { "name": "scaledown-classify" },
-      "expected": "scaledown"
-    },
-    {
       "op": "provider",
       "args": { "name": "subq" },
       "expected": {
@@ -2039,6 +2047,7 @@
         "setupUrl": "https://huggingface.co/juspay/xor"
       }
     },
+    { "op": "resolve", "args": { "name": "open ai" }, "expected": null },
     {
       "op": "connect",
       "args": {
@@ -3882,6 +3891,28 @@
     {
       "op": "connect",
       "args": {
+        "provider": "trustedrouter",
+        "env": {
+          "TRUSTEDROUTER_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+        },
+        "model": null,
+        "credentials": {}
+      },
+      "expected": {
+        "baseUrl": "https://api.trustedrouter.com/v1",
+        "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
+        "model": "deepseek/deepseek-v4-flash",
+        "fallbackModelName": "z-ai/glm-5.3-flash",
+        "headers": {
+          "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000",
+          "X-Title": "NeuroLink"
+        },
+        "url": "https://api.trustedrouter.com/v1/chat/completions"
+      }
+    },
+    {
+      "op": "connect",
+      "args": {
         "provider": "umans-ai",
         "env": {
           "UMANS_AI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4101,13 +4132,13 @@
         "env": {
           "LITELLM_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "gpt41-mini",
+        "model": "o1-full",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "http://localhost:4000",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "gpt41-mini",
+        "model": "o1-full",
         "fallbackModelName": "openai/gpt-5.4-mini",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4122,13 +4153,13 @@
         "env": {
           "AIONLABS_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "nova-pro",
+        "model": "gpt5-pro-azure",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.aionlabs.ai/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "nova-pro",
+        "model": "gpt5-pro-azure",
         "fallbackModelName": "aion-labs/aion-3.0-mini",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4143,13 +4174,13 @@
         "env": {
           "CHARM_HYPER_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "gpt-5.2-professional",
+        "model": "sonnet-5.6",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://hyper.charm.land/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "gpt-5.2-professional",
+        "model": "sonnet-5.6",
         "fallbackModelName": "deepseek-v4.1-flash",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4159,28 +4190,28 @@
     },
     {
       "op": "sampling",
-      "args": { "provider": "cheaper-inference", "model": "qwen3" },
+      "args": { "provider": "chutes", "model": "gpt52-chat" },
       "expected": { "temperature": 0.5, "topP": 0.9 }
     },
     {
       "op": "connect",
       "args": {
-        "provider": "friendli",
+        "provider": "gmicloud",
         "env": {
-          "FRIENDLI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "GMICLOUD_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "local-reasoning",
+        "model": "fastest",
         "credentials": {}
       },
       "expected": {
-        "baseUrl": "https://api.friendli.ai/serverless/v1",
+        "baseUrl": "https://api.gmi-serving.com/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "local-reasoning",
-        "fallbackModelName": "zai-org/GLM-5.3-Flash",
+        "model": "fastest",
+        "fallbackModelName": "MiniMaxAI/MiniMax-M3",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "url": "https://api.friendli.ai/serverless/v1/chat/completions"
+        "url": "https://api.gmi-serving.com/v1/chat/completions"
       }
     },
     {
@@ -4190,13 +4221,13 @@
         "env": {
           "LEMONFOX_AI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "gpt-5.2-thinking",
+        "model": "offline",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.lemonfox.ai/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "gpt-5.2-thinking",
+        "model": "offline",
         "fallbackModelName": "mimo-v2.5-pro",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4206,28 +4237,28 @@
     },
     {
       "op": "sampling",
-      "args": { "provider": "moark", "model": "gpt4-turbo" },
+      "args": { "provider": "modelscope", "model": "o1-mini" },
       "expected": { "temperature": 0.5, "topP": 0.9 }
     },
     {
       "op": "connect",
       "args": {
-        "provider": "morph",
+        "provider": "naver-clova-studio",
         "env": {
-          "MORPH_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "NAVER_CLOVA_STUDIO_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "llama3.2",
+        "model": "gpt-4.1-nano",
         "credentials": {}
       },
       "expected": {
-        "baseUrl": "https://api.morphllm.com/v1",
+        "baseUrl": "https://clovastudio.stream.ntruss.com/v1/openai",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "llama3.2",
-        "fallbackModelName": "morph-v3-fast",
+        "model": "gpt-4.1-nano",
+        "fallbackModelName": "HCX-005",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "url": "https://api.morphllm.com/v1/chat/completions"
+        "url": "https://clovastudio.stream.ntruss.com/v1/openai/chat/completions"
       }
     },
     {
@@ -4237,13 +4268,13 @@
         "env": {
           "RUNINFRA_GATEWAY_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "o3-reasoning",
+        "model": "azure-gpt-5.1-codex-mini",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.runinfra.ai/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "o3-reasoning",
+        "model": "azure-gpt-5.1-codex-mini",
         "fallbackModelName": "nemotron-3-5-lightning-30b",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -4254,48 +4285,48 @@
     {
       "op": "connect",
       "args": {
-        "provider": "thinking-machines",
+        "provider": "tinfoil",
         "env": {
-          "THINKING_MACHINES_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "TINFOIL_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "pixtral",
+        "model": "opus-5",
         "credentials": {}
       },
       "expected": {
-        "baseUrl": "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
+        "baseUrl": "https://inference.tinfoil.sh/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "pixtral",
-        "fallbackModelName": "openai/gpt-oss-120b",
+        "model": "opus-5",
+        "fallbackModelName": "gemma4-31b",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "url": "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1/chat/completions"
+        "url": "https://inference.tinfoil.sh/v1/chat/completions"
       }
     },
     {
       "op": "sampling",
-      "args": { "provider": "umans-ai", "model": "fastest-anthropic" },
-      "expected": { "temperature": 0.5, "topP": 0.9 }
+      "args": { "provider": "upstage", "model": "sonnet-5.5" },
+      "expected": {}
     },
     {
       "op": "connect",
       "args": {
-        "provider": "z-ai",
+        "provider": "xiaomi-mimo",
         "env": {
-          "Z_AI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "XIAOMI_MIMO_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "model": "cheap",
+        "model": "best-creative",
         "credentials": {}
       },
       "expected": {
-        "baseUrl": "https://api.z.ai/api/paas/v4",
+        "baseUrl": "https://api.xiaomimimo.com/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "cheap",
-        "fallbackModelName": "glm-5.1",
+        "model": "best-creative",
+        "fallbackModelName": "mimo-v2.6-flash",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
         },
-        "url": "https://api.z.ai/api/paas/v4/chat/completions"
+        "url": "https://api.xiaomimimo.com/v1/chat/completions"
       }
     },
     {
@@ -6684,6 +6715,33 @@
     {
       "op": "body",
       "args": {
+        "provider": "trustedrouter",
+        "request": {
+          "model": "deepseek/deepseek-v4-flash",
+          "messages": [{ "role": "user", "content": "hello" }],
+          "maxTokens": null,
+          "temperature": null,
+          "topP": null,
+          "presencePenalty": null,
+          "frequencyPenalty": null,
+          "seed": null,
+          "stop": [],
+          "tools": null,
+          "toolChoice": null,
+          "responseFormat": null,
+          "stream": false,
+          "wireSchemas": true,
+          "maxTokensResolved": false
+        }
+      },
+      "expected": {
+        "model": "deepseek/deepseek-v4-flash",
+        "messages": [{ "role": "user", "content": "hello" }]
+      }
+    },
+    {
+      "op": "body",
+      "args": {
         "provider": "umans-ai",
         "request": {
           "model": "umans-coder",
@@ -6778,17 +6836,7 @@
           "stop": [],
           "tools": null,
           "toolChoice": null,
-          "responseFormat": {
-            "type": "json_schema",
-            "json_schema": {
-              "name": "response",
-              "schema": {
-                "type": "object",
-                "properties": { "a": { "type": "string" } }
-              },
-              "strict": false
-            }
-          },
+          "responseFormat": null,
           "stream": false,
           "wireSchemas": true,
           "maxTokensResolved": false
@@ -6796,18 +6844,7 @@
       },
       "expected": {
         "model": "gpt-5.4",
-        "messages": [{ "role": "user", "content": "hello" }],
-        "response_format": {
-          "type": "json_schema",
-          "json_schema": {
-            "name": "response",
-            "schema": {
-              "type": "object",
-              "properties": { "a": { "type": "string" } }
-            },
-            "strict": false
-          }
-        }
+        "messages": [{ "role": "user", "content": "hello" }]
       }
     },
     {
@@ -7461,15 +7498,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 429,
+          "status": 404,
           "headers": {},
-          "body": "model_retireds"
+          "body": "{\"error\":{\"message\":\"model_not_found\"}}"
         }
       },
       "expected": {
-        "class": "RateLimitError",
-        "message": "[aihubmix] aihubmix rate limit exceeded. Please try again later.",
-        "status": 429,
+        "class": "InvalidModelError",
+        "message": "[aihubmix] aihubmix model 'served-model' not found.",
+        "status": 404,
         "retryAfterMs": null
       }
     },
@@ -7983,7 +8020,7 @@
           "kind": "http",
           "status": 401,
           "headers": { "retry-after": "3" },
-          "body": "{\"error\":{\"message\":\"The model `x` does not exist\"}}"
+          "body": "{\"error\":{\"message\":\"Bad Gateway\"}}"
         }
       },
       "expected": {
@@ -8465,7 +8502,7 @@
       "op": "classify",
       "args": {
         "connection": {
-          "provider": "lilac",
+          "provider": "llmtech",
           "env": {},
           "model": "served-model",
           "credentials": {
@@ -8475,15 +8512,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 429,
+          "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"slow down\",\"type\":\"insufficient_quota\"}}"
+          "body": "something odd happened"
         }
       },
       "expected": {
-        "class": "RateLimitError",
-        "message": "[lilac] lilac rate limit exceeded. Please try again later.",
-        "status": 429,
+        "class": "ProviderError",
+        "message": "[llmtech] llmtech error: OpenAI-compatible request failed with status 400",
+        "status": 400,
         "retryAfterMs": null
       }
     },
@@ -8503,12 +8540,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "something odd happened"
+          "body": "{\"error\":{\"message\":\"The model gateway route was not found\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[llmtech] llmtech error: OpenAI-compatible request failed with status 400",
+        "message": "[llmtech] llmtech error: The model gateway route was not found",
         "status": 400,
         "retryAfterMs": null
       }
@@ -8985,7 +9022,7 @@
       "op": "classify",
       "args": {
         "connection": {
-          "provider": "poolside",
+          "provider": "prime-intellect",
           "env": {},
           "model": "served-model",
           "credentials": {
@@ -8995,15 +9032,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 404,
+          "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"max_tokens (500) exceeds the model limit\"}}"
+          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[poolside] poolside returned HTTP 404: max_tokens (500) exceeds the model limit",
-        "status": 404,
+        "message": "[prime-intellect] prime-intellect error: something odd happened",
+        "status": 400,
         "retryAfterMs": null
       }
     },
@@ -9023,12 +9060,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
+          "body": "{\"error\":{\"message\":\"Unauthorized\"}}"
         }
       },
       "expected": {
-        "class": "ProviderError",
-        "message": "[prime-intellect] prime-intellect error: something odd happened",
+        "class": "AuthenticationError",
+        "message": "[prime-intellect] Invalid prime-intellect API key. Please check your credentials.",
         "status": 400,
         "retryAfterMs": null
       }
@@ -9427,6 +9464,32 @@
       "op": "classify",
       "args": {
         "connection": {
+          "provider": "trustedrouter",
+          "env": {},
+          "model": "served-model",
+          "credentials": {
+            "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
+            "baseURL": "http://u:pw@127.0.0.1:9/v1?k=1"
+          }
+        },
+        "failure": {
+          "kind": "http",
+          "status": 400,
+          "headers": {},
+          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
+        }
+      },
+      "expected": {
+        "class": "ProviderError",
+        "message": "[trustedrouter] trustedrouter error: something odd happened",
+        "status": 400,
+        "retryAfterMs": null
+      }
+    },
+    {
+      "op": "classify",
+      "args": {
+        "connection": {
           "provider": "umans-ai",
           "env": {},
           "model": "served-model",
@@ -9515,16 +9578,16 @@
         },
         "failure": {
           "kind": "http",
-          "status": 400,
-          "headers": {},
-          "body": "{\"error\":{\"message\":\"context_length_exceeded: maximum context length is 8 tokens\"}}"
+          "status": 500,
+          "headers": { "retry-after": "61" },
+          "body": "{\"error\":{\"message\":\"error 503 while routing\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[venice-ai] venice-ai error: context_length_exceeded: maximum context length is 8 tokens",
-        "status": 400,
-        "retryAfterMs": null
+        "message": "[venice-ai] venice-ai server error: error 503 while routing",
+        "status": 500,
+        "retryAfterMs": 61000
       }
     },
     {
@@ -9595,12 +9658,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "something odd happened"
+          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[wafer] wafer error: OpenAI-compatible request failed with status 400",
+        "message": "[wafer] wafer error: something odd happened",
         "status": 400,
         "retryAfterMs": null
       }
@@ -9673,12 +9736,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
+          "body": "something odd happened"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[xiaomi-mimo] xiaomi-mimo error: something odd happened",
+        "message": "[xiaomi-mimo] xiaomi-mimo error: OpenAI-compatible request failed with status 400",
         "status": 400,
         "retryAfterMs": null
       }
@@ -9699,12 +9762,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"something odd happened\"}}"
+          "body": "something odd happened"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[z-ai] z-ai error: something odd happened",
+        "message": "[z-ai] z-ai error: OpenAI-compatible request failed with status 400",
         "status": 400,
         "retryAfterMs": null
       }
@@ -9725,12 +9788,12 @@
           "kind": "http",
           "status": 400,
           "headers": {},
-          "body": "{\"error\":{\"message\":\"model_not_found]\"}}"
+          "body": "{\"error\":{\"message\":\" \"}}"
         }
       },
       "expected": {
-        "class": "InvalidModelError",
-        "message": "[groq] groq model 'served-model' not found.",
+        "class": "ProviderError",
+        "message": "[groq] groq error: OpenAI-compatible request failed with status 400",
         "status": 400,
         "retryAfterMs": null
       }
@@ -9746,7 +9809,7 @@
           "fallbackModel": "fb"
         },
         "failure": {
-          "message": "InvalId API key",
+          "message": "_API_KEY_INVALID",
           "status": null,
           "body": null
         }
@@ -9809,7 +9872,7 @@
           "fallbackModel": "fb"
         },
         "failure": {
-          "message": "model not found:",
+          "message": "prefix Model not found suffix",
           "status": null,
           "body": null
         }
@@ -9902,14 +9965,14 @@
           "fallbackModel": "fb"
         },
         "failure": {
-          "message": "　invalid_api_key",
+          "message": "incorrect api key",
           "status": null,
           "body": null
         }
       },
       "expected": {
         "class": "AuthenticationError",
-        "message": "[openai] Invalid OpenAI API key. Please check your OPENAI_API_KEY environment variable."
+        "message": "[openai] incorrect api key"
       }
     },
     {
@@ -9922,11 +9985,11 @@
           "baseURL": "http://h.test",
           "fallbackModel": "fb"
         },
-        "failure": { "message": "model\t", "status": null, "body": null }
+        "failure": { "message": "model)", "status": null, "body": null }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[openai-compatible] openai-compatible error: model\t"
+        "message": "[openai-compatible] openai-compatible error: model)"
       }
     },
     {
@@ -9939,11 +10002,11 @@
           "baseURL": "http://h.test",
           "fallbackModel": "fb"
         },
-        "failure": { "message": "énot found", "status": null, "body": null }
+        "failure": { "message": "not found٣", "status": null, "body": null }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[openrouter] openrouter error: énot found"
+        "message": "[openrouter] openrouter error: not found٣"
       }
     },
     {
@@ -9957,7 +10020,7 @@
           "fallbackModel": "fb"
         },
         "failure": {
-          "message": "prefix Model not found suffix",
+          "message": "\rModel not found",
           "status": null,
           "body": null
         }
@@ -10019,58 +10082,58 @@
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "2025-12-27T04:48:27Z" } },
+      "args": { "headers": { "retry-after": "2026-05-30T11:5:16.5Z" } },
+      "expected": null
+    },
+    {
+      "op": "retryAfter",
+      "args": { "headers": { "retry-after": "2026-05-26T04:56:10Z" } },
       "expected": 0
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "2026-13-22T22:45:23Z" } },
+      "args": { "headers": { "retry-after": "2025-10-07T21:46:22Z" } },
+      "expected": 0
+    },
+    {
+      "op": "retryAfter",
+      "args": { "headers": { "retry-after": "2027-05-05T15:5:21Z" } },
       "expected": null
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "10000-04-14T01:38:34Z" } },
+      "args": { "headers": { "retry-after": "2027-13-02T25:59:20Z" } },
       "expected": null
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "2028-09-31T7:60:45Z" } },
-      "expected": null
+      "args": { "headers": { "retry-after": "95969s1ms13607H" } },
+      "expected": 49081169001
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "2025-1-09T12:26:19Z" } },
-      "expected": null
+      "args": { "headers": { "retry-after": "14ms82s51512.594h" } },
+      "expected": 185445420414
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "10ms51s8061s" } },
-      "expected": 8112010
+      "args": { "headers": { "retry-after": "4s67518ms" } },
+      "expected": 71518
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "40.890ms20440.967s" } },
-      "expected": 20441008
+      "args": { "headers": { "retry-after": "14404S" } },
+      "expected": 14404000
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "95582H" } },
-      "expected": 344095200000
+      "args": { "headers": { "retry-after": "58s" } },
+      "expected": 58000
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "62.336h69285ms" } },
-      "expected": 224478885
-    },
-    {
-      "op": "retryAfter",
-      "args": { "headers": { "retry-after": "62301s82524ms33.88h" } },
-      "expected": 184351524
-    },
-    {
-      "op": "retryAfter",
-      "args": { "headers": { "retry-after": "53M17.576H" } },
-      "expected": 66453600
+      "args": { "headers": { "retry-after": "45166ms64170ms" } },
+      "expected": 109336
     },
     {
       "op": "retryPolicy",
@@ -10164,7 +10227,7 @@
     },
     {
       "op": "retryPolicy",
-      "args": { "provider": "venice-ai" },
+      "args": { "provider": "upstage" },
       "expected": {
         "maxAttempts": 3,
         "baseDelay": 1000,
@@ -10174,17 +10237,27 @@
     },
     {
       "op": "retryPolicy",
-      "args": { "provider": "bedrock" },
+      "args": { "provider": "azure" },
       "expected": {
-        "maxAttempts": 5,
+        "maxAttempts": 3,
         "baseDelay": 1000,
         "maxDelay": 30000,
-        "multiplier": 1.5
+        "multiplier": 2
       }
     },
     {
       "op": "retryPolicy",
-      "args": { "provider": "openai-chat" },
+      "args": { "provider": "openai" },
+      "expected": {
+        "maxAttempts": 3,
+        "baseDelay": 1000,
+        "maxDelay": 30000,
+        "multiplier": 2
+      }
+    },
+    {
+      "op": "retryPolicy",
+      "args": { "provider": "nope" },
       "expected": {
         "maxAttempts": 3,
         "baseDelay": 1000,
@@ -10449,7 +10522,7 @@
       "args": {
         "id": "proxy",
         "table": "toOpenAI",
-        "raw": "STOP",
+        "raw": "unknown",
         "cap": false
       },
       "expected": "stop"
@@ -10459,7 +10532,7 @@
       "args": {
         "id": "proxy",
         "table": "toClaude",
-        "raw": "tool_use",
+        "raw": "tool-calls",
         "cap": true
       },
       "expected": "tool_use"
@@ -10469,37 +10542,37 @@
       "args": {
         "id": "proxy",
         "table": "toGemini",
-        "raw": "content_filter",
+        "raw": "max_tokens",
         "cap": false
       },
-      "expected": "SAFETY"
+      "expected": "MAX_TOKENS"
     },
     {
       "op": "finish",
       "args": {
         "id": "sagemaker",
         "table": "endpoint",
-        "raw": "length",
+        "raw": "stop_sequence",
         "cap": true
       },
-      "expected": "length"
+      "expected": "stop"
     },
     {
       "op": "finish",
       "args": {
         "id": "sagemaker",
         "table": "endpoint",
-        "raw": "",
+        "raw": "STOP",
         "cap": false
       },
-      "expected": "unknown"
+      "expected": "stop"
     },
     {
       "op": "finish",
       "args": {
         "id": "sagemaker",
         "table": "huggingfaceStream",
-        "raw": null,
+        "raw": "",
         "cap": true
       },
       "expected": "unknown"
@@ -10509,7 +10582,7 @@
       "args": {
         "id": "sagemaker",
         "table": "openaiStream",
-        "raw": null,
+        "raw": "",
         "cap": false
       },
       "expected": null
@@ -10539,16 +10612,34 @@
       "args": {
         "id": "sagemaker",
         "dialect": "huggingface",
-        "source": { "input": 3, "generated": 0, "total": null }
+        "source": { "input": 3, "generated": 11, "total": "3" }
       },
-      "expected": [3, 0, 3]
+      "expected": [3, 11, 3]
     },
     {
       "op": "usageCounts",
       "args": {
         "id": "sagemaker",
         "dialect": "huggingface",
-        "source": { "input": 3, "generated": 3, "total": 3 }
+        "source": { "input": 11, "generated": true }
+      },
+      "expected": [11, 1, 12]
+    },
+    {
+      "op": "usageCounts",
+      "args": {
+        "id": "sagemaker",
+        "dialect": "huggingface",
+        "source": { "input": true, "generated": "3", "total": "3" }
+      },
+      "expected": [1, 3, 3]
+    },
+    {
+      "op": "usageCounts",
+      "args": {
+        "id": "sagemaker",
+        "dialect": "huggingface",
+        "source": { "input": 3, "generated": 3, "total": "3" }
       },
       "expected": [3, 3, 3]
     },
@@ -10556,19 +10647,14 @@
       "op": "usageCounts",
       "args": {
         "id": "sagemaker",
-        "dialect": "huggingface",
-        "source": { "input": true, "generated": null, "total": -2 }
+        "dialect": "openai",
+        "source": {
+          "prompt_tokens": 11,
+          "completion_tokens": 11,
+          "total_tokens": true
+        }
       },
-      "expected": [1, 0, -2]
-    },
-    {
-      "op": "usageCounts",
-      "args": {
-        "id": "sagemaker",
-        "dialect": "huggingface",
-        "source": { "input": 3, "total": 11 }
-      },
-      "expected": [3, 0, 11]
+      "expected": [11, 11, 1]
     },
     {
       "op": "usageCounts",
@@ -10577,29 +10663,39 @@
         "dialect": "openai",
         "source": {
           "prompt_tokens": 3,
-          "completion_tokens": 11,
+          "completion_tokens": true,
           "total_tokens": null
         }
       },
-      "expected": [3, 11, 14]
+      "expected": [3, 1, 4]
     },
     {
       "op": "usageCounts",
       "args": {
         "id": "sagemaker",
         "dialect": "openai",
-        "source": { "completion_tokens": null }
+        "source": {
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 3
+        }
       },
-      "expected": [0, 0, 0]
+      "expected": [0, 0, 3]
     },
     {
       "op": "usageCounts",
       "args": {
         "id": "sagemaker",
-        "dialect": "openai",
-        "source": { "completion_tokens": "3", "total_tokens": -2 }
+        "dialect": "custom",
+        "source": {
+          "prompt_tokens": 3,
+          "input_tokens": 11,
+          "completion_tokens": -2,
+          "output_tokens": true,
+          "total_tokens": null
+        }
       },
-      "expected": [0, 3, -2]
+      "expected": [3, -2, 1]
     },
     {
       "op": "usageCounts",
@@ -10608,37 +10704,38 @@
         "dialect": "custom",
         "source": {
           "prompt_tokens": 0,
-          "input_tokens": true,
-          "completion_tokens": 11,
-          "output_tokens": 11
+          "completion_tokens": "3",
+          "output_tokens": -2,
+          "total_tokens": "3"
         }
       },
-      "expected": [1, 11, 12]
+      "expected": [0, 3, 3]
     },
     {
       "op": "usageCounts",
       "args": {
         "id": "sagemaker",
         "dialect": "custom",
+        "source": {
+          "prompt_tokens": -2,
+          "input_tokens": 11,
+          "completion_tokens": 11,
+          "output_tokens": "3",
+          "total_tokens": -2
+        }
+      },
+      "expected": [-2, 11, -2]
+    },
+    {
+      "op": "usageCounts",
+      "args": {
+        "id": "sagemaker",
+        "dialect": "responseBody",
         "source": {
           "prompt_tokens": 0,
           "input_tokens": 3,
           "completion_tokens": 3,
-          "output_tokens": 0,
-          "total_tokens": -2
-        }
-      },
-      "expected": [3, 3, -2]
-    },
-    {
-      "op": "usageCounts",
-      "args": {
-        "id": "sagemaker",
-        "dialect": "custom",
-        "source": {
-          "completion_tokens": 3,
-          "output_tokens": 3,
-          "total_tokens": 3
+          "total_tokens": 0
         }
       },
       "expected": [0, 3, 3]
@@ -10649,28 +10746,14 @@
         "id": "sagemaker",
         "dialect": "responseBody",
         "source": {
-          "prompt_tokens": true,
+          "prompt_tokens": "3",
           "input_tokens": 0,
-          "completion_tokens": -2,
-          "output_tokens": 11,
-          "total_tokens": "3"
-        }
-      },
-      "expected": [1, -2, 3]
-    },
-    {
-      "op": "usageCounts",
-      "args": {
-        "id": "sagemaker",
-        "dialect": "responseBody",
-        "source": {
-          "prompt_tokens": 11,
-          "input_tokens": true,
           "completion_tokens": 11,
+          "output_tokens": -2,
           "total_tokens": 3
         }
       },
-      "expected": [11, 11, 3]
+      "expected": [3, 11, 3]
     },
     {
       "op": "usageCounts",
@@ -10678,45 +10761,39 @@
         "id": "sagemaker",
         "dialect": "responseBody",
         "source": {
-          "input_tokens": 11,
-          "completion_tokens": true,
-          "output_tokens": 3,
-          "total_tokens": -2
+          "prompt_tokens": 3,
+          "input_tokens": true,
+          "completion_tokens": null,
+          "total_tokens": 11
         }
       },
-      "expected": [11, 1, -2]
+      "expected": [3, 0, 11]
     },
     {
       "op": "usage",
       "args": {
         "source": {
-          "usage": {
-            "reasoningTokens": -4,
-            "completionTokens": 1,
-            "cacheCreationTokens": -4
-          }
+          "usage": { "thinkingTokens": 0, "outputTokens": 5, "promptTokens": 5 }
         }
       },
-      "expected": { "input": 0, "output": 1, "total": 1 }
+      "expected": { "input": 5, "output": 5, "total": 10 }
     },
     {
       "op": "usage",
       "args": {
         "source": {
-          "cacheReadTokens": 0,
-          "cachedInputTokens": 1,
-          "cacheCreationTokens": 20,
-          "thinkingTokens": 20,
-          "output": 100
+          "inputTokenDetails": { "cacheReadTokens": 100 },
+          "completionTokens": 20,
+          "output": 5,
+          "thinkingTokens": 5
         }
       },
       "expected": {
         "input": 0,
-        "output": 100,
-        "total": 121,
-        "cacheCreationTokens": 20,
-        "cacheReadTokens": 1,
-        "reasoning": 20,
+        "output": 5,
+        "total": 105,
+        "cacheReadTokens": 100,
+        "reasoning": 5,
         "cacheSavingsPercent": 100
       }
     },
@@ -10724,64 +10801,54 @@
       "op": "usage",
       "args": {
         "source": {
-          "cacheReadInputTokens": 5,
-          "prompt_tokens_details": { "cached_tokens": 100 },
-          "cacheCreationInputTokens": 20,
-          "totalTokens": 5,
-          "thinkingTokens": 20
+          "reasoningTokens": 1,
+          "inputTokenDetails": { "cacheReadTokens": 20 },
+          "reasoning": 1,
+          "prompt_tokens_details": { "cached_tokens": 0 }
         }
       },
       "expected": {
         "input": 0,
         "output": 0,
-        "total": 5,
-        "cacheCreationTokens": 20,
-        "cacheReadTokens": 5,
-        "reasoning": 20,
+        "total": 20,
+        "cacheReadTokens": 20,
+        "reasoning": 1,
         "cacheSavingsPercent": 100
       }
     },
     {
       "op": "usage",
-      "args": { "source": { "reasoning": 5, "input": 100 } },
-      "expected": { "input": 100, "output": 0, "total": 100, "reasoning": 5 }
+      "args": {
+        "source": {
+          "thinkingTokens": -4,
+          "completionTokens": 20,
+          "promptTokens": 0,
+          "outputTokens": 100
+        }
+      },
+      "expected": { "input": 0, "output": 100, "total": 100 }
     },
     {
       "op": "usage",
-      "args": { "source": { "thinkingTokens": 5 } },
-      "expected": { "input": 0, "output": 0, "total": 0, "reasoning": 5 }
+      "args": {
+        "source": { "input": 20, "cacheReadInputTokens": 5, "reasoning": 0 }
+      },
+      "expected": {
+        "input": 20,
+        "output": 0,
+        "total": 25,
+        "cacheReadTokens": 5,
+        "cacheSavingsPercent": 20
+      }
     },
     {
       "op": "usage",
       "args": {
         "source": {
           "usage": {
-            "promptTokens": -4,
-            "reasoning": -4,
-            "cacheCreationTokens": 0
+            "inputTokenDetails": { "noCacheTokens": 20 },
+            "thinkingTokens": 0
           }
-        }
-      },
-      "expected": { "input": -4, "output": 0, "total": -4 }
-    },
-    {
-      "op": "usage",
-      "args": {
-        "source": {
-          "cacheCreationInputTokens": 0,
-          "thinkingTokens": 5,
-          "inputTokens": 100
-        }
-      },
-      "expected": { "input": 100, "output": 0, "total": 100, "reasoning": 5 }
-    },
-    {
-      "op": "usage",
-      "args": {
-        "source": {
-          "cacheReadTokens": 0,
-          "inputTokenDetails": { "noCacheTokens": 20 },
-          "prompt_tokens_details": { "cached_tokens": 0 }
         }
       },
       "expected": { "input": 0, "output": 0, "total": 0 }
@@ -10790,18 +10857,47 @@
       "op": "usage",
       "args": {
         "source": {
-          "output": 1,
-          "inputTokenDetails": { "noCacheTokens": 5 },
-          "inputTokens": -4,
+          "outputTokens": 100,
           "cacheReadTokens": 1,
-          "completionTokens": 20
+          "inputTokenDetails": { "cacheWriteTokens": 0 }
         }
       },
       "expected": {
-        "input": -4,
-        "output": 1,
-        "total": -2,
-        "cacheReadTokens": 1
+        "input": 0,
+        "output": 100,
+        "total": 101,
+        "cacheReadTokens": 1,
+        "cacheSavingsPercent": 100
+      }
+    },
+    {
+      "op": "usage",
+      "args": {
+        "source": {
+          "completionTokens": 0,
+          "input": 100,
+          "inputTokenDetails": { "noCacheTokens": 0 },
+          "cacheCreationTokens": -4
+        }
+      },
+      "expected": { "input": 100, "output": 0, "total": 100 }
+    },
+    {
+      "op": "usage",
+      "args": {
+        "source": {
+          "cacheReadInputTokens": 100,
+          "cacheCreationInputTokens": 0,
+          "promptTokens": 5,
+          "reasoningTokens": 0
+        }
+      },
+      "expected": {
+        "input": 5,
+        "output": 0,
+        "total": 105,
+        "cacheReadTokens": 100,
+        "cacheSavingsPercent": 95
       }
     },
     {
@@ -10858,21 +10954,17 @@
           "restrictedOutput",
           "maxCompletionTokens",
           "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
           "samplingExclusive"
         ]
       },
       "expected": ["registryEconomy", "fastRoute"]
     },
-    { "op": "restricted", "args": { "model": "ERNIE-5.1" }, "expected": false },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "ERNIE-5.1" },
-      "expected": 8192
-    },
     {
       "op": "families",
       "args": {
-        "model": "ERNIE-5.1",
+        "model": "ERNIE-5.0",
         "families": [
           "samplingParamsRejected",
           "adaptiveThinkingOnly",
@@ -10913,116 +11005,8 @@
           "restrictedOutput",
           "maxCompletionTokens",
           "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    { "op": "restricted", "args": { "model": "gpt-5.4" }, "expected": false },
-    { "op": "claudeCeiling", "args": { "model": "gpt-5.4" }, "expected": 8192 },
-    {
-      "op": "families",
-      "args": {
-        "model": "gpt-5.4",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": ["maxCompletionTokens"]
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "ACCOUNTS/FIREWORKS/MODELS/GLM-5P1" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "ACCOUNTS/FIREWORKS/MODELS/GLM-5P1" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "ACCOUNTS/FIREWORKS/MODELS/GLM-5P1",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
           "samplingExclusive"
         ]
       },
@@ -11030,18 +11014,18 @@
     },
     {
       "op": "restricted",
-      "args": { "model": "google/gemma-3-27b-it" },
+      "args": { "model": "ernie-4.5-turbo-128k" },
       "expected": false
     },
     {
       "op": "claudeCeiling",
-      "args": { "model": "google/gemma-3-27b-it" },
+      "args": { "model": "ernie-4.5-turbo-128k" },
       "expected": 8192
     },
     {
       "op": "families",
       "args": {
-        "model": "google/gemma-3-27b-it",
+        "model": "gemini-3.1-pro-preview",
         "families": [
           "samplingParamsRejected",
           "adaptiveThinkingOnly",
@@ -11082,430 +11066,40 @@
           "restrictedOutput",
           "maxCompletionTokens",
           "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "MINIMAX-M2.5-HIGHSPEED" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "MINIMAX-M2.5-HIGHSPEED" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "MINIMAX-M2.5-HIGHSPEED",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": ["registryEconomy"]
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "qwen/qwen-2.5-72b-instruct" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "qwen/qwen-2.5-72b-instruct" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "qwen/qwen-2.5-72b-instruct",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "QWEN/QWEN3-VL-235B-A22B-INSTRUCT-FP8" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "QWEN/QWEN3-VL-235B-A22B-INSTRUCT-FP8" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "QWEN/QWEN3-VL-235B-A22B-INSTRUCT-FP8",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "vispark/vision-medium" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "vispark/vision-medium" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "vispark/vision-medium",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    { "op": "restricted", "args": { "model": "O3-PRO" }, "expected": false },
-    { "op": "claudeCeiling", "args": { "model": "O3-PRO" }, "expected": 8192 },
-    {
-      "op": "families",
-      "args": {
-        "model": "O3-PRO",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": ["registryPremium", "maxCompletionTokens"]
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "aws-balanced" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "aws-balanced" },
-      "expected": 8192
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "aws-balanced",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
-          "samplingExclusive"
-        ]
-      },
-      "expected": []
-    },
-    {
-      "op": "restricted",
-      "args": { "model": "CLAUDE-OPUS-4-7" },
-      "expected": false
-    },
-    {
-      "op": "claudeCeiling",
-      "args": { "model": "CLAUDE-OPUS-4-7" },
-      "expected": 32000
-    },
-    {
-      "op": "families",
-      "args": {
-        "model": "CLAUDE-OPUS-4-7",
-        "families": [
-          "samplingParamsRejected",
-          "adaptiveThinkingOnly",
-          "forcedToolChoiceRejected",
-          "betweenToolsThinking",
-          "claudeModernVision",
-          "claudeId",
-          "geminiId",
-          "grokId",
-          "grokAdaptiveThinking",
-          "registryEconomy",
-          "registryPremium",
-          "fastRoute",
-          "vertexDashDate",
-          "proxyOpus",
-          "proxySonnet",
-          "proxyHaiku",
-          "proxyClaudePrefix",
-          "proxyAdaptiveSonnet",
-          "proxyOpenLarge",
-          "proxyGeminiThinking",
-          "claudeRoutedOnVertex",
-          "vertexGlobalLocation",
-          "claudeImageFormat",
-          "geminiImageFormat",
-          "geminiPricedAsGoogle",
-          "gpt4Prompt",
-          "claude3Prompt",
-          "gemini3",
-          "gemini25",
-          "geminiOmniVideo",
-          "veoVideo",
-          "lyria3",
-          "lyriaVertexOnly",
-          "thinkingConfig",
-          "thinksByDefault",
-          "promptCaching",
-          "restrictedOutput",
-          "maxCompletionTokens",
-          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
           "samplingExclusive"
         ]
       },
       "expected": [
-        "samplingParamsRejected",
-        "adaptiveThinkingOnly",
-        "claudeModernVision",
-        "registryPremium",
-        "proxyOpus",
-        "proxyClaudePrefix",
-        "claudeRoutedOnVertex"
+        "geminiId",
+        "registryEconomy",
+        "fastRoute",
+        "proxyGeminiThinking",
+        "vertexGlobalLocation",
+        "geminiImageFormat",
+        "geminiPricedAsGoogle",
+        "gemini3",
+        "thinkingConfig",
+        "thinksByDefault",
+        "promptCaching",
+        "restrictedOutput"
       ]
     },
-    { "op": "restricted", "args": { "model": "" }, "expected": false },
-    { "op": "claudeCeiling", "args": { "model": "" }, "expected": 8192 },
+    {
+      "op": "restricted",
+      "args": { "model": "moonshotai/Kimi-K2.6-TEE" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "moonshotai/Kimi-K2.6-TEE" },
+      "expected": 8192
+    },
     {
       "op": "families",
       "args": {
-        "model": "",
+        "model": "ACCOUNTS/FIREWORKS/MODELS/LLAMA-V3P2-90B-VISION-INSTRUCT",
         "families": [
           "samplingParamsRejected",
           "adaptiveThinkingOnly",
@@ -11546,10 +11140,582 @@
           "restrictedOutput",
           "maxCompletionTokens",
           "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
           "samplingExclusive"
         ]
       },
       "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": {
+        "model": "accounts/fireworks/models/phi-3-vision-128k-instruct"
+      },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": {
+        "model": "accounts/fireworks/models/phi-3-vision-128k-instruct"
+      },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "google/gemma-7b",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "tiiuae/falcon-180B-chat" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "tiiuae/falcon-180B-chat" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "MISTRAL-LARGE-2512",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "mistral-small-latest" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "mistral-small-latest" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "Qwen2.5-VL-72B-Instruct",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "Mistral-7B-Instruct-v0.3" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "Mistral-7B-Instruct-v0.3" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "SUBCONSCIOUS/GLM-5.3-MARATHON",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "syn:small:text" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "syn:small:text" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "zai-org-glm-5",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "venice-uncensored-1-2" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "venice-uncensored-1-2" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "OPENAI-SCIENCE",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "gpt-4.1-nano" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "gpt-4.1-nano" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "qwen3",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": []
+    },
+    { "op": "restricted", "args": { "model": "nova-pro" }, "expected": false },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "nova-pro" },
+      "expected": 8192
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "CLAUDE-OPUS-4-6",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": [
+        "claudeModernVision",
+        "registryPremium",
+        "proxyOpus",
+        "proxyClaudePrefix",
+        "claudeRoutedOnVertex",
+        "samplingExclusive"
+      ]
+    },
+    {
+      "op": "restricted",
+      "args": { "model": "claude-sonnet-4-5-20250929" },
+      "expected": false
+    },
+    {
+      "op": "claudeCeiling",
+      "args": { "model": "claude-sonnet-4-5-20250929" },
+      "expected": 64000
+    },
+    {
+      "op": "families",
+      "args": {
+        "model": "gemini-3-pro",
+        "families": [
+          "samplingParamsRejected",
+          "adaptiveThinkingOnly",
+          "forcedToolChoiceRejected",
+          "betweenToolsThinking",
+          "claudeModernVision",
+          "claudeId",
+          "geminiId",
+          "grokId",
+          "grokAdaptiveThinking",
+          "registryEconomy",
+          "registryPremium",
+          "fastRoute",
+          "vertexDashDate",
+          "proxyOpus",
+          "proxySonnet",
+          "proxyHaiku",
+          "proxyClaudePrefix",
+          "proxyAdaptiveSonnet",
+          "proxyOpenLarge",
+          "proxyGeminiThinking",
+          "claudeRoutedOnVertex",
+          "vertexGlobalLocation",
+          "claudeImageFormat",
+          "geminiImageFormat",
+          "geminiPricedAsGoogle",
+          "gpt4Prompt",
+          "claude3Prompt",
+          "gemini3",
+          "gemini25",
+          "geminiOmniVideo",
+          "veoVideo",
+          "lyria3",
+          "lyriaVertexOnly",
+          "thinkingConfig",
+          "thinksByDefault",
+          "promptCaching",
+          "restrictedOutput",
+          "maxCompletionTokens",
+          "chatToolsNeedReasoningOff",
+          "responsesApiForTools",
+          "toolsOffWithoutResponsesApi",
+          "samplingExclusive"
+        ]
+      },
+      "expected": [
+        "geminiId",
+        "registryEconomy",
+        "registryPremium",
+        "fastRoute",
+        "proxyGeminiThinking",
+        "vertexGlobalLocation",
+        "geminiImageFormat",
+        "geminiPricedAsGoogle",
+        "gemini3",
+        "thinkingConfig",
+        "thinksByDefault",
+        "promptCaching",
+        "restrictedOutput"
+      ]
     },
     {
       "op": "safeMaxTokens",
@@ -11564,170 +11730,205 @@
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "ambient",
+        "provider": "api-route",
         "models": [
-          "ambient/large",
-          "z-ai/glm-5.2",
-          "qwen/qwen3.6-27b",
-          "qwen/qwen3.8-27b"
+          "claude-sonnet-4-6",
+          "claude-haiku-4-5",
+          "deepseek-v4-flash",
+          "deepseek-v4-pro",
+          "gemini-3.8-flash",
+          "qwen3.8-flash",
+          "kimi-k2.7-code",
+          "glm-5.3-flash"
         ]
       },
-      "expected": [202752, 202752, 8192, 8192]
+      "expected": [64000, 32768, 64000, 64000, 64000, 16384, 32768, 16384]
     },
     {
       "op": "safeMaxTokens",
       "args": {
         "provider": "bee-heossi",
-        "model": "bee-cell",
-        "requested": 100000000
-      },
-      "expected": 100000000
-    },
-    {
-      "op": "catalogCeiling",
-      "args": {
-        "provider": "bee-heossi",
-        "models": [
-          "bee-cell",
-          "bee-cell-20260710-r1",
-          "bee-brood",
-          "bee-brood-20260710-r1",
-          "bee-comb",
-          "bee-comb-20260710-r1",
-          "bee-comb-20260827-r1",
-          "bee-buzz",
-          "bee-buzz-20260710-r1",
-          "bee-hive",
-          "bee-hive-20260710-r1",
-          "bee-swarm",
-          "bee-swarm-20260710-r1"
-        ]
-      },
-      "expected": [
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null
-      ]
-    },
-    {
-      "op": "catalogCeiling",
-      "args": {
-        "provider": "cloudflare",
-        "models": [
-          "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-          "@cf/meta/llama-3.1-70b-instruct",
-          "@cf/meta/llama-3.1-8b-instruct-fast",
-          "@cf/meta/llama-3.2-11b-vision-instruct",
-          "@cf/mistral/mistral-7b-instruct-v0.2",
-          "@cf/qwen/qwen1.5-14b-chat-awq",
-          "@cf/google/gemma-2b-it-lora"
-        ]
-      },
-      "expected": [null, null, null, null, null, null, null]
-    },
-    {
-      "op": "safeMaxTokens",
-      "args": { "provider": "empiriolabs", "model": "glm-5-3", "requested": 1 },
-      "expected": 1
-    },
-    {
-      "op": "catalogCeiling",
-      "args": {
-        "provider": "fireworks",
-        "models": [
-          "accounts/fireworks/models/kimi-k2p6",
-          "accounts/fireworks/models/gpt-oss-120b",
-          "accounts/fireworks/models/kimi-k3",
-          "accounts/fireworks/models/qwen3p8-max",
-          "accounts/fireworks/models/glm-5p3",
-          "accounts/fireworks/models/minimax-m3",
-          "accounts/fireworks/models/deepseek-v4-flash-0731",
-          "accounts/fireworks/models/deepseek-v4-pro",
-          "accounts/fireworks/models/glm-5p1",
-          "accounts/fireworks/models/glm-5",
-          "accounts/fireworks/models/kimi-k2p5",
-          "accounts/fireworks/models/llama-v3p2-90b-vision-instruct",
-          "accounts/fireworks/models/llama-v3p2-11b-vision-instruct",
-          "accounts/fireworks/models/phi-3-vision-128k-instruct"
-        ]
-      },
-      "expected": [
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null
-      ]
-    },
-    {
-      "op": "safeMaxTokens",
-      "args": {
-        "provider": "huggingface",
-        "model": "BIGSCIENCE/BLOOM-7B1",
+        "model": "bee-comb",
         "requested": null
       },
       "expected": null
     },
     {
       "op": "catalogCeiling",
-      "args": { "provider": "inception-labs", "models": ["mercury-2"] },
-      "expected": [50000]
+      "args": {
+        "provider": "bytez",
+        "models": ["Qwen/Qwen3-4B", "Qwen/Qwen3-1.7B"]
+      },
+      "expected": [null, null]
     },
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "lilac",
+        "provider": "deepinfra",
         "models": [
-          "moonshotai/kimi-k2.6",
-          "minimaxai/minimax-m3",
-          "zai-org/glm-5.2",
-          "google/gemma-4-31b-it"
+          "deepseek-ai/DeepSeek-V4-Flash-0731",
+          "deepseek-ai/DeepSeek-V4-Pro-0813",
+          "openai/gpt-oss-120b",
+          "moonshotai/Kimi-K3",
+          "zai-org/GLM-5.2",
+          "anthropic/claude-haiku-4-5",
+          "Qwen/Qwen3-14B",
+          "meta-llama/Llama-4-Scout-17B-16E-Instruct"
         ]
       },
-      "expected": [262144, 1048576, 524288, 262144]
+      "expected": [null, null, null, null, null, null, null, null]
+    },
+    {
+      "op": "safeMaxTokens",
+      "args": {
+        "provider": "empiriolabs",
+        "model": "GLM-5-3-FLASH",
+        "requested": null
+      },
+      "expected": null
+    },
+    {
+      "op": "catalogCeiling",
+      "args": {
+        "provider": "groq",
+        "models": [
+          "openai/gpt-oss-120b",
+          "openai/gpt-oss-20b",
+          "qwen/qwen3.8-27b",
+          "qwen/qwen3.6-27b",
+          "groq/compound",
+          "groq/compound-mini",
+          "allam-2-7b",
+          "llama-3.3-70b-versatile",
+          "llama-3.1-8b-instant",
+          "gemma2-9b-it",
+          "mixtral-8x7b-32768",
+          "llama-guard-3-8b",
+          "llama-3.2-90b-vision-preview",
+          "llama-3.2-11b-vision-preview"
+        ]
+      },
+      "expected": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "op": "safeMaxTokens",
+      "args": {
+        "provider": "inception-labs",
+        "model": null,
+        "requested": null
+      },
+      "expected": null
+    },
+    {
+      "op": "catalogCeiling",
+      "args": { "provider": "koscompute", "models": ["qwen/qwen3.8-27b"] },
+      "expected": [32768]
     },
     {
       "op": "safeMaxTokens",
       "args": {
         "provider": "mistral",
-        "model": "magistral-small-2509",
-        "requested": 100000000
+        "model": "MISTRAL-LARGE-2512",
+        "requested": null
       },
       "expected": 128000
     },
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "moark",
+        "provider": "mistral",
         "models": [
-          "Qwen3-8B",
-          "Qwen3-4B",
-          "ERNIE-4.5-Turbo",
-          "GLM-5.3",
-          "kimi-k3",
-          "DeepSeek-V4-Pro-0813"
+          "mistral-large-latest",
+          "mistral-large-2512",
+          "mistral-medium-latest",
+          "mistral-medium-2508",
+          "mistral-small-latest",
+          "mistral-small-2506",
+          "magistral-medium-latest",
+          "magistral-small-latest",
+          "ministral-14b-2512",
+          "ministral-8b-2512",
+          "ministral-3b-2512",
+          "codestral-latest",
+          "codestral-2508",
+          "codestral-embed",
+          "devstral-medium-latest",
+          "devstral-small-latest",
+          "pixtral-large",
+          "pixtral-12b",
+          "voxtral-small-latest",
+          "voxtral-mini-latest",
+          "devstral-2512",
+          "devstral-small-2512",
+          "magistral-medium-2509",
+          "magistral-small-2509",
+          "voxtral-mini-2602",
+          "mistral-ocr-2512",
+          "mistral-ocr-latest",
+          "mistral-nemo",
+          "mistral-embed",
+          "mistral-moderation-latest",
+          "mistral-small-2603",
+          "mistral-5-nano",
+          "mistral-5-flash",
+          "voxtral-mini-transcribe-3-1",
+          "voxtral-small-transcribe-3-1",
+          "mistral-small-creative"
         ]
       },
-      "expected": [null, null, null, null, null, null]
+      "expected": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
     },
     {
       "op": "catalogCeiling",
@@ -11745,41 +11946,34 @@
     },
     {
       "op": "safeMaxTokens",
-      "args": {
-        "provider": "prime-intellect",
-        "model": "Qwen/Qwen3.5-122B-A10B",
-        "requested": 1
-      },
-      "expected": 1
+      "args": { "provider": "reka", "model": "reka-edge", "requested": null },
+      "expected": null
     },
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "reka",
-        "models": ["reka-flash", "reka-edge", "reka-edge-2603", "reka-flash-3"]
+        "provider": "runinfra",
+        "models": ["nemotron-3-5-lightning-30b"]
       },
-      "expected": [null, null, null, null]
+      "expected": [262144]
     },
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "stackit",
+        "provider": "subconscious",
         "models": [
-          "Qwen/Qwen3-VL-235B-A22B-Instruct-FP8",
-          "cortecs/Llama-3.3-70B-Instruct-FP8-Dynamic",
-          "openai/gpt-oss-120b",
-          "Qwen/Qwen3.8-27B",
-          "google/gemma-4-31B-it",
-          "openai/gpt-oss-20b"
+          "subconscious/glm-5.3-marathon",
+          "subconscious/deepseek-v4.1-flash-marathon",
+          "subconscious/tim-qwen3.6-27b"
         ]
       },
-      "expected": [16384, 4096, 8192, 16384, 4096, 8192]
+      "expected": [null, null, null]
     },
     {
       "op": "safeMaxTokens",
       "args": {
         "provider": "together-ai",
-        "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        "model": "QWEN/QWEN2.5-72B-INSTRUCT-TURBO",
         "requested": null
       },
       "expected": null
@@ -11787,31 +11981,23 @@
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "together-ai",
+        "provider": "upstage",
         "models": [
-          "openai/gpt-oss-120b",
-          "Qwen/Qwen3.5-9B",
-          "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-          "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo",
-          "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo",
-          "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
-          "mistralai/Mixtral-8x22B-Instruct-v0.1",
-          "mistralai/Mixtral-8x7B-Instruct-v0.1",
-          "Qwen/Qwen2.5-72B-Instruct-Turbo",
-          "Qwen/Qwen2.5-Coder-32B-Instruct",
-          "deepseek-ai/DeepSeek-R1",
-          "deepseek-ai/DeepSeek-V3",
-          "google/gemma-2-27b-it",
-          "microsoft/WizardLM-2-8x22B"
+          "solar-pro4",
+          "solar-pro4-260806",
+          "solar-pro3",
+          "solar-pro3-260323",
+          "solar-pro2",
+          "solar-pro2-251215",
+          "solar-mini",
+          "solar-mini-250422",
+          "syn-pro",
+          "syn-pro-251021"
         ]
       },
       "expected": [
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
+        131072,
+        131072,
         null,
         null,
         null,
@@ -11825,50 +12011,35 @@
     {
       "op": "catalogCeiling",
       "args": {
-        "provider": "wandb-inference",
+        "provider": "z-ai",
         "models": [
-          "openai/gpt-oss-120b",
-          "deepseek-ai/DeepSeek-V4-Flash-0731",
-          "meta-llama/Llama-3.3-70B-Instruct",
-          "openai/gpt-oss-20b",
-          "meta-llama/Llama-3.1-8B-Instruct",
-          "zai-org/GLM-5.2",
-          "deepseek-ai/DeepSeek-V4-Pro-0813",
-          "google/gemma-4-26B-A4B-it",
-          "Qwen/Qwen3.8-27B",
-          "moonshotai/Kimi-K2.6",
-          "deepseek-ai/DeepSeek-V4.1-Flash",
-          "ibm-granite/granite-4.2-8b"
+          "glm-5.3",
+          "glm-5.3-flash",
+          "glm-5.3-flashx",
+          "glm-5.2",
+          "glm-5.1",
+          "glm-5",
+          "glm-4.7",
+          "glm-4.6",
+          "glm-4.5",
+          "glm-4.5-air",
+          "glm-4.7-flashx",
+          "glm-4.7-flash"
         ]
       },
       "expected": [
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null
+        128000, 128000, 128000, 128000, 128000, 128000, 128000, 128000, 96000,
+        96000, 128000, 128000
       ]
-    },
-    {
-      "op": "catalogCeiling",
-      "args": { "provider": "openai-compatible", "models": [] },
-      "expected": []
     },
     {
       "op": "safeMaxTokens",
       "args": {
-        "provider": "Groq",
-        "model": "OPENAI/GPT-OSS-20B",
-        "requested": 100000000
+        "provider": "openrouter",
+        "model": "gemini-3-pro",
+        "requested": null
       },
-      "expected": 100000000
+      "expected": 32768
     },
     {
       "op": "providerTokenLimit",
@@ -11934,108 +12105,50 @@
     },
     {
       "op": "contextWindows",
-      "args": { "key": "ideogram" },
+      "args": { "key": "recraft" },
       "expected": { "_default": 2000 }
     },
     {
       "op": "contextWindows",
-      "args": { "key": "ollama" },
-      "expected": { "_default": 128000 }
+      "args": { "key": "huggingface" },
+      "expected": { "_default": 32000 }
     },
     {
       "op": "contextWindows",
-      "args": { "key": "aiand" },
+      "args": { "key": "ambient" },
       "expected": {
-        "_default": 131072,
-        "openai/gpt-oss-120b": 131072,
-        "zai-org/glm-5.3": 1048576,
-        "zai-org/glm-5.2": 1048576,
-        "deepseek-ai/deepseek-v4-pro": 1048576,
-        "deepseek-ai/deepseek-v4-flash": 1048576,
-        "moonshotai/kimi-k3": 1048576,
-        "moonshotai/kimi-k2.7-code": 262144,
-        "qwen/qwen3.8-27b": 262144,
-        "qwen/qwen3.6-27b": 262144,
-        "motif-technologies/motif-3": 262144,
-        "google/gemma-4-31b-it": 262144
+        "_default": 202752,
+        "ambient/large": 202752,
+        "z-ai/glm-5.2": 202752,
+        "qwen/qwen3.6-27b": 32768,
+        "qwen/qwen3.8-27b": 32768
       }
     },
     {
       "op": "contextWindows",
-      "args": { "key": "baidu-qianfan" },
-      "expected": {
-        "_default": 32000,
-        "ernie-5.1": 128000,
-        "ernie-5.0": 128000,
-        "ernie-4.5-turbo-128k": 128000,
-        "ernie-4.5-turbo-32k": 32000,
-        "ernie-4.5-turbo-vl": 128000,
-        "deepseek-v4-pro": 1000000,
-        "deepseek-v4-pro-0813": 1000000,
-        "deepseek-v4-flash-0731": 1000000,
-        "glm-5.3": 1000000,
-        "glm-5.2": 1000000,
-        "glm-5.1": 198000,
-        "qwen3.5-397b-a17b": 256000
-      }
+      "args": { "key": "bytez" },
+      "expected": { "_default": 8192 }
     },
     {
       "op": "contextWindows",
-      "args": { "key": "chutes" },
-      "expected": {
-        "_default": 262144,
-        "moonshotai/Kimi-K2.6-TEE": 262144,
-        "moonshotai/Kimi-K3-TEE": 1048576,
-        "deepseek-ai/DeepSeek-V4-Flash-0731-TEE": 1048576,
-        "zai-org/GLM-5.2-TEE": 1048576,
-        "Qwen/Qwen3.5-397B-A17B-TEE": 262144,
-        "Qwen/Qwen3.6-27B-TEE": 262144,
-        "Qwen/Qwen3.8-27B-TEE": 262144,
-        "Qwen/Qwen3-235B-A22B-Thinking-2507-TEE": 262144,
-        "deepseek-ai/DeepSeek-V3.2-TEE": 131072,
-        "zai-org/GLM-5.1-TEE": 202752,
-        "google/gemma-4-31B-turbo-TEE": 131072,
-        "Qwen/Qwen3-32B-TEE": 40960
-      }
-    },
-    {
-      "op": "contextWindows",
-      "args": { "key": "fireworks" },
-      "expected": { "_default": 128000 }
-    },
-    {
-      "op": "contextWindows",
-      "args": { "key": "inco" },
+      "args": { "key": "deepseek" },
       "expected": {
         "_default": 1048576,
-        "glm-5.3": 1048576,
-        "deepseek-v4.1-flash": 1048576,
-        "kimi-k3": 1048576,
-        "glm-5.3-flash": 1048576,
-        "minimax-m3": 1048576,
-        "glm-5.3:fast": 1048576,
-        "kimi-k3:fast": 1048576,
-        "deepseek-v4.1-flash:fast": 1048576,
-        "glm-5.3-flash:fast": 1048576,
-        "minimax-m3:fast": 1048576
+        "deepseek-chat": 1048576,
+        "deepseek-reasoner": 1048576,
+        "deepseek-flash": 1048576,
+        "deepseek-v4-pro": 1048576
       }
     },
     {
       "op": "contextWindows",
-      "args": { "key": "mancer" },
-      "expected": {
-        "_default": 1048576,
-        "mythomax": 8192,
-        "deepseek-v4-flash": 1048576,
-        "deepseek-v4-flash-0731": 1048576,
-        "mytholite": 2560,
-        "remm-slerp": 6144,
-        "magnum-72b-v4": 32768,
-        "glm-4.7": 131072,
-        "gpt-oss-120b": 131072,
-        "weaver-alpha": 8000,
-        "dans-pe-1.3-24b": 32768
-      }
+      "args": { "key": "inception-labs" },
+      "expected": { "_default": 128000, "mercury-2": 128000 }
+    },
+    {
+      "op": "contextWindows",
+      "args": { "key": "longcat" },
+      "expected": { "_default": 1048576, "LongCat-2.5-Preview": 1048576 }
     },
     {
       "op": "contextWindows",
@@ -12044,63 +12157,41 @@
     },
     {
       "op": "contextWindows",
-      "args": { "key": "poolside" },
-      "expected": { "_default": 128000 }
-    },
-    {
-      "op": "contextWindows",
-      "args": { "key": "siliconflow" },
-      "expected": {
-        "_default": 32768,
-        "deepseek-ai/DeepSeek-V4-Pro": 1049000,
-        "deepseek-ai/DeepSeek-V4-Flash": 1049000,
-        "deepseek-ai/DeepSeek-V3.2": 164000,
-        "zai-org/GLM-5.1": 205000,
-        "zai-org/GLM-5": 205000,
-        "moonshotai/Kimi-K2.6": 262000,
-        "moonshotai/Kimi-K2.5": 262000,
-        "Qwen/Qwen3.6-27B": 262000,
-        "Qwen/Qwen3.6-35B-A3B": 262000,
-        "Qwen/Qwen3-32B": 131000,
-        "Qwen/Qwen3-VL-32B-Instruct": 262000,
-        "google/gemma-4-31B-it": 262000
-      }
-    },
-    {
-      "op": "contextWindows",
-      "args": { "key": "together-ai" },
-      "expected": {
-        "_default": 128000,
-        "openai/gpt-oss-120b": 131072,
-        "Qwen/Qwen3.5-9B": 262144,
-        "meta-llama/Llama-3.3-70B-Instruct-Turbo": 128000,
-        "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo": 128000,
-        "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo": 128000,
-        "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo": 128000,
-        "mistralai/Mixtral-8x22B-Instruct-v0.1": 65536,
-        "mistralai/Mixtral-8x7B-Instruct-v0.1": 32768,
-        "Qwen/Qwen2.5-72B-Instruct-Turbo": 32768,
-        "Qwen/Qwen2.5-Coder-32B-Instruct": 32768,
-        "deepseek-ai/DeepSeek-R1": 64000,
-        "deepseek-ai/DeepSeek-V3": 64000,
-        "google/gemma-2-27b-it": 8192,
-        "microsoft/WizardLM-2-8x22B": 65536
-      }
-    },
-    {
-      "op": "contextWindows",
-      "args": { "key": "xai" },
+      "args": { "key": "prime-intellect" },
       "expected": {
         "_default": 131072,
-        "grok-4.7": 500000,
-        "grok-4.6": 131072,
-        "grok-4.5": 131072,
-        "grok-4.3": 131072,
-        "grok-3": 131072,
-        "grok-3-mini": 131072,
-        "grok-2-latest": 131072,
-        "grok-2-vision-latest": 32768,
-        "grok-beta": 131072
+        "openai/gpt-4.1-mini": 1047576,
+        "openai/gpt-4.1": 1047576,
+        "anthropic/claude-sonnet-4.5": 1000000,
+        "meta-llama/llama-3.3-70b-instruct": 131072,
+        "google/gemini-2.5-flash": 1048576,
+        "Qwen/Qwen3-235B-A22B-Instruct-2507": 262144,
+        "z-ai/glm-5.3": 1048576,
+        "openai/gpt-5.4-mini": 400000,
+        "openai/gpt-oss-120b": 131072,
+        "deepseek/deepseek-v4-flash": 1048576,
+        "anthropic/claude-haiku-4.5": 200000
+      }
+    },
+    {
+      "op": "contextWindows",
+      "args": { "key": "stepfun" },
+      "expected": {
+        "_default": 32000,
+        "step-5-preview": 1000000,
+        "step-3.7-flash": 256000,
+        "step-3.5-flash": 256000,
+        "step-3.5-flash-2603": 256000,
+        "step-1o-turbo-vision": 32000
+      }
+    },
+    {
+      "op": "contextWindows",
+      "args": { "key": "upstage" },
+      "expected": {
+        "_default": 524288,
+        "solar-pro4": 524288,
+        "solar-pro4-260806": 524288
       }
     },
     {
@@ -12110,131 +12201,125 @@
     },
     {
       "op": "redact",
-      "args": {
-        "text": "http:// ][*:${PORT}user/[]redisé",
-        "quoted": "http:// ][*:${PORT}user/[]redisé"
-      },
+      "args": { "text": "go to https://:", "quoted": "go to https://:" },
       "expected": {
-        "secrets": "http:// ][*:${PORT}user/[]redisé",
-        "forError": "http:// ][*:${PORT}user/[]redisé",
-        "quoted": "http:// ][*:${PORT}user/[]redisé"
+        "secrets": "go to https://:",
+        "forError": "go to https://:",
+        "quoted": "go to https://:"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://;\"[::1]#;éhttpsuser/%(",
-        "quoted": "http://://. user&}\\)localhost`; http://;\"[::1]#;éhttpsuser/%("
+        "text": "go to https://[::1],<@",
+        "quoted": "go to https://user//]((host.testc@>? go to https://[::1],<@"
       },
       "expected": {
-        "secrets": "http://;\"[::1]",
-        "forError": "http://;\"[::1]",
-        "quoted": "http://;\"[::1]"
+        "secrets": "go to https://[::1],<@",
+        "forError": "go to https://[::1],<@",
+        "quoted": "go to https://[::1],<@"
+      }
+    },
+    {
+      "op": "redact",
+      "args": { "text": "http://{](=](`", "quoted": "http://{](=](`" },
+      "expected": {
+        "secrets": "http://{](=](`",
+        "forError": "http://{](=](`",
+        "quoted": "http://{](=](`"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://#`:/:[)`&]user*(:",
-        "quoted": "http://#`:/:[)`&]user*(:"
+        "text": "http://>localhostlocalhostc:${PORT}|[::1]=.",
+        "quoted": "go to https://https||&(httphost.test'{%mailtomailto] http://>localhostlocalhostc:${"
       },
       "expected": {
-        "secrets": "http://:",
-        "forError": "http://",
-        "quoted": "http://:"
+        "secrets": "http://>localhostlocalhostc:${PORT}|[::1]=.",
+        "forError": "http://>localhostlocalhostc:${PORT}|[::1]=.",
+        "quoted": "http://>localhostlocalhostc:${PORT}|[::1]=."
+      }
+    },
+    {
+      "op": "redact",
+      "args": { "text": "http://[\\", "quoted": "http://[\\" },
+      "expected": {
+        "secrets": "http://[\\",
+        "forError": "http://[\\",
+        "quoted": "http://[\\"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://mailto://=(c*,'",
-        "quoted": "go to https://:\\/\\/localhost://c&redis,{]((= http://mailto://=(c*,'"
+        "text": "http://``pa:ss\\@:\\/\\/",
+        "quoted": "http://user}\\pa:ss http://``pa:ss\\@:\\/\\/"
       },
       "expected": {
-        "secrets": "http://mailto://=(c*,'",
-        "forError": "http://mailto//=(c*,'",
-        "quoted": "http://mailto://=(c*,'"
+        "secrets": "http://``pa:ss\\@:\\/\\/",
+        "forError": "http://***@:\\/\\/",
+        "quoted": "http://``pa:ss\\@:\\/\\/"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://==host.testhost.test?:/;:80;<",
-        "quoted": "http://==host.testhost.test?:/;:80;<"
+        "text": "go to https://=,;<https|},(%",
+        "quoted": "go to https://=,;<https|},(%"
       },
       "expected": {
-        "secrets": "http://==host.testhost.test;<",
-        "forError": "http://==host.testhost.test/",
-        "quoted": "http://==host.testhost.test;<"
+        "secrets": "go to https://=,;<https|},(%",
+        "forError": "go to https://=,;<https|},(%",
+        "quoted": "go to https://=,;<https|},(%"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "go to https://{| ]. ://}http",
-        "quoted": "go to https://:80 go to https://{| ]. ://}http"
+        "text": "go to https://?pa:ss:\\/\\/http'%:80https'@[]https",
+        "quoted": "http://]]pa:ss{>redis|http#:80'](. go to https://?pa:ss:\\/\\/http'"
       },
       "expected": {
-        "secrets": "go to https://{| ]. ://}http",
-        "forError": "go to https://{| ]. ://}http",
-        "quoted": "go to https://{| ]. ://}http"
+        "secrets": "go to https://",
+        "forError": "go to https://",
+        "quoted": "go to https://?pa:ss:\\/\\/http'%:80https'@[]https"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://%:80é\":///[::1]",
-        "quoted": "http://%:80é\":///[::1]"
+        "text": "http://[::1]userc/pa:ss(/😀:80 >:/host.test",
+        "quoted": "http://[::1]userc/pa:ss(/😀:80 >:/host.test"
       },
       "expected": {
-        "secrets": "http://%:80é\":///[::1]",
-        "forError": "http://%:80é\":///[::1]",
-        "quoted": "http://%:80é\":///[::1]"
+        "secrets": "http://[::1]userc/pa:ss(/😀:80 >:/host.test",
+        "forError": "http://[::1]userc/pa:ss(/😀:80 >:/host.test",
+        "quoted": "http://[::1]userc/pa:ss(/😀:80 >:/host.test"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://c:80[*\\@.](pa:ss}",
-        "quoted": "http://😀'é\"{ http://c:80[*\\@.](pa:ss}"
+        "text": "http://])\"user* `/://'éé",
+        "quoted": "http://c?>c](😀 http://])\"user* `/://'éé"
       },
       "expected": {
-        "secrets": "http://c:80[*\\@.](pa:ss}",
-        "forError": "http://***@.](pa:ss}",
-        "quoted": "http://c:80[*\\@.](pa:ss}"
-      }
-    },
-    {
-      "op": "redact",
-      "args": { "text": "go to https://%\n", "quoted": "go to https://%\n" },
-      "expected": {
-        "secrets": "go to https://%\n",
-        "forError": "go to https://%\n",
-        "quoted": "go to https://%\n"
+        "secrets": "http://])\"user* `/://'éé",
+        "forError": "http://])\"user* `/://'éé",
+        "quoted": "http://])\"user* `/://'éé"
       }
     },
     {
       "op": "redact",
       "args": {
-        "text": "http://?;;](é):\\/\\/:",
-        "quoted": "http://c`😀#]..{:${PORT} http://?;;](é):\\/\\/:"
+        "text": "go to https://mailto",
+        "quoted": "go to https://mailto"
       },
       "expected": {
-        "secrets": "http://):\\/\\/:",
-        "forError": "http://",
-        "quoted": "http://):\\/\\/:"
-      }
-    },
-    {
-      "op": "redact",
-      "args": {
-        "text": "go to https://=\né:'}=:${PORT}#://",
-        "quoted": "go to https://=\né:'}=:${PORT}#://"
-      },
-      "expected": {
-        "secrets": "go to https://=\né:'}=:${PORT}#://",
-        "forError": "go to https://=\né:'}=:${PORT}",
-        "quoted": "go to https://=\né:'}=:${PORT}#://"
+        "secrets": "go to https://mailto",
+        "forError": "go to https://mailto",
+        "quoted": "go to https://mailto"
       }
     },
     {
@@ -12248,17 +12333,17 @@
           " ",
           "ECONNREFUSED",
           "econnrefused",
-          "\tECONNREFUSED",
-          "ECONNREFUSEDi",
+          "ECONNREFUSED",
+          "ECONNREFUSED　",
           "prefix ECONNREFUSED suffix",
           "ECONNREFUSED\n",
-          "ECONNRE﻿FUSED",
-          "ECONNRE٣USED",
-          "ECONNREUSED",
+          "ECON NREFUSED",
+          "ECON]REFUSED",
+          "ECONREFUSED",
           "ECONNREFUſED",
-          "(ECONNREFUSED",
-          "ECONNREFUSEDı",
-          "ΣECONNREFUSED"
+          " ECONNREFUSED",
+          "ECONNREFUSEDK",
+          "ECONNRE３FUSED"
         ]
       },
       "expected": [
@@ -12277,7 +12362,7 @@
         false,
         true,
         true,
-        true
+        false
       ]
     },
     {
@@ -13411,9 +13496,9 @@
       "args": {
         "provider": "crusoe",
         "request": {
-          "model": "google/gemini-2.5-flash",
+          "model": "mistral-small-2506",
           "messages": [{ "role": "user", "content": "hello" }],
-          "maxTokens": 0,
+          "maxTokens": null,
           "temperature": null,
           "topP": null,
           "presencePenalty": null,
@@ -13425,7 +13510,10 @@
         }
       },
       "expected": {
-        "threw": "[crusoe] crusoe error: Stream options validation failed: Errors: maxTokens must be between 1 and 128000, received 0"
+        "model": "mistral-small-2506",
+        "messages": [{ "role": "user", "content": "hello" }],
+        "stream": true,
+        "stream_options": { "include_usage": true }
       }
     },
     {
@@ -13973,10 +14061,10 @@
       "args": {
         "provider": "parasail",
         "request": {
-          "model": "parasail-llama-33-70b-fp8",
+          "model": "models/gemini-3-pro",
           "messages": [{ "role": "user", "content": "hello" }],
-          "maxTokens": 128000,
-          "temperature": null,
+          "maxTokens": null,
+          "temperature": 2.5,
           "topP": null,
           "presencePenalty": null,
           "frequencyPenalty": null,
@@ -13987,11 +14075,7 @@
         }
       },
       "expected": {
-        "model": "parasail-llama-33-70b-fp8",
-        "messages": [{ "role": "user", "content": "hello" }],
-        "stream": true,
-        "stream_options": { "include_usage": true },
-        "max_tokens": 16384
+        "threw": "[parasail] parasail error: Stream options validation failed: Errors: temperature must be between 0 and 2, received 2.5"
       }
     },
     {
@@ -15165,7 +15249,7 @@
           "kind": "http",
           "status": 429,
           "headers": [],
-          "body": "{\"ror:nu{}﻿"
+          "body": " \t\r\n{\"error\"﻿{\"\"mes]ege:\"re limi\\t\"}}\\"
         }
       },
       "expected": {
@@ -15605,15 +15689,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 400,
+          "status": 404,
           "headers": [],
-          "body": "{\"error\":{\"message\":\"go (https://a.test/p?x=1), then https://b:c)d@e.test/\"}}"
+          "body": "{\"error\":{\"message\":\"status code 503\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[openrouter] openrouter error: go (https://a.test/p), then https://e.test/",
-        "status": 400,
+        "message": "[openrouter] openrouter returned HTTP 404: status code 503",
+        "status": 404,
         "retryAfterMs": null
       }
     },
@@ -15631,15 +15715,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 500,
+          "status": 429,
           "headers": [],
-          "body": "{\"error\":{\"message\":\"x\",\"type\":\"insufficient_quota\",\"code\":\"429\"}}"
+          "body": "{\"error\":{\"message\":\"model not found\",\"big\":1e999}}"
         }
       },
       "expected": {
-        "class": "ProviderError",
-        "message": "[crusoe] crusoe server error: x",
-        "status": 500,
+        "class": "RateLimitError",
+        "message": "[crusoe] Crusoe returned HTTP 429 (the Serverless rate limits page, https://docs.crusoecloud.com/serverless-inference/rate-limits, describes it as \"Your project exceeded its TPM or RPM limit for the model.\" and says \"Both 429 and 503 responses are transient, so you can retry the request with exponential backoff rather than failing immediately.\").",
+        "status": 429,
         "retryAfterMs": null
       }
     },
@@ -15657,15 +15741,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 404,
+          "status": 500,
           "headers": [],
-          "body": "{\"erro\n:{message\":\"rate \"message\":mit,\"type\":nul[\"message\":s ufficent quota\",\"n\":1e00}}]"
+          "body": "{\"error\":{\"\\ud800essage\":\"x\",\"t ype\":insufficient_quota-\"code\":\"429\"}}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[groq] groq returned HTTP 404: OpenAI-compatible request failed with status 404",
-        "status": 404,
+        "message": "[groq] groq server error: OpenAI-compatible request failed with status 500",
+        "status": 500,
         "retryAfterMs": null
       }
     },
@@ -15685,12 +15769,12 @@
           "kind": "http",
           "status": 500,
           "headers": [],
-          "body": "{\"error\":{\"message\":\"\"},\"detail\":\"model not found\"}"
+          "body": "{\"error\":{\"message\":\"server error\"}}"
         }
       },
       "expected": {
-        "class": "InvalidModelError",
-        "message": "[moonshot-ai] moonshot-ai model 'kimi-k3' not found.",
+        "class": "ProviderError",
+        "message": "[moonshot-ai] moonshot-ai server error: server error",
         "status": 500,
         "retryAfterMs": null
       }
@@ -16283,15 +16367,15 @@
         },
         "failure": {
           "kind": "http",
-          "status": 400,
+          "status": 500,
           "headers": [],
-          "body": "1e400"
+          "body": "{\"detail\":-1e400}"
         }
       },
       "expected": {
         "class": "ProviderError",
-        "message": "[openrouter] openrouter error: OpenAI-compatible request failed with status 400",
-        "status": 400,
+        "message": "[openrouter] openrouter server error: OpenAI-compatible request failed with status 500",
+        "status": 500,
         "retryAfterMs": null
       }
     },
@@ -17401,100 +17485,11 @@
       "op": "reply",
       "args": {
         "usage": {
-          "prompt_tokens": [],
-          "total_tokens": -5,
-          "prompt_tokens_details": { "cached_tokens": -5 },
-          "completion_tokens_details": { "reasoning_tokens": 10 }
-        },
-        "finish": "stop"
-      },
-      "expected": {
-        "finish": "stop",
-        "usage": { "input": 0, "output": 0, "total": 0 }
-      }
-    },
-    {
-      "op": "reply",
-      "args": {
-        "usage": {
-          "prompt_tokens": 10,
-          "completion_tokens": "3",
-          "total_tokens": 100,
-          "prompt_tokens_details": { "cached_tokens": [] },
-          "completion_tokens_details": -1
-        },
-        "finish": "stop"
-      },
-      "expected": {
-        "finish": "stop",
-        "usage": { "input": 10, "output": 0, "total": 100 }
-      }
-    },
-    {
-      "op": "reply",
-      "args": {
-        "usage": {
-          "prompt_tokens": 2.5,
-          "completion_tokens": -1,
-          "total_tokens": {},
-          "prompt_tokens_details": -1,
-          "completion_tokens_details": { "reasoning_tokens": null }
-        },
-        "finish": "stop"
-      },
-      "expected": {
-        "finish": "stop",
-        "usage": { "input": 2.5, "output": -1, "total": 1.5 }
-      }
-    },
-    {
-      "op": "reply",
-      "args": {
-        "usage": {
-          "prompt_tokens": true,
-          "completion_tokens": 10,
-          "total_tokens": 10,
-          "prompt_tokens_details": { "cached_tokens": "3" },
-          "completion_tokens_details": 1
-        },
-        "finish": "stop"
-      },
-      "expected": {
-        "finish": "stop",
-        "usage": {
-          "input": 0,
-          "output": 10,
-          "total": 10,
-          "cacheReadTokens": 1,
-          "cacheSavingsPercent": 100
-        }
-      }
-    },
-    {
-      "op": "reply",
-      "args": {
-        "usage": {
-          "prompt_tokens": 2.5,
-          "completion_tokens": null,
-          "total_tokens": "3",
-          "prompt_tokens_details": { "cached_tokens": "" },
-          "completion_tokens_details": { "reasoning_tokens": 10 }
-        },
-        "finish": "stop"
-      },
-      "expected": {
-        "finish": "stop",
-        "usage": { "input": 2.5, "output": 0, "total": 2.5 }
-      }
-    },
-    {
-      "op": "reply",
-      "args": {
-        "usage": {
           "prompt_tokens": 100,
-          "completion_tokens": {},
-          "prompt_tokens_details": 2.5,
-          "completion_tokens_details": null
+          "completion_tokens": true,
+          "total_tokens": -5,
+          "prompt_tokens_details": { "cached_tokens": 0 },
+          "completion_tokens_details": { "reasoning_tokens": 0 }
         },
         "finish": "stop"
       },
@@ -17507,11 +17502,9 @@
       "op": "reply",
       "args": {
         "usage": {
-          "prompt_tokens": "",
-          "completion_tokens": null,
-          "total_tokens": null,
-          "prompt_tokens_details": {},
-          "completion_tokens_details": { "reasoning_tokens": "3" }
+          "total_tokens": "",
+          "prompt_tokens_details": 0,
+          "completion_tokens_details": { "reasoning_tokens": [] }
         },
         "finish": "stop"
       },
@@ -17524,16 +17517,17 @@
       "op": "reply",
       "args": {
         "usage": {
-          "prompt_tokens": "",
-          "completion_tokens": 10,
-          "prompt_tokens_details": 0,
-          "completion_tokens_details": { "reasoning_tokens": {} }
+          "prompt_tokens": 0,
+          "completion_tokens": 1,
+          "total_tokens": "3",
+          "prompt_tokens_details": { "cached_tokens": [] },
+          "completion_tokens_details": { "reasoning_tokens": true }
         },
         "finish": "stop"
       },
       "expected": {
         "finish": "stop",
-        "usage": { "input": 0, "output": 10, "total": 10 }
+        "usage": { "input": 0, "output": 1, "total": 1, "reasoning": 1 }
       }
     },
     {
@@ -17541,10 +17535,48 @@
       "args": {
         "usage": {
           "prompt_tokens": [],
-          "completion_tokens": "",
-          "total_tokens": -1,
-          "prompt_tokens_details": { "cached_tokens": true },
-          "completion_tokens_details": -5
+          "completion_tokens": 1,
+          "total_tokens": 100,
+          "prompt_tokens_details": { "cached_tokens": [5] },
+          "completion_tokens_details": { "reasoning_tokens": {} }
+        },
+        "finish": "stop"
+      },
+      "expected": {
+        "finish": "stop",
+        "usage": { "input": 0, "output": 1, "total": 100 }
+      }
+    },
+    {
+      "op": "reply",
+      "args": {
+        "usage": {
+          "prompt_tokens": {},
+          "completion_tokens": 100,
+          "total_tokens": 2.5,
+          "prompt_tokens_details": 1,
+          "completion_tokens_details": { "reasoning_tokens": 1 }
+        },
+        "finish": "stop"
+      },
+      "expected": {
+        "finish": "stop",
+        "usage": {
+          "input": { "$number": "NaN" },
+          "output": 100,
+          "total": 2.5,
+          "reasoning": 1
+        }
+      }
+    },
+    {
+      "op": "reply",
+      "args": {
+        "usage": {
+          "prompt_tokens": -1,
+          "completion_tokens": [5],
+          "prompt_tokens_details": { "cached_tokens": "3" },
+          "completion_tokens_details": { "reasoning_tokens": [] }
         },
         "finish": "stop"
       },
@@ -17557,31 +17589,80 @@
       "op": "reply",
       "args": {
         "usage": {
-          "prompt_tokens": [5],
-          "total_tokens": [5],
-          "prompt_tokens_details": 0,
-          "completion_tokens_details": {}
+          "completion_tokens": 100,
+          "total_tokens": -5,
+          "prompt_tokens_details": {},
+          "completion_tokens_details": { "reasoning_tokens": [] }
         },
         "finish": "stop"
       },
       "expected": {
         "finish": "stop",
-        "usage": { "input": 5, "output": 0, "total": 5 }
+        "usage": { "input": 0, "output": 100, "total": 100 }
       }
     },
     {
       "op": "reply",
       "args": {
         "usage": {
-          "prompt_tokens": 10,
-          "completion_tokens": 5,
-          "total_tokens": "15"
+          "prompt_tokens": "3",
+          "completion_tokens": 2.5,
+          "total_tokens": []
         },
         "finish": "stop"
       },
       "expected": {
         "finish": "stop",
-        "usage": { "input": 10, "output": 5, "total": 15 }
+        "usage": { "input": 3, "output": 2.5, "total": 5.5 }
+      }
+    },
+    {
+      "op": "reply",
+      "args": {
+        "usage": {
+          "prompt_tokens": "3",
+          "completion_tokens": [],
+          "total_tokens": 0,
+          "prompt_tokens_details": { "cached_tokens": -1 },
+          "completion_tokens_details": { "reasoning_tokens": 100 }
+        },
+        "finish": "stop"
+      },
+      "expected": {
+        "finish": "stop",
+        "usage": { "input": 3, "output": 0, "total": 3 }
+      }
+    },
+    {
+      "op": "reply",
+      "args": {
+        "usage": {
+          "prompt_tokens": -5,
+          "completion_tokens": "",
+          "total_tokens": 10,
+          "prompt_tokens_details": { "cached_tokens": null },
+          "completion_tokens_details": { "reasoning_tokens": 1 }
+        },
+        "finish": "stop"
+      },
+      "expected": {
+        "finish": "stop",
+        "usage": { "input": 0, "output": 0, "total": 10 }
+      }
+    },
+    {
+      "op": "reply",
+      "args": {
+        "usage": {
+          "prompt_tokens": -10,
+          "completion_tokens": 5,
+          "total_tokens": -5
+        },
+        "finish": "stop"
+      },
+      "expected": {
+        "finish": "stop",
+        "usage": { "input": 0, "output": 5, "total": 5 }
       }
     },
     {
@@ -17906,10 +17987,10 @@
       "op": "usage",
       "args": {
         "source": {
-          "prompt_tokens": 1,
-          "total_tokens": true,
-          "prompt_tokens_details": { "cached_tokens": [5] },
-          "completion_tokens_details": 0
+          "prompt_tokens": 10,
+          "total_tokens": 100,
+          "prompt_tokens_details": null,
+          "completion_tokens_details": { "reasoning_tokens": "" }
         }
       },
       "expected": { "input": 0, "output": 0, "total": 0 }
@@ -17919,11 +18000,9 @@
       "args": {
         "source": {
           "usage": {
-            "prompt_tokens": "3",
-            "completion_tokens": null,
-            "total_tokens": [5],
-            "prompt_tokens_details": { "cached_tokens": -1 },
-            "completion_tokens_details": 100
+            "completion_tokens": 1,
+            "prompt_tokens_details": {},
+            "completion_tokens_details": 1
           }
         }
       },
@@ -17934,10 +18013,9 @@
       "args": {
         "source": {
           "prompt_tokens": 100,
-          "completion_tokens": 0,
-          "total_tokens": 0,
-          "prompt_tokens_details": { "cached_tokens": {} },
-          "completion_tokens_details": [5]
+          "completion_tokens": 100,
+          "prompt_tokens_details": { "cached_tokens": true },
+          "completion_tokens_details": { "reasoning_tokens": "" }
         }
       },
       "expected": { "input": 0, "output": 0, "total": 0 }
@@ -17947,11 +18025,11 @@
       "args": {
         "source": {
           "usage": {
-            "prompt_tokens": 2.5,
-            "completion_tokens": -1,
-            "total_tokens": [5],
-            "prompt_tokens_details": { "cached_tokens": 1 },
-            "completion_tokens_details": { "reasoning_tokens": 2.5 }
+            "prompt_tokens": 10,
+            "completion_tokens": 1,
+            "total_tokens": 100,
+            "prompt_tokens_details": { "cached_tokens": true },
+            "completion_tokens_details": { "reasoning_tokens": 1 }
           }
         }
       },
@@ -18460,92 +18538,95 @@
     },
     {
       "op": "sampling",
-      "args": { "provider": "azure", "model": "gpt51-azure" },
+      "args": { "provider": "azure", "model": "gpt-5-turbo" },
       "expected": { "temperature": 0.5, "topP": 0.9 }
     },
     {
       "op": "alias",
-      "args": { "provider": "litellm", "model": "claude-sonnet-5-6" },
+      "args": { "provider": "litellm", "model": "gpt-5.1-codex" },
       "expected": null
     },
     {
       "op": "alias",
-      "args": { "provider": "ideogram", "model": "OPUS-5.6" },
+      "args": { "provider": "ideogram", "model": "CLAUDE-3-7-SONNET" },
       "expected": null
     },
     {
       "op": "sampling",
-      "args": { "provider": "above-dev", "model": "aws-balanced" },
-      "expected": { "temperature": 0.5, "topP": 0.9 }
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "aihubmix", "model": "aws-lite" },
-      "expected": null
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "bee-heossi", "model": "unlisted" },
-      "expected": null
-    },
-    {
-      "op": "sampling",
-      "args": { "provider": "crusoe", "model": "deepseek-r1" },
-      "expected": { "temperature": 0.5, "topP": 0.9 }
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "deepinfra", "model": "claude-sonnet-5-5" },
-      "expected": null
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "huggingface", "model": "SONNET-5.5" },
-      "expected": null
-    },
-    {
-      "op": "sampling",
-      "args": { "provider": "lilac", "model": "mistral-vision" },
-      "expected": { "temperature": 0.5, "topP": 0.9 }
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "longcat", "model": "aws-balanced" },
-      "expected": null
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "naver-clova-studio", "model": "GPT-5-PRO" },
-      "expected": null
-    },
-    {
-      "op": "sampling",
-      "args": { "provider": "prime-intellect", "model": "claude-3-5-sonnet" },
-      "expected": { "temperature": 0.5, "topP": 0.9 }
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "reka", "model": "claude-opus-5" },
-      "expected": null
-    },
-    {
-      "op": "alias",
-      "args": { "provider": "synthetic", "model": "CLAUDE-OPUS-LATEST" },
-      "expected": null
-    },
-    {
-      "op": "sampling",
-      "args": { "provider": "vultr-inference", "model": "sonnet-5.6" },
+      "args": { "provider": "ai21", "model": "sonnet-5" },
       "expected": {}
     },
     {
       "op": "alias",
-      "args": { "provider": "wafer", "model": "aws-flagship" },
+      "args": { "provider": "aihubmix", "model": "CLAUDE-SONNET-LATEST" },
       "expected": null
     },
     {
       "op": "alias",
-      "args": { "provider": "xor", "model": "GPT-5.1-CODEX-MINI" },
+      "args": { "provider": "byteplus-modelark", "model": "latest-openai" },
+      "expected": null
+    },
+    {
+      "op": "sampling",
+      "args": { "provider": "dashscope", "model": "azure-enterprise" },
+      "expected": { "temperature": 0.5, "topP": 0.9 }
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "deepseek", "model": "opus-4.8" },
+      "expected": null
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "huggingface", "model": "GPT-5-PRO" },
+      "expected": null
+    },
+    {
+      "op": "sampling",
+      "args": { "provider": "llmtech", "model": "claude-3-5-haiku-20241022" },
+      "expected": { "temperature": 0.5, "topP": 0.9 }
+    },
+    {
+      "op": "alias",
+      "args": {
+        "provider": "longcat",
+        "model": "anthropic.claude-opus-4-5-20251101-v1:0"
+      },
+      "expected": null
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "nebius", "model": "CLAUDE-OPUS-4-1" },
+      "expected": null
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "runinfra", "model": "OPUS-5" },
+      "expected": null
+    },
+    {
+      "op": "sampling",
+      "args": { "provider": "runinfra", "model": "million-context" },
+      "expected": { "temperature": 0.5, "topP": 0.9 }
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "telnyx", "model": "claude-3-7-sonnet" },
+      "expected": null
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "wafer", "model": "claude-sonnet-latest" },
+      "expected": null
+    },
+    {
+      "op": "sampling",
+      "args": { "provider": "wafer", "model": "local" },
+      "expected": { "temperature": 0.5, "topP": 0.9 }
+    },
+    {
+      "op": "alias",
+      "args": { "provider": "xor", "model": "GPT-5.1-CHAT" },
       "expected": null
     },
     {
@@ -19502,15 +19583,15 @@
         "provider": "reka",
         "env": {
           "REKA_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000",
-          "REKA_MODEL": "gpt4o"
+          "REKA_MODEL": "other"
         },
-        "model": null,
+        "model": "",
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.reka.ai/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "gpt4o",
+        "model": "other",
         "fallbackModelName": "reka-edge",
         "headers": {
           "X-Api-Key": "sk-test-not-real-0000000000000000000000000000000000000000"
@@ -19564,17 +19645,17 @@
     },
     {
       "op": "safeMaxTokens",
-      "args": { "provider": "openai", "model": "gpt-4-turbo", "requested": 0 },
-      "expected": 0
-    },
-    {
-      "op": "safeMaxTokens",
       "args": {
-        "provider": "vertex",
-        "model": "azure-gpt-5.1-codex",
+        "provider": "openai",
+        "model": "gpt-4.1-nano",
         "requested": "100"
       },
       "expected": "100"
+    },
+    {
+      "op": "safeMaxTokens",
+      "args": { "provider": "vertex", "model": "llama3.3", "requested": "NaN" },
+      "expected": { "$number": "NaN" }
     },
     {
       "op": "safeMaxTokens",
@@ -19650,16 +19731,16 @@
     },
     {
       "op": "safeMaxTokens",
-      "args": {
-        "provider": "mistral",
-        "model": "gpt-5.2-instant",
-        "requested": 1000000000
-      },
-      "expected": 128000
+      "args": { "provider": "mistral", "model": "gpt4o", "requested": -5 },
+      "expected": -5
     },
     {
       "op": "safeMaxTokens",
-      "args": { "provider": "default", "model": "opus-4.5", "requested": null },
+      "args": {
+        "provider": "default",
+        "model": "gpt4",
+        "requested": 1000000000
+      },
       "expected": 64000
     },
     {
@@ -20111,7 +20192,7 @@
         "request": {
           "model": "o1-mini",
           "messages": [{ "role": "user", "content": "hello" }],
-          "maxTokens": 1,
+          "maxTokens": 128000,
           "temperature": null,
           "stream": false,
           "wireSchemas": true,
@@ -20121,7 +20202,7 @@
       "expected": {
         "model": "o1-mini",
         "messages": [{ "role": "user", "content": "hello" }],
-        "max_completion_tokens": 1
+        "max_completion_tokens": 65536
       }
     },
     {
@@ -20581,7 +20662,7 @@
       "args": {
         "provider": "aihubmix",
         "request": {
-          "model": "llama3.2",
+          "model": "azure-enterprise",
           "messages": [{ "role": "user", "content": "hello" }],
           "maxTokens": null,
           "temperature": 0.5,
@@ -20591,7 +20672,7 @@
         }
       },
       "expected": {
-        "model": "llama3.2",
+        "model": "azure-enterprise",
         "messages": [{ "role": "user", "content": "hello" }],
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -20601,27 +20682,9 @@
     {
       "op": "body",
       "args": {
-        "provider": "cloudflare",
+        "provider": "crusoe",
         "request": {
-          "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-          "messages": [{ "role": "user", "content": "hello" }],
-          "maxTokens": "NaN",
-          "temperature": null,
-          "stream": true,
-          "wireSchemas": true,
-          "modelResolved": true
-        }
-      },
-      "expected": {
-        "threw": "[cloudflare] cloudflare error: Stream options validation failed: Errors: maxTokens must be a valid number, received number"
-      }
-    },
-    {
-      "op": "body",
-      "args": {
-        "provider": "inference-net",
-        "request": {
-          "model": "gemini-pro",
+          "model": "o1-budget",
           "messages": [{ "role": "user", "content": "hello" }],
           "maxTokens": null,
           "temperature": 0.5,
@@ -20631,7 +20694,29 @@
         }
       },
       "expected": {
-        "model": "gemini-pro",
+        "model": "o1-budget",
+        "messages": [{ "role": "user", "content": "hello" }],
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "temperature": 0.5
+      }
+    },
+    {
+      "op": "body",
+      "args": {
+        "provider": "inference-net",
+        "request": {
+          "model": "best-coding",
+          "messages": [{ "role": "user", "content": "hello" }],
+          "maxTokens": null,
+          "temperature": 0.5,
+          "stream": true,
+          "wireSchemas": true,
+          "modelResolved": false
+        }
+      },
+      "expected": {
+        "model": "best-coding",
         "messages": [{ "role": "user", "content": "hello" }],
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -20643,29 +20728,25 @@
       "args": {
         "provider": "nebius",
         "request": {
-          "model": "gpt35",
+          "model": "unlisted",
           "messages": [{ "role": "user", "content": "hello" }],
-          "maxTokens": null,
-          "temperature": 0.5,
+          "maxTokens": 128001,
+          "temperature": null,
           "stream": true,
           "wireSchemas": true,
           "modelResolved": false
         }
       },
       "expected": {
-        "model": "gpt35",
-        "messages": [{ "role": "user", "content": "hello" }],
-        "stream": true,
-        "stream_options": { "include_usage": true },
-        "temperature": 0.5
+        "threw": "[nebius] nebius error: Stream options validation failed: Errors: maxTokens must be between 1 and 128000, received 128001"
       }
     },
     {
       "op": "body",
       "args": {
-        "provider": "stackit",
+        "provider": "stepfun",
         "request": {
-          "model": "azure-gpt-5.1-codex-mini",
+          "model": "offline",
           "messages": [{ "role": "user", "content": "hello" }],
           "maxTokens": null,
           "temperature": 0.5,
@@ -20675,7 +20756,7 @@
         }
       },
       "expected": {
-        "model": "azure-gpt-5.1-codex-mini",
+        "model": "offline",
         "messages": [{ "role": "user", "content": "hello" }],
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -20687,7 +20768,7 @@
       "args": {
         "provider": "z-ai",
         "request": {
-          "model": "openai-latest",
+          "model": "gpt-5-fast",
           "messages": [{ "role": "user", "content": "hello" }],
           "maxTokens": null,
           "temperature": 0.5,
@@ -20697,7 +20778,7 @@
         }
       },
       "expected": {
-        "model": "openai-latest",
+        "model": "gpt-5-fast",
         "messages": [{ "role": "user", "content": "hello" }],
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -21216,15 +21297,16 @@
       "args": {
         "provider": "friendli",
         "env": {
-          "FRIENDLI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "FRIENDLI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000",
+          "FRIENDLI_MODEL": "​"
         },
-        "model": "",
+        "model": null,
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.friendli.ai/serverless/v1",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": "",
+        "model": "​",
         "fallbackModelName": "zai-org/GLM-5.3-Flash",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -21435,15 +21517,16 @@
       "args": {
         "provider": "z-ai",
         "env": {
-          "Z_AI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000"
+          "Z_AI_API_KEY": "sk-test-not-real-0000000000000000000000000000000000000000",
+          "Z_AI_MODEL": "    "
         },
-        "model": " x ",
+        "model": null,
         "credentials": {}
       },
       "expected": {
         "baseUrl": "https://api.z.ai/api/paas/v4",
         "apiKey": "sk-test-not-real-0000000000000000000000000000000000000000",
-        "model": " x ",
+        "model": "",
         "fallbackModelName": "glm-5.1",
         "headers": {
           "Authorization": "Bearer sk-test-not-real-0000000000000000000000000000000000000000"
@@ -21912,9 +21995,9 @@
     {
       "op": "body",
       "args": {
-        "provider": "cloudflare",
+        "provider": "crusoe",
         "request": {
-          "model": "gpt-6-astra",
+          "model": "gpt-6-sol",
           "messages": [{ "role": "user", "content": "hello" }],
           "tools": [
             {
@@ -21932,7 +22015,7 @@
         }
       },
       "expected": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6-sol",
         "messages": [{ "role": "user", "content": "hello" }],
         "tools": [
           {
@@ -22170,7 +22253,7 @@
       "args": {
         "provider": "z-ai",
         "request": {
-          "model": "gpt-5.4",
+          "model": "gpt-6.1-sol",
           "messages": [{ "role": "user", "content": "hello" }],
           "tools": [],
           "toolChoice": null,
@@ -22179,7 +22262,7 @@
         }
       },
       "expected": {
-        "model": "gpt-5.4",
+        "model": "gpt-6.1-sol",
         "messages": [{ "role": "user", "content": "hello" }]
       }
     },
@@ -22205,27 +22288,27 @@
     },
     {
       "op": "sampling",
-      "args": { "provider": "google-ai", "model": "claude-opus-4-5-20251101" },
-      "expected": { "temperature": 0.5 }
-    },
-    {
-      "op": "sampling",
       "args": { "provider": "litellm", "model": "claude-opus-4" },
       "expected": {}
     },
     {
       "op": "sampling",
       "args": {
-        "provider": "inference-net",
-        "model": "bedrock-claude-4.5-opus"
+        "provider": "sagemaker",
+        "model": "anthropic.claude-3-sonnet-20240229-v1:0"
       },
       "expected": { "temperature": 0.5, "topP": 0.9 }
     },
     {
       "op": "sampling",
+      "args": { "provider": "koscompute", "model": "claude-opus-5-5" },
+      "expected": {}
+    },
+    {
+      "op": "sampling",
       "args": {
         "provider": "xor",
-        "model": "anthropic.claude-3-opus-20240229-v1:0"
+        "model": "anthropic.claude-3-sonnet-20240229-v1:0"
       },
       "expected": { "temperature": 0.5, "topP": 0.9 }
     },
@@ -22620,12 +22703,16 @@
     },
     {
       "op": "pattern",
-      "args": { "source": "Ŋ", "ignoreCase": true, "inputs": ["Ŋ", "ŋ", "1"] },
-      "expected": [true, true, false]
+      "args": {
+        "source": "^[^Ň]$",
+        "ignoreCase": true,
+        "inputs": ["Ň", "ň", "1"]
+      },
+      "expected": [false, false, true]
     },
     {
       "op": "pattern",
-      "args": { "source": "ȃ", "ignoreCase": true, "inputs": ["Ȃ", "ȃ", "1"] },
+      "args": { "source": "Ȃ", "ignoreCase": true, "inputs": ["Ȃ", "ȃ", "1"] },
       "expected": [true, true, false]
     },
     {
@@ -22635,21 +22722,13 @@
     },
     {
       "op": "pattern",
-      "args": {
-        "source": "^[^Ϗ]$",
-        "ignoreCase": true,
-        "inputs": ["Ϗ", "ϗ", "1"]
-      },
-      "expected": [false, false, true]
+      "args": { "source": "ϗ", "ignoreCase": true, "inputs": ["Ϗ", "ϗ", "1"] },
+      "expected": [true, true, false]
     },
     {
       "op": "pattern",
-      "args": {
-        "source": "^[^Ҥ]$",
-        "ignoreCase": true,
-        "inputs": ["Ҥ", "ҥ", "1"]
-      },
-      "expected": [false, false, true]
+      "args": { "source": "ҥ", "ignoreCase": true, "inputs": ["Ҥ", "ҥ", "1"] },
+      "expected": [true, true, false]
     },
     {
       "op": "pattern",
@@ -22658,13 +22737,17 @@
     },
     {
       "op": "pattern",
-      "args": { "source": "ռ", "ignoreCase": true, "inputs": ["Ռ", "ռ", "1"] },
+      "args": { "source": "Ռ", "ignoreCase": true, "inputs": ["Ռ", "ռ", "1"] },
       "expected": [true, true, false]
     },
     {
       "op": "pattern",
-      "args": { "source": "Ꭰ", "ignoreCase": true, "inputs": ["Ꭰ", "ꭰ", "1"] },
-      "expected": [true, true, false]
+      "args": {
+        "source": "^[^ჿ]$",
+        "ignoreCase": true,
+        "inputs": ["ჿ", "Ჿ", "1"]
+      },
+      "expected": [false, false, true]
     },
     {
       "op": "pattern",
@@ -22673,17 +22756,13 @@
     },
     {
       "op": "pattern",
-      "args": { "source": "ḋ", "ignoreCase": true, "inputs": ["Ḋ", "ḋ", "1"] },
+      "args": { "source": "Ḋ", "ignoreCase": true, "inputs": ["Ḋ", "ḋ", "1"] },
       "expected": [true, true, false]
     },
     {
       "op": "pattern",
-      "args": {
-        "source": "^[^Ổ]$",
-        "ignoreCase": true,
-        "inputs": ["Ổ", "ổ", "1"]
-      },
-      "expected": [false, false, true]
+      "args": { "source": "ổ", "ignoreCase": true, "inputs": ["Ổ", "ổ", "1"] },
+      "expected": [true, true, false]
     },
     {
       "op": "pattern",
@@ -22692,13 +22771,17 @@
     },
     {
       "op": "pattern",
-      "args": { "source": "ⅵ", "ignoreCase": true, "inputs": ["Ⅵ", "ⅵ", "1"] },
+      "args": { "source": "Ⅵ", "ignoreCase": true, "inputs": ["Ⅵ", "ⅵ", "1"] },
       "expected": [true, true, false]
     },
     {
       "op": "pattern",
-      "args": { "source": "Ⲋ", "ignoreCase": true, "inputs": ["Ⲋ", "ⲋ", "1"] },
-      "expected": [true, true, false]
+      "args": {
+        "source": "^[^Ⲉ]$",
+        "ignoreCase": true,
+        "inputs": ["Ⲉ", "ⲉ", "1"]
+      },
+      "expected": [false, false, true]
     },
     {
       "op": "pattern",
@@ -22707,12 +22790,8 @@
     },
     {
       "op": "pattern",
-      "args": {
-        "source": "^[^Ꜽ]$",
-        "ignoreCase": true,
-        "inputs": ["Ꜽ", "ꜽ", "1"]
-      },
-      "expected": [false, false, true]
+      "args": { "source": "ꜽ", "ignoreCase": true, "inputs": ["Ꜽ", "ꜽ", "1"] },
+      "expected": [true, true, false]
     },
     {
       "op": "pattern",
@@ -23768,8 +23847,8 @@
     },
     {
       "op": "retryAfter",
-      "args": { "headers": { "retry-after": "1.511175000000000m0ms" } },
-      "expected": 90670
+      "args": { "headers": { "retry-after": "1.1779916666666668m1ms" } },
+      "expected": 70681
     },
     {
       "op": "usage",

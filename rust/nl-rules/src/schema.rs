@@ -364,6 +364,7 @@ const TRAIT_LISTS: &[&str] = &[
     "vertexVideo",
     "defaultVeoModel",
     "perplexityAttribution",
+    "trustedRouterAttribution",
     "proxyMessages",
     "nativeResponseSchema",
     "noToolHistory",

@@ -586,6 +586,12 @@ Supported AI Provider Names
 
 ---
 
+### TRUSTEDROUTER
+
+> **TRUSTEDROUTER**: `"trustedrouter"`
+
+---
+
 ### UMANS_AI
 
 > **UMANS_AI**: `"umans-ai"`

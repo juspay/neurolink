@@ -82,6 +82,7 @@ import telnyxJson from "./telnyx.json" with { type: "json" };
 import thinkingMachinesJson from "./thinking-machines.json" with { type: "json" };
 import tinfoilJson from "./tinfoil.json" with { type: "json" };
 import togetherAiJson from "./together-ai.json" with { type: "json" };
+import trustedrouterJson from "./trustedrouter.json" with { type: "json" };
 import umansAiJson from "./umans-ai.json" with { type: "json" };
 import upstageJson from "./upstage.json" with { type: "json" };
 import veniceAiJson from "./venice-ai.json" with { type: "json" };
@@ -188,6 +189,7 @@ export const CATALOG_JSON_ENTRIES: ProviderCatalogJson[] = [
   thinkingMachinesJson as ProviderCatalogJson,
   tinfoilJson as ProviderCatalogJson,
   togetherAiJson as ProviderCatalogJson,
+  trustedrouterJson as ProviderCatalogJson,
   umansAiJson as ProviderCatalogJson,
   upstageJson as ProviderCatalogJson,
   veniceAiJson as ProviderCatalogJson,
@@ -279,6 +281,7 @@ export const CATALOG_PROVIDER_IDS = [
   "thinking-machines",
   "tinfoil",
   "together-ai",
+  "trustedrouter",
   "umans-ai",
   "upstage",
   "venice-ai",

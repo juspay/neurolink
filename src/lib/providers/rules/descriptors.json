@@ -703,6 +703,7 @@
     "vertexVideo": ["vertex"],
     "defaultVeoModel": ["vertex"],
     "perplexityAttribution": ["perplexity"],
+    "trustedRouterAttribution": ["trustedrouter"],
     "proxyMessages": ["anthropic"],
     "nativeResponseSchema": ["google-ai", "vertex"],
     "noToolHistory": ["bedrock", "sagemaker"],

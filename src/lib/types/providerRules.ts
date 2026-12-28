@@ -430,6 +430,7 @@ export type ProviderTraitLists = {
   vertexVideo?: string[];
   defaultVeoModel?: string[];
   perplexityAttribution?: string[];
+  trustedRouterAttribution?: string[];
   proxyMessages?: string[];
   nativeResponseSchema?: string[];
   /** Cannot be sent earlier tool calls and results as tool turns. */

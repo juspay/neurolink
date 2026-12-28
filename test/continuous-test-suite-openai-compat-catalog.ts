@@ -1374,6 +1374,40 @@ async function testCatalogStructuralInvariants(): Promise<void> {
       );
     },
   );
+
+  await runCase(
+    `${section}: TrustedRouter attribution stays on the public API host`,
+    async () => {
+      setEnv("TRUSTEDROUTER_API_KEY", "test-fake-trustedrouter-credential");
+      await withMocks(
+        [
+          {
+            method: "POST",
+            url: "trustedrouter-proxy.example.com/v1/chat/completions",
+            respond: okResp("deepseek/deepseek-v4-flash"),
+          },
+        ],
+        async ({ calls }) => {
+          await newNL().generate({
+            provider: "trustedrouter",
+            model: "deepseek/deepseek-v4-flash",
+            input: { text: "ping" },
+            disableTools: true,
+            credentials: {
+              trustedrouter: {
+                baseURL: "https://trustedrouter-proxy.example.com/v1",
+              },
+            },
+          });
+          expect(calls.length > 0, "request captured");
+          expect(
+            !("x-title" in calls[0].headers),
+            "custom TrustedRouter-compatible host gets no app title",
+          );
+        },
+      );
+    },
+  );
 }
 
 // ───────────────────────────────────────────────────────────────────────
