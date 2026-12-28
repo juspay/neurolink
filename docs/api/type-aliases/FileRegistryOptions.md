@@ -41,3 +41,11 @@ Maximum total bytes to persist to temp (default: 1GB)
 > `optional` **defaultPreviewChars?**: `number`
 
 Default preview length in characters (default: 2000)
+
+---
+
+### shareInSession?
+
+> `optional` **shareInSession?**: `boolean`
+
+Open a session's files to every user of that session (default: false)

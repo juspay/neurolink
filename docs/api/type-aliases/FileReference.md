@@ -15,6 +15,14 @@ Full processing is deferred until the LLM requests it via tools.
 
 ## Properties
 
+### owner?
+
+> `optional` **owner?**: [`FileOwner`](FileOwner.md)
+
+The turn the file came with; unset in a registry a host fills itself
+
+---
+
 ### id
 
 > **id**: `string`

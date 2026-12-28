@@ -1467,6 +1467,8 @@ NEUROLINK_ATTACHMENT_ALLOW_PRIVATE_NETWORK=1
 NEUROLINK_ATTACHMENT_FOLLOW_REDIRECTS=0
 # Cap on any single attachment read or download, in bytes
 NEUROLINK_ATTACHMENT_MAX_BYTES=67108864
+# Let every user of a session read the files attached in it (default: only the user who attached them)
+NEUROLINK_ATTACHMENT_SHARE_IN_SESSION=1
 # Accept Redis session/user ids containing ':' '*' '?' '[' with a warning while migrating
 NEUROLINK_REDIS_ALLOW_LEGACY_IDS=1
 ```

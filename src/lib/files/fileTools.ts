@@ -30,6 +30,21 @@ export function createFileTools(registry: FileReferenceRegistry) {
   };
 }
 
+const FILE_TOOL_NAMES: ReadonlySet<string> = new Set<
+  keyof ReturnType<typeof createFileTools>
+>([
+  "list_attached_files",
+  "read_file_section",
+  "search_in_file",
+  "get_file_preview",
+  "extract_file_content",
+]);
+
+/** Whether a tool name, bare or with its server id, is an attached-file tool. */
+export function isFileTool(toolName: string): boolean {
+  return FILE_TOOL_NAMES.has(toolName.replace(/^direct\./, ""));
+}
+
 // ---------------------------------------------------------------------------
 // Individual tool factory helpers
 // ---------------------------------------------------------------------------

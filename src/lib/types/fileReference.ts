@@ -55,12 +55,29 @@ export type OutlineSection = {
 };
 
 /**
+ * The turn an attached file belongs to. Later turns of the same user and
+ * session own it too; without a session it stays with its own call.
+ */
+export type FileOwner = {
+  sessionId?: string | number;
+  userId?: string | number;
+  /** The ids of a call that names none, as they were when it began */
+  defaults?: Pick<FileOwner, "sessionId" | "userId">;
+  /** The turn is over; what it left running reaches no file through it */
+  ended?: boolean;
+  /** The turn this one was started in */
+  enclosing?: FileOwner;
+};
+
+/**
  * A lightweight reference to a file registered for on-demand processing.
  *
  * Registration is fast (~1ms): only stat + magic bytes + first 1KB preview.
  * Full processing is deferred until the LLM requests it via tools.
  */
 export type FileReference = {
+  /** The turn the file came with; unset in a registry a host fills itself */
+  owner?: FileOwner;
   /** Unique identifier (UUID v4) */
   id: string;
   /** How the file was provided */
@@ -109,6 +126,8 @@ export type FileReference = {
  * Options for registering a file
  */
 export type FileRegistrationOptions = {
+  /** The turn the file came with */
+  owner?: FileOwner;
   /** Override filename detection */
   filename?: string;
   /** Override file type detection */
@@ -256,6 +275,8 @@ export type FileRegistryOptions = {
   maxTempBytes?: number;
   /** Default preview length in characters (default: 2000) */
   defaultPreviewChars?: number;
+  /** Open a session's files to every user of that session (default: false) */
+  shareInSession?: boolean;
 };
 
 // Size tier thresholds in bytes

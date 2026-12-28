@@ -1421,6 +1421,7 @@ console.log(result.content);
 - [SizeTier](type-aliases/SizeTier.md)
 - [FileReferenceStatus](type-aliases/FileReferenceStatus.md)
 - [OutlineSection](type-aliases/OutlineSection.md)
+- [FileOwner](type-aliases/FileOwner.md)
 - [FileReference](type-aliases/FileReference.md)
 - [FileRegistrationOptions](type-aliases/FileRegistrationOptions.md)
 - [FileReadResult](type-aliases/FileReadResult.md)

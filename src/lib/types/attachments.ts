@@ -28,6 +28,7 @@
  * | `allowPrivateNetwork` | `NEUROLINK_ATTACHMENT_ALLOW_PRIVATE_NETWORK=1` | `false` |
  * | `followRedirects` | `NEUROLINK_ATTACHMENT_FOLLOW_REDIRECTS=0` | `true` |
  * | `maxBytes` | `NEUROLINK_ATTACHMENT_MAX_BYTES` | each loader's own cap |
+ * | `shareInSession` | `NEUROLINK_ATTACHMENT_SHARE_IN_SESSION=1` | `false` |
  */
 export type AttachmentsConfig = {
   /**
@@ -63,6 +64,13 @@ export type AttachmentsConfig = {
    * loader's own cap still applies when it is lower.
    */
   maxBytes?: number;
+  /**
+   * Let every user of a session read the files attached in it. Default
+   * `false`: a file stays with the user and session that attached it. For
+   * conversations that several people share, in a host that chooses the
+   * session id itself.
+   */
+  shareInSession?: boolean;
 };
 
 /**
@@ -76,6 +84,7 @@ export type AttachmentPolicy = {
   readonly allowPrivateNetwork: boolean;
   readonly followRedirects: boolean;
   readonly maxBytes: number | undefined;
+  readonly shareInSession?: boolean;
 };
 
 /** Options for `downloadAttachment()`. */
