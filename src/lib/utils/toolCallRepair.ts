@@ -378,12 +378,15 @@ export function coerceType(
     }
   }
 
-  // String → Boolean
+  // String → Boolean (trimmed first, like the number and integer branches
+  // above: a model that emits " true " means true, and leaving it a string
+  // makes argument validation reject an otherwise unambiguous call)
   if (expectedType === "boolean" && typeof value === "string") {
-    if (value.toLowerCase() === "true") {
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === "true") {
       return true;
     }
-    if (value.toLowerCase() === "false") {
+    if (trimmed === "false") {
       return false;
     }
   }
