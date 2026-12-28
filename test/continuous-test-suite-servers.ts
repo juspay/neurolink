@@ -4130,10 +4130,50 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
             logging: { enabled: false },
           },
         });
+        // Around the handler and registered before the cache, so that the cache
+        // gets the metadata as it is here and not a copy.
+        adapter.registerMiddleware({
+          name: "sign-in data read once",
+          wrapsHandler: true,
+          handler: async (ctx, next) => {
+            if (ctx.query.once) {
+              let left: unknown = ctx.metadata.auth;
+              Object.defineProperty(ctx.metadata, "auth", {
+                get: () => {
+                  const value = left;
+                  left = undefined;
+                  return value;
+                },
+              });
+            }
+            if (ctx.query.hidden) {
+              Object.defineProperty(ctx.metadata, "auth", {
+                enumerable: false,
+              });
+            }
+            return next();
+          },
+        });
+        const kept = new Map<string, CacheEntry>();
+        const asked: string[] = [];
         adapter.registerMiddleware(
           server.createCacheMiddleware({
             ttlMs: 60_000,
             methods: ["GET", "POST"],
+            store: {
+              get: async (key) => {
+                asked.push(key);
+                return kept.get(key);
+              },
+              set: async (key, entry) => {
+                asked.push(key);
+                kept.set(key, entry);
+              },
+              delete: async (key) => {
+                kept.delete(key);
+              },
+              clear: async () => kept.clear(),
+            },
           }),
         );
         adapter.registerMiddleware({
@@ -4155,18 +4195,40 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
               type: "custom",
               extractToken: (ctx) => ctx.headers["x-forwarded-for"] ?? null,
               validate: async (token) =>
-                token.startsWith("user-") ? { id: token } : null,
+                token.startsWith("user-") ? { id: token, ...account } : null,
               skipDevPlayground: false,
             }),
           );
+          // Authentication middleware of a host's own can give more of a user.
+          adapter.registerMiddleware({
+            name: "permissions",
+            order: 11,
+            handler: async (ctx, next) => {
+              if (ctx.user && account.permissions) {
+                ctx.user = { ...ctx.user, permissions: account.permissions };
+              }
+              return next();
+            },
+          });
         }
+        let account: {
+          roles?: string[];
+          permissions?: string[];
+          email?: string;
+          metadata?: Record<string, unknown>;
+        } = {};
         let runs = 0;
         for (const method of ["GET", "POST"] as const) {
           adapter.registerRoute({
             method,
             path: "/who",
             description: "answers differently on every run",
-            handler: async () => ({ run: ++runs }),
+            handler: async (ctx) => {
+              if (ctx.query.once && !ctx.metadata.auth) {
+                fail("the handler did not get the sign-in data");
+              }
+              return { run: ++runs };
+            },
           });
         }
         const fail = (what: string) => failures.push(`${label}: ${what}`);
@@ -4195,6 +4257,7 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
               run: json.data?.run,
               cache: response.headers.get("x-cache"),
               control: response.headers.get("cache-control"),
+              headers: [...response.headers.keys()].sort().join(),
             };
           };
           if (auth) {
@@ -4212,6 +4275,60 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
               if (again.cache !== "HIT" || again.run !== first.run) {
                 fail("a user's second request missed");
               }
+              // The key goes with the whole account, in any order of roles.
+              const accounts = [
+                { roles: ["a", "b"] },
+                { roles: ["a"] },
+                { roles: ["a,b"] },
+                { roles: ["a"], metadata: { team: 1 } },
+                { roles: ["a"], metadata: { team: 2 } },
+                { email: "one@example.com" },
+                { email: "two@example.com" },
+                { permissions: ["read", "write"] },
+                { permissions: ["read"] },
+              ];
+              const runs = [first.run];
+              for (account of accounts) {
+                runs.push((await call(as("user-a"))).run);
+              }
+              const seen = new Set(runs);
+              if (seen.size !== accounts.length + 1) {
+                fail("a changed account did not get a new reply");
+              }
+              account = { roles: ["b", "a"] };
+              if ((await call(as("user-a"))).run !== runs[1]) {
+                fail("the order of roles made a new reply");
+              }
+              account = { permissions: ["write", "read"] };
+              if (
+                (await call(as("user-a"))).run !==
+                runs[accounts.findIndex((one) => "permissions" in one) + 1]
+              ) {
+                fail("the order of permissions made a new reply");
+              }
+              // Large, but plain data.
+              account = {
+                metadata: { lists: Array(90).fill(Array(100).fill("a")) },
+              };
+              const large = await call(as("user-a"));
+              const largeAgain = await call(as("user-a"));
+              if (
+                large.cache !== "MISS" ||
+                seen.has(large.run) ||
+                largeAgain.cache !== "HIT" ||
+                largeAgain.run !== large.run
+              ) {
+                fail("large plain sign-in data got no cached reply");
+              }
+              account = {};
+              // The user part of the key is more than the id.
+              asked.length = 0;
+              await call(as("user-a"));
+              const parts = JSON.parse(asked[0]) as unknown[];
+              parts[5] = "user-a";
+              if (asked[0] === JSON.stringify(parts)) {
+                fail("the user part of the key is the id");
+              }
               if (!first.control?.startsWith("private, max-age=")) {
                 fail(`a user's reply said ${first.control}`);
               }
@@ -4224,6 +4341,88 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
                   fail(`${reply.cache} for a user said ${reply.control}`);
                 }
               }
+              // Sign-in data that JSON does not show in full: each reply is made
+              // anew, is not stored, and else looks like any other first reply.
+              const madeAnew = async (what: string, query: string) => {
+                asked.length = 0;
+                const replies = [
+                  await call(as("user-a"), query),
+                  await call(as("user-a"), query),
+                ];
+                if (replies[0].run === replies[1].run || asked.length > 0) {
+                  fail(`${what}: a reply was looked up or repeated`);
+                }
+                for (const { status, cache, control, headers } of replies) {
+                  if (
+                    status !== first.status ||
+                    cache !== first.cache ||
+                    control !== first.control ||
+                    headers !== first.headers
+                  ) {
+                    fail(
+                      `${what}: ${status}, ${cache}, ${control}, ${headers}`,
+                    );
+                  }
+                }
+              };
+              const holdsItself: unknown[] = Array(90_000).fill(null);
+              holdsItself[0] = holdsItself;
+              for (const metadata of [
+                { teams: new Set(["a"]) },
+                { since: new Date(0) },
+                { limit: Infinity },
+                { lists: [new Array(1)] },
+                { lists: [undefined] },
+                { list: Object.assign(["a"], { "01": "b" }) },
+                {
+                  get team() {
+                    return "a";
+                  },
+                },
+                { team: { toJSON: () => "team" } },
+                { team: new (class Team {})() },
+                // Few values, but 1.5 million characters.
+                { notes: Array(30).fill("x".repeat(50_000)) },
+                { ["x".repeat(100_001)]: undefined },
+                { list: holdsItself },
+                { [Symbol("team")]: "a" },
+                Object.defineProperty({}, "team", { value: "a" }),
+              ]) {
+                account = { metadata };
+                await madeAnew(
+                  `not plain: ${Object.keys(metadata)}`.slice(0, 40),
+                  "",
+                );
+                await madeAnew("not plain, public for all", "?all=1");
+              }
+              account = { metadata: { team: 1 } };
+              await madeAnew("sign-in data read once", "?once=1");
+              await madeAnew("hidden sign-in data", "?hidden=1");
+              // Too large to go through: refused before its fields are listed.
+              const tooLarge = [Buffer.alloc(200_000), Array(200_000).fill(0)];
+              const { ownKeys } = Reflect;
+              const listed: unknown[] = [];
+              Object.assign(Reflect, {
+                ownKeys: (value: object) => {
+                  listed.push(value);
+                  return ownKeys(value);
+                },
+              });
+              try {
+                for (const data of tooLarge) {
+                  account = { metadata: { data } };
+                  await madeAnew("large data", "");
+                  if (!listed.includes(account.metadata)) {
+                    fail("large data: the check did not run");
+                  }
+                }
+              } finally {
+                Object.assign(Reflect, { ownKeys });
+              }
+              if (tooLarge.some((data) => listed.includes(data))) {
+                fail("the fields of large data were listed");
+              }
+              account = {};
             } else if (again.run === first.run) {
               fail("an unknown user was cached");
             }
@@ -4238,6 +4437,10 @@ async function testCacheKeepsCallersApart(): Promise<boolean | null> {
             const again = await call();
             if (again.cache !== "HIT" || again.run !== first.run) {
               fail("the same anonymous request missed");
+            }
+            const parts = JSON.parse(asked[0]) as unknown[];
+            if (parts.length !== 8 || parts[5] !== null) {
+              fail("an anonymous request has another key than before");
             }
             const browser = await call({
               "sec-ch-ua": '"Chromium";v="140"',
