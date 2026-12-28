@@ -34,7 +34,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer, type Http2Server } from "node:http2";
 import { crc32 } from "node:zlib";
 import { z } from "zod";
-import { assert, defineSuite } from "./helpers/harness.js";
+import { assert, assertNotNull, defineSuite } from "./helpers/harness.js";
 import { assertDistFresh } from "./helpers/distFreshness.js";
 
 assertDistFresh();
@@ -45,6 +45,8 @@ const { test, section, runSuite } = defineSuite(
 );
 
 const { AIProviderFactory, NeuroLink } = await import("../dist/index.js");
+const { createClaudeProxyRoutes, createOpenAIProxyRoutes, HonoServerAdapter } =
+  await import("../dist/server/index.js");
 
 // Already carries a geography prefix, so it is a concrete routable id under
 // any inference-profile resolution the provider may grow.
@@ -1132,6 +1134,325 @@ await test("a caller's own tool executes, on both paths", async () => {
   } finally {
     restore();
     await generateServer.close();
+  }
+});
+
+await test("a streamed call to a tool without execute reaches the caller, and only that one", async () => {
+  const server = await startStandIn((i) =>
+    i === 0
+      ? toolUseFrames("lookup", { key: "a" }, "tool_1")
+      : i === 1
+        ? toolUseFrames("weather", { city: "Pune" }, "tool_2")
+        : textFrames("after"),
+  );
+  const restore = withEnv(server.port);
+  const counter = { calls: 0 };
+  try {
+    const result = await new NeuroLink().stream({
+      input: { text: "look it up, then the weather" },
+      provider: "bedrock",
+      model: MODEL,
+      maxTokens: 32,
+      maxSteps: 2,
+      disableTools: false,
+      tools: {
+        ...customTool(counter),
+        weather: {
+          description: "Current weather for a city",
+          inputSchema: z.object({ city: z.string() }),
+        },
+      },
+    });
+    for await (const chunk of result.stream) {
+      void chunk;
+    }
+    assert(counter.calls === 1, "the tool with execute did not run once");
+    assert(
+      JSON.stringify(result.toolCalls) ===
+        JSON.stringify([
+          {
+            toolCallId: "tool_2",
+            toolName: "weather",
+            args: { city: "Pune" },
+            rawArguments: '{"city":"Pune"}',
+          },
+        ]),
+      "toolCalls is not exactly the call left to the caller",
+    );
+    assert(server.calls.length === 2, "the model was asked again");
+  } finally {
+    restore();
+    await server.close();
+  }
+});
+
+await test("toolCalls has the model's own arguments, and no tool the caller did not declare", async () => {
+  for (const [name, declared] of [
+    ["list_directory", true],
+    ["constructor", false],
+  ] as const) {
+    const server = await startStandIn(() => toolUseFrames(name, {}, "tool_1"));
+    const restore = withEnv(server.port);
+    try {
+      const result = await new NeuroLink().stream({
+        input: { text: "list the files" },
+        provider: "bedrock",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 1,
+        disableInternalFallback: true,
+        tools: {
+          [declared ? name : "other"]: {
+            description: "Run by the caller",
+            inputSchema: z.object({}).passthrough(),
+          },
+        },
+      });
+      for await (const chunk of result.stream) {
+        void chunk;
+      }
+      assert(
+        JSON.stringify(result.toolCalls) ===
+          JSON.stringify(
+            declared
+              ? [
+                  {
+                    toolCallId: "tool_1",
+                    toolName: name,
+                    args: {},
+                    rawArguments: "{}",
+                  },
+                ]
+              : [],
+          ),
+        `${name}: wrong toolCalls`,
+      );
+    } finally {
+      restore();
+      await server.close();
+    }
+  }
+});
+
+await test("a call cut off at the output limit keeps its text, and a ruled-out call is not listed", async () => {
+  const writing = (input: string): EventFrame[] =>
+    toolUseFrames("weather", {}, "tool_1").map((frame) =>
+      frame.type === "contentBlockDelta"
+        ? {
+            type: frame.type,
+            payload: {
+              contentBlockIndex: 0,
+              delta: { toolUse: { input } },
+            },
+          }
+        : frame.type === "messageStop"
+          ? { type: frame.type, payload: { stopReason: "max_tokens" } }
+          : frame,
+    );
+  for (const [toolChoice, written] of [
+    ["auto", '{"city":"Pu'],
+    ["auto", "false"],
+    ["auto", '["Pune"]'],
+    ["auto", ""],
+    ["none", '{"city":"Pu'],
+  ] as const) {
+    const server = await startStandIn(() => writing(written));
+    const restore = withEnv(server.port);
+    try {
+      const result = await new NeuroLink().stream({
+        input: { text: "the weather" },
+        provider: "bedrock",
+        model: MODEL,
+        maxTokens: 32,
+        maxSteps: 1,
+        toolChoice,
+        disableInternalFallback: true,
+        tools: {
+          weather: {
+            description: "Current weather for a city",
+            inputSchema: z.object({ city: z.string() }),
+          },
+        },
+      });
+      for await (const chunk of result.stream) {
+        void chunk;
+      }
+      assert(
+        result.toolCalls?.length === (toolChoice === "none" ? 0 : 1),
+        `${toolChoice}: wrong number of calls`,
+      );
+      assert(
+        toolChoice === "none" || result.toolCalls?.[0].rawArguments === written,
+        "the arguments are not the model's text",
+      );
+      assert(
+        toolChoice === "none" ||
+          JSON.stringify(result.toolCalls?.[0].args) === "{}",
+        "args is not an empty record",
+      );
+    } finally {
+      restore();
+      await server.close();
+    }
+  }
+});
+
+await test("/v1/chat/completions returns Bedrock's tool call", async () => {
+  const server = await startStandIn(() =>
+    toolUseFrames("get_weather", { city: "Pune" }, "tool_1"),
+  );
+  const restore = withEnv(server.port);
+  const probe = createHttpServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as { port: number };
+  await new Promise((resolve) => probe.close(resolve));
+  const adapter = new HonoServerAdapter(new NeuroLink(), {
+    port,
+    host: "127.0.0.1",
+  });
+  adapter.registerRouteGroup(
+    createOpenAIProxyRoutes(
+      {
+        resolve: (model: string) => ({ provider: "bedrock", model }),
+        getFallbackChain: () => [],
+        isClaudeTarget: () => false,
+      },
+      "",
+    ),
+  );
+  await adapter.initialize();
+  await adapter.start();
+  try {
+    for (const stream of [false, true]) {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/v1/chat/completions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: MODEL,
+            stream,
+            messages: [{ role: "user", content: "Weather in Pune?" }],
+            tools: [
+              {
+                type: "function",
+                function: {
+                  name: "get_weather",
+                  description: "Current weather for a city",
+                  parameters: {
+                    type: "object",
+                    properties: { city: { type: "string" } },
+                  },
+                },
+              },
+            ],
+          }),
+        },
+      );
+      const text = await response.text();
+      assert(response.status === 200, `stream ${stream}: wrong status`);
+      type Choice = {
+        finish_reason?: string | null;
+        message?: Turn;
+        delta?: Turn;
+      };
+      type Reply = { choices?: Choice[] };
+      type Turn = {
+        tool_calls?: Array<{
+          id?: string;
+          function: { name?: string; arguments?: string };
+        }>;
+      };
+      const replies = (
+        stream
+          ? text
+              .split("\n")
+              .filter((line) => line.startsWith("data: {"))
+              .map((line) => line.slice(6))
+          : [text]
+      ).map((json) => {
+        const reply = JSON.parse(json) as Reply & { data?: Reply };
+        // The server adapter wraps a JSON reply in `data`.
+        return reply.data ?? reply;
+      });
+      const choices = replies.flatMap((reply) => reply.choices ?? []);
+      const calls = choices.flatMap(
+        (choice) => (choice.message ?? choice.delta)?.tool_calls ?? [],
+      );
+      assert(
+        calls[0]?.id === "tool_1" &&
+          calls[0].function.name === "get_weather" &&
+          calls.map((call) => call.function.arguments ?? "").join("") ===
+            '{"city":"Pune"}',
+        `stream ${stream}: the tool call is not in the reply`,
+      );
+      assert(
+        choices.some((choice) => choice.finish_reason === "tool_calls"),
+        `stream ${stream}: wrong finish reason`,
+      );
+    }
+    assert(server.calls.length === 2, "one request each");
+  } finally {
+    await adapter.stop();
+    restore();
+    await server.close();
+  }
+});
+
+await test("/v1/messages returns Bedrock's tool call", async () => {
+  const server = await startStandIn(() =>
+    toolUseFrames("get_weather", { city: "Pune" }, "tool_1"),
+  );
+  const restore = withEnv(server.port);
+  try {
+    const route = createClaudeProxyRoutes(
+      {
+        resolve: (model: string) => ({ provider: "bedrock", model }),
+        getFallbackChain: () => [],
+        isClaudeTarget: () => false,
+      },
+      "",
+    ).routes.find((r) => r.path === "/v1/messages" && r.method === "POST");
+    assertNotNull(route, "no /v1/messages route");
+    const message = (await route.handler({
+      requestId: "bedrock-tool-call",
+      method: "POST",
+      path: "/v1/messages",
+      headers: {},
+      query: {},
+      params: {},
+      body: {
+        model: MODEL,
+        max_tokens: 64,
+        messages: [{ role: "user", content: "Weather in Pune?" }],
+        tools: [
+          {
+            name: "get_weather",
+            description: "Current weather for a city",
+            input_schema: {
+              type: "object",
+              properties: { city: { type: "string" } },
+            },
+          },
+        ],
+      },
+      neurolink: new NeuroLink(),
+      timestamp: Date.now(),
+      metadata: {},
+    } as never)) as {
+      stop_reason?: string;
+      content?: Array<{ type: string; name?: string; input?: unknown }>;
+    };
+    const use = message.content?.find((part) => part.type === "tool_use");
+    assert(
+      use?.name === "get_weather" &&
+        JSON.stringify(use.input) === '{"city":"Pune"}',
+      "the tool call is not in the reply",
+    );
+    assert(message.stop_reason === "tool_use", "wrong stop reason");
+  } finally {
+    restore();
+    await server.close();
   }
 });
 

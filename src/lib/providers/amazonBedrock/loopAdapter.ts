@@ -47,6 +47,17 @@ const BEDROCK_FINISH_REASONS = getFinishReasonMap("bedrock", "converse");
 
 const STEP_TIMEOUT_MS = 120_000;
 
+/** The model's own arguments text, by the input parsed from it. */
+const TOOL_INPUT_TEXT = new WeakMap<object, string>();
+
+/**
+ * The arguments text of a streamed tool call. A text that is cut off or
+ * a bare value becomes `{}`, so only the text shows what the model wrote.
+ */
+export function toolInputText(input: object): string | undefined {
+  return TOOL_INPUT_TEXT.get(input);
+}
+
 function newToolUseId(): string {
   return `tool_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
 }
@@ -67,15 +78,18 @@ function finalizeBlock(
   if (!block) {
     return;
   }
-  if (block.toolUse && block._inputBuffer) {
+  if (block.toolUse && block._inputBuffer !== undefined) {
+    let input: Record<string, unknown> = {};
     try {
-      block.toolUse.input = JSON.parse(block._inputBuffer) as Record<
-        string,
-        unknown
-      >;
+      const parsed: unknown = JSON.parse(block._inputBuffer);
+      if (parsed && typeof parsed === "object") {
+        input = parsed as Record<string, unknown>;
+      }
     } catch {
-      block.toolUse.input = {};
+      // Cut off: the text below is all there is.
     }
+    block.toolUse.input = input;
+    TOOL_INPUT_TEXT.set(input, block._inputBuffer);
     delete block._inputBuffer;
   }
   if (text && !block.toolUse) {
