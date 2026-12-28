@@ -58,8 +58,8 @@
       "accounts/fireworks/models/deepseek-v4-flash-0731": {
         "enumMember": "DEEPSEEK_V4_FLASH_0731",
         "vision": false,
-        "status": "production",
-        "description": "DeepSeek V4 Flash — low-latency DeepSeek"
+        "status": "retired",
+        "description": "Retired 2026-09-25 on Fireworks serverless (on-demand deployment only); absent from /models roster"
       },
       "accounts/fireworks/models/deepseek-v4-pro": {
         "enumMember": "DEEPSEEK_V4_PRO",
@@ -142,8 +142,8 @@
   },
   "evidence": {
     "rosterVerified": {
-      "date": "2026-09-28",
-      "method": "GET /models against the live account, cross-checked with a real chat call per id"
+      "date": "2026-12-24",
+      "method": "Cross-checked nightly check:models run 51570971270 against Fireworks model docs (https://fireworks.ai/models/deepseek-ai/deepseek-v4-flash-0731); API access not live-verified locally"
     },
     "liveMatrix": {
       "date": "2026-09-28",
