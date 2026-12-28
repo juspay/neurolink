@@ -684,11 +684,11 @@ const REFUSED_IN_SAMPLE: &[(&str, usize)] = &[
     ("reply", 21),
     ("restricted", 4),
     ("retry", 6),
-    ("retryAfter", 4),
-    ("safeMaxTokens", 33),
+    ("retryAfter", 3),
+    ("safeMaxTokens", 35),
     ("sampling", 5),
     ("uniqueName", 4),
-    ("usageCounts", 7),
+    ("usageCounts", 11),
 ];
 
 #[test]

@@ -340,6 +340,18 @@ impl Rules {
                 headers.insert("X-Pplx-Integration".into(), "neurolink".into());
             }
         }
+        // TrustedRouter gets a fixed app title, on its own API host only.
+        if self
+            .trait_list("trustedRouterAttribution")
+            .iter()
+            .any(|n| n == &entry.id)
+        {
+            let url = Url::parse(&base_url)
+                .map_err(|_| RulesError::Refused("base URL is not a URL".into()))?;
+            if url.host_str() == Some("api.trustedrouter.com") {
+                headers.insert("X-Title".into(), "NeuroLink".into());
+            }
+        }
         let fallbacks = entry.models.fallbacks.as_deref().unwrap_or_default();
         let fallback_model_name = entry
             .models

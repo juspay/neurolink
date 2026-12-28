@@ -506,6 +506,7 @@ export const providerRulesFileSchema = z.strictObject({
       vertexVideo: providerNames.optional(),
       defaultVeoModel: providerNames.optional(),
       perplexityAttribution: providerNames.optional(),
+      trustedRouterAttribution: providerNames.optional(),
       proxyMessages: providerNames.optional(),
       nativeResponseSchema: providerNames.optional(),
       noToolHistory: providerNames.optional(),

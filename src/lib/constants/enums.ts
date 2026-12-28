@@ -103,6 +103,7 @@ export enum AIProviderName {
   THINKING_MACHINES = "thinking-machines",
   TINFOIL = "tinfoil",
   TOGETHER_AI = "together-ai",
+  TRUSTEDROUTER = "trustedrouter",
   UMANS_AI = "umans-ai",
   UPSTAGE = "upstage",
   VENICE_AI = "venice-ai",
@@ -2229,6 +2230,28 @@ export enum TogetherAIModels {
   DEEPSEEK_V3 = "deepseek-ai/DeepSeek-V3",
   GEMMA_2_27B_IT = "google/gemma-2-27b-it",
   WIZARDLM_2_8X22B = "microsoft/WizardLM-2-8x22B",
+}
+
+export enum TrustedRouterModels {
+  DEEPSEEK_DEEPSEEK_V4_FLASH = "deepseek/deepseek-v4-flash",
+  DEEPSEEK_DEEPSEEK_V4_PRO = "deepseek/deepseek-v4-pro",
+  ANTHROPIC_CLAUDE_OPUS_5_6 = "anthropic/claude-opus-5.6",
+  ANTHROPIC_CLAUDE_SONNET_5_6 = "anthropic/claude-sonnet-5.6",
+  ANTHROPIC_CLAUDE_HAIKU_5_5 = "anthropic/claude-haiku-5.5",
+  OPENAI_GPT_6_3_ASTRA = "openai/gpt-6.3-astra",
+  OPENAI_GPT_6_2_SOL = "openai/gpt-6.2-sol",
+  OPENAI_GPT_6_LUNA = "openai/gpt-6-luna",
+  GOOGLE_GEMINI_4_NEON = "google/gemini-4-neon",
+  GOOGLE_GEMINI_3_8_FLASH = "google/gemini-3.8-flash",
+  X_AI_GROK_4_7 = "x-ai/grok-4.7",
+  QWEN_QWEN3_8_MAX = "qwen/qwen3.8-max",
+  QWEN_QWEN3_8_FLASH = "qwen/qwen3.8-flash",
+  MOONSHOTAI_KIMI_K3_1_PRO = "moonshotai/kimi-k3.1-pro",
+  Z_AI_GLM_5_4 = "z-ai/glm-5.4",
+  Z_AI_GLM_5_3_FLASH = "z-ai/glm-5.3-flash",
+  MISTRALAI_MISTRAL_LARGE_4 = "mistralai/mistral-large-4",
+  META_MUSE_SPARK_1_3 = "meta/muse-spark-1.3",
+  MINIMAX_MINIMAX_M4 = "minimax/minimax-m4",
 }
 
 export enum UmansAiModels {
