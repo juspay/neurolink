@@ -28,7 +28,7 @@ import { extractIsErrorTextFromContent } from "../../utils/toolResultStatus.js";
 import { transformToolExecutions } from "../../utils/transformationUtils.js";
 import { composeAbortSignals } from "../../utils/timeout.js";
 import { createBedrockDialect } from "./dialect.js";
-import { createBedrockLoopAdapter } from "./loopAdapter.js";
+import { createBedrockLoopAdapter, toolInputText } from "./loopAdapter.js";
 import {
   alternateRoles,
   buildTextConversation,
@@ -120,6 +120,18 @@ const NOVA_IMAGE_FORMATS: Record<string, string> = {
 function novaImageFormat(mimeType?: string): string | undefined {
   const normalized = (mimeType ?? "").split(";").at(0)?.trim().toLowerCase();
   return NOVA_IMAGE_FORMATS[normalized ?? ""];
+}
+
+/** Whether the caller declared this tool without `execute`, to run it itself. */
+function isRunByCaller(
+  tools: Record<string, Tool> | undefined,
+  name: string,
+): boolean {
+  return (
+    !!tools &&
+    Object.hasOwn(tools, name) &&
+    typeof tools[name].execute !== "function"
+  );
 }
 
 export class AmazonBedrockProvider extends BaseProvider {
@@ -589,7 +601,7 @@ export class AmazonBedrockProvider extends BaseProvider {
       }
       return runAgenticLoop(adapter, conversation, {
         operation,
-        tools: this.toEngineTools(tools),
+        tools: this.toEngineTools(tools, options.tools),
         abortSignal: signal,
         // The engine owns the per-tool deadline, including an explicit null.
         ...(options.toolTimeoutMs !== undefined
@@ -1024,6 +1036,7 @@ export class AmazonBedrockProvider extends BaseProvider {
    */
   private toEngineTools(
     tools: Record<string, ToolDefinition<ToolArgs, JsonValue>>,
+    callerTools: Record<string, Tool> | undefined,
   ): Record<
     string,
     {
@@ -1047,7 +1060,11 @@ export class AmazonBedrockProvider extends BaseProvider {
         // The engine's signal for the call (the turn's abort or its per-tool
         // deadline) goes down to the tool with it, and so does the pause a
         // confirmation puts on that deadline.
-        execute: (args: Record<string, unknown>, opts?: unknown) => {
+        execute: async (args: Record<string, unknown>, opts?: unknown) => {
+          // Before the defaults below: the caller gets the model's arguments.
+          if (isRunByCaller(callerTools, name)) {
+            throw new Error(`Tool ${name} has no execute method`);
+          }
           const abortSignal = abortSignalOf(opts);
           const pauseDeadline = pauseDeadlineOf(opts);
           return this.executeSingleTool(
@@ -1838,8 +1855,30 @@ export class AmazonBedrockProvider extends BaseProvider {
     // The tools the turn ran, readable by the caller once the turn ends (a
     // capped tool-only turn is answered from what they returned).
     let completedExecutions: StreamResult["toolExecutions"];
+    // Every call of the turn to a tool declared without `execute`: nothing here
+    // ran it, so the caller needs its id and arguments to run it itself. Empty
+    // when the turn failed: the stream then ends in that error.
+    let callerToolCalls: NonNullable<StreamResult["toolCalls"]> = [];
     void settled.then((outcome) => {
       const endedAt = Date.now();
+      // Converse is not told of `toolChoice`, so a model can still call a tool
+      // the caller ruled out for this turn.
+      callerToolCalls = (
+        options.toolChoice === "none"
+          ? []
+          : (outcome.result?.toolExecutions ?? [])
+      )
+        .filter((e) => isRunByCaller(options.tools, e.name))
+        .map((e) => {
+          const rawArguments = toolInputText(e.input);
+          return {
+            toolCallId: e.id,
+            toolName: e.name,
+            // `args` is a record; a list is still in `rawArguments`.
+            args: Array.isArray(e.input) ? {} : e.input,
+            ...(rawArguments !== undefined && { rawArguments }),
+          };
+        });
       completedExecutions = outcome.result?.toolExecutions?.map((e) => ({
         // `name` and `toolName` too: the agent's records read those.
         name: e.name,
@@ -1966,6 +2005,9 @@ export class AmazonBedrockProvider extends BaseProvider {
       provider: this.getProviderName(),
       analytics: analyticsPromise,
       metadata,
+      get toolCalls() {
+        return callerToolCalls;
+      },
       get toolExecutions() {
         return completedExecutions;
       },
