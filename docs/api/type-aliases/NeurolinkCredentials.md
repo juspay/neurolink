@@ -820,6 +820,20 @@ Wins over `resourceName` and over `AZURE_OPENAI_ENDPOINT`.
 
 ---
 
+### hopscotch?
+
+> `optional` **hopscotch?**: `object`
+
+#### apiKey?
+
+> `optional` **apiKey?**: `string`
+
+#### baseURL?
+
+> `optional` **baseURL?**: `string`
+
+---
+
 ### huggingFace?
 
 > `optional` **huggingFace?**: `object`
