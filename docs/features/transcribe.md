@@ -240,6 +240,9 @@ streaming), in two stages:
 | `contextUtterances` | 0 (off)                                                                             | Corrected utterances before this one that the rewrite sees as read-only context (streaming and `chunking: "utterances"`). Opt-in: a rewrite that copies context is refused by the added-words guard.                        |
 | `context`           | none                                                                                | One sentence about who is talking and about what.                                                                                                                                                                           |
 | `maxDropRatio`      | 0.25                                                                                | A rewrite that drops more than this share of the words is discarded.                                                                                                                                                        |
+| `decideWith`        | the default decision provider                                                       | `{ provider?, model? }`: the decision model every question of this layer is asked of.                                                                                                                                       |
+| `strictMeaning`     | `false`                                                                             | Refuse a formatted text that holds a number the speaker did not say, or reorders their words.                                                                                                                               |
+| `profile`           | `"standard"`                                                                        | `"dictation"` tunes every pass for text typed where the speaker works, see [the dictation profile](#the-dictation-profile).                                                                                                 |
 
 ### When the rewrite runs, and on what
 
@@ -453,10 +456,17 @@ never forbid one, and a pinned `language` ignores them.
   result's `language` and decides `routing.engines`. Scores on another scale
   (log-likelihoods) are left alone.
 - **Prior.** An endpoint with `priorLanguageForm` is sent the heaviest
-  language as its prior until the speech itself has shown one.
+  language as its prior until the speech itself has shown one, unless it is
+  also sent the whole map.
 - **The whole map.** An endpoint that declares `languagePreferences: true`
   receives it as a `preferences` form field (`en:1,hi:1,kn:0.8`). No other
-  engine is ever sent it.
+  engine is ever sent it. That server weighs the map itself, so its choice
+  stands and is not weighed again here.
+- **Candidates and history.** With the map, the same endpoint is also sent
+  `languageCandidates` (the only languages it may choose, as `candidates`) and
+  `languageHistory` (the language heard lately, as `history`) when given.
+  `streaming.languageHistory: true` works the second one out for each
+  utterance.
 
 No model is called for preferences.
 
@@ -483,9 +493,15 @@ const credentials = {
 - Live passes (`transcribeStream()`, or `priority: "live"`) are let through
   before batch work (`transcribe()`, the default `priority: "batch"`). Above
   `1`, batch work never takes the last slot.
-- A queued request counts its wait against its `timeoutMs`, and leaves the
+- A queued request counts its wait against its `timeoutMs` (not with
+  `timeoutExcludesQueue: true` on the endpoint: the clock then starts when the
+  request is sent), and leaves the
   queue at once when its `abortSignal` aborts or the stream is cancelled; it
   never reaches the engine.
+
+`skipDigitalSilence: true` on an endpoint answers a 16-bit PCM WAV of nothing but
+zeros (a muted microphone) with an empty transcript, for engines that never
+answer one and would hold the request until its timeout.
 
 ## Output languages
 
@@ -599,6 +615,48 @@ streaming, each `corrected` event carries its own `formatted` with the
 `formatDictationText`, `formatTranscript` and `joinFormatted` are exported for
 text of the caller's own.
 
+`replacesRewrite: true` leaves the rewrite to that same text call, so a text is
+not paid for twice: `text` is then the formatted text. The rewrite still runs
+where only it helps (script to romanise, a second opinion, `mode: "always"`)
+and when the formatting call fails or its answer is refused; it then runs on
+each block between spoken breaks, and may not drop a spoken symbol or a closing
+`?` or `!`. With `rewrite: false` as well, no text-model call is made at all: the
+text is formatted by rule and the `document` pass does not run.
+
+`correction.strictMeaning: true` also refuses an answer holding a number
+nobody said ("ten milligrams" written as 100) or the words in another order ("to
+Alice from Bob" written as "to Bob from Alice"). It knows English number words
+only and fails closed: an amount said in Hindi number words, or "half past
+three" written as 3:30, is refused too, and the text formatted by rule stands. In
+a recording corrected segment by segment, a line whose correction says another
+number, the numbers in another order, or negates more or less often, keeps its
+text. Numbers are compared whole, with their sign and decimals: 1.5 is not 5.1,
+and "five thousand" is not 5.
+
+#### The dictation profile
+
+`correction.profile: "dictation"` changes several things together, all off by
+default:
+
+- **Rewrite.** Its prompt says where the text goes (`format.target`,
+  `format.app`) and carries `context`. For `terminal` and `code` it adds no
+  punctuation unless `punctuate: true`. Each request may use 1,024 more output
+  tokens, for a model that thinks before it answers. A rewrite that keeps under
+  40% of the words said (a model that answered the speaker) is refused. This
+  compares words of three or more Latin letters and needs at least three
+  different ones, so a very short text, or one in another script, is not checked;
+  with a second opinion, the closer of the two readings counts.
+- **Order.** With `format.replacesRewrite: true` the spoken commands are applied
+  first and each block between breaks is corrected on its own, so a rewrite never
+  sees "new line" as words, not even for script to romanise or a second opinion.
+- **Dictionary.** The decision model is told that the term comes from the
+  speaker's own dictionary and that recognizers often write it as it was heard.
+- **Meaning pass.** Wording and examples for AI assistants and Indian speech.
+  Its answer may add a word ending ("email" → "emails") and write a repeated word
+  once; a fragment of a word ("port" for "report") counts as a new word.
+  Negations and numbers are held to the same checks as without the profile, and
+  `strictMeaning` is on unless set to `false`.
+
 ### `document` (streams)
 
 `transcribeStream({ document: true | { provider, model, timeoutMs, prompt,
@@ -607,7 +665,20 @@ after the last utterance: the whole dictation re-read as one text, so a list
 spread over several utterances is laid out as one. `typed` is what was sent,
 `text` the re-read text, `changed` whether to replace it. `gate` (default
 true) asks the decision model first and skips the call when it says the text
-reads right.
+reads right. `minUtterances: 2` leaves a one-utterance dictation alone when
+`correction.format` already wrote it by meaning: no call, no `document` event.
+
+### `streaming.sentencePass`
+
+A chunked engine hears a dictation cut at each pause. With `sentencePass: {
+enabled: true }` the pieces are grouped into sentences (the decision model says
+where one ends; `maxSeconds`, default 10, closes one regardless), a finished
+sentence is transcribed again as one clip, and each sentence is corrected and
+formatted once. `whole: true` asks nothing and reads the whole dictation again
+at the end instead, in clips of up to `wholeMaxSeconds` (30). The pieces still
+give the live text, formatted by rule only, and the sentences arrive as the
+`document` event. It needs `correction.format` and the rewrite left on. A
+reading that failed or lost words keeps the pieces.
 
 ### Status, credentials and usage
 
@@ -647,12 +718,30 @@ on is committed). `streaming.mode: "chunked"` forces the adapter.
 | `final`      | The utterance's final text, segment and words, the engine, and whether the fallback took it.   |
 | `correcting` | Partial text of the streamed rewrite.                                                          |
 | `corrected`  | The corrected text, its `raw`, decisions, steps and timings.                                   |
+| `document`   | With `document` or `streaming.sentencePass`: the whole dictation as one text.                  |
+| `reread`     | Audio an engine read a second time: `pass`, `utterances`, `seconds`, `engine`.                 |
 | `silence`    | An utterance no engine could read, with its length.                                            |
 | `error`      | A message, and `recoverable: true` when the stream carries on with the next utterance.         |
 
 Tuning (`streaming`): `sampleRate` (16000), `endSilenceMs` (750), `intervalMs`
 (900), `softCutSeconds` (16), `maxUtteranceSeconds` (28), `onsetRms` (0.006),
 `prerollMs` (350), `minSpeechMs` (250).
+
+**Audio read twice.** `languageHistory: true` tracks the language the stream is
+confidently heard in and sends it with each utterance. Adding `reviseLanguages:
+true` reads recent unsure utterances again in that language and sends each as a
+second `corrected` event with `revision: true` and its `language`. Those
+passes and the sentence pass each announce a second reading as a `reread` event
+(`pass` is `sentence`, `whole` or `revision`), so a host that bills by the
+second can add it. The event follows the engine's answer, used or not: a request
+the engine refused, or that failed or timed out, is not announced, and `seconds`
+covers only what was answered (one half, when the other failed). `reportRereads: true` also announces an utterance the engine
+failed on and was sent again as two `halves`. `rereadShort: true` reads an
+utterance again (`pass: "short"`) when it holds under a second of speech and at
+most three words, and was labelled with an Indian language the stream, whose own
+languages are known by then, has not spoken. It is pinned to Hindi; only when
+that reads nothing is it read in each of the stream's languages. A file read with `chunking:
+"utterances"` lists all of them in the result's `rereads`.
 
 **The speech detector** (`streaming.vad`). By default the adapter runs
 [Silero VAD](https://github.com/snakers4/silero-vad) over the stream: a 2.3 MB

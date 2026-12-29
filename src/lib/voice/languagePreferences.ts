@@ -51,6 +51,16 @@ export function topLanguagePreference(
   return normalizeLanguagePreferences(preferences)[0]?.language;
 }
 
+/** The valid codes of `languageCandidates` as `en,hi`; `undefined` when none is left. */
+export function languageCandidatesField(
+  candidates: readonly string[] | undefined,
+): string | undefined {
+  const codes = (candidates ?? [])
+    .map((code) => normalizeLanguageCode(code) ?? code.trim().toLowerCase())
+    .filter((code) => /^[a-z]{2,3}$/u.test(code));
+  return codes.length > 0 ? [...new Set(codes)].join(",") : undefined;
+}
+
 /** `en:1,hi:1,kn:0.8`, for an endpoint that declares `languagePreferences`; `undefined` when nothing valid is left. */
 export function languagePreferencesField(
   preferences: Readonly<Record<string, number>> | undefined,
@@ -108,7 +118,8 @@ export function preferredLanguageOf(
 /**
  * An engine's result with its language chosen under the call's
  * `languagePreferences`. The same object when there is nothing to weigh, a
- * language is pinned, or the weighted choice is the engine's own. The
+ * language is pinned, the engine was sent the preferences and weighed them
+ * itself, or the weighted choice is the engine's own. The
  * engine's `languageDetected` verdict is left as it was: preferences settle
  * which language, never how sure the engine was, and its `languageScores`
  * stay on the engine's own scale (later checks compare them against fixed
@@ -125,6 +136,11 @@ export function applyLanguagePreferences<
 ): T {
   const pinned = options.language?.trim().toLowerCase();
   if (!options.languagePreferences || (pinned && pinned !== "auto")) {
+    return result;
+  }
+  // The server was sent the list and chose with it: weighing its raw scores
+  // a second time here could only overturn that choice.
+  if (result.metadata?.languagePreferencesApplied === true) {
     return result;
   }
   const raw = result.metadata?.languageScores;

@@ -3006,4 +3006,707 @@ await test("a chunked stream cancelled before its speech detector loads never st
   assertEqual(reads, 0, "no frame is read");
 });
 
+// ===========================================================================
+// Passes that read audio again: sentences, revisions, halves
+// ===========================================================================
+
+type Reread = Extract<TranscribeStreamEvent, { type: "reread" }>;
+type Corrected = Extract<TranscribeStreamEvent, { type: "corrected" }>;
+type DocumentEvent = Extract<TranscribeStreamEvent, { type: "document" }>;
+const rereadsOf = (events: TranscribeStreamEvent[]): Reread[] =>
+  events.filter((e): e is Reread => e.type === "reread");
+const correctedOf = (events: TranscribeStreamEvent[]): Corrected[] =>
+  events.filter((e): e is Corrected => e.type === "corrected");
+const documentsOf = (events: TranscribeStreamEvent[]): DocumentEvent[] =>
+  events.filter((e): e is DocumentEvent => e.type === "document");
+
+/** The first live pass over an utterance, about 1.2 s in: every script here answers it with nothing. */
+const isInterim = (seconds: number): boolean => seconds < 1.5;
+/** A 2 s burst with its padding is about 3.5 s of clip. */
+const isOnePiece = (seconds: number): boolean => seconds < 4;
+
+/**
+ * A dictation of 2 s pieces ("one two" · "three four" · "five six"): a clip
+ * longer than one piece is a re-reading and answers with `again`. The
+ * decision model ends a sentence whenever the text so far ends in `endsWith`.
+ */
+async function sentenceRun(script: {
+  again?: (seconds: number) => ScriptResult;
+  endsWith?: string;
+  textModel?: () => string;
+  options?: Partial<Parameters<typeof runTranscribeStream>[0]>;
+  engines?: Parameters<typeof deps>[0];
+}) {
+  const pieces = ["one two", "three four", "five six"];
+  let piece = 0;
+  const questions: string[] = [];
+  const d = deps(
+    script.engines ?? {
+      primary: (s) =>
+        isInterim(s)
+          ? { text: "" }
+          : isOnePiece(s)
+            ? { text: pieces[piece++] ?? "extra", language: "en" }
+            : (script.again?.(s) ?? { text: "one two three four" }),
+    },
+  );
+  const heard: string[] = [];
+  d.decide = async (request) => {
+    const state = request.state as { transcript?: string };
+    questions.push(...Object.keys(request.questions));
+    const done = (state.transcript ?? "").endsWith(script.endsWith ?? "four");
+    return {
+      answers: Object.fromEntries(
+        Object.entries(request.questions).map(([key, q]) => {
+          const options = Object.keys(
+            (q as { criteria?: Record<string, string> }).criteria ?? {},
+          );
+          const choice =
+            key === "sentence" ? (done ? "complete" : "continues") : options[1];
+          return [key, { choice, probabilities: { [choice]: 0.99 } }];
+        }),
+      ),
+    };
+  };
+  d.rewrite = async (request) => {
+    heard.push(JSON.stringify(request));
+    if (script.textModel) {
+      return script.textModel();
+    }
+    throw new Error("text model down");
+  };
+  const events = await collect(
+    runTranscribeStream(
+      {
+        audio: frames(signal([2, 2, 2])),
+        correction: { rewrite: false, format: { target: "chat" } },
+        ...script.options,
+        streaming: {
+          intervalMs: 60_000,
+          sentencePass: { enabled: true },
+          ...script.options?.streaming,
+        },
+      },
+      d,
+    ),
+  );
+  return { events, d, questions, heard };
+}
+const REWRITING = { mode: "auto" as const };
+
+await test("sentence pass: a sentence the decision model ends is read again as one clip; the last one is not waited on", async () => {
+  const { events, d } = await sentenceRun({
+    again: () => ({ text: "won too three four", language: "en" }),
+    options: { correction: { rewrite: REWRITING, format: { target: "chat" } } },
+  });
+  assertEqual(finalsOf(events).length, 3, "three pieces");
+  const rereads = rereadsOf(events);
+  assertEqual(rereads.length, 1, "only the finished sentence is read again");
+  assertEqual(rereads[0].pass, "sentence");
+  assertEqual(rereads[0].utterances.join(","), "1,2");
+  const long = d.calls.filter((c) => !isOnePiece(c.seconds));
+  assertEqual(long.length, 1, "one clip reached the engine");
+  assert(
+    Math.abs(long[0].seconds - rereads[0].seconds) < 0.001,
+    "the announced seconds are the seconds sent",
+  );
+  assertEqual(long[0].options.languageHistory, "en");
+  const docs = documentsOf(events);
+  assertEqual(docs.length, 1, "one document");
+  assertEqual(
+    docs[0].text
+      .toLowerCase()
+      .replace(/[^a-z]+/gu, " ")
+      .trim(),
+    "won too three four five six",
+    "the document is the new reading, then the last sentence",
+  );
+  assertEqual(docs[0].status, "error", "the text model was down");
+  assertEqual(docs[0].report.status, "error");
+  assert(docs[0].reason !== undefined, "with the reason");
+  assert(
+    docs[0].steps.some((s) => s.includes("no whole-document pass")),
+    "it was made from the sentences",
+  );
+});
+
+await test("sentence pass: a reading that lost words is announced, one that failed is not, and both keep the pieces", async () => {
+  const options = {
+    correction: { rewrite: REWRITING, format: { target: "chat" as const } },
+  };
+  const again: Array<[() => ScriptResult, number]> = [
+    [() => ({ text: "one" }), 1],
+    [
+      () => {
+        throw new Error("engine down");
+      },
+      0,
+    ],
+    // Answered by the handler itself: no request was made.
+    [() => ({ text: "", metadata: { digitalSilence: true } }), 0],
+  ];
+  for (const [reading, announced] of again) {
+    const { events, d } = await sentenceRun({ again: reading, options });
+    assertEqual(
+      d.calls.filter((c) => !isOnePiece(c.seconds)).length,
+      1,
+      "precondition: the clip was handed to the engine",
+    );
+    assertEqual(rereadsOf(events).length, announced);
+    assert(
+      /one two three four/iu.test(documentsOf(events)[0]?.text ?? ""),
+      "no word of the pieces may be lost",
+    );
+  }
+});
+
+await test("sentence pass: guard none asks nothing, a routed piece is not read again, and it needs formatting and the rewrite", async () => {
+  const silent = await sentenceRun({
+    options: {
+      correction: {
+        guard: "none",
+        rewrite: REWRITING,
+        format: { target: "chat" },
+      },
+    },
+  });
+  assertEqual(silent.questions.length, 0, "no decision may be asked");
+  assertEqual(documentsOf(silent.events).length, 1);
+
+  let n = 0;
+  const routed = await sentenceRun({
+    engines: {
+      primary: (s) =>
+        isInterim(s)
+          ? { text: "" }
+          : { text: "one two", language: n++ === 0 ? "hi" : "en" },
+      hindi: () => ({ text: "three four", language: "hi" }),
+    },
+    options: {
+      correction: { rewrite: REWRITING, format: { target: "chat" } },
+      routing: { engines: { hi: "hindi", "*": "primary" } },
+      streaming: { sentencePass: { enabled: true, whole: true } },
+    },
+  });
+  assert(
+    routed.d.calls.some((c) => c.provider === "hindi"),
+    "precondition: a piece was read by another engine",
+  );
+  assertEqual(rereadsOf(routed.events).length, 0);
+  assertEqual(documentsOf(routed.events).length, 1);
+
+  for (const correction of [
+    { rewrite: false as const, format: { target: "chat" as const } },
+    { rewrite: REWRITING },
+  ]) {
+    const off = await sentenceRun({ options: { correction } });
+    assertEqual(rereadsOf(off.events).length, 0);
+    assertEqual(documentsOf(off.events).length, 0);
+  }
+});
+
+await test("sentence pass: a cancelled run reads nothing again and sends no document", async () => {
+  const controller = new AbortController();
+  const d = deps({ primary: () => ({ text: "one two", language: "en" }) });
+  const events: TranscribeStreamEvent[] = [];
+  let atCancel = 0;
+  try {
+    for await (const event of runTranscribeStream(
+      {
+        audio: frames(signal([2, 2, 2])),
+        abortSignal: controller.signal,
+        correction: { rewrite: REWRITING, format: { target: "chat" } },
+        streaming: {
+          intervalMs: 60_000,
+          sentencePass: { enabled: true, whole: true },
+        },
+      },
+      d,
+    )) {
+      events.push(event);
+      if (event.type === "final" && event.utterance === 2) {
+        atCancel = d.calls.length;
+        controller.abort();
+      }
+    }
+  } catch {
+    // A cancelled run may end by throwing; what it sent is what matters here.
+  }
+  assert(atCancel > 0, "precondition: the run was cancelled mid-way");
+  assertEqual(rereadsOf(events).length, 0);
+  assertEqual(documentsOf(events).length, 0);
+  assert(
+    d.calls.every((c) => isOnePiece(c.seconds)),
+    "no joined clip may be sent after a cancel",
+  );
+});
+
+/** 3 s confident Hindi, 2 s unsure English, 3 s confident Hindi; a pinned pass answers in its language. */
+function historyDeps(): ReturnType<typeof deps> {
+  let n = 0;
+  const d = deps({ primary: () => ({ text: "" }) });
+  const transcribe = d.transcribe;
+  d.transcribe = async (audio, provider, options) => {
+    await transcribe(audio, provider, options);
+    if (isInterim((audio.length - 44) / (2 * RATE))) {
+      return asResult({ text: "" });
+    }
+    if (options.language) {
+      return asResult({ text: "haan theek hai", language: options.language });
+    }
+    n += 1;
+    return asResult(
+      n === 2
+        ? {
+            text: "hand take high",
+            language: "en",
+            metadata: {
+              languageSource: "preferred",
+              languageConfidence: 0.4,
+              languageScores: [
+                { language: "en", score: 0.4 },
+                { language: "hi", score: 0.35 },
+              ],
+            },
+          }
+        : {
+            text: `namaste ji ${n}`,
+            language: "hi",
+            metadata: { languageSource: "preferred", languageConfidence: 0.95 },
+          },
+    );
+  };
+  return d;
+}
+
+await test("language history: the settled language goes to the engine, and an unsure utterance is read again as a revision", async () => {
+  const run = async (
+    streaming: Record<string, unknown>,
+    correction?: object,
+  ) => {
+    const d = historyDeps();
+    const events = await collect(
+      runTranscribeStream(
+        {
+          audio: frames(signal([3, 2, 3, 3])),
+          dictionary: [{ term: "Jaspr", heardAs: ["jasper"] }],
+          correction: { rewrite: false, ...correction },
+          streaming: { intervalMs: 60_000, ...streaming },
+        },
+        d,
+      ),
+    );
+    return { events, d };
+  };
+  const on = await run({ languageHistory: true, reviseLanguages: true });
+  assertEqual(on.d.calls[0].options.languageHistory, undefined);
+  assert(
+    on.d.calls.some((c) => c.options.languageHistory === "hi"),
+    "a later pass must carry the settled language",
+  );
+  const revisions = correctedOf(on.events).filter((e) => e.revision);
+  assertEqual(revisions.length, 1, "one revision");
+  assertEqual(revisions[0].utterance, 2);
+  assertEqual(revisions[0].language, "hi");
+  assertEqual(revisions[0].text, "haan theek hai");
+  const first = on.events.findIndex(
+    (e) => e.type === "corrected" && e.utterance === 2 && !e.revision,
+  );
+  assert(
+    first >= 0 && first < on.events.indexOf(revisions[0]),
+    "a revision follows the utterance's own correction",
+  );
+  const [reread] = rereadsOf(on.events);
+  assertEqual(reread?.pass, "revision");
+  assertEqual(reread?.utterances.join(","), "2");
+  const pinned = on.d.calls.find((c) => c.options.language === "hi");
+  assert(
+    pinned !== undefined && Math.abs(pinned.seconds - reread.seconds) < 0.001,
+    "the announced seconds are the seconds sent",
+  );
+
+  const formatted = await run(
+    { languageHistory: true, reviseLanguages: true },
+    { format: { target: "chat", smart: false } },
+  );
+  const again = correctedOf(formatted.events).find((e) => e.revision);
+  const own = correctedOf(formatted.events).find(
+    (e) => e.utterance === 2 && !e.revision,
+  );
+  assertEqual(again?.utterance, 2);
+  assert(again?.formatted !== undefined, "the revision is formatted");
+  assertEqual(
+    again?.formatted?.join,
+    own?.formatted?.join,
+    "a revision joins the text where its utterance did",
+  );
+
+  const historyOnly = await run({ languageHistory: true });
+  assertEqual(rereadsOf(historyOnly.events).length, 0);
+  const off = await run({});
+  assert(
+    off.d.calls.every((c) => c.options.languageHistory === undefined) &&
+      rereadsOf(off.events).length === 0 &&
+      correctedOf(off.events).every((e) => !e.revision),
+    "without the options nothing changes",
+  );
+});
+
+await test("language history: speech of over a minute ago no longer settles the language, unsure utterances since or not", async () => {
+  const d = deps({ primary: () => ({ text: "" }) });
+  const transcribe = d.transcribe;
+  let n = 0;
+  d.transcribe = async (audio, provider, options) => {
+    await transcribe(audio, provider, options);
+    if (isInterim((audio.length - 44) / (2 * RATE))) {
+      return asResult({ text: "" });
+    }
+    n += 1;
+    return asResult({
+      text: `we met them ${n}`,
+      language: "en",
+      metadata: {
+        languageSource: "preferred",
+        languageConfidence: n <= 2 ? 0.95 : 0.4,
+      },
+    });
+  };
+  await collect(
+    runTranscribeStream(
+      {
+        audio: frames(signal([3, 3, ...Array.from({ length: 12 }, () => 6)])),
+        streaming: { intervalMs: 60_000, languageHistory: true },
+      },
+      d,
+    ),
+  );
+  const finals = d.calls.filter((c) => !isInterim(c.seconds));
+  assertEqual(finals.length, 14, "precondition: every burst was read");
+  assertEqual(finals[3].options.languageHistory, "en", "settled at first");
+  assertEqual(finals[13].options.languageHistory, undefined, "then expired");
+});
+
+await test("sentence pass with language revisions: the document keeps a revised piece, whether its sentence was still open or already closed", async () => {
+  for (const closed of [false, true]) {
+    const d = historyDeps();
+    const transcribe = d.transcribe;
+    d.transcribe = async (audio, provider, options) => {
+      const seconds = (audio.length - 44) / (2 * RATE);
+      if (seconds > 5) {
+        await transcribe(audio, provider, options);
+        throw new Error("no clip is read again");
+      }
+      return transcribe(audio, provider, options);
+    };
+    d.decide = async (request) => ({
+      answers: Object.fromEntries(
+        Object.keys(request.questions).map((key) => [
+          key,
+          {
+            choice: closed ? "complete" : "continues",
+            probabilities: { complete: closed ? 0.99 : 0.01 },
+          },
+        ]),
+      ),
+    });
+    const events = await collect(
+      runTranscribeStream(
+        {
+          audio: frames(signal([3, 2, 3, 3])),
+          correction: { rewrite: REWRITING, format: { target: "chat" } },
+          streaming: {
+            intervalMs: 60_000,
+            languageHistory: true,
+            reviseLanguages: true,
+            sentencePass: { enabled: true },
+          },
+        },
+        d,
+      ),
+    );
+    assertEqual(
+      correctedOf(events).filter((e) => e.revision).length,
+      1,
+      "precondition: a piece was revised",
+    );
+    const text = documentsOf(events)[0]?.text ?? "";
+    assert(/haan theek hai/iu.test(text), "the revised words are kept");
+    assert(!/hand take high/iu.test(text), "the replaced ones are gone");
+  }
+});
+
+await test("language history without a correction: the revision is sent as it was read, and a file's segment takes it", async () => {
+  const d = historyDeps();
+  const pcm = signal([3, 2, 3, 3]);
+  const wav = createWavFile(
+    Buffer.from(Int16Array.from(pcm, (v) => Math.round(v * 32767)).buffer),
+    RATE,
+    1,
+    16,
+  );
+  const result = await runTranscribe(
+    {
+      audio: wav,
+      chunking: "utterances",
+      streaming: { languageHistory: true, reviseLanguages: true },
+    },
+    d,
+  );
+  assertEqual(result.segments?.length, 4);
+  assertEqual(result.segments?.[1].text, "haan theek hai");
+  assertEqual(result.segments?.[1].language, "hi");
+  assertEqual(result.rereads?.length, 1);
+  assertEqual(result.rereads?.[0].pass, "revision");
+});
+
+await test("streaming.reportRereads: an utterance sent again as two halves is announced only when asked", async () => {
+  const halvesOf = (d: ReturnType<typeof deps>) =>
+    d.calls.filter((c) => !isInterim(c.seconds) && c.seconds < 6);
+  for (const reportRereads of [undefined, true]) {
+    let n = 0;
+    const d = deps({
+      primary: (s) => {
+        if (isInterim(s)) {
+          return { text: "" };
+        }
+        n += 1;
+        if (s > 6) {
+          throw new Error("engine failed on the whole");
+        }
+        return { text: `half ${n}`, language: "en" };
+      },
+    });
+    const events = await collect(
+      runTranscribeStream(
+        {
+          audio: frames(signal([8])),
+          streaming: {
+            intervalMs: 60_000,
+            ...(reportRereads ? { reportRereads } : {}),
+          },
+        },
+        d,
+      ),
+    );
+    assert(
+      halvesOf(d).length === 2,
+      "precondition: the utterance was read in halves",
+    );
+    const rereads = rereadsOf(events);
+    assertEqual(rereads.length, reportRereads ? 1 : 0);
+    if (reportRereads) {
+      assertEqual(rereads[0].pass, "halves");
+      const sent = halvesOf(d).reduce((sum, c) => sum + c.seconds, 0);
+      assert(
+        Math.abs(rereads[0].seconds - sent) < 0.001,
+        "both halves are counted",
+      );
+    }
+  }
+});
+
+await test("reread: only the halves the engine answered are counted, and a refused short or revision reading is not announced", async () => {
+  const halves = async (refused: number[]) => {
+    let half = 0;
+    const answered: number[] = [];
+    const d = deps({
+      primary: (s) => {
+        if (isInterim(s)) {
+          return { text: "" };
+        }
+        if (s > 6 || refused.includes(++half)) {
+          throw new Error("engine refused");
+        }
+        answered.push(s);
+        return { text: "one half", language: "en" };
+      },
+    });
+    const events = await collect(
+      runTranscribeStream(
+        {
+          audio: frames(signal([8])),
+          streaming: { intervalMs: 60_000, reportRereads: true },
+        },
+        d,
+      ),
+    );
+    assertEqual(half, 2, "precondition: both halves were sent");
+    return { rereads: rereadsOf(events), answered };
+  };
+  const one = await halves([2]);
+  assertEqual(one.rereads.length, 1, "the answered half was paid for");
+  assertEqual(one.answered.length, 1);
+  assert(
+    Math.abs(one.rereads[0].seconds - one.answered[0]) < 0.001,
+    "the refused half is not counted",
+  );
+  assertEqual((await halves([1, 2])).rereads.length, 0, "both refused");
+
+  const refuse = (): string => {
+    throw new Error("engine refused");
+  };
+  const short = await shortRun(refuse, true);
+  assert(short.pins.length > 0, "precondition: a pinned reading was sent");
+  assertEqual(short.rereads.length, 0);
+  assertEqual(short.last?.text, "haudu", "the first reading stands");
+
+  const d = historyDeps();
+  const transcribe = d.transcribe;
+  let pinned = 0;
+  d.transcribe = async (audio, provider, options, context) => {
+    if (options.language) {
+      pinned += 1;
+      throw new Error("engine refused");
+    }
+    return transcribe(audio, provider, options, context);
+  };
+  const events = await collect(
+    runTranscribeStream(
+      {
+        audio: frames(signal([3, 2, 3, 3])),
+        streaming: {
+          intervalMs: 60_000,
+          languageHistory: true,
+          reviseLanguages: true,
+        },
+      },
+      d,
+    ),
+  );
+  assert(pinned > 0, "precondition: a revision was sent");
+  assertEqual(rereadsOf(events).length, 0);
+});
+
+/** A stream that speaks English, then 0.6 s the engine labels Kannada; `pinned` answers a pinned pass. */
+async function shortRun(
+  pinned: (language: string) => string,
+  rereadShort: boolean,
+  opening: ScriptResult = { text: "we met them last week", language: "en" },
+) {
+  const d = deps({ primary: () => ({ text: "" }) });
+  const transcribe = d.transcribe;
+  d.transcribe = async (audio, provider, options) => {
+    await transcribe(audio, provider, options);
+    if (options.language) {
+      return asResult({
+        text: pinned(options.language),
+        language: options.language,
+      });
+    }
+    return asResult(
+      (audio.length - 44) / (2 * RATE) > 2.5
+        ? opening
+        : { text: "haudu", language: "kn" },
+    );
+  };
+  const events = await collect(
+    runTranscribeStream(
+      {
+        audio: frames(signal([3, 0.6])),
+        streaming: {
+          intervalMs: 60_000,
+          ...(rereadShort ? { rereadShort } : {}),
+        },
+      },
+      d,
+    ),
+  );
+  const pins = d.calls.filter((c) => c.options.language);
+  return { last: finalsOf(events)[1], pins, rereads: rereadsOf(events) };
+}
+
+await test("streaming.rereadShort: a very short utterance in a language the stream has not spoken is read again pinned, and each reading is announced", async () => {
+  const hindi = await shortRun(() => "haan ji", true);
+  assertEqual(hindi.last?.text, "haan ji");
+  assertEqual(hindi.last?.language, "hi", "the label follows the reading");
+  assertEqual(hindi.pins.map((c) => c.options.language).join(","), "hi");
+  assertEqual(hindi.rereads.length, 1);
+  assertEqual(hindi.rereads[0].pass, "short");
+  assert(
+    Math.abs(hindi.rereads[0].seconds - hindi.pins[0].seconds) < 0.001,
+    "the announced seconds are the seconds sent",
+  );
+
+  const english = await shortRun((l) => (l === "hi" ? "" : "how do"), true);
+  assertEqual(english.last?.text, "how do", "Hindi read nothing");
+  assertEqual(english.pins.map((c) => c.options.language).join(","), "hi,en");
+  assertEqual(english.rereads.length, 2, "both readings are paid for");
+
+  const nothing = await shortRun(() => "", true);
+  assertEqual(nothing.last?.text, "haudu", "no reading keeps the text");
+
+  const spoken = await shortRun(() => "haan ji", true, {
+    text: "naanu nimage aamele helutteene",
+    language: "kn",
+  });
+  assertEqual(spoken.pins.length, 0, "a language the stream speaks stands");
+  const off = await shortRun(() => "haan ji", false);
+  assertEqual(off.pins.length, 0, "off by default");
+  assertEqual(off.last?.text, "haudu");
+});
+
+await test("streaming.rereadShort with routing: the pinned reading goes to the pinned language's engine, never to the one it was first routed to", async () => {
+  let n = 0;
+  const d = deps({
+    primary: (s) =>
+      s > 2.5
+        ? { text: "we met them last week", language: "en" }
+        : n++ === 0
+          ? { text: "" } // the opening's live pass
+          : { text: "haudu", language: "kn" },
+    kannada: () => ({ text: "haudu haudu", language: "kn" }),
+    hindi: () => ({ text: "haan ji", language: "hi" }),
+  });
+  const events = await collect(
+    runTranscribeStream(
+      {
+        audio: frames(signal([3, 0.6])),
+        routing: { engines: { kn: "kannada", hi: "hindi" } },
+        streaming: { intervalMs: 60_000, rereadShort: true },
+      },
+      d,
+    ),
+  );
+  assert(
+    d.calls.some((c) => c.provider === "kannada"),
+    "precondition: it was routed first",
+  );
+  const pins = d.calls.filter((c) => c.options.language);
+  assertEqual(
+    pins.map((c) => `${c.provider}:${c.options.language}`).join(","),
+    "hindi:hi",
+  );
+  const last = finalsOf(events)[1];
+  assertEqual(last?.text, "haan ji");
+  assertEqual(last?.language, "hi");
+  assertEqual(rereadsOf(events)[0]?.engine, "hindi");
+});
+
+await test("format.replacesRewrite with rewrite false: no text call at all, not even for the document; without it formatting still runs", async () => {
+  const run = async (replacesRewrite: boolean) => {
+    const { events, heard } = await sentenceRun({
+      textModel: () => "One two.",
+      options: {
+        correction: {
+          rewrite: false,
+          format: { target: "chat", replacesRewrite },
+        },
+        document: { gate: false },
+      },
+    });
+    assertEqual(correctedOf(events).length, 3, "every utterance is formatted");
+    assert(
+      correctedOf(events).every((e) => e.formatted?.text),
+      "by rule at least",
+    );
+    return { calls: heard.length, documents: documentsOf(events).length };
+  };
+  const off = await run(true);
+  assertEqual(off.calls, 0);
+  assertEqual(off.documents, 0);
+  const release = await run(false);
+  assert(release.calls > 0, "by default rewrite: false leaves formatting on");
+  assertEqual(release.documents, 1);
+});
+
 await runSuite();

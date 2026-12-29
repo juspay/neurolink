@@ -40,6 +40,16 @@ when the caller wants it.
 
 `AbortSignal`
 
+###### provider?
+
+`string`
+
+`correction.decideWith`.
+
+###### model?
+
+`string`
+
 #### Returns
 
 `Promise`\<\{ `answers`: `Record`\<`string`, `unknown`\>; \} \| `null`\>

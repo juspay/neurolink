@@ -77,6 +77,23 @@ export type STTOptions = {
    */
   languagePreferences?: Readonly<Record<string, number>>;
   /**
+   * With `languagePreferences`: the language this stream's speaker has been
+   * confidently heard speaking lately, sent as a `history` form field to an
+   * endpoint that declares `languagePreferences`. The engine uses it only to
+   * settle an utterance it is unsure about; a confident reading of another
+   * language still wins. `streaming.languageHistory` fills it in per
+   * utterance. Ignored when `language` is pinned.
+   */
+  languageHistory?: string;
+  /**
+   * With `languagePreferences`: the only languages identification may choose,
+   * sent as a `candidates` form field to an endpoint that declares
+   * `languagePreferences`. For a speaker whose own languages are established,
+   * so a short piece is never read in a language they do not speak. Every
+   * other engine ignores it, as does a call that pins `language`.
+   */
+  languageCandidates?: readonly string[];
+  /**
    * Cancels the request, for handlers that honour one: a request still
    * waiting for a slot on a server with a concurrency limit leaves the queue,
    * and one already sent is dropped. A live stream passes its own, so a
@@ -734,6 +751,8 @@ export type WhisperVerboseResponse = {
   language_scores?: Array<{ language: string; score: number }>;
   /** Extension: the server's confidence in `language`. */
   language_confidence?: number;
+  /** Extension: how a server weighing `preferences` chose `language` (`preferred`, `verified`, `fallback`). */
+  language_source?: string;
 };
 
 export type WhisperSimpleResponse = {

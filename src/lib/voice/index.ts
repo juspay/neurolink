@@ -547,6 +547,8 @@ function endpointHandler(endpoint: STTEndpointConfig): OpenAISTT {
     ...(endpoint.maxConcurrent !== undefined
       ? { maxConcurrent: endpoint.maxConcurrent }
       : {}),
+    timeoutExcludesQueue: endpoint.timeoutExcludesQueue,
+    skipDigitalSilence: endpoint.skipDigitalSilence,
   });
 }
 

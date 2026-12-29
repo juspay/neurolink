@@ -46,10 +46,29 @@ The last confidently detected language of this stream, for engines that take a p
 
 ---
 
+### languageHistory?
+
+> `optional` **languageHistory?**: `string`
+
+The stream's settled language of late (`streaming.languageHistory`), for the primary.
+
+---
+
 ### languageHint?
 
 > `optional` **languageHint?**: `string`
 
 Transcribe in this language rather than detecting one: set on the
 fallback role once the utterance (or the stream) is settled as that
-language, so a short pass cannot drift into another script.
+language, so a short pass cannot drift into another script, and on the
+primary for a `reread`.
+
+---
+
+### reread?
+
+> `optional` **reread?**: `Extract`\<[`STTReread`](STTReread.md)\[`"pass"`\], `"revision"` \| `"short"`\>
+
+Audio already read once: `revision` is an earlier utterance read again
+in the stream's language (`streaming.reviseLanguages`), `short` a very
+short one read again pinned (`streaming.rereadShort`).

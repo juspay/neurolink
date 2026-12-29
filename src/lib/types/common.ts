@@ -201,6 +201,10 @@ export type NeuroLinkEvents = {
   "decision:before": unknown;
   "decision:after": unknown;
 
+  // What one decision of a transcription's correction layer used:
+  // { provider, model, usage }. Never the transcript.
+  "stt:decision": unknown;
+
   // Response events
   "response:start": unknown;
   "response:end": unknown;

@@ -37,7 +37,11 @@ import type {
   AttachmentPolicy,
   STTDictionaryEntry,
   STTLanguageScore,
+  STTCorrectionInput,
+  STTCorrectionOutput,
+  STTFormatInput,
   STTOptions,
+  STTReread,
   STTResult,
   STTStreamingOptions,
   TranscribeAudioInput,
@@ -62,6 +66,7 @@ import {
 import { detectAudioFormat } from "./audio-utils.js";
 import {
   correctTranscript,
+  commandsFirst,
   correctTranscriptLines,
   correctTranscriptSentences,
   formatTranscriptSafely,
@@ -69,6 +74,7 @@ import {
   isFormatEnabled,
   joinFormatted,
   mergePassReports,
+  rewriteLeftToFormat,
 } from "./correction/index.js";
 import { STTError } from "./errors.js";
 
@@ -602,6 +608,7 @@ async function transcribeUtterances(
         ...fileOptions.streaming,
         mode: "chunked",
         sampleRate: ENGINE_SAMPLE_RATE,
+        reportRereads: true,
       },
     },
     deps,
@@ -616,6 +623,7 @@ async function transcribeUtterances(
   let lastOutputAt = startedAt;
   const silences: Array<{ utterance: number; seconds: number }> = [];
   const errors: string[] = [];
+  const rereads: STTReread[] = [];
   let lastFinalAt = startedAt;
   let lastCorrectedAt = startedAt;
   let fatal: string | undefined;
@@ -631,6 +639,9 @@ async function transcribeUtterances(
       byUtterance.set(ev.utterance, ev);
       outputEvents.set(ev.language, byUtterance);
       lastOutputAt = Date.now();
+    } else if (ev.type === "reread") {
+      const { pass, utterances, seconds, engine } = ev;
+      rereads.push({ pass, utterances, seconds, engine });
     } else if (ev.type === "silence") {
       silences.push({ utterance: ev.utterance, seconds: ev.seconds });
     } else if (ev.type === "error") {
@@ -652,15 +663,24 @@ async function transcribeUtterances(
   }
 
   const ids = [...finals.keys()].sort((a, b) => a - b);
+  const languageOf = (id: number): string | undefined => {
+    const c = corrections.get(id);
+    return (c?.revision ? c.language : undefined) ?? finals.get(id)?.language;
+  };
   const segments: TranscriptionSegment[] = ids.map((id, index) => {
     const f = finals.get(id) as TranscribeStreamFinalEvent;
     const c = corrections.get(id);
+    // A revision read the utterance again in another language: the word
+    // timings belong to the reading it replaced.
+    const { words, ...segment } = f.segment;
+    const language = languageOf(id);
     return {
-      ...f.segment,
+      ...segment,
+      ...(words && !c?.revision ? { words } : {}),
       index,
       text: c?.text.trim() ? c.text : f.text,
       isFinal: true,
-      ...(f.language ? { language: f.language } : {}),
+      ...(language ? { language } : {}),
     };
   });
   const raw = ids
@@ -678,7 +698,7 @@ async function transcribeUtterances(
       options.fallback?.provider)
     : undefined;
   const languages = ids
-    .map((id) => finals.get(id)?.language)
+    .map(languageOf)
     .filter((l): l is string => !!l && l !== "und");
   const language = languages.length
     ? [...new Set(languages)].sort(
@@ -704,6 +724,11 @@ async function transcribeUtterances(
       : []),
     ...(corrections.size
       ? [`corrected ${corrections.size}/${ids.length} utterances`]
+      : []),
+    ...(rereads.length
+      ? [
+          `${rereads.length} pass(es) read audio again (${rereads.reduce((n, r) => n + r.seconds, 0).toFixed(1)} s)`,
+        ]
       : []),
     ...(errors.length ? [`${errors.length} recoverable error(s)`] : []),
   ];
@@ -760,6 +785,7 @@ async function transcribeUtterances(
     ...(outputs ? { outputs } : {}),
     ...(formatted ? { formatted } : {}),
     ...(formatReport ? { passes: [formatReport] } : {}),
+    ...(rereads.length ? { rereads } : {}),
   };
   return result;
 }
@@ -1167,6 +1193,12 @@ async function transcribeLayers(
     !secondText &&
     !correctionLinesDisabled(options, deps);
   let correctedSegments: typeof chosen.segments | undefined;
+  // Set when the rewrite is left to the formatting pass
+  // (`format.replacesRewrite`): run only if that pass is not kept.
+  let rewriteInstead: STTFormatInput["rewriteInstead"];
+  // Set when the formatting pass corrects too, its spoken commands applied
+  // first (`profile: "dictation"`).
+  let uncorrected: ReturnType<typeof commandsFirst>;
 
   if (correctionWanted(options) && perSegment && chosen.segments) {
     try {
@@ -1212,19 +1244,47 @@ async function transcribeLayers(
         options.correction?.perSentence === false
           ? correctTranscript
           : correctTranscriptSentences;
-      const corrected = await correctFn(
-        {
-          text: engineText,
-          ...(secondText ? { secondOpinion: secondText } : {}),
-          ...(options.dictionary ? { dictionary: options.dictionary } : {}),
-          ...(options.correction ? { options: options.correction } : {}),
-          ...(languageDetected !== undefined ? { languageDetected } : {}),
-          ...(chosen.language && languageDetected !== false
-            ? { language: chosen.language }
-            : {}),
-        },
+      const input: STTCorrectionInput = {
+        text: engineText,
+        ...(secondText ? { secondOpinion: secondText } : {}),
+        ...(options.dictionary ? { dictionary: options.dictionary } : {}),
+        ...(options.correction ? { options: options.correction } : {}),
+        ...(languageDetected !== undefined ? { languageDetected } : {}),
+        ...(chosen.language && languageDetected !== false
+          ? { language: chosen.language }
+          : {}),
+      };
+      uncorrected = commandsFirst(
+        input,
+        options.correction?.format,
+        correctFn,
         deps,
       );
+      if (
+        !uncorrected &&
+        rewriteLeftToFormat(engineText, options.correction, {
+          hasSecondOpinion: !!secondText,
+          language: input.language,
+        })
+      ) {
+        rewriteInstead = (text, whole) =>
+          correctFn(
+            {
+              ...input,
+              text,
+              ...(whole ? {} : { languageDetected: undefined }),
+            },
+            deps,
+          );
+      }
+      const corrected: STTCorrectionOutput = uncorrected
+        ? { text: uncorrected.text, decisions: [], steps: [], timings: {} }
+        : await correctFn(
+            rewriteInstead
+              ? { ...input, options: { ...options.correction, rewrite: false } }
+              : input,
+            deps,
+          );
       decisions = corrected.decisions;
       steps.push(...corrected.steps);
       Object.assign(correctionTimings, corrected.timings);
@@ -1243,7 +1303,8 @@ async function transcribeLayers(
     steps.push("second opinion leads (primary language unsure)");
   }
 
-  // Dictation formatting, on the settled text; `finalText` is left as it is.
+  // Dictation formatting, on the settled text; `finalText` is left as it is
+  // unless this pass stands in for the rewrite.
   let formatted: TranscribeResult["formatted"];
   let passes: TranscribeResult["passes"];
   let formatMs: number | undefined;
@@ -1254,6 +1315,8 @@ async function transcribeLayers(
         format: options.correction.format,
         ...(options.dictionary ? { dictionary: options.dictionary } : {}),
         options: options.correction,
+        ...(rewriteInstead ? { rewriteInstead } : {}),
+        ...uncorrected,
       },
       deps,
     );
@@ -1261,6 +1324,13 @@ async function transcribeLayers(
     passes = [done.report];
     formatMs = done.report.ms;
     steps.push(...done.steps);
+    if (done.rewritten) {
+      decisions = [...(decisions ?? []), ...done.rewritten.decisions];
+      Object.assign(correctionTimings, done.rewritten.timings);
+    }
+    if ((rewriteInstead || uncorrected) && done.formatted.text.trim()) {
+      finalText = done.formatted.text;
+    }
   }
 
   // 7. Output languages, from the settled text: per segment when the

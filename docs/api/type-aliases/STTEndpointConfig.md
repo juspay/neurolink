@@ -94,3 +94,26 @@ endpoint name and every `NeuroLink` instance that points there, and when
 several values are given for one base URL the lowest holds. Unset: no
 limit of its own (a limit another endpoint set for the same base URL
 still applies).
+
+---
+
+### timeoutExcludesQueue?
+
+> `optional` **timeoutExcludesQueue?**: `boolean`
+
+With a concurrency limit: start `timeoutMs` when the request is sent
+rather than when it joins the queue, so waiting behind other requests
+never fails it. A cancelled request still leaves the queue at once.
+Default `false`: the wait counts.
+
+---
+
+### skipDigitalSilence?
+
+> `optional` **skipDigitalSilence?**: `boolean`
+
+Answer a 16-bit PCM WAV whose samples are all exactly zero (a muted
+microphone, a device that delivered nothing) with an empty transcript
+instead of sending it: some self-hosted engines never answer one and
+hold the request until its timeout. Real microphone audio is never all
+zeros. Default `false`.

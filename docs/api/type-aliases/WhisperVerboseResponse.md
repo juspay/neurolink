@@ -84,3 +84,11 @@ Extension: candidate languages and the server's score for each.
 > `optional` **language_confidence?**: `number`
 
 Extension: the server's confidence in `language`.
+
+---
+
+### language_source?
+
+> `optional` **language_source?**: `string`
+
+Extension: how a server weighing `preferences` chose `language` (`preferred`, `verified`, `fallback`).

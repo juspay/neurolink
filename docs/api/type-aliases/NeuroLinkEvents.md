@@ -105,6 +105,12 @@ Application-owned events captured in ordered conversation history.
 
 ---
 
+### stt:decision
+
+> **stt:decision**: `unknown`
+
+---
+
 ### response:start
 
 > **response:start**: `unknown`

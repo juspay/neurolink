@@ -27,6 +27,7 @@ import { logger } from "../../utils/logger.js";
 import type {
   DecisionQuestion,
   STTCorrectionDeps,
+  STTCorrectionOptions,
   STTDecisionRecord,
   STTDictionaryCandidate,
 } from "../../types/index.js";
@@ -58,6 +59,7 @@ const finiteNumber = (value: unknown): number | undefined =>
 
 function candidateQuestion(
   candidate: STTDictionaryCandidate,
+  describeTerm: boolean,
 ): DecisionQuestion {
   const { entry, heard } = candidate;
   const meaning = entry.meaning?.trim();
@@ -65,7 +67,12 @@ function candidateQuestion(
     type: "choice",
     instructions: `The speech recognizer wrote "${heard}". Which did the speaker mean?`,
     criteria: {
-      term: `the term "${entry.term.trim()}"${meaning ? `: ${meaning}` : ""}`,
+      // Saying the alias came from the speaker's own dictionary matters: a bare
+      // "the term X" tends to lose to the ordinary word it sounds like, while
+      // genuinely literal uses still win with this wording.
+      term: describeTerm
+        ? `the term "${entry.term.trim()}"${meaning ? ` (${meaning})` : ""}: a name or product term from the speaker's own dictionary, which speech recognizers often write as "${heard}"`
+        : `the term "${entry.term.trim()}"${meaning ? `: ${meaning}` : ""}`,
       literal: `"${heard}" as an ordinary word or other name, meant literally`,
     },
   };
@@ -122,7 +129,13 @@ export async function decideCandidates(
   text: string,
   candidates: readonly STTDictionaryCandidate[],
   decide: STTCorrectionDeps["decide"] | undefined,
-  options?: { context?: string; timeoutMs?: number },
+  options?: {
+    context?: string;
+    timeoutMs?: number;
+    decideWith?: STTCorrectionOptions["decideWith"];
+    /** Say where the term comes from and how recognizers write it. */
+    describeTerm?: boolean;
+  },
 ): Promise<STTDecisionRecord[]> {
   if (candidates.length === 0) {
     return [];
@@ -141,8 +154,10 @@ export async function decideCandidates(
 
   const questions: Record<string, DecisionQuestion> = {};
   candidates.forEach((candidate, index) => {
-    questions[decisionKey(CANDIDATE_NAMESPACE, index)] =
-      candidateQuestion(candidate);
+    questions[decisionKey(CANDIDATE_NAMESPACE, index)] = candidateQuestion(
+      candidate,
+      options?.describeTerm === true,
+    );
   });
 
   const timeoutMs =
@@ -163,6 +178,7 @@ export async function decideCandidates(
         },
         questions,
         timeoutMs,
+        ...options?.decideWith,
       }),
       timeoutMs,
     );

@@ -42,6 +42,7 @@ import type {
   STTComposeOutcome,
   STTCorrectionDeps,
   STTCorrectionOptions,
+  STTCorrectionOutput,
   STTDictionaryEntry,
   STTDocumentOptions,
   STTFormatAttach,
@@ -67,8 +68,9 @@ import type {
 } from "../../types/index.js";
 import { dictionaryBlock } from "./dictionary.js";
 import { hasIndicScript } from "../languages.js";
-import { countWords, rewriteMaxTokens } from "./rewrite.js";
+import { countWords, isDictation, rewriteMaxTokens } from "./rewrite.js";
 import { DEFAULT_DECIDE_TIMEOUT_MS } from "./guard.js";
+import { NEGATIONS, onlySaidNumbers, reorderedWords } from "./meaningGuards.js";
 
 const BREAKS: readonly STTFormatCommandSpec[] = [
   ...[
@@ -372,8 +374,7 @@ async function decideContent(
         criteria: {
           command:
             'a shell command, code or a path, typed exactly as it runs ("git push dash dash force", "cd src slash lib", "npm run build")',
-          message:
-            'words written for someone to read: a request, a question, a note or a prompt ("fix the failing test in the login page", "why is the build so slow"), even when it names a command or a file',
+          message: `words written for ${(isDictation(options) ? DICTATION_WORDING : STANDARD_WORDING).reader} to read: a request, a question, a note or a prompt ("fix the failing test in the login page", "why is the build so slow"), even when it names a command or a file`,
         },
       },
     },
@@ -697,6 +698,7 @@ async function decideOnce(
         },
         questions,
         timeoutMs,
+        ...options?.decideWith,
       }),
       timeoutMs,
     );
@@ -1161,20 +1163,6 @@ function countRepairs(
  * Combining marks belong to their word (Devanagari vowel signs: "लानी" is one
  * word, not three), and an apostrophe joins ("Sachin's" → "sachins").
  */
-/**
- * Negating words, as `letterWords` reads them (apostrophes dropped: "don't"
- * → "dont"), in English, Hinglish and Hindi. "do not" written as "don't"
- * keeps its count.
- */
-const NEGATIONS: ReadonlySet<string> = new Set(
-  (
-    "not no never nor neither none nothing nobody nowhere cannot without " +
-    "dont doesnt didnt cant couldnt wont wouldnt shouldnt isnt arent wasnt " +
-    "werent havent hasnt hadnt mustnt neednt aint shant " +
-    "nahi nahin nahii mat नहीं नही मत न"
-  ).split(" "),
-);
-
 /** Words between a negation and what it negates ("do not EVER call"). */
 const NEGATION_FILLER: ReadonlySet<string> = new Set(
   "do does did be to a an the ever even really just please you we i".split(" "),
@@ -1412,6 +1400,50 @@ function withoutListScaffolding(
 }
 
 /**
+ * Whether `word` is `base` with a short ending added ("email" → "emails",
+ * "test" → "tested"). A negation or a number word never is: "can" → "can't"
+ * and "six" → "sixty" say something else.
+ */
+function isInflectionOf(word: string, base: string): boolean {
+  return (
+    base.length >= 3 &&
+    word.length > base.length &&
+    word.length - base.length <= 2 &&
+    word.startsWith(base) &&
+    ![word, base].some((w) => NEGATIONS.has(w) || NUMBER_WORDS.has(w))
+  );
+}
+
+/**
+ * Whether `merged` is two to four consecutive spoken words written as one
+ * ("git hub" → "github"), and, when `part` is given, one of them is `part`.
+ * Exact pieces only: "not" is never found inside "nothing".
+ */
+function isMergeOf(
+  merged: string,
+  part: string | undefined,
+  words: readonly string[],
+): boolean {
+  for (let start = 0; start < words.length; start++) {
+    let joined = "";
+    for (let len = 1; len <= 4 && start + len <= words.length; len++) {
+      joined += words[start + len - 1];
+      if (joined.length > merged.length) {
+        break;
+      }
+      if (
+        len >= 2 &&
+        joined === merged &&
+        (part === undefined || words.slice(start, start + len).includes(part))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Whether a composed text keeps what was said. Every word the speaker said
  * must still be there (alone, or merged into a written form: "git hub" →
  * "GitHub"), except words a written form absorbs; at most a few words may be
@@ -1428,6 +1460,10 @@ export function composedKeepsMeaning(
     verbatim?: boolean;
     /** `commands: false`: spoken command words are words, never absorbed. */
     literalCommands?: boolean;
+    /** Every number written was said, and the words keep their order. */
+    strictMeaning?: boolean;
+    /** A word may gain an ending, and a repeated one be written once (`profile: "dictation"`). */
+    wordForms?: boolean;
   } = {},
 ): { ok: true } | { ok: false; reason: string } {
   // Spoken counting becomes the list's numbering, not text: its words may go.
@@ -1446,6 +1482,9 @@ export function composedKeepsMeaning(
   // may go only when the reply writes one in its place.
   if (!keepsNumbers(counted, after)) {
     return { ok: false, reason: "changed a number" };
+  }
+  if (rules.strictMeaning && !onlySaidNumbers(before, after)) {
+    return { ok: false, reason: "wrote a number that was not said" };
   }
   if (spokenAmounts(counted) > writtenNumbers(after) - writtenNumbers(before)) {
     const kept = new Set(letterWords(after));
@@ -1483,8 +1522,8 @@ export function composedKeepsMeaning(
     }
     return true;
   };
-  const lost: string[] = [];
-  for (let i = 0; i < said.length; ) {
+  let lost: string[] = [];
+  for (let i = 0; !rules.wordForms && i < said.length; ) {
     let step = 0;
     for (let len = Math.min(4, said.length - i); len >= 2; len--) {
       if (take(said.slice(i, i + len).join(""))) {
@@ -1506,9 +1545,27 @@ export function composedKeepsMeaning(
   const everything = letterWords(before);
   const saidSet = new Set(everything);
   const saidJoined = everything.join("");
-  const added = written.filter(
-    (w) => !saidSet.has(w) && !saidJoined.includes(w),
-  );
+  let added: string[];
+  if (rules.wordForms) {
+    // Negations and numbers were settled above, by what they govern and by
+    // value; `isInflectionOf` never takes one for a form of another word.
+    const writtenSet = new Set(written);
+    lost = said.filter(
+      (w) =>
+        !absorbed(w) &&
+        !writtenSet.has(w) &&
+        !written.some((x) => isInflectionOf(x, w) || isMergeOf(x, w, said)),
+    );
+    // A piece of what was said ("port" for "report") is a new word.
+    added = written.filter(
+      (w) =>
+        !saidSet.has(w) &&
+        !everything.some((x) => isInflectionOf(w, x) || isInflectionOf(x, w)) &&
+        !isMergeOf(w, undefined, everything),
+    );
+  } else {
+    added = written.filter((w) => !saidSet.has(w) && !saidJoined.includes(w));
+  }
   // A mis-heard word repaired ("cube controlled" → "kubectl") is a word lost
   // and a word added in its place that SOUNDS LIKE it: allowed for up to a
   // quarter of what was said. A translation ("kal" → "tomorrow") adds a word
@@ -1538,6 +1595,14 @@ export function composedKeepsMeaning(
     !keepsSymbols(before, after)
   ) {
     return { ok: false, reason: "lost a spoken symbol" };
+  }
+  // The same words in another order: "to Alice from Bob" → "to Bob from Alice".
+  if (
+    rules.strictMeaning &&
+    reorderedWords(said, written, ABSORBED_WORDS) >
+      Math.floor(said.length * 0.02)
+  ) {
+    return { ok: false, reason: "reordered words" };
   }
   return { ok: true };
 }
@@ -1581,8 +1646,7 @@ const DESTINATION_STYLE: Record<STTFormatComposeStyle, string> = {
     "a terminal. Write one shell command line exactly as dictated: never add flags, arguments or quotes that " +
     "were not said, no line break, no capital first letter, no closing full stop.",
   "terminal-message":
-    "a message typed in a terminal, usually a request to an assistant that runs there. Write " +
-    "it as normal sentences with their punctuation, question marks included; commands, flags, file names, " +
+    "Write it as normal sentences with their punctuation, question marks included; commands, flags, file names, " +
     "paths and identifiers inside it in their exact written form (`--force`, `src/index.ts`, `user_id`), " +
     "without backticks; one line, no line breaks, no list.",
   "code-message":
@@ -1666,24 +1730,48 @@ function composeExamples(style: STTFormatComposeStyle): string[] {
   ];
 }
 
+/** The parts of the prompts that `correction.profile` words differently. */
+const STANDARD_WORDING = {
+  money: '"five hundred dollars" → $500',
+  email: '"sam at example dot com" → sam@example.com',
+  handle: '"at sam" → @sam',
+  terminalMessage:
+    "a message typed in a terminal, usually a request to an assistant that runs there. ",
+  reader: "someone",
+};
+const DICTATION_WORDING: typeof STANDARD_WORDING = {
+  money: '"five hundred rupees" → ₹500',
+  email: '"priya at gmail dot com" → priya@gmail.com',
+  handle: '"at priya" → @priya',
+  terminalMessage:
+    "a message typed in a terminal, usually a prompt to an AI coding assistant (Claude Code, Codex). ",
+  reader: "a person or an AI assistant",
+};
+
 function composeSystemPrompt(
   format: STTFormatOptions,
   context: string | undefined,
   dictionary: string | undefined,
   cleanup: "verbatim" | "clean" | undefined,
   content: STTFormatContent,
+  dictation: boolean,
 ): string {
   const style = styleFor(format.target, content);
+  const words = dictation ? DICTATION_WORDING : STANDARD_WORDING;
+  const layout =
+    style === "terminal-message"
+      ? words.terminalMessage + DESTINATION_STYLE[style]
+      : DESTINATION_STYLE[style];
   const into = format.app?.trim()
     ? `${format.app.trim()} (${format.target})`
     : `a ${format.target} app`;
   return [
     `You turn a dictated transcript into the exact text the speaker meant to type into ${into}.`,
     "Understand what is being said, then write it the way it should appear on the page:",
-    '- numbers, money, percentages, dates, times, phone numbers, units and versions in written form: "twenty five percent" → 25%, "three thirty pm" → 3:30 PM, "version two point one" → version 2.1, "five hundred dollars" → $500, "nine eight seven six…" → the digits;',
-    '- web addresses, email addresses, file names, paths and handles in written form: "google dot com" → google.com, "sam at example dot com" → sam@example.com, "read me dot md" → README.md, "at sam" → @sam;',
+    `- numbers, money, percentages, dates, times, phone numbers, units and versions in written form: "twenty five percent" → 25%, "three thirty pm" → 3:30 PM, "version two point one" → version 2.1, ${words.money}, "nine eight seven six…" → the digits;`,
+    `- web addresses, email addresses, file names, paths and handles in written form: "google dot com" → google.com, ${words.email}, "read me dot md" → README.md, ${words.handle};`,
     "- technical terms, product names and acronyms in their standard spelling and casing (JSON, API, Kubernetes, kubectl, GitHub, iOS, PostgreSQL, React Native), and words the recognizer clearly mis-heard as the term the speaker meant;",
-    `- the layout of ${DESTINATION_STYLE[style]}`,
+    `- the layout of ${layout}`,
     "- keep line breaks and list items already in the text;",
     '- spoken list cues that introduce an item ("next point", "next item", "another thing", "bullet") become list items; never drop such a cue without making the item;',
     '- when the speaker counts points, in any wording ("first thing…, second thing…", "point number one…", "firstly…, secondly…", "number two is…", "1st…, 2nd…", "the first one…, the last one…", "one, … two, …"), write a numbered list ("1. ", "2. " …) and remove the counting words from each item, including the words that only serve the counting ("thing", "point", "number", "one", "is", "is that", a leading "and" or "then"). "First thing, it should be faster" → "1. It should be faster"; "point number two, having a new feature" → "2. Having a new feature"; "and the last one is speed" → "3. Speed". A sentence that announces the list ("let\'s go through the points") stays as its own line, ending with a colon;',
@@ -1756,6 +1844,9 @@ export async function composeDictation(
     pass: STTPassReport["pass"];
     context?: string;
     cleanup?: STTCorrectionOptions["cleanup"];
+    strictMeaning?: boolean;
+    /** `correction.profile: "dictation"`: its wording, token room and answer check. */
+    dictation?: boolean;
     dictionary?: readonly STTDictionaryEntry[];
     provider?: string;
     model?: string;
@@ -1796,6 +1887,7 @@ export async function composeDictation(
           dictionary,
           settings.cleanup,
           content,
+          settings.dictation === true,
         ),
         ...literal,
       ].join("\n");
@@ -1810,7 +1902,10 @@ export async function composeDictation(
         ...(settings.model ? { model: settings.model } : {}),
         maxTokens: Math.max(
           COMPOSE_MIN_TOKENS,
-          rewriteMaxTokens(text.length + 80),
+          rewriteMaxTokens(
+            text.length + 80,
+            settings.dictation ? COMPOSE_MIN_TOKENS : 0,
+          ),
         ),
         timeoutMs,
         pass: settings.pass,
@@ -1823,7 +1918,7 @@ export async function composeDictation(
   } catch (error) {
     const ms = Date.now() - started;
     if (isMissingCredentialError(error)) {
-      return { status: "no-credentials", text, ms, reason: "no credentials" };
+      return { status: "no-credentials", text, ms, reason: NO_CREDENTIALS };
     }
     return error instanceof TimeoutError
       ? { status: "timeout", text, ms, reason: "timeout" }
@@ -1841,12 +1936,17 @@ export async function composeDictation(
   const kept = composedKeepsMeaning(text, out, format.target, content, {
     verbatim: settings.cleanup !== "clean",
     literalCommands: format.commands === false,
+    strictMeaning: settings.strictMeaning ?? settings.dictation,
+    wordForms: settings.dictation,
   });
   if (!kept.ok) {
     return { status: "rejected", text, ms, reason: kept.reason, ...used };
   }
   return { status: "ok", text: out, ms, ...used };
 }
+
+/** The reason of a pass skipped for want of credentials. */
+export const NO_CREDENTIALS = "no credentials";
 
 /** A pass report from what its model call did. */
 export function passReport(
@@ -2135,6 +2235,112 @@ export function joinFormatted(
   return { target, text, join: "none", insert: text, endsInList, commands };
 }
 
+/** A second reading with its clear commands applied and breaks flattened, so it lines up with the lead. */
+function withoutCommands(text: string, specs: STTFormatCommandSpec[]): string {
+  const tokens = tokenize(text);
+  return buildBlocks(tokens, findCommands(tokens, specs), new Map())
+    .blocks.map((b) => joinPieces(b.pieces))
+    .join(" ");
+}
+
+/** Blocks rewritten at once. */
+const BLOCK_REWRITE_CONCURRENCY = 3;
+
+/**
+ * The ordinary correction of each block: before the meaning pass
+ * (`correctBlock`), or its rewrite for a text whose meaning pass was not
+ * kept. The spoken commands are applied already, so a rewrite may not undo
+ * them: one that changes a command's symbols, or loses a symbol of a message
+ * in code or a terminal, is not used, and a block that ended in "?" or "!"
+ * still does. A rewrite that fails keeps its block.
+ */
+async function rewriteBlocks(
+  built: ReturnType<typeof buildBlocks>["blocks"],
+  target: STTFormatTarget,
+  content: STTFormatContent,
+  rewrite: (
+    text: string,
+    whole: boolean,
+    index: number,
+  ) => Promise<STTCorrectionOutput | undefined>,
+): Promise<{
+  /** Each block's correction; `undefined` for an empty block or a failed one. */
+  results: Array<STTCorrectionOutput | undefined>;
+  blocks: STTFormatFinishedBlock[];
+  steps: string[];
+  decisions: STTCorrectionOutput["decisions"];
+  timings: STTCorrectionOutput["timings"];
+}> {
+  const before = built.map((block) => joinPieces(block.pieces));
+  const results: Array<STTCorrectionOutput | undefined> = before.map(
+    () => undefined,
+  );
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < before.length) {
+      const k = next++;
+      if (before[k].trim()) {
+        results[k] = await rewrite(before[k], before.length === 1, k).catch(
+          () => undefined,
+        );
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(BLOCK_REWRITE_CONCURRENCY, before.length) },
+      worker,
+    ),
+  );
+  let symbolsKept = 0;
+  const blocks = built.map((block, k) => {
+    const said = before[k];
+    let text = results[k]?.text.trim() || said;
+    const asked = /[?!]$/u.exec(said.trim())?.[0];
+    if (asked && !/[?!]$/u.test(text)) {
+      text = `${text.replace(/[.,;:]+$/u, "")}${asked}`;
+    }
+    if (
+      content === "command"
+        ? symbolSignature(text) !== symbolSignature(said)
+        : SYMBOL_TARGETS.has(target) && !keepsSymbols(said, text)
+    ) {
+      text = said;
+      symbolsKept++;
+    }
+    return {
+      ...block,
+      text: finishBlock(
+        text,
+        target,
+        content,
+        block.pieces.at(-1)?.spoken === true,
+      ),
+    };
+  });
+  const timings: STTCorrectionOutput["timings"] = {};
+  for (const key of ["decideMs", "rewriteMs"] as const) {
+    const spent = results.flatMap((r) => r?.timings[key] ?? []);
+    if (spent.length > 0) {
+      timings[key] = spent.reduce((a, b) => a + b, 0);
+    }
+  }
+  return {
+    results,
+    blocks,
+    steps: [
+      ...results.flatMap((r) => r?.steps ?? []),
+      ...(symbolsKept > 0
+        ? [
+            `rewrite changed spoken symbols in ${symbolsKept} block(s) · kept text`,
+          ]
+        : []),
+    ],
+    decisions: results.flatMap((r) => r?.decisions ?? []),
+    timings,
+  };
+}
+
 /**
  * Format one corrected transcript (a recording, or one final utterance when
  * streaming) for `input.format`. Never throws on a layer's failure:
@@ -2167,7 +2373,10 @@ export async function formatTranscript(
   const specs = format.commands === false ? [] : commandsFor(target, content);
   const tokens = tokenize(withoutEnginePunctuation(input.text, content));
   const matches = specs.length ? findCommands(tokens, specs) : [];
-  const smart = format.smart !== false;
+  // Standing in for the rewrite, the meaning pass is off when it is.
+  const rewriteOff =
+    format.replacesRewrite === true && options?.rewrite === false;
+  const smart = format.smart !== false && !rewriteOff;
   const judged = await askDecisionModel(
     input.text,
     { matches, tokens },
@@ -2180,7 +2389,7 @@ export async function formatTranscript(
     decisions++;
   }
   const built = buildBlocks(tokens, matches, judged.verdicts);
-  const blocks: STTFormatFinishedBlock[] = built.blocks.map((block) => ({
+  let blocks: STTFormatFinishedBlock[] = built.blocks.map((block) => ({
     ...block,
     text: finishBlock(
       joinPieces(block.pieces),
@@ -2190,13 +2399,53 @@ export async function formatTranscript(
     ),
   }));
 
+  // A text not corrected yet is corrected here, block by block, now that the
+  // commands are applied. The rewrite is left to the meaning pass, which does
+  // its work in the same call, except where only a rewrite helps: script to
+  // romanise, two readings to reconcile, or a caller who asked for it always.
+  const { correctBlock } = input;
+  let corrected: Awaited<ReturnType<typeof rewriteBlocks>> | undefined;
+  let correctingMs = 0;
+  const deferred = new Set<number>();
+  const second =
+    built.blocks.length === 1 && input.secondOpinion?.trim()
+      ? withoutCommands(
+          withoutEnginePunctuation(input.secondOpinion, content),
+          specs,
+        )
+      : undefined;
+  if (correctBlock) {
+    const correctionStarted = Date.now();
+    const rewriteAlways =
+      typeof options?.rewrite === "object" && options.rewrite.mode === "always";
+    corrected = await rewriteBlocks(
+      built.blocks,
+      target,
+      content,
+      (text, whole, k) => {
+        const rewrite =
+          !smart || rewriteAlways || !!second || hasIndicScript(text);
+        if (!rewrite) {
+          deferred.add(k);
+        }
+        return correctBlock(text, {
+          whole,
+          rewrite,
+          ...(second ? { secondOpinion: second } : {}),
+        });
+      },
+    );
+    correctingMs += Date.now() - correctionStarted;
+    blocks = corrected.blocks;
+  }
+
   // Written forms and layout by meaning, from one model call. It runs on
   // the rule-formatted text before this utterance waits for its turn, so
   // utterances still compose in parallel.
   let outcome: STTComposeOutcome | undefined;
   let skipped: string | undefined;
   if (!smart) {
-    skipped = "smart off";
+    skipped = rewriteOff ? "rewrite off" : "smart off";
   } else if (judged.ready === true) {
     skipped = `decision: ${judged.readyReason ?? "ready"}`;
   } else {
@@ -2211,6 +2460,8 @@ export async function formatTranscript(
           pass: "format",
           context: options?.context,
           cleanup: options?.cleanup,
+          strictMeaning: options?.strictMeaning,
+          dictation: isDictation(options),
           dictionary: input.dictionary,
           provider: format.provider,
           model: format.model,
@@ -2222,6 +2473,38 @@ export async function formatTranscript(
       );
     }
   }
+
+  // The rewrite was left to this pass and the pass was not kept: never the
+  // raw engine text, so each block gets the ordinary rewrite after all, with
+  // the spoken commands already applied.
+  let instead: Awaited<ReturnType<typeof rewriteBlocks>> | undefined;
+  if (
+    outcome &&
+    outcome.status !== "ok" &&
+    outcome.status !== "unchanged" &&
+    (input.rewriteInstead || deferred.size > 0)
+  ) {
+    const { rewriteInstead } = input;
+    const again = Date.now();
+    instead = await rewriteBlocks(
+      built.blocks,
+      target,
+      content,
+      async (text, whole, k) => {
+        if (!correctBlock) {
+          return rewriteInstead?.(text, whole);
+        }
+        // A block that had its rewrite keeps it; its steps are told already.
+        const done = corrected?.results[k];
+        return deferred.has(k)
+          ? correctBlock(text, { whole, rewrite: true })
+          : done && { ...done, steps: [] };
+      },
+    );
+    correctingMs += correctBlock ? Date.now() - again : 0;
+    blocks = instead.blocks;
+  }
+  const own = instead ?? corrected;
 
   // Passes overlap; the join to the text before is settled in order.
   await input.turn?.catch(() => undefined);
@@ -2239,7 +2522,7 @@ export async function formatTranscript(
       : assembled;
   const report = passReport("format", outcome, {
     decisions,
-    ms: Date.now() - started,
+    ms: Date.now() - started - correctingMs,
     skipped,
   });
   const applied = built.commands.filter((c) => c.applied).length;
@@ -2249,6 +2532,7 @@ export async function formatTranscript(
         ? ` · ${built.commands.length - applied} kept as words`
         : ""
     }`,
+    ...(corrected?.steps ?? []),
   );
   if (outcome?.status === "ok") {
     steps.push(`format by meaning ${outcome.ms} ms`);
@@ -2256,12 +2540,30 @@ export async function formatTranscript(
     steps.push(`format by meaning ${outcome.ms} ms · nothing to change`);
   } else if (outcome) {
     steps.push(
-      `format by meaning ${report.status === "skipped" ? "skipped" : "failed"} (${report.reason ?? outcome.status}) · kept the rule-based text`,
+      `format by meaning ${report.status === "skipped" ? "skipped" : "failed"} (${report.reason ?? outcome.status}) · ${instead ? "rewriting instead" : "kept the rule-based text"}`,
+      ...(instead?.steps ?? []),
     );
   } else if (skipped && skipped !== "smart off") {
     steps.push(`format by meaning skipped (${skipped})`);
   }
-  return { formatted, steps, report };
+  return {
+    formatted,
+    steps,
+    report,
+    ...(own
+      ? {
+          rewritten: {
+            text: formatted.text,
+            decisions: own.decisions,
+            steps: own.steps,
+            timings: {
+              ...own.timings,
+              ...(correctBlock ? { correctionMs: correctingMs } : {}),
+            },
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -2339,6 +2641,8 @@ export async function composeDocument(
         pass: "document",
         context: options?.context,
         cleanup: options?.cleanup,
+        strictMeaning: options?.strictMeaning,
+        dictation: isDictation(options),
         dictionary: settings.dictionary,
         provider: document.provider,
         model: document.model,
@@ -2362,9 +2666,22 @@ export async function formatTranscriptSafely(
   try {
     return await formatTranscript(input, deps);
   } catch {
+    const again = await (
+      input.correctBlock?.(input.text, {
+        whole: true,
+        rewrite: true,
+        ...(input.secondOpinion ? { secondOpinion: input.secondOpinion } : {}),
+      }) ?? input.rewriteInstead?.(input.text, true)
+    )?.catch(() => undefined);
     await input.turn?.catch(() => undefined);
+    const formatted = formatDictationText(
+      again?.text.trim() ? again.text : input.text,
+      input.format,
+      input.state,
+    );
     return {
-      formatted: formatDictationText(input.text, input.format, input.state),
+      ...(again ? { rewritten: { ...again, text: formatted.text } } : {}),
+      formatted,
       steps: ["format failed · kept the rule-based text"],
       report: {
         pass: "format",

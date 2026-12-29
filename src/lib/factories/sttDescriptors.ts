@@ -359,6 +359,12 @@ function validateSTTEndpoints(
       c.maxConcurrent >= 1
         ? { maxConcurrent: c.maxConcurrent }
         : {}),
+      ...(typeof c.timeoutExcludesQueue === "boolean"
+        ? { timeoutExcludesQueue: c.timeoutExcludesQueue }
+        : {}),
+      ...(typeof c.skipDigitalSilence === "boolean"
+        ? { skipDigitalSilence: c.skipDigitalSilence }
+        : {}),
     };
   }
   return out;

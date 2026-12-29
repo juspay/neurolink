@@ -40,6 +40,14 @@ Lines whose rewrite was discarded for dropping words.
 
 ---
 
+### linesRefused
+
+> **linesRefused**: `number`
+
+With `strictMeaning`: lines whose rewrite was discarded for other numbers or negations.
+
+---
+
 ### ms
 
 > **ms**: `number`

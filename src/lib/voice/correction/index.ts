@@ -26,10 +26,13 @@ import {
   formatTranscriptSafely,
   joinFormatted,
   mergePassReports,
+  NO_CREDENTIALS,
 } from "./format.js";
+import { hasIndicScript } from "../languages.js";
 import {
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
+  isDictation,
   reconcilePairs,
   rewriteLines,
   rewriteTranscript,
@@ -42,6 +45,8 @@ import type {
   STTCorrectionOutput,
   STTDecisionRecord,
   STTDictionaryEntry,
+  STTFormatInput,
+  STTFormatOptions,
 } from "../../types/index.js";
 
 export {
@@ -52,6 +57,7 @@ export {
   formatTranscriptSafely,
   joinFormatted,
   mergePassReports,
+  NO_CREDENTIALS,
   applyDictionary,
   buildRewriteSystemPrompt,
   buildRewriteUserPrompt,
@@ -92,6 +98,98 @@ export function isFormatEnabled(
   return Boolean(options?.format) && options?.enabled !== false;
 }
 
+/**
+ * Whether the rewrite is left to the formatting pass
+ * (`format.replacesRewrite`), whose meaning step fixes spelling, punctuation
+ * and fillers in the same call. The rewrite still runs where only it can
+ * help: script to romanise, two readings to reconcile, or a caller who asked
+ * for it always.
+ */
+export function rewriteLeftToFormat(
+  text: string,
+  options: STTCorrectionOptions | undefined,
+  signals: { hasSecondOpinion?: boolean; language?: string } = {},
+): boolean {
+  if (
+    !isFormatEnabled(options) ||
+    options?.format?.replacesRewrite !== true ||
+    options.format.smart === false
+  ) {
+    return false;
+  }
+  const { rewrite } = options;
+  if (
+    rewrite === false ||
+    (typeof rewrite === "object" && rewrite.mode === "always")
+  ) {
+    return false;
+  }
+  if (signals.hasSecondOpinion || hasIndicScript(text)) {
+    return false;
+  }
+  // Asked without `cleanup`, whose answer would hide a script to romanise.
+  return (
+    rewriteWanted(
+      text,
+      { ...options, cleanup: undefined },
+      { language: signals.language },
+    ).reason !== "romanise"
+  );
+}
+
+/**
+ * The formatting pass's input when it applies the spoken commands before any
+ * correction (`profile: "dictation"` with `format.replacesRewrite`), so a
+ * rewrite never sees "new line" as words; `undefined` when the text is
+ * corrected first. The reading that leads is chosen here, as
+ * `correctTranscript` would.
+ */
+export function commandsFirst(
+  input: STTCorrectionInput,
+  format: STTFormatOptions | undefined,
+  correct: (
+    input: STTCorrectionInput,
+    deps: STTCorrectionDeps,
+  ) => Promise<STTCorrectionOutput>,
+  deps: STTCorrectionDeps,
+): Pick<STTFormatInput, "text" | "secondOpinion" | "correctBlock"> | undefined {
+  const { options } = input;
+  if (
+    !isDictation(options) ||
+    options?.enabled === false ||
+    options?.rewrite === false ||
+    format?.replacesRewrite !== true
+  ) {
+    return undefined;
+  }
+  const second = input.secondOpinion?.trim() ? input.secondOpinion : undefined;
+  const secondLeads =
+    second !== undefined &&
+    (input.languageDetected === false || !input.text.trim());
+  return {
+    text: secondLeads ? second : input.text,
+    ...(second ? { secondOpinion: secondLeads ? input.text : second } : {}),
+    correctBlock: (text, { whole, rewrite, secondOpinion }) =>
+      correct(
+        {
+          ...input,
+          // Handed over as the engines gave them, so that `correct` lets the
+          // second lead again and says which reading is the unsure one.
+          ...(secondLeads && secondOpinion
+            ? { text: secondOpinion, secondOpinion: text }
+            : { text, secondOpinion }),
+          ...(rewrite ? {} : { options: { ...options, rewrite: false } }),
+          // One block of several is not what was detected as a whole, and its
+          // partial text is not the utterance's.
+          ...(whole
+            ? {}
+            : { languageDetected: undefined, onPartial: undefined }),
+        },
+        deps,
+      ),
+  };
+}
+
 /** Run the guard (or skip it) and apply the dictionary to `text`. */
 async function guardAndApply(
   text: string,
@@ -122,6 +220,8 @@ async function guardAndApply(
       : await decideCandidates(text, candidates, deps.decide, {
           context: options?.context,
           timeoutMs: options?.decideTimeoutMs ?? DEFAULT_DECIDE_TIMEOUT_MS,
+          ...(options?.decideWith ? { decideWith: options.decideWith } : {}),
+          describeTerm: isDictation(options),
         });
   const ms = Date.now() - started;
   const applied = decisions.filter((d) => d.choice === "term").length;
@@ -249,6 +349,11 @@ export async function correctTranscript(
         break;
       case "added":
         steps.push("rewrite added words that were not said · kept text");
+        break;
+      case "replaced":
+        steps.push(
+          "rewrite replaced what was said with its own words · kept text",
+        );
         break;
     }
   }
@@ -428,6 +533,11 @@ export async function correctTranscriptLines(
     if (outcome.linesKept > 0) {
       steps.push(
         `${outcome.linesKept} line(s) dropped words · kept their text`,
+      );
+    }
+    if (outcome.linesRefused > 0) {
+      steps.push(
+        `${outcome.linesRefused} line(s) changed a number or a negation · kept their text`,
       );
     }
     return {

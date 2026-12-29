@@ -66,6 +66,18 @@ See `STTEndpointConfig.languagePreferences`.
 
 See `STTEndpointConfig.maxConcurrent`.
 
+#### timeoutExcludesQueue?
+
+> `optional` **timeoutExcludesQueue?**: `boolean`
+
+See `STTEndpointConfig.timeoutExcludesQueue`.
+
+#### skipDigitalSilence?
+
+> `optional` **skipDigitalSilence?**: `boolean`
+
+See `STTEndpointConfig.skipDigitalSilence`.
+
 ---
 
 ### endpoints?

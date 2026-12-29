@@ -20,7 +20,7 @@
 
 ##### apiKeyOrCredentials?
 
-`string` \| \{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; \}
+`string` \| \{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; `timeoutExcludesQueue?`: `boolean`; `skipDigitalSilence?`: `boolean`; \}
 
 The `credentials.stt.whisper` slice
 (`apiKey`, `baseURL`, `timeoutMs`), or — the original positional form —
@@ -32,7 +32,7 @@ an API key. Anything left out falls back to the environment.
 
 ###### Type Literal
 
-\{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; \}
+\{ `apiKey?`: `string`; `baseURL?`: `string`; `timeoutMs?`: `number`; `model?`: `string`; `priorLanguageForm?`: `string`; `lidModel?`: `string`; `vocabularyPrompt?`: `boolean`; `languagePreferences?`: `boolean`; `maxConcurrent?`: `number`; `timeoutExcludesQueue?`: `boolean`; `skipDigitalSilence?`: `boolean`; \}
 
 The `credentials.stt.whisper` slice
 (`apiKey`, `baseURL`, `timeoutMs`), or — the original positional form —
@@ -85,6 +85,18 @@ See `STTEndpointConfig.languagePreferences`.
 `number`
 
 See `STTEndpointConfig.maxConcurrent`.
+
+###### timeoutExcludesQueue?
+
+`boolean`
+
+See `STTEndpointConfig.timeoutExcludesQueue`.
+
+###### skipDigitalSilence?
+
+`boolean`
+
+See `STTEndpointConfig.skipDigitalSilence`.
 
 ##### baseUrl?
 

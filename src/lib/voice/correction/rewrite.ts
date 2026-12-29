@@ -27,10 +27,12 @@ import {
 } from "../languages.js";
 import { analyzeCodeMix } from "../codeMix.js";
 import { dictionaryBlock } from "./dictionary.js";
+import { keepsLineMeaning } from "./meaningGuards.js";
 import type {
   STTCorrectionDeps,
   STTCorrectionOptions,
   STTDictionaryEntry,
+  STTFormatOptions,
   STTRewriteLinesOutcome,
   STTRewriteOutcome,
   STTWordPair,
@@ -44,6 +46,69 @@ export function rewriteSettings(
   rewrite: STTCorrectionOptions["rewrite"],
 ): { provider?: string; model?: string; timeoutMs?: number } | undefined {
   return rewrite && typeof rewrite === "object" ? rewrite : undefined;
+}
+
+/** Whether the correction is tuned for dictation (`correction.profile`). */
+export function isDictation(
+  options: Pick<STTCorrectionOptions, "profile"> | undefined,
+): boolean {
+  return options?.profile === "dictation";
+}
+
+/**
+ * Whether the rewrite may add punctuation: `punctuate` when given; otherwise
+ * yes, except for dictation typed into a terminal or code.
+ */
+export function resolvePunctuate(
+  options:
+    | Pick<STTCorrectionOptions, "punctuate" | "format" | "profile">
+    | undefined,
+): boolean {
+  if (options?.punctuate !== undefined) {
+    return options.punctuate;
+  }
+  const target = options?.format?.target;
+  return !(
+    isDictation(options) &&
+    (target === "terminal" || target === "code")
+  );
+}
+
+/** Where the text goes, as one prompt rule; and the caller's own context, as another. */
+function destinationRules(
+  format: STTFormatOptions | undefined,
+  context: string | undefined,
+): string[] {
+  const rules: string[] = [];
+  const about = context?.trim();
+  if (about) {
+    rules.push(
+      `- About this speech (context only, never copy it into the output): ${about}`,
+    );
+  }
+  if (!format) {
+    return rules;
+  }
+  const into = format.app?.trim()
+    ? `${format.app.trim()} (${format.target})`
+    : `a ${format.target} app`;
+  const style: Record<STTFormatOptions["target"], string> = {
+    terminal:
+      "a terminal: it is a shell command line. Do not capitalize the first word, do not add a full stop, " +
+      "and keep every symbol (. / - -- | ~ _ * > < = &) exactly where it is; never turn symbols into words " +
+      "or words into symbols, and never quote anything.",
+    code:
+      "a code editor: keep every symbol exactly where it is, keep identifiers as spoken, and never add a " +
+      "full stop after code.",
+    chat:
+      "a chat message: keep the speaker's casual wording and tone; no full stop at the very end, " +
+      "but keep a closing question mark or exclamation mark.",
+    email: "an email: complete sentences with standard punctuation.",
+    notes: "a notes app: complete sentences with standard punctuation.",
+    prose: "a document: complete sentences with standard punctuation.",
+  };
+  rules.push(`- The text is dictated into ${into}, ${style[format.target]}`);
+  return rules;
 }
 
 /**
@@ -88,7 +153,7 @@ export function rewriteWanted(
   if (transliterate === "latin" && needsRomanising(trimmed, signals.language)) {
     return { wanted: true, reason: "romanise" };
   }
-  if (options?.punctuate !== false) {
+  if (resolvePunctuate(options)) {
     const words = trimmed.split(/\s+/u).length;
     if (words >= 4 && !TERMINAL_PUNCTUATION.test(trimmed)) {
       return { wanted: true, reason: "punctuate" };
@@ -168,15 +233,27 @@ const REWRITE_LINES_CONCURRENCY = 4;
 const MAX_REWRITE_TOKENS = 4096;
 
 /**
- * Output budget: ~1.5 tokens per input character plus a fixed allowance,
- * capped. Generous on purpose — transliterated Indic text takes more tokens
- * than its source script — and rounded, because a float is a 400 on at least
- * one OpenAI-compatible server.
+ * With `profile: "dictation"`: room for a model that thinks before it
+ * answers. Given only the answer's size, it spends it all thinking and
+ * returns nothing.
  */
-export function rewriteMaxTokens(inputChars: number): number {
+const REWRITE_THINKING_TOKENS = 1024;
+
+/** The thinking room one rewrite request gets. */
+function thinkingTokens(options: STTCorrectionOptions | undefined): number {
+  return isDictation(options) ? REWRITE_THINKING_TOKENS : 0;
+}
+
+/**
+ * Output budget: ~1.5 tokens per input character plus a fixed allowance and
+ * any room to think, capped. Generous on purpose — transliterated Indic text
+ * takes more tokens than its source script — and rounded, because a float is
+ * a 400 on at least one OpenAI-compatible server.
+ */
+export function rewriteMaxTokens(inputChars: number, thinking = 0): number {
   return Math.min(
     MAX_REWRITE_TOKENS,
-    Math.max(1, Math.ceil(60 + 1.5 * Math.max(0, inputChars))),
+    Math.max(1, Math.ceil(60 + 1.5 * Math.max(0, inputChars) + thinking)),
   );
 }
 
@@ -221,6 +298,10 @@ export function buildRewriteSystemPrompt(options?: {
   cleanup?: "verbatim" | "clean";
   /** Detected language of the speech; a known language outside India gets the general prompt. */
   language?: string;
+  /** Where the text is typed (dictation). */
+  format?: STTFormatOptions;
+  /** The caller's sentence about the speech (dictation). */
+  context?: string;
 }): string {
   if (!indicPrompt(options?.language)) {
     return buildGeneralRewriteSystemPrompt(options ?? {});
@@ -282,6 +363,7 @@ export function buildRewriteSystemPrompt(options?: {
       "- Never merge or reorder lines. Keep any speaker label at the start of a line unchanged.",
     );
   }
+  rules.push(...destinationRules(options?.format, options?.context));
 
   const head = [
     "You are a post-editor for speech-recognition (ASR) transcripts. The speaker talks English, " +
@@ -314,6 +396,8 @@ function buildGeneralRewriteSystemPrompt(options: {
   lines?: boolean;
   cleanup?: "verbatim" | "clean";
   language?: string;
+  format?: STTFormatOptions;
+  context?: string;
 }): string {
   const code = normalizeLanguageCode(options.language) ?? "und";
   const name = describeOutputTag(code);
@@ -351,6 +435,7 @@ function buildGeneralRewriteSystemPrompt(options: {
         : "- Keep every word: never summarize, add, drop or reorder. With two transcripts, take each word " +
           "from the one that wrote it correctly; elsewhere prefer Transcript 1.",
   );
+  rules.push(...destinationRules(options.format, options.context));
   const head = [
     `You are a post-editor for speech-recognition (ASR) transcripts. The speaker talks ${name}, ` +
       "possibly mixed with English.",
@@ -579,7 +664,10 @@ export async function rewriteTranscript(
       rewrite({
         system: buildRewriteSystemPrompt({
           transliterate: resolveTransliterate(options, input.language),
-          punctuate: options?.punctuate,
+          punctuate: resolvePunctuate(options),
+          ...(isDictation(options)
+            ? { format: options?.format, context: options?.context }
+            : {}),
           cleanup: options?.cleanup,
           dictionary: input.dictionary,
           language: input.language,
@@ -594,6 +682,7 @@ export async function rewriteTranscript(
         model: settings?.model,
         maxTokens: rewriteMaxTokens(
           primary.length + (secondOpinion?.length ?? 0),
+          thinkingTokens(options),
         ),
         timeoutMs,
         onPartial,
@@ -621,6 +710,9 @@ export async function rewriteTranscript(
   }
   if (addedWords(primary, secondOpinion, text, input.previous)) {
     return keep("added");
+  }
+  if (isDictation(options) && replacedWords(primary, secondOpinion, text)) {
+    return keep("replaced");
   }
   return { text, status: "ok", ms: Date.now() - started };
 }
@@ -666,6 +758,49 @@ function addedWords(
   return false;
 }
 
+/** Below this share of the words said, a rewrite is not an edit of them. */
+const MIN_KEPT_SHARE = 0.4;
+
+/**
+ * Whether a rewrite kept too little of what was said to be an edit of it. A
+ * model that answers the speaker ("what can I help you with today?") returns
+ * about as many words as it was given, so the word counts above cannot see
+ * it; only the words can. Latin-script words of three letters or more are
+ * compared, against the closer of the two readings: an Indic-script word
+ * shares no letters with its Latin rewrite, and a short input has too few
+ * words to judge.
+ */
+function replacedWords(
+  primary: string,
+  secondOpinion: string | undefined,
+  output: string,
+): boolean {
+  const words = (t: string): string[] =>
+    (
+      t
+        .normalize("NFC")
+        .toLowerCase()
+        .match(/\p{L}[\p{L}\p{M}']*/gu) ?? []
+    ).filter((w) => w.length >= 3 && /^[\p{Script=Latin}']+$/u.test(w));
+  const written = words(output);
+  const writtenSet = new Set(written);
+  const writtenJoined = written.join(" ");
+  const kept = (reading: string): number | undefined => {
+    const said = [...new Set(words(reading))];
+    if (said.length < 3) {
+      return undefined;
+    }
+    const found = said.filter(
+      (w) => writtenSet.has(w) || writtenJoined.includes(w),
+    ).length;
+    return found / said.length;
+  };
+  const shares = [kept(primary), kept(secondOpinion ?? "")].filter(
+    (v): v is number => v !== undefined,
+  );
+  return shares.length > 0 && Math.max(...shares) < MIN_KEPT_SHARE;
+}
+
 /** Run `task` over `items` with at most `limit` in flight; results keep input order. */
 async function mapLimited<T, R>(
   items: readonly T[],
@@ -692,8 +827,10 @@ const NUMBERED_LINE_RE = /^\s*(\d+)[.)]\s?(.*)$/gmu;
 /**
  * Batched rewrite for long transcripts (file transcription, diarized turns):
  * 25 numbered lines per request, the same numbers back. A failed or timed-out
- * batch keeps its lines; a line missing from the output, empty, or shorter by
- * more than `maxDropRatio` of its words keeps its input. Blank input lines
+ * batch keeps its lines; a line missing from the output, empty, shorter by
+ * more than `maxDropRatio` of its words, (dictation) keeping too few of
+ * them to be an edit of the line, or (`strictMeaning`) holding other numbers
+ * or negations than the line, keeps its input. Blank input lines
  * are never sent and come back as they were. Never throws.
  */
 export async function rewriteLines(
@@ -719,7 +856,10 @@ export async function rewriteLines(
   );
   const system = buildRewriteSystemPrompt({
     transliterate: resolveTransliterate(options?.correction, options?.language),
-    punctuate: options?.correction?.punctuate,
+    punctuate: resolvePunctuate(options?.correction),
+    ...(isDictation(options?.correction)
+      ? { context: options?.correction?.context }
+      : {}),
     cleanup: options?.correction?.cleanup,
     dictionary: options?.dictionary,
     lines: true,
@@ -735,6 +875,7 @@ export async function rewriteLines(
   }
 
   let linesKept = 0;
+  let linesRefused = 0;
   const okFlags = await mapLimited(
     batches,
     REWRITE_LINES_CONCURRENCY,
@@ -750,7 +891,10 @@ export async function rewriteLines(
             user: numbered,
             provider: settings?.provider,
             model: settings?.model,
-            maxTokens: rewriteMaxTokens(numbered.length),
+            maxTokens: rewriteMaxTokens(
+              numbered.length,
+              thinkingTokens(options?.correction),
+            ),
             timeoutMs,
           }),
           timeoutMs,
@@ -771,8 +915,19 @@ export async function rewriteLines(
         if (!text) {
           return;
         }
-        if (dropRatio(lines[index], text) > maxDrop) {
+        if (
+          dropRatio(lines[index], text) > maxDrop ||
+          (isDictation(options?.correction) &&
+            replacedWords(lines[index], undefined, text))
+        ) {
           linesKept += 1;
+          return;
+        }
+        if (
+          options?.correction?.strictMeaning &&
+          !keepsLineMeaning(lines[index], text)
+        ) {
+          linesRefused += 1;
           return;
         }
         out[index] = text;
@@ -786,6 +941,7 @@ export async function rewriteLines(
     batchesOk: okFlags.filter(Boolean).length,
     batches: batches.length,
     linesKept,
+    linesRefused,
     ms: Date.now() - started,
   };
 }
