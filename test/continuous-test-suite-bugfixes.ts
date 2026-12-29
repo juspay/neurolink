@@ -12487,6 +12487,127 @@ exit 127
   },
 
   {
+    name: "svg.sanitize: treat an XML stylesheet instruction as unsafe and strip it even when its href carries a query string",
+    category: "svg-sanitization",
+    fn: async () => {
+      // A question mark inside the instruction (a query string on the href)
+      // used to end the sanitizer's match early, so the instruction survived
+      // sanitization untouched, and the quick safety check never looked for
+      // it at all, so the file was also reported as clean.
+      const stylesheets = [
+        '<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?>',
+        '<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl?v=2"?>',
+        '<?xml-stylesheet type="text/xsl" alternate="no" href="https://evil.example/x.xsl?a=1&b=2"?>',
+        '<?XML-STYLESHEET type="text/xsl" href="https://evil.example/x.xsl"?>',
+        // Lowercasing "İ" makes it two code units, so an index taken from a
+        // lowercased copy of the file points past the real closing "?>" and
+        // the instruction survived. The marker is now found in the original.
+        `${"İ".repeat(64)}<?xml-stylesheet href="https://evil.example/x.xsl"?>`,
+      ];
+      for (const sheet of stylesheets) {
+        const payload = `${sheet}<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>`;
+        if (isSvgContentSafe(payload)) {
+          return false;
+        }
+        const detailed = sanitizeSvgContentDetailed(payload);
+        if (detailed.content.includes("<?xml-stylesheet")) {
+          return false;
+        }
+        if (
+          !detailed.removedItems.some((item) =>
+            item.includes("XML stylesheet processing instruction"),
+          )
+        ) {
+          return false;
+        }
+        if (sanitizeSvgContent(payload).includes("<?xml-stylesheet")) {
+          return false;
+        }
+      }
+
+      // Two instructions in one file: the walk resumes after each one it
+      // consumes, so the second is removed too rather than skipped.
+      const twoInstructions =
+        '<?xml-stylesheet href="https://evil.example/a.xsl"?><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg><?xml-stylesheet href="https://evil.example/b.xsl?v=1"?>';
+      if (sanitizeSvgContent(twoInstructions).includes("<?xml-stylesheet")) {
+        return false;
+      }
+
+      // A marker inside an instruction's own body belongs to that instruction,
+      // not to a second one.
+      const markerInBody =
+        '<?xml-stylesheet href="https://evil.example/<?xml-stylesheet.xsl"?><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+      if (sanitizeSvgContent(markerInBody).includes("xml-stylesheet")) {
+        return false;
+      }
+
+      // A marker inside a comment is not markup. Matching it used to run on to
+      // the next "?>" in the file, which could belong to an unrelated
+      // processing instruction, and delete the real markup in between.
+      const commentCase =
+        '<!-- <?xml-stylesheet x --><svg xmlns="http://www.w3.org/2000/svg"><?foo hi?><rect/></svg>';
+      const commentOut = sanitizeSvgContent(commentCase);
+      if (!commentOut.includes("<svg") || !commentOut.includes("<rect")) {
+        return false;
+      }
+
+      // The same scanner decides the safety check, so a marker that only sits
+      // inside a comment is not reported as a file that needed sanitizing.
+      if (!isSvgContentSafe(commentCase)) {
+        return false;
+      }
+
+      // A "<!--" inside another processing instruction's body is that
+      // instruction's text, not a comment, so it cannot hide the stylesheet
+      // instruction that follows it.
+      const insideInstruction =
+        '<?foo <!-- ?><?xml-stylesheet type="text/xsl" href="https://evil.example/a.xsl"?><svg xmlns="http://www.w3.org/2000/svg"></svg>';
+      if (sanitizeSvgContent(insideInstruction).includes("xml-stylesheet")) {
+        return false;
+      }
+
+      // An unterminated comment opener must not hide it either: the walk steps
+      // past the opener rather than treating the rest of the file as comment.
+      const unterminatedComment =
+        '<script><!--</script><?xml-stylesheet type="text/xsl" href="https://evil.example/a.xsl"?><svg xmlns="http://www.w3.org/2000/svg"></svg>';
+      if (sanitizeSvgContent(unterminatedComment).includes("xml-stylesheet")) {
+        return false;
+      }
+
+      // A long run of unterminated openers must stay linear: looking for a
+      // terminator that does not exist from each one in turn is quadratic, and
+      // 32,000 of them took about five seconds before the last lookup was
+      // answered from where the delimiter is known to be absent.
+      const openers = `<svg>${"<!--".repeat(32000)}</svg>`;
+      const startedAt = Date.now();
+      isSvgContentSafe(openers);
+      sanitizeSvgContent(openers);
+      if (Date.now() - startedAt > 2000) {
+        return false;
+      }
+
+      // A marker inside CDATA is character data, so it is not an instruction to
+      // match, and the markup after the CDATA section has to survive. The
+      // section itself is dropped by the sanitizer's own CDATA step.
+      const cdataCase =
+        '<svg xmlns="http://www.w3.org/2000/svg"><![CDATA[<?xml-stylesheet x]]><rect/><?foo hi?></svg>';
+      if (!sanitizeSvgContent(cdataCase).includes("<rect")) {
+        return false;
+      }
+
+      // An instruction left unterminated is not a complete instruction: it is
+      // left alone rather than scanned for again from every prefix, which is
+      // what made a file of nothing but prefixes cost seconds.
+      const unterminated = `<svg>${"<?xml-stylesheet ".repeat(32000)}</svg>`;
+      const unterminatedOut = sanitizeSvgContent(unterminated);
+      if (!unterminatedOut.includes("<?xml-stylesheet ")) {
+        return false;
+      }
+      return true;
+    },
+  },
+
+  {
     name: "svg.sanitize: preserves valid safe SVG elements and attributes",
     category: "svg-sanitization",
     fn: async () => {
