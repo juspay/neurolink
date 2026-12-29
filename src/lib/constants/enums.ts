@@ -2215,6 +2215,8 @@ export enum TinfoilModels {
 }
 
 export enum TogetherAIModels {
+  DEEPSEEK_V4_1_FLASH = "deepseek-ai/DeepSeek-V4.1-Flash",
+  MINIMAX_M3_1_FLASH = "MiniMaxAI/MiniMax-M3.1-Flash",
   GPT_OSS_120B = "openai/gpt-oss-120b",
   QWEN_3_5_9B = "Qwen/Qwen3.5-9B",
   LLAMA_3_3_70B_INSTRUCT_TURBO = "meta-llama/Llama-3.3-70B-Instruct-Turbo",

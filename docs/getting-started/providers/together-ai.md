@@ -21,7 +21,7 @@ translation cost.
 
 - **Protocol**: OpenAI-compatible (`/v1/chat/completions`)
 - **Default base URL**: `https://api.together.xyz/v1`
-- **Default model**: `openai/gpt-oss-120b`
+- **Default model**: `deepseek-ai/DeepSeek-V4.1-Flash`
 - **Vision**: Yes — Llama 3.2 Vision variants
 - **Streaming**: Supported
 - **Tool calling**: Supported on Llama 3.1+ and DeepSeek
@@ -38,7 +38,7 @@ translation cost.
 
 ```bash
 TOGETHER_API_KEY=tgp_your-key
-TOGETHER_MODEL=openai/gpt-oss-120b
+TOGETHER_MODEL=deepseek-ai/DeepSeek-V4.1-Flash
 ```
 
 ### 3. Generate
@@ -57,13 +57,10 @@ console.log(result.content);
 
 ## Supported Models (sample)
 
-| Model ID                                        | Notes                       |
-| ----------------------------------------------- | --------------------------- |
-| `openai/gpt-oss-120b`                           | Default; production quality |
-| `meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo` | Flagship size               |
-| `meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo`  | Mid-tier                    |
-| `deepseek-ai/DeepSeek-R1`                       | Reasoning model             |
-| `Qwen/Qwen2.5-72B-Instruct-Turbo`               | Qwen 2.5 flagship           |
+| Model ID                          | Notes                       |
+| --------------------------------- | --------------------------- |
+| `deepseek-ai/DeepSeek-V4.1-Flash` | Default; production quality |
+| `MiniMaxAI/MiniMax-M3.1-Flash`    | Fast fallback; 1M context   |
 
 Browse the full catalog: [https://docs.together.ai/docs/serverless-models](https://docs.together.ai/docs/serverless-models)
 
@@ -73,7 +70,7 @@ Browse the full catalog: [https://docs.together.ai/docs/serverless-models](https
 
 ```bash
 pnpm run cli generate "Explain MoE routing" --provider together
-pnpm run cli generate "..." --provider together --model deepseek-ai/DeepSeek-R1
+pnpm run cli generate "..." --provider together --model MiniMaxAI/MiniMax-M3.1-Flash
 ```
 
 ---
@@ -89,11 +86,11 @@ pnpm run cli generate "..." --provider together --model deepseek-ai/DeepSeek-R1
 
 ## Configuration Reference
 
-| Environment Variable | Required | Default                       |
-| -------------------- | -------- | ----------------------------- |
-| `TOGETHER_API_KEY`   | Yes      | —                             |
-| `TOGETHER_MODEL`     | No       | `openai/gpt-oss-120b`         |
-| `TOGETHER_BASE_URL`  | No       | `https://api.together.xyz/v1` |
+| Environment Variable | Required | Default                           |
+| -------------------- | -------- | --------------------------------- |
+| `TOGETHER_API_KEY`   | Yes      | —                                 |
+| `TOGETHER_MODEL`     | No       | `deepseek-ai/DeepSeek-V4.1-Flash` |
+| `TOGETHER_BASE_URL`  | No       | `https://api.together.xyz/v1`     |
 
 ---
 
