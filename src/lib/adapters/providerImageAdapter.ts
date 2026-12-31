@@ -92,9 +92,9 @@ function normalizeVisionProvider(provider: string): string {
  * Derived from 15 of the 16 JSON-catalog providers (every one except
  * Mistral — see below), by reading models.catalog[*].vision. Derivation
  * does not mean vision-capable: only a provider with ≥1 vision model gets a
- * key here, so of those 15 only 8 (api-route, baseten, cerebras, fireworks,
- * groq, io-intelligence, sambanova, xai) currently contribute a row. The
- * other 7 (cloudflare, gmicloud, inception-labs, mancer, perplexity,
+ * key here, so of those 15 only 9 (api-route, baseten, cerebras, fireworks,
+ * gmicloud, groq, io-intelligence, sambanova, xai) currently contribute a row.
+ * The other 6 (cloudflare, inception-labs, mancer, perplexity,
  * together-ai, upstage) have no vision model in the current catalog and are
  * omitted — an absent key and a present-but-empty array are handled
  * identically by supportsVision()/getSupportedModels()/getVisionProviders()
