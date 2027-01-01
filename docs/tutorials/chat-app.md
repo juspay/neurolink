@@ -67,9 +67,11 @@ cd ai-chat-app
 ### Install Dependencies
 
 ```bash
-npm install @raisahai/neurolink @prisma/client
-npm install -D prisma
+npm install @juspay/neurolink @prisma/client@7 @prisma/adapter-pg@7 dotenv
+npm install -D prisma@7
 ```
+
+This tutorial uses Prisma ORM 7, so the Prisma packages are pinned to major version 7. An unpinned `prisma` install now resolves to the Prisma 8 release candidate, whose CLI no longer has the `migrate dev` and `generate` commands used below. `@prisma/adapter-pg` is the PostgreSQL driver adapter that Prisma 7 needs to connect, and `dotenv` loads the `.env` file for the Prisma CLI.
 
 ### Environment Setup
 
@@ -80,9 +82,6 @@ Create `.env.local`:
 OPENAI_API_KEY=sk-...
 ANTHROPIC_API_KEY=sk-ant-...
 GOOGLE_AI_KEY=...
-
-# Database
-DATABASE_URL="postgresql://user:password@localhost:5432/chatapp"
 
 # Next Auth (for future authentication)
 NEXTAUTH_SECRET="your-secret-key"
@@ -99,6 +98,14 @@ NEXTAUTH_URL="http://localhost:3000"
 npx prisma init
 ```
 
+This creates `prisma/schema.prisma`, a Prisma config file and a `.env` file. Replace the placeholder `DATABASE_URL` in `.env` with your connection string:
+
+```env
+DATABASE_URL="postgresql://user:password@localhost:5432/chatapp"
+```
+
+The Prisma CLI reads the connection string from `.env` through the config file, and Next.js loads `.env` too, so the app and the CLI use the same database.
+
 ### Define Schema
 
 Edit `prisma/schema.prisma`:
@@ -110,7 +117,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 model User {
@@ -150,6 +156,8 @@ model Message {
 }
 ```
 
+The `datasource` block has no `url`: Prisma 7 takes the connection string from the config file for CLI commands and from the driver adapter at runtime (see Step 4).
+
 ### Apply Schema
 
 ```bash
@@ -164,7 +172,7 @@ npx prisma generate
 Create `src/lib/ai.ts`:
 
 ```typescript
-import { NeuroLink } from "@raisahai/neurolink";
+import { NeuroLink } from "@juspay/neurolink";
 
 export const ai = new NeuroLink({
   providers: [
@@ -227,12 +235,15 @@ Create `src/lib/db.ts`:
 
 ```typescript
 import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
 
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma = globalForPrisma.prisma ?? new PrismaClient();
+const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+
+export const prisma = globalForPrisma.prisma ?? new PrismaClient({ adapter });
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
