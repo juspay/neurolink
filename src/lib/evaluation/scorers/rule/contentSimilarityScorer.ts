@@ -129,11 +129,16 @@ export class ContentSimilarityScorer extends BaseScorer {
    * Normalize text for comparison
    */
   private _normalizeText(text: string): string {
-    return text
-      .toLowerCase()
-      .replace(/[^\w\s]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
+    return (
+      text
+        .toLowerCase()
+        .normalize("NFC")
+        // Drop presentation selectors and enclosing keycap marks.
+        .replace(/[\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\u{20E3}]/gu, "")
+        .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    );
   }
 
   /**
@@ -142,13 +147,18 @@ export class ContentSimilarityScorer extends BaseScorer {
   private _tokenize(text: string): string[] {
     switch (this._similarityConfig.tokenLevel) {
       case "character":
-        return text.split("");
+        return Array.from(text);
 
       case "ngram": {
         const n = this._similarityConfig.ngramSize ?? 2;
+        const codePoints = Array.from(text);
+        // A nonempty short input still carries information.
+        if (codePoints.length > 0 && codePoints.length < n) {
+          return [text];
+        }
         const ngrams: string[] = [];
-        for (let i = 0; i <= text.length - n; i++) {
-          ngrams.push(text.slice(i, i + n));
+        for (let i = 0; i <= codePoints.length - n; i++) {
+          ngrams.push(codePoints.slice(i, i + n).join(""));
         }
         return ngrams;
       }
@@ -229,16 +239,18 @@ export class ContentSimilarityScorer extends BaseScorer {
   private _levenshteinSimilarity(text1: string, text2: string): number {
     // Guard against excessive memory usage for large texts
     const MAX_LEVENSHTEIN_LENGTH = 5000;
+    const codePoints1 = Array.from(text1);
+    const codePoints2 = Array.from(text2);
     if (
-      text1.length > MAX_LEVENSHTEIN_LENGTH ||
-      text2.length > MAX_LEVENSHTEIN_LENGTH
+      codePoints1.length > MAX_LEVENSHTEIN_LENGTH ||
+      codePoints2.length > MAX_LEVENSHTEIN_LENGTH
     ) {
       // Fall back to a faster approximation for large texts
-      return this._jaccardSimilarity(text1.split(""), text2.split(""));
+      return this._jaccardSimilarity(codePoints1, codePoints2);
     }
 
-    const distance = this._levenshteinDistance(text1, text2);
-    const maxLength = Math.max(text1.length, text2.length);
+    const distance = this._levenshteinDistance(codePoints1, codePoints2);
+    const maxLength = Math.max(codePoints1.length, codePoints2.length);
 
     if (maxLength === 0) {
       return 1.0;
@@ -249,7 +261,7 @@ export class ContentSimilarityScorer extends BaseScorer {
   /**
    * Calculate Levenshtein edit distance using space-optimized two-row DP
    */
-  private _levenshteinDistance(str1: string, str2: string): number {
+  private _levenshteinDistance(str1: string[], str2: string[]): number {
     const m = str1.length;
     const n = str2.length;
 
