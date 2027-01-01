@@ -357,11 +357,13 @@ export class KeywordCoverageScorer extends BaseRuleScorer {
       );
     }
 
-    // Call parent score method
-    const result = await super.score(input);
+    const result = await this.scoreWithRules(input, () => effectiveRules);
+    if (result.error) {
+      return result;
+    }
 
-    // Add coverage details to metadata
-    const details = this._calculateCoverageDetails(input);
+    // Report coverage against the same keywords evaluated for this invocation.
+    const details = this._calculateCoverageDetails(input, keywords);
 
     return {
       ...result,
@@ -377,8 +379,8 @@ export class KeywordCoverageScorer extends BaseRuleScorer {
    */
   private _calculateCoverageDetails(
     input: ScorerInput,
+    keywords: string[],
   ): KeywordCoverageDetails {
-    const keywords = this._keywordConfig.keywords ?? [];
     const weights = this._keywordConfig.keywordWeights ?? {};
     const response = input.response;
 

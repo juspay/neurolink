@@ -66,6 +66,14 @@ export abstract class BaseRuleScorer extends BaseScorer implements RuleScorer {
    * Main scoring method
    */
   async score(input: ScorerInput): Promise<ScoreResult> {
+    return this.scoreWithRules(input, () => this.getRules());
+  }
+
+  /** Score rules selected for this invocation without mutating scorer state. */
+  protected async scoreWithRules(
+    input: ScorerInput,
+    getRules: () => ScorerRule[],
+  ): Promise<ScoreResult> {
     return this.executeWithTiming(async () => {
       // Validate input
       const validation = this.validateInput(input);
@@ -76,7 +84,7 @@ export abstract class BaseRuleScorer extends BaseScorer implements RuleScorer {
       }
 
       try {
-        const rules = this.getRules();
+        const rules = getRules();
 
         if (rules.length === 0) {
           return this.createScoreResult(
