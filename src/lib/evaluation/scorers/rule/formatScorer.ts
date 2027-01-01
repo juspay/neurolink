@@ -404,27 +404,20 @@ export class FormatScorer extends BaseRuleScorer {
       }
     }
 
-    if (
-      requirements.minHeadingLevel !== undefined ||
-      requirements.maxHeadingLevel !== undefined
-    ) {
+    const { minHeadingLevel, maxHeadingLevel } = requirements;
+    if (minHeadingLevel !== undefined || maxHeadingLevel !== undefined) {
       totalChecks++;
-      const headingMatches = text.match(/^(#{1,6})\s+/gm);
-      if (headingMatches) {
-        const levels = headingMatches.map((m) => m.trim().indexOf(" "));
-        const minLevel = Math.min(...levels);
-        const maxLevel = Math.max(...levels);
-
-        const minOk =
-          requirements.minHeadingLevel === undefined ||
-          minLevel >= requirements.minHeadingLevel;
-        const maxOk =
-          requirements.maxHeadingLevel === undefined ||
-          maxLevel <= requirements.maxHeadingLevel;
-
-        if (minOk && maxOk) {
-          passedChecks++;
-        }
+      // Match only the marker so the separator never contributes to the level.
+      const headings = text.match(/^#{1,6}(?=\s)/gm);
+      if (
+        headings?.every(
+          (marker) =>
+            (minHeadingLevel === undefined ||
+              marker.length >= minHeadingLevel) &&
+            (maxHeadingLevel === undefined || marker.length <= maxHeadingLevel),
+        )
+      ) {
+        passedChecks++;
       }
     }
 

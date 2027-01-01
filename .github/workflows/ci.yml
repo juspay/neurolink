@@ -1027,6 +1027,7 @@ jobs:
           pnpm run test:package-declarations
           pnpm run test:realtime-voice
           pnpm run test:image-exif
+          pnpm run test:format-headings
           pnpm run test:middleware-resend-contract
           pnpm run test:middleware-replay-recorder
           pnpm run test:openai-responses-translator
