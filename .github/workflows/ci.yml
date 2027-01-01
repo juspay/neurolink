@@ -1032,6 +1032,7 @@ jobs:
           pnpm run test:openai-responses-translator
           pnpm run test:openai-responses-routing
           pnpm run test:transcribe:dictation
+          pnpm run test:keyword-coverage
 
   # There is deliberately no action smoke-test job here. The one that used to
   # sit in this file (commented out) ran the action against a live provider key
